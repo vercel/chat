@@ -15331,6 +15331,24 @@ describe("native streaming bullets", () => {
     );
   });
 
+  it("keeps bullets that may be code: nested fences, indented code, spans across lines", async () => {
+    const { adapter, append, stop } = createBulletStreamAdapter();
+    const source =
+      "- item\n  ```\n  a \u2022 b\n  ```\n\n> ```\n> c \u2022 d\n> ```\n\npara\n\n    e \u2022 f\n\nx `g\n\u2022 h` \u2022 i\n";
+
+    async function* stream() {
+      for (const line of source.split("\n").slice(0, -1)) {
+        yield `${line}\n`;
+      }
+    }
+
+    await adapter.stream("slack:D123:1234567890.000000", stream());
+
+    expect(sentText(append, stop)).toBe(
+      source.replace("` \u2022 i", "` &#8226; i")
+    );
+  });
+
   it("encodes bullets in a line that spans source chunks", async () => {
     const { adapter, append, stop } = createBulletStreamAdapter();
 

@@ -100,10 +100,57 @@ export class FenceTracker {
   }
 }
 
-/** Start and end indexes of the inline code spans in a line. */
-function inlineCodeSpans(line: string): [number, number][] {
+/** Blockquote markers, indentation, and a list marker before a line's content. */
+const LINE_PREFIX_PATTERN =
+  /^(?:[ \t]*>)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?/;
+/** Blockquote markers before a line's content. */
+const QUOTE_PREFIX_PATTERN = /^(?:[ \t]*>[ \t]?)*/;
+/** Four columns of indentation: an indented code block, or code in a list. */
+const CODE_INDENT_PATTERN = /^(?: {4}| {0,3}\t)/;
+
+interface CodeSpans {
+  /** Backtick run length of a span still open at the end of the line, or 0. */
+  open: number;
+  /** Start and end indexes of the code spans in the line. */
+  spans: [number, number][];
+}
+
+/** Index just past the backtick run of `length` that starts at or after `from`. */
+function closingRunEnd(line: string, from: number, length: number): number {
+  let cursor = from;
+  while (cursor < line.length) {
+    if (line[cursor] !== "`") {
+      cursor++;
+      continue;
+    }
+    let end = cursor;
+    while (line[end] === "`") {
+      end++;
+    }
+    if (end - cursor === length) {
+      return end;
+    }
+    cursor = end;
+  }
+  return -1;
+}
+
+/**
+ * The code spans in a line, starting inside a span when an earlier line of
+ * the paragraph left one open. A span with no closing run on this line may
+ * close on a later one, so it runs to the end of the line.
+ */
+function codeSpans(line: string, openRun: number): CodeSpans {
   const spans: [number, number][] = [];
   let index = 0;
+  if (openRun > 0) {
+    const end = closingRunEnd(line, 0, openRun);
+    if (end === -1) {
+      return { spans: [[0, line.length]], open: openRun };
+    }
+    spans.push([0, end]);
+    index = end;
+  }
   while (index < line.length) {
     if (line[index] !== "`") {
       index++;
@@ -113,72 +160,99 @@ function inlineCodeSpans(line: string): [number, number][] {
     while (line[runEnd] === "`") {
       runEnd++;
     }
-    // A span closes on the next backtick run of the same length.
-    let cursor = runEnd;
-    let closeEnd = -1;
-    while (cursor < line.length) {
-      if (line[cursor] !== "`") {
-        cursor++;
-        continue;
-      }
-      let end = cursor;
-      while (line[end] === "`") {
-        end++;
-      }
-      if (end - cursor === runEnd - index) {
-        closeEnd = end;
-        break;
-      }
-      cursor = end;
+    const end = closingRunEnd(line, runEnd, runEnd - index);
+    if (end === -1) {
+      spans.push([index, line.length]);
+      return { spans, open: runEnd - index };
     }
-    if (closeEnd === -1) {
-      index = runEnd;
-    } else {
-      spans.push([index, closeEnd]);
-      index = closeEnd;
-    }
+    spans.push([index, end]);
+    index = end;
   }
-  return spans;
+  return { spans, open: 0 };
 }
 
 /**
  * Slack's `markdown_text` renderer shows U+2022 BULLET as `-`, except a
- * bullet at the start of a line, which becomes a list item. The `&#8226;`
- * entity is shown as a bullet, so bullets outside code are sent as that.
- * Entities are literal inside code, so bullets there are left as they are.
+ * bullet at the start of a line, which becomes a list item. It shows the
+ * `&#8226;` entity as a bullet, but shows it literally inside code, so a
+ * bullet is sent as the entity only where it is certainly prose. Anywhere
+ * that may be code (a fenced block, also inside a list item or blockquote, a
+ * line indented four columns, or a code span, also one spanning lines) keeps
+ * the bullet as it is.
  *
- * Returns `line.slice(from)`: the whole line is needed to find code spans.
+ * Feed lines in order: {@link encode} a line, then {@link feed} it once it is
+ * complete.
  */
-export function encodeBulletsInLine(line: string, from = 0): string {
-  const rest = line.slice(from);
-  if (!rest.includes(BULLET)) {
-    return rest;
+export class BulletEncoder {
+  private readonly fences = new FenceTracker();
+  /** Backtick run length of a code span an earlier line left open, or 0. */
+  private openSpan = 0;
+
+  /**
+   * Returns `line.slice(from)` with its prose bullets encoded. The whole line
+   * is needed to find code spans; `from` lets a stream send only its tail.
+   */
+  encode(line: string, from = 0): string {
+    const rest = line.slice(from);
+    if (!rest.includes(BULLET) || this.mayBeCodeLine(line)) {
+      return rest;
+    }
+    const listBullet = LIST_BULLET_PATTERN.test(line)
+      ? line.indexOf(BULLET)
+      : -1;
+    const { spans } = codeSpans(line, this.openSpan);
+    let result = "";
+    for (let index = from; index < line.length; index++) {
+      const char = line[index];
+      const inCode = spans.some(
+        ([start, end]) => index >= start && index < end
+      );
+      result +=
+        char === BULLET && index !== listBullet && !inCode
+          ? BULLET_ENTITY
+          : char;
+    }
+    return result;
   }
-  const listBullet = LIST_BULLET_PATTERN.test(line) ? line.indexOf(BULLET) : -1;
-  const spans = inlineCodeSpans(line);
-  let result = "";
-  for (let index = from; index < line.length; index++) {
-    const char = line[index];
-    const inCode = spans.some(([start, end]) => index >= start && index < end);
-    result +=
-      char === BULLET && index !== listBullet && !inCode ? BULLET_ENTITY : char;
+
+  /** Advance past a complete line (without its newline). */
+  feed(line: string): void {
+    if (line.trim() === "") {
+      // A blank line ends the paragraph, and any code span left open in it.
+      this.openSpan = 0;
+      return;
+    }
+    const opensOrCloses = this.fences.feed(
+      line.replace(LINE_PREFIX_PATTERN, "")
+    );
+    if (opensOrCloses || this.fences.open) {
+      this.openSpan = 0;
+      return;
+    }
+    this.openSpan = codeSpans(line, this.openSpan).open;
   }
-  return result;
+
+  private mayBeCodeLine(line: string): boolean {
+    return (
+      this.fences.open !== undefined ||
+      FENCE_LINE_PATTERN.test(line.replace(LINE_PREFIX_PATTERN, "")) ||
+      CODE_INDENT_PATTERN.test(line.replace(QUOTE_PREFIX_PATTERN, ""))
+    );
+  }
 }
 
-/** {@link encodeBulletsInLine} for a whole message, skipping fenced code. */
+/** {@link BulletEncoder} over a whole message. */
 function encodeBullets(markdown: string): string {
   if (!markdown.includes(BULLET)) {
     return markdown;
   }
-  const fences = new FenceTracker();
+  const encoder = new BulletEncoder();
   return markdown
     .split("\n")
     .map((line) => {
-      const literal =
-        fences.open !== undefined || FENCE_LINE_PATTERN.test(line);
-      fences.feed(line);
-      return literal ? line : encodeBulletsInLine(line);
+      const encoded = encoder.encode(line);
+      encoder.feed(line);
+      return encoded;
     })
     .join("\n");
 }

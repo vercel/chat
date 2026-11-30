@@ -101,7 +101,7 @@ import type { SlackFetch } from "./fetch";
 import { isSlackAuthUrl } from "./file";
 import { escapeSlackText, unescapeSlackText } from "./format";
 import {
-  encodeBulletsInLine,
+  BulletEncoder,
   FENCE_LINE_PATTERN,
   FenceTracker,
   type OpenFence,
@@ -6114,6 +6114,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     let resolvedCommitted = "";
     let resolvedSourceDone = 0;
     const fences = new FenceTracker();
+    const bullets = new BulletEncoder();
 
     /**
      * Extend `resolvedCommitted` with newly committed renderer text, applying
@@ -6139,10 +6140,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           // Fence delimiters and fenced content are literal.
           resolvedCommitted += piece;
         } else {
-          const encoded = encodeBulletsInLine(
-            line,
-            resolvedSourceDone - lineStart
-          );
+          const encoded = bullets.encode(line, resolvedSourceDone - lineStart);
           resolvedCommitted += await this.resolveOutgoingMentions(
             newlineAt === -1 ? encoded : `${encoded}\n`,
             threadId
@@ -6150,6 +6148,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         }
         if (newlineAt !== -1) {
           fences.feed(line);
+          bullets.feed(line);
         }
         resolvedSourceDone = lineEnd;
       }
