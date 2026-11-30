@@ -46,6 +46,143 @@ const LINK_SCHEME_PATTERN = /^(?:https?:\/\/|mailto:|tel:)/;
 const WEB_URL_PATTERN = /^https?:\/\/[^|]+$/;
 const BLANK_PATTERN = /[ \t]/;
 
+const BULLET = "\u2022";
+const BULLET_ENTITY = "&#8226;";
+/** A bullet that starts a line, which Slack renders as a list item. */
+const LIST_BULLET_PATTERN = /^[ \t]*\u2022(?=[ \t]|$)/;
+
+/** Fenced code block delimiter: up to three spaces, then 3+ backticks or tildes. */
+export const FENCE_LINE_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+export interface OpenFence {
+  /** The fence run that opened the block, e.g. "```" or "~~~~". */
+  marker: string;
+  /** The full opening line (marker plus info string), used to reopen it. */
+  opening: string;
+}
+
+/**
+ * Tracks fenced code block state line by line, CommonMark style: a fence
+ * closes only on a run of the same character at least as long as its opener
+ * with nothing but whitespace after it, and other fence-looking lines inside
+ * the block are literal content.
+ */
+export class FenceTracker {
+  open: OpenFence | undefined;
+
+  /**
+   * Feed one complete line (without its newline). Returns true when the line
+   * opened or closed a fence.
+   */
+  feed(line: string): boolean {
+    const match = FENCE_LINE_PATTERN.exec(line);
+    if (!match) {
+      return false;
+    }
+    const [, marker, info] = match;
+    if (this.open) {
+      if (
+        marker[0] === this.open.marker[0] &&
+        marker.length >= this.open.marker.length &&
+        info.trim() === ""
+      ) {
+        this.open = undefined;
+        return true;
+      }
+      return false;
+    }
+    // A backtick fence's info string cannot contain backticks.
+    if (marker[0] === "`" && info.includes("`")) {
+      return false;
+    }
+    this.open = { marker, opening: line.trimEnd() };
+    return true;
+  }
+}
+
+/** Start and end indexes of the inline code spans in a line. */
+function inlineCodeSpans(line: string): [number, number][] {
+  const spans: [number, number][] = [];
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] !== "`") {
+      index++;
+      continue;
+    }
+    let runEnd = index;
+    while (line[runEnd] === "`") {
+      runEnd++;
+    }
+    // A span closes on the next backtick run of the same length.
+    let cursor = runEnd;
+    let closeEnd = -1;
+    while (cursor < line.length) {
+      if (line[cursor] !== "`") {
+        cursor++;
+        continue;
+      }
+      let end = cursor;
+      while (line[end] === "`") {
+        end++;
+      }
+      if (end - cursor === runEnd - index) {
+        closeEnd = end;
+        break;
+      }
+      cursor = end;
+    }
+    if (closeEnd === -1) {
+      index = runEnd;
+    } else {
+      spans.push([index, closeEnd]);
+      index = closeEnd;
+    }
+  }
+  return spans;
+}
+
+/**
+ * Slack's `markdown_text` renderer shows U+2022 BULLET as `-`, except a
+ * bullet at the start of a line, which becomes a list item. The `&#8226;`
+ * entity is shown as a bullet, so bullets outside code are sent as that.
+ * Entities are literal inside code, so bullets there are left as they are.
+ *
+ * Returns `line.slice(from)`: the whole line is needed to find code spans.
+ */
+export function encodeBulletsInLine(line: string, from = 0): string {
+  const rest = line.slice(from);
+  if (!rest.includes(BULLET)) {
+    return rest;
+  }
+  const listBullet = LIST_BULLET_PATTERN.test(line) ? line.indexOf(BULLET) : -1;
+  const spans = inlineCodeSpans(line);
+  let result = "";
+  for (let index = from; index < line.length; index++) {
+    const char = line[index];
+    const inCode = spans.some(([start, end]) => index >= start && index < end);
+    result +=
+      char === BULLET && index !== listBullet && !inCode ? BULLET_ENTITY : char;
+  }
+  return result;
+}
+
+/** {@link encodeBulletsInLine} for a whole message, skipping fenced code. */
+function encodeBullets(markdown: string): string {
+  if (!markdown.includes(BULLET)) {
+    return markdown;
+  }
+  const fences = new FenceTracker();
+  return markdown
+    .split("\n")
+    .map((line) => {
+      const literal =
+        fences.open !== undefined || FENCE_LINE_PATTERN.test(line);
+      fences.feed(line);
+      return literal ? line : encodeBulletsInLine(line);
+    })
+    .join("\n");
+}
+
 interface ControlToken {
   text: string;
   /** The destination the fallback links the text to, if any. */
@@ -310,10 +447,14 @@ export class SlackFormatConverter extends BaseFormatConverter {
       return { text: this.finalize(message.raw) };
     }
     if ("markdown" in message) {
-      return { markdown_text: this.finalize(message.markdown) };
+      return { markdown_text: encodeBullets(this.finalize(message.markdown)) };
     }
     if ("ast" in message) {
-      return { markdown_text: this.finalize(stringifyMarkdown(message.ast)) };
+      return {
+        markdown_text: encodeBullets(
+          this.finalize(stringifyMarkdown(message.ast))
+        ),
+      };
     }
     return { text: "" };
   }

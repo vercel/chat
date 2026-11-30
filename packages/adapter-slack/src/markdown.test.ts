@@ -532,6 +532,55 @@ describe("SlackFormatConverter", () => {
       expect(text).toContain("| A | B |");
       expect(text).toContain("| 1 | 2 |");
     });
+
+    // Slack shows U+2022 in markdown_text as "-", but renders the entity.
+    it("sends bullets outside code as entities in markdown_text", () => {
+      expect(
+        converter.toSlackPayload({
+          markdown: [
+            "Checking \u2022\u2022 1234 and `a \u2022 b`",
+            "",
+            "\u2022 list item",
+            "",
+            "```",
+            "a \u2022 b",
+            "```",
+          ].join("\n"),
+        })
+      ).toEqual({
+        markdown_text: [
+          "Checking &#8226;&#8226; 1234 and `a \u2022 b`",
+          "",
+          "\u2022 list item",
+          "",
+          "```",
+          "a \u2022 b",
+          "```",
+        ].join("\n"),
+      });
+    });
+
+    it("sends bullets from an AST as entities", () => {
+      expect(
+        converter.toSlackPayload({
+          ast: {
+            type: "root",
+            children: [
+              {
+                type: "paragraph",
+                children: [{ type: "text", value: "x \u2022 y" }],
+              },
+            ],
+          },
+        })
+      ).toEqual({ markdown_text: "x &#8226; y\n" });
+    });
+
+    it("keeps bullets in text payloads", () => {
+      expect(converter.toSlackPayload("x \u2022 y")).toEqual({
+        text: "x \u2022 y",
+      });
+    });
   });
 
   describe("toResponseUrlText", () => {

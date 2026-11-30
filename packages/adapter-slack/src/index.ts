@@ -100,7 +100,13 @@ import {
 import type { SlackFetch } from "./fetch";
 import { isSlackAuthUrl } from "./file";
 import { escapeSlackText, unescapeSlackText } from "./format";
-import { SlackFormatConverter } from "./markdown";
+import {
+  encodeBulletsInLine,
+  FENCE_LINE_PATTERN,
+  FenceTracker,
+  type OpenFence,
+  SlackFormatConverter,
+} from "./markdown";
 import { classifySelfMention } from "./mention";
 import {
   decodeModalMetadata,
@@ -347,56 +353,8 @@ const TOKEN_LIFECYCLE_EVENT_TYPES = new Set([
   "app_uninstalled",
   "tokens_revoked",
 ]);
-/** Fenced code block delimiter: up to three spaces, then 3+ backticks or tildes. */
-const FENCE_LINE_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const TABLE_ROW_PATTERN = /^\|.*\|$/;
 const TABLE_SEPARATOR_PATTERN = /^\|[\s:]*-+[\s:]*(?:\|[\s:]*-+[\s:]*)*\|$/;
-
-interface OpenFence {
-  /** The fence run that opened the block, e.g. "```" or "~~~~". */
-  marker: string;
-  /** The full opening line (marker plus info string), used to reopen it. */
-  opening: string;
-}
-
-/**
- * Tracks fenced code block state line by line, CommonMark style: a fence
- * closes only on a run of the same character at least as long as its opener
- * with nothing but whitespace after it, and other fence-looking lines inside
- * the block are literal content.
- */
-class FenceTracker {
-  open: OpenFence | undefined;
-
-  /**
-   * Feed one complete line (without its newline). Returns true when the line
-   * opened or closed a fence.
-   */
-  feed(line: string): boolean {
-    const match = FENCE_LINE_PATTERN.exec(line);
-    if (!match) {
-      return false;
-    }
-    const [, marker, info] = match;
-    if (this.open) {
-      if (
-        marker[0] === this.open.marker[0] &&
-        marker.length >= this.open.marker.length &&
-        info.trim() === ""
-      ) {
-        this.open = undefined;
-        return true;
-      }
-      return false;
-    }
-    // A backtick fence's info string cannot contain backticks.
-    if (marker[0] === "`" && info.includes("`")) {
-      return false;
-    }
-    this.open = { marker, opening: line.trimEnd() };
-    return true;
-  }
-}
 
 /**
  * The code fence left open at the end of `text`, if any. A trailing partial
@@ -6181,8 +6139,12 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           // Fence delimiters and fenced content are literal.
           resolvedCommitted += piece;
         } else {
+          const encoded = encodeBulletsInLine(
+            line,
+            resolvedSourceDone - lineStart
+          );
           resolvedCommitted += await this.resolveOutgoingMentions(
-            piece,
+            newlineAt === -1 ? encoded : `${encoded}\n`,
             threadId
           );
         }
