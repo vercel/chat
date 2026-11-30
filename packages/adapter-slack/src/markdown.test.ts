@@ -585,6 +585,16 @@ describe("SlackFormatConverter", () => {
       });
     });
 
+    it("keeps a bullet that starts a line in a blockquote", () => {
+      expect(
+        converter.toSlackPayload({
+          markdown: "> \u2022 item\n> > \u2022 nested \u2022 x",
+        })
+      ).toEqual({
+        markdown_text: "> \u2022 item\n> > \u2022 nested &#8226; x",
+      });
+    });
+
     it("ends an open code span at a blank line", () => {
       expect(
         converter.toSlackPayload({ markdown: "x `a\n\ny \u2022 z" })

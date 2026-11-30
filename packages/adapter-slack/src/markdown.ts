@@ -48,8 +48,11 @@ const BLANK_PATTERN = /[ \t]/;
 
 const BULLET = "\u2022";
 const BULLET_ENTITY = "&#8226;";
-/** A bullet that starts a line, which Slack renders as a list item. */
-const LIST_BULLET_PATTERN = /^[ \t]*\u2022(?=[ \t]|$)/;
+/**
+ * A bullet that starts a line, also inside a blockquote, which Slack renders
+ * as a list item.
+ */
+const LIST_BULLET_PATTERN = /^(?:[ \t]*>)*[ \t]*\u2022(?=[ \t]|$)/;
 
 /** Fenced code block delimiter: up to three spaces, then 3+ backticks or tildes. */
 export const FENCE_LINE_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
