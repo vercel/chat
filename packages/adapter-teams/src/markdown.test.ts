@@ -561,5 +561,74 @@ describe("TeamsFormatConverter", () => {
         ],
       });
     });
+
+    it("preserves explicit link destinations in formatted when parsing is skipped", () => {
+      const html = '<p>see <a href="https://example.com/docs">the docs</a></p>';
+      const result = skipping.parseIncoming(html);
+      expect(result.text).toBe("see the docs");
+      expect(result.formatted).toEqual({
+        type: "root",
+        children: [
+          {
+            type: "paragraph",
+            children: [
+              { type: "text", value: "see " },
+              {
+                type: "link",
+                url: "https://example.com/docs",
+                children: [{ type: "text", value: "the docs" }],
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    it("preserves multiple links and decodes entities in link URLs when over budget", () => {
+      const html = `<p>See <a href="https://a.example?x=1&amp;y=2">A</a> and <a class="x" href="https://b.example">B</a>.</p>${"[1] ".repeat(130)}`;
+      const result = converter.parseIncoming(html);
+      expect(result.text).toContain("See A and B.");
+      const paragraph = result.formatted.children[0];
+      expect(paragraph?.type).toBe("paragraph");
+      if (paragraph?.type === "paragraph") {
+        const links = paragraph.children.filter((node) => node.type === "link");
+        expect(links).toEqual([
+          {
+            type: "link",
+            url: "https://a.example?x=1&y=2",
+            children: [{ type: "text", value: "A" }],
+          },
+          {
+            type: "link",
+            url: "https://b.example",
+            children: [{ type: "text", value: "B" }],
+          },
+        ]);
+      }
+    });
+
+    it("falls back to a single text node when incomingFallbackText is overridden", () => {
+      class RedactingConverter extends TeamsFormatConverter {
+        protected override maxIncomingParseLength = 0;
+        protected override incomingFallbackText(): string {
+          return "[redacted]";
+        }
+      }
+      const redacting = new RedactingConverter();
+      expect(
+        redacting.parseIncoming('<a href="https://example.com">link</a>')
+      ).toEqual({
+        text: "[redacted]",
+        formatted: {
+          type: "root",
+          children: [
+            {
+              type: "paragraph",
+              children: [{ type: "text", value: "[redacted]" }],
+            },
+          ],
+        },
+      });
+    });
   });
 });
