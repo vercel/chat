@@ -28,9 +28,11 @@ import {
   isStrongNode,
   isTableNode,
   isTextNode,
+  type Link,
   type MdastTable,
   parseMarkdown,
   type Root,
+  type Text,
 } from "chat";
 
 const MENTION_PATTERN = /<at>([^<]+)<\/at>/gi;
@@ -47,6 +49,8 @@ const PLAIN_TEXT_ENTITY_PATTERN = /&(?:lt|gt|amp|quot|#39|nbsp);/g;
 const BLOCK_TAG_PATTERN =
   /^<(?:br\b|\/(?:p|div|li|tr|h[1-6]|blockquote|pre|table|ul|ol)\b)/i;
 const EXTRA_NEWLINES_PATTERN = /\n{3,}/g;
+const LEADING_NEWLINES_PATTERN = /^\n+/;
+const TRAILING_NEWLINES_PATTERN = /\n+$/;
 const HREF_PREFIX_LENGTH = 'href="'.length;
 const LINK_END_LENGTH = "</a>".length;
 
@@ -118,24 +122,31 @@ function closedHrefs(html: string): ClosedHref[] {
   return hrefs;
 }
 
+interface HtmlLinkMatch {
+  end: number;
+  start: number;
+  text: string;
+  url: string;
+}
+
 /**
- * Convert `<a … href="url" …>text</a>` to `[text](url)` in linear time. For
- * each `<a`, the link uses the last `href="` before the first `>` that
- * completes one. The URL may contain `>`, and the attribute list may contain
- * `<` or other `href=` attributes.
+ * Find `<a … href="url" …>text</a>` matches in linear time. For each `<a`,
+ * the link uses the last `href="` before the first `>` that completes one.
+ * The URL may contain `>`, and the attribute list may contain `<` or other
+ * `href=` attributes.
  */
-function replaceLinks(html: string): string {
+function findHtmlLinks(html: string): HtmlLinkMatch[] {
   const hrefs = closedHrefs(html);
   if (hrefs.length === 0) {
-    return html;
+    return [];
   }
   const nextTagEnd = forwardFinder(html, ">");
-  let result = "";
-  let copied = 0;
+  const matches: HtmlLinkMatch[] = [];
+  let lastEnd = 0;
   let candidates = 0;
   for (const match of html.matchAll(LINK_START_PATTERN)) {
     const start = match.index;
-    if (start < copied) {
+    if (start < lastEnd) {
       continue;
     }
     const tagEnd = nextTagEnd(start + 2);
@@ -152,10 +163,31 @@ function replaceLinks(html: string): string {
     if (!href || href.start < start + 3) {
       continue;
     }
-    const text = html.slice(href.tagEnd + 1, href.textEnd);
-    const url = html.slice(href.start + HREF_PREFIX_LENGTH, href.quote);
-    result += `${html.slice(copied, start)}[${text}](${url})`;
-    copied = href.textEnd + LINK_END_LENGTH;
+    const end = href.textEnd + LINK_END_LENGTH;
+    matches.push({
+      start,
+      end,
+      text: html.slice(href.tagEnd + 1, href.textEnd),
+      url: html.slice(href.start + HREF_PREFIX_LENGTH, href.quote),
+    });
+    lastEnd = end;
+  }
+  return matches;
+}
+
+/**
+ * Convert `<a … href="url" …>text</a>` to `[text](url)` in linear time.
+ */
+function replaceLinks(html: string): string {
+  const links = findHtmlLinks(html);
+  if (links.length === 0) {
+    return html;
+  }
+  let result = "";
+  let copied = 0;
+  for (const link of links) {
+    result += `${html.slice(copied, link.start)}[${link.text}](${link.url})`;
+    copied = link.end;
   }
   return result + html.slice(copied);
 }
@@ -214,21 +246,108 @@ function teamsHtmlToMarkdown(teamsText: string): string {
   return markdown.replace(ENTITY_PATTERN, (match) => ENTITIES[match] ?? match);
 }
 
+function teamsHtmlPlainSegment(segment: string): string {
+  const withMentions = segment.replace(MENTION_PATTERN, "@$1");
+  const stripped = replaceTags(withMentions, (tag) =>
+    BLOCK_TAG_PATTERN.test(tag) ? "\n" : ""
+  );
+  return stripped.replace(
+    PLAIN_TEXT_ENTITY_PATTERN,
+    (match) => ENTITIES[match] ?? match
+  );
+}
+
 /**
  * Convert Teams HTML to plain text without parsing it as markdown: mentions
  * become `@Name`, line breaks and block ends become newlines, other tags are
  * dropped, and entities are decoded. Runs in linear time.
  */
 function teamsHtmlToPlainText(teamsText: string): string {
-  const withMentions = teamsText.replace(MENTION_PATTERN, "@$1");
-  const stripped = replaceTags(withMentions, (tag) =>
-    BLOCK_TAG_PATTERN.test(tag) ? "\n" : ""
+  return trimNewlines(
+    teamsHtmlPlainSegment(teamsText).replace(EXTRA_NEWLINES_PATTERN, "\n\n")
   );
-  const decoded = stripped.replace(
-    PLAIN_TEXT_ENTITY_PATTERN,
-    (match) => ENTITIES[match] ?? match
-  );
-  return trimNewlines(decoded.replace(EXTRA_NEWLINES_PATTERN, "\n\n"));
+}
+
+/**
+ * Render Teams HTML as plain text and explicit link nodes without parsing
+ * markdown. Keeps `text` identical to `teamsHtmlToPlainText` while preserving
+ * `<a href="...">label</a>` destinations in `formatted`. Runs in linear time.
+ */
+function teamsHtmlFallback(teamsText: string): {
+  formatted: Root;
+  text: string;
+} {
+  const links = findHtmlLinks(teamsText);
+  if (links.length === 0) {
+    const plain = teamsHtmlToPlainText(teamsText);
+    return {
+      text: plain,
+      formatted: {
+        type: "root",
+        children: [
+          { type: "paragraph", children: [{ type: "text", value: plain }] },
+        ],
+      },
+    };
+  }
+
+  const children: (Text | Link)[] = [];
+  let text = "";
+  let copied = 0;
+
+  const pushText = (raw: string, isFirst: boolean, isLast: boolean): void => {
+    let value = teamsHtmlPlainSegment(raw).replace(
+      EXTRA_NEWLINES_PATTERN,
+      "\n\n"
+    );
+    if (isFirst) {
+      value = value.replace(LEADING_NEWLINES_PATTERN, "");
+    }
+    if (isLast) {
+      value = value.replace(TRAILING_NEWLINES_PATTERN, "");
+    }
+    if (value) {
+      children.push({ type: "text", value });
+      text += value;
+    }
+  };
+
+  for (const link of links) {
+    if (link.start > copied) {
+      pushText(
+        teamsText.slice(copied, link.start),
+        children.length === 0,
+        false
+      );
+    }
+    const label = teamsHtmlPlainSegment(link.text);
+    const url = link.url.replace(
+      ENTITY_PATTERN,
+      (match) => ENTITIES[match] ?? match
+    );
+    if (label) {
+      children.push({
+        type: "link",
+        url,
+        children: [{ type: "text", value: label }],
+      });
+      text += label;
+    }
+    copied = link.end;
+  }
+
+  if (copied < teamsText.length) {
+    pushText(teamsText.slice(copied), children.length === 0, true);
+  }
+
+  if (children.length === 0) {
+    children.push({ type: "text", value: "" });
+  }
+
+  return {
+    text,
+    formatted: { type: "root", children: [{ type: "paragraph", children }] },
+  };
 }
 
 export class TeamsFormatConverter extends BaseFormatConverter {
@@ -285,6 +404,34 @@ export class TeamsFormatConverter extends BaseFormatConverter {
 
   protected override incomingFallbackText(teamsText: string): string {
     return teamsHtmlToPlainText(teamsText);
+  }
+
+  /**
+   * Keep link nodes only while `incomingFallbackText` is not overridden. A
+   * subclass that overrides it gets its text in a single text node, so the
+   * tree never carries content, such as a link destination, that the override
+   * removed.
+   */
+  protected override unparsedIncoming(teamsText: string): {
+    formatted: Root;
+    text: string;
+  } {
+    if (
+      this.incomingFallbackText ===
+      TeamsFormatConverter.prototype.incomingFallbackText
+    ) {
+      return teamsHtmlFallback(teamsText);
+    }
+    const text = this.incomingFallbackText(teamsText);
+    return {
+      text,
+      formatted: {
+        type: "root",
+        children: [
+          { type: "paragraph", children: [{ type: "text", value: text }] },
+        ],
+      },
+    };
   }
 
   private nodeToTeams(node: Content): string {
