@@ -277,6 +277,64 @@ When enabled, card messages use Discord's `IS_COMPONENTS_V2` flag and render wit
 
 Discord caps a Components v2 message at 40 total components and 4000 characters across all text. When a card exceeds either limit the adapter throws a `ValidationError` instead of letting Discord reject the request, so reduce the number of sections, fields, actions, or images, or shorten the text on very large cards.
 
+## Modals
+
+Set `actionType="modal"` on a button to open a [modal](/docs/modals) from its action handler:
+
+```tsx title="lib/bot.tsx" lineNumbers
+import {
+  Actions,
+  Button,
+  Card,
+  Modal,
+  Select,
+  SelectOption,
+  TextInput,
+} from "chat";
+
+bot.onNewMention(async (thread) => {
+  await thread.post(
+    <Card title="Request">
+      <Actions>
+        <Button id="request_details" actionType="modal">Add details</Button>
+      </Actions>
+    </Card>
+  );
+});
+
+bot.onAction("request_details", async (event) => {
+  await event.openModal(
+    <Modal callbackId="request_form" title="Request details">
+      <Select id="category" label="Category">
+        <SelectOption label="Bug" value="bug" />
+        <SelectOption label="Idea" value="idea" />
+      </Select>
+      <TextInput id="description" label="Description" multiline />
+    </Modal>
+  );
+});
+
+bot.onModalSubmit("request_form", async (event) => {
+  await event.relatedThread?.post(`Received: ${event.values.description}`);
+});
+```
+
+Discord requires a modal to be the first response to the click, within 3 seconds. The adapter waits up to 2.5 seconds for `event.openModal()`, then acknowledges the click. A later call returns `undefined` and logs a warning, so open the modal before any slow work. Other buttons are acknowledged immediately. Modals don't open from slash commands, select menus, or Gateway interactions.
+
+`event.openModal()` throws a `ValidationError` for a modal that Discord can't display:
+
+- A modal has 1 to 5 inputs, each a `TextInput` or `Select`.
+- The modal title and each input label have at most 45 characters.
+- `callbackId` has at most 63 characters.
+- A `TextInput` holds at most 4000 characters, and a `Select` has at most 25 options.
+- A button's `id` and `value` share Discord's 100-character `custom_id`. `actionType="modal"` uses 4 of those characters.
+
+Discord closes the modal on submit and doesn't show errors next to an input. When `onModalSubmit` returns `action: "errors"`, the adapter sends the errors in an ephemeral message, and the user clicks the button again to retry. Discord can't open a modal in response to a submission, so `action: "update"` and `action: "push"` close the modal and log a warning.
+
+Discord has no equivalent of `submitLabel`, `closeLabel`, and `notifyOnClose`, so the adapter ignores them. `event.relatedMessage` is `undefined` because the adapter doesn't fetch single messages. Use `event.relatedThread` to post a reply.
+
+The adapter keeps `privateMetadata` in your state adapter for up to 24 hours. Use a persistent state adapter in production so that a submission handled by another instance can read it.
+
 ## Interaction flags
 
 Discord slash commands are acknowledged with `DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE` before your handler posts the final response. Use the `interactionFlags` option to set Discord interaction flags on that initial deferred response.
