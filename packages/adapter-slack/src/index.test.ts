@@ -15283,6 +15283,88 @@ describe("native streaming fallback", () => {
   });
 });
 
+describe("native streaming bullets", () => {
+  function createBulletStreamAdapter() {
+    const adapter = createSlackAdapter({
+      botToken: "xoxb-test-token",
+      signingSecret: "test-signing-secret",
+      logger: mockLogger,
+    });
+    const append = vi.fn().mockResolvedValue({ ok: true });
+    const stop = vi.fn().mockResolvedValue({
+      ok: true,
+      ts: "1234567890.111111",
+    });
+    mockClientMethod(
+      adapter,
+      "chatStream",
+      vi.fn().mockReturnValue({ append, stop })
+    );
+    return { adapter, append, stop };
+  }
+
+  function sentText(
+    append: ReturnType<typeof vi.fn>,
+    stop: ReturnType<typeof vi.fn>
+  ): string {
+    return [...append.mock.calls, ...stop.mock.calls]
+      .map(
+        (call) => (call[0] as { markdown_text?: string }).markdown_text ?? ""
+      )
+      .join("");
+  }
+
+  // Slack shows U+2022 in markdown_text as "-", but renders the entity.
+  it("sends bullets outside code as entities", async () => {
+    const { adapter, append, stop } = createBulletStreamAdapter();
+
+    async function* stream() {
+      yield "Checking \u2022\u2022 1234, `a \u2022 b`\n";
+      yield "\u2022 list item\n";
+      yield "```\na \u2022 b\n```\n";
+    }
+
+    await adapter.stream("slack:D123:1234567890.000000", stream());
+
+    expect(sentText(append, stop)).toBe(
+      "Checking &#8226;&#8226; 1234, `a \u2022 b`\n\u2022 list item\n```\na \u2022 b\n```\n"
+    );
+  });
+
+  it("keeps bullets that may be code: nested fences, indented code, spans across lines", async () => {
+    const { adapter, append, stop } = createBulletStreamAdapter();
+    const source =
+      "- item\n  ```\n  a \u2022 b\n  ```\n\n> ```\n> c \u2022 d\n> ```\n\npara\n\n    e \u2022 f\n\nx `g\n\u2022 h` \u2022 i\n";
+
+    async function* stream() {
+      for (const line of source.split("\n").slice(0, -1)) {
+        yield `${line}\n`;
+      }
+    }
+
+    await adapter.stream("slack:D123:1234567890.000000", stream());
+
+    expect(sentText(append, stop)).toBe(
+      source.replace("` \u2022 i", "` &#8226; i")
+    );
+  });
+
+  it("encodes bullets in a line that spans source chunks", async () => {
+    const { adapter, append, stop } = createBulletStreamAdapter();
+
+    async function* stream() {
+      yield "\u2022 item with x \u2022";
+      yield " y and `\u2022`";
+    }
+
+    await adapter.stream("slack:D123:1234567890.000000", stream());
+
+    expect(sentText(append, stop)).toBe(
+      "\u2022 item with x &#8226; y and `\u2022`"
+    );
+  });
+});
+
 describe("native streaming outgoing mention resolution", () => {
   function createMentionStreamAdapter() {
     const state = createMockState();

@@ -532,6 +532,96 @@ describe("SlackFormatConverter", () => {
       expect(text).toContain("| A | B |");
       expect(text).toContain("| 1 | 2 |");
     });
+
+    // Slack shows U+2022 in markdown_text as "-", but renders the entity.
+    it("sends bullets outside code as entities in markdown_text", () => {
+      expect(
+        converter.toSlackPayload({
+          markdown: [
+            "Checking \u2022\u2022 1234 and `a \u2022 b`",
+            "",
+            "\u2022 list item",
+            "",
+            "```",
+            "a \u2022 b",
+            "```",
+          ].join("\n"),
+        })
+      ).toEqual({
+        markdown_text: [
+          "Checking &#8226;&#8226; 1234 and `a \u2022 b`",
+          "",
+          "\u2022 list item",
+          "",
+          "```",
+          "a \u2022 b",
+          "```",
+        ].join("\n"),
+      });
+    });
+
+    // Slack shows entities literally in all of these, as code.
+    it.each([
+      ["a fence in a list item", "- item\n\n    ```\n    a \u2022 b\n    ```"],
+      ["a fence indented two spaces", "- item\n  ```\n  a \u2022 b\n  ```"],
+      ["a fence in a blockquote", "> ```\n> a \u2022 b\n> ```"],
+      ["an indented code block", "para\n\n    a \u2022 b"],
+      ["a tab-indented fence", "\t```\n\ta \u2022 b\n\t```"],
+      ["a code span across lines", "x `a\n\u2022 b` y"],
+      ["an unclosed code span", "x `a \u2022 b"],
+    ])("keeps bullets in %s", (_, markdown) => {
+      expect(converter.toSlackPayload({ markdown })).toEqual({
+        markdown_text: markdown,
+      });
+    });
+
+    it("encodes bullets after a code span closes on a later line", () => {
+      expect(
+        converter.toSlackPayload({
+          markdown: "x `a\nb` \u2022 c\n\n\u2022 d `e` \u2022 f",
+        })
+      ).toEqual({
+        markdown_text: "x `a\nb` &#8226; c\n\n\u2022 d `e` &#8226; f",
+      });
+    });
+
+    it("keeps a bullet that starts a line in a blockquote", () => {
+      expect(
+        converter.toSlackPayload({
+          markdown: "> \u2022 item\n> > \u2022 nested \u2022 x",
+        })
+      ).toEqual({
+        markdown_text: "> \u2022 item\n> > \u2022 nested &#8226; x",
+      });
+    });
+
+    it("ends an open code span at a blank line", () => {
+      expect(
+        converter.toSlackPayload({ markdown: "x `a\n\ny \u2022 z" })
+      ).toEqual({ markdown_text: "x `a\n\ny &#8226; z" });
+    });
+
+    it("sends bullets from an AST as entities", () => {
+      expect(
+        converter.toSlackPayload({
+          ast: {
+            type: "root",
+            children: [
+              {
+                type: "paragraph",
+                children: [{ type: "text", value: "x \u2022 y" }],
+              },
+            ],
+          },
+        })
+      ).toEqual({ markdown_text: "x &#8226; y\n" });
+    });
+
+    it("keeps bullets in text payloads", () => {
+      expect(converter.toSlackPayload("x \u2022 y")).toEqual({
+        text: "x \u2022 y",
+      });
+    });
   });
 
   describe("toResponseUrlText", () => {
