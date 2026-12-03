@@ -103,7 +103,7 @@ Button({ id: "delete", label: "Delete", style: "danger", value: "item-123" })
       type: 'string',
     },
     actionType: {
-      description: 'Hints to adapters like Teams that this button will open a modal via event.openModal().',
+      description: 'Indicates that this button opens a modal via event.openModal(). Required for modals on Discord and used by Teams to open a dialog.',
       type: '"action" | "modal"',
       default: '"action"',
     },

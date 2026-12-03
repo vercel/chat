@@ -121,7 +121,7 @@ bot.onAction("feedback", async (event) => {
 ```
 
 <Callout type="info">
-  Only the Slack and Teams adapters support modals. On other platforms, `event.openModal()`
+  The Slack, Teams, and Discord adapters support modals. Discord requires a button with `actionType="modal"`. On other platforms, `event.openModal()`
   logs a warning and resolves to `undefined` without opening anything.
 </Callout>
 
