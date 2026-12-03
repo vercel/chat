@@ -160,6 +160,12 @@ The resolved `user.id` is embedded in the Chat SDK thread ID. IDs containing `:`
       description:
         "Resolves the user from the inbound HTTP request. Returning `null` produces HTTP 401. This is the security boundary for the Web adapter.",
     },
+    name: {
+      type: "string",
+      default: '"web"',
+      description:
+        "Adapter name used as the key in `Chat({ adapters: { ... } })` and thread ID prefix (`{name}:{user.id}:{conversationId}`). Must be non-empty and must not contain `:`.",
+    },
     protocol: {
       type: '"ai-sdk" | "ag-ui"',
       default: '"ai-sdk"',
@@ -175,7 +181,7 @@ The resolved `user.id` is embedded in the Chat SDK thread ID. IDs containing `:`
     threadIdFor: {
       type: "({ user, conversationId }) => string",
       description:
-        "Override how thread ids are derived. Default: `web:{user.id}:{conversationId}`.",
+        "Override how thread ids are derived. Default: `{name}:{user.id}:{conversationId}`.",
     },
     logger: {
       type: "Logger",

@@ -340,9 +340,10 @@ Unlike the React helper, Vue and Svelte return the `Chat` instance directly. Acc
 |--------|----------|-------------|
 | `userName` | Yes | Bot username. Required by chat-sdk for mention detection (`@username`) and seeds the bot identity for assistant messages. |
 | `getUser` | Yes | `(request: Request) => WebUser \| null \| Promise<WebUser \| null>`. Resolves the user from the inbound HTTP request. Returning `null` produces HTTP 401. |
+| `name` | No | Adapter name used as the key in `Chat({ adapters: { ... } })` and thread ID prefix (`{name}:{user.id}:{conversationId}`). Default: `"web"`. Must be non-empty and must not contain `:`. |
 | `protocol` | No | `"ai-sdk"` (default) or `"ag-ui"`. Wire protocol for requests and streamed responses. Use `"ag-ui"` for TanStack AI and other AG-UI clients. |
 | `persistMessageHistory` | No | Persist incoming message history in the configured state adapter. Default: `true`. |
-| `threadIdFor` | No | Derive a chat-sdk thread id from the resolved user and the useChat conversation id. Default: `web:{user.id}:{conversationId}`. |
+| `threadIdFor` | No | Derive a chat-sdk thread id from the resolved user and the useChat conversation id. Default: `{name}:{user.id}:{conversationId}`. |
 | `logger` | No | Logger instance (defaults to `ConsoleLogger("info")`). |
 
 ## Features
