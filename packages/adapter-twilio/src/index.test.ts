@@ -154,6 +154,38 @@ describe("TwilioAdapter", () => {
     });
   });
 
+  it("routes media-only MMS webhooks to chat processing", async () => {
+    const chat = createMockChatInstance();
+    const adapter = createTwilioAdapter({
+      fetch: mockFetch("media"),
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    const response = await adapter.handleWebhook(
+      formRequest({
+        Body: "",
+        From: "+15550000002",
+        MediaContentType0: "image/jpeg",
+        MediaUrl0: "https://api.twilio.com/media/photo",
+        MessageSid: "SM123",
+        NumMedia: "1",
+        SmsStatus: "received",
+        To: "+15550000001",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(chat.processMessage).toHaveBeenCalledOnce();
+    const [, , message] = chat.processMessage.mock.calls[0] ?? [];
+    expect(message.text).toBe("");
+    expect(message.attachments[0]).toMatchObject({
+      mimeType: "image/jpeg",
+      type: "image",
+      url: "https://api.twilio.com/media/photo",
+    });
+  });
+
   it("rehydrates private media fetchers with adapter credentials", async () => {
     const fetch = mockFetch("photo");
     const adapter = createTwilioAdapter({
