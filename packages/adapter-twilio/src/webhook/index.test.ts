@@ -149,6 +149,34 @@ describe("Twilio webhook parsing", () => {
     });
   });
 
+  it("parses media-only MMS with SmsStatus=received as text", () => {
+    // Twilio sends SmsStatus=received and an empty Body on every inbound
+    // message, including a picture sent without a caption.
+    const payload = parseTwilioWebhookBody(
+      new URLSearchParams({
+        Body: "",
+        From: "+15550000001",
+        MediaContentType0: "image/jpeg",
+        MediaUrl0: "https://api.twilio.com/media/one",
+        MessageSid: "SM123",
+        NumMedia: "1",
+        SmsStatus: "received",
+        To: "+15550000002",
+      })
+    );
+
+    expect(payload).toMatchObject({
+      body: "",
+      kind: "text",
+      media: [
+        {
+          contentType: "image/jpeg",
+          url: "https://api.twilio.com/media/one",
+        },
+      ],
+    });
+  });
+
   it("parses status callbacks separately", () => {
     const payload = parseTwilioWebhookBody(
       new URLSearchParams({
@@ -162,6 +190,24 @@ describe("Twilio webhook parsing", () => {
     expect(payload).toMatchObject({
       kind: "status",
       messageStatus: "delivered",
+    });
+  });
+
+  it("parses status callbacks with NumMedia=0 as status", () => {
+    const payload = parseTwilioWebhookBody(
+      new URLSearchParams({
+        From: "+15550000002",
+        MessageSid: "SM123",
+        MessageStatus: "sent",
+        NumMedia: "0",
+        SmsStatus: "sent",
+        To: "+15550000001",
+      })
+    );
+
+    expect(payload).toMatchObject({
+      kind: "status",
+      messageStatus: "sent",
     });
   });
 
@@ -337,5 +383,27 @@ describe("Twilio webhook parsing", () => {
       expect(payload.longitude).toBe("-74.0060");
       expect(payload.body).toBe("");
     }
+  });
+
+  it("parses location-only messages with SmsStatus=received as text", () => {
+    const payload = parseTwilioWebhookBody(
+      new URLSearchParams({
+        Body: "",
+        From: "whatsapp:+15550000002",
+        Latitude: "40.7128",
+        Longitude: "-74.0060",
+        MessageSid: "SM789",
+        NumMedia: "0",
+        SmsStatus: "received",
+        To: "whatsapp:+15550000001",
+      })
+    );
+
+    expect(payload).toMatchObject({
+      body: "",
+      kind: "text",
+      latitude: "40.7128",
+      longitude: "-74.0060",
+    });
   });
 });

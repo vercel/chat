@@ -15,8 +15,14 @@ export function parseTwilioWebhookBody(
   const channelMetadata = parseChannelMetadata(
     value(params, "ChannelMetadata")
   );
+  const hasMedia = Number(value(params, "NumMedia") ?? 0) > 0;
+  const hasLocation =
+    value(params, "Latitude") !== undefined &&
+    value(params, "Longitude") !== undefined;
 
-  if (status && !body) {
+  // Inbound messages also carry SmsStatus=received, so a media-only or
+  // location-only message has a status and no Body like a status callback.
+  if (status && !body && !hasMedia && !hasLocation) {
     return {
       accountSid: value(params, "AccountSid"),
       channelPrefix: value(params, "ChannelPrefix"),
@@ -55,17 +61,7 @@ export function parseTwilioWebhookBody(
     };
   }
 
-  const hasLocation =
-    value(params, "Latitude") !== undefined &&
-    value(params, "Longitude") !== undefined;
-
-  if (
-    from &&
-    to &&
-    (body !== undefined ||
-      Number(value(params, "NumMedia") ?? 0) > 0 ||
-      hasLocation)
-  ) {
+  if (from && to && (body !== undefined || hasMedia || hasLocation)) {
     return {
       accountSid: value(params, "AccountSid"),
       address: value(params, "Address"),
