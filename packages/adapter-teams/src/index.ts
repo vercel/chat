@@ -46,6 +46,7 @@ import type {
   ListThreadsResult,
   Logger,
   ModalElement,
+  OptionsLoadEvent,
   RawMessage,
   ReactionEvent,
   StreamChunk,
@@ -98,6 +99,11 @@ import {
   parseDialogSubmitValues,
 } from "./modals";
 import {
+  optionsLoadResultToSearchResults,
+  searchInvokeResponse,
+  type TeamsSearchInvokeResponse,
+} from "./search";
+import {
   conversationTypeFromActivity,
   decodeThreadId,
   encodeThreadId,
@@ -112,6 +118,7 @@ import type {
   TeamsPostableMessage,
   TeamsThreadId,
 } from "./types";
+import { parseTeamsSearchInvoke } from "./webhook/search";
 
 /**
  * Data payload from an Action.Submit button click. Teams merges the card's own
@@ -299,6 +306,11 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
       this.cacheUserContext(ctx.activity);
       await this.handleAdaptiveCardAction(ctx);
       return CARD_ACTION_INVOKE_ACK;
+    });
+
+    this.app.onCardSearch(async (ctx) => {
+      this.cacheUserContext(ctx.activity);
+      return this.handleCardSearch(ctx);
     });
 
     // Teams expects an empty 200 for message/submitAction, which the SDK
@@ -852,6 +864,52 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
     this.withoutNativeStream(() =>
       chat.processAction(actionEvent, this.bridgeAdapter.getWebhookOptions())
     );
+  }
+
+  /**
+   * Handle Adaptive Card dynamic typeahead search invokes (application/search).
+   * Dispatches through `bot.onOptionsLoad`, keying on `value.dataset`.
+   */
+  protected async handleCardSearch(
+    ctx: IActivityContext<Activity>
+  ): Promise<TeamsSearchInvokeResponse> {
+    if (!this.chat) {
+      this.logger.warn("Chat instance not initialized, ignoring card.search");
+      return searchInvokeResponse();
+    }
+
+    const activity = ctx.activity;
+    const search = parseTeamsSearchInvoke(
+      (activity as { value?: unknown }).value
+    );
+    const actionId = search.dataset ?? "";
+
+    const event: OptionsLoadEvent = {
+      actionId,
+      adapter: this,
+      query: search.queryText,
+      raw: activity,
+      user: this.authorFromActivity(activity),
+    };
+
+    this.logger.debug("Processing Teams card.search", {
+      actionId,
+      queryLength: search.queryText.length,
+    });
+
+    const chat = this.chat;
+    try {
+      const result = await this.withoutNativeStream(() =>
+        chat.processOptionsLoad(event, this.bridgeAdapter.getWebhookOptions())
+      );
+      return searchInvokeResponse(optionsLoadResultToSearchResults(result));
+    } catch (error) {
+      this.logger.error("Teams card.search handler failed", {
+        actionId,
+        error,
+      });
+      return searchInvokeResponse();
+    }
   }
 
   /**

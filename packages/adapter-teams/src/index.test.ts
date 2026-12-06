@@ -10,6 +10,7 @@ import {
 import type { IStreamer } from "@microsoft/teams.apps";
 import {
   type AdapterPostableMessage,
+  Chat,
   type ChatInstance,
   ConsoleLogger,
   DEFAULT_MAX_INCOMING_PARSE_LENGTH,
@@ -4981,5 +4982,309 @@ describe("card input values on actions", () => {
     for (const [event] of calls) {
       expect(event.values).toEqual({ notes: "ship it", severity: "high" });
     }
+  });
+});
+
+const SAMPLE_SEARCH_INVOKE_PATTERN =
+  /\{"type":"invoke","name":"application\/search"[^\n]+\}/;
+
+describe("dynamic typeahead search invokes (application/search)", () => {
+  const sampleSearchActivity = JSON.parse(
+    readFileSync(
+      resolve(import.meta.dirname, "../sample-messages.md"),
+      "utf8"
+    ).match(SAMPLE_SEARCH_INVOKE_PATTERN)?.[0] as string
+  ) as Record<string, unknown>;
+
+  function makeWebhookRequest(activity: Record<string, unknown>): Request {
+    return new Request("https://example.com/api/webhooks/teams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(activity),
+    });
+  }
+
+  it("routes verified application/search invokes through bot.onOptionsLoad and caches user context", async () => {
+    const state = createMockState();
+    const adapter = createTeamsAdapter({
+      appId,
+      appPassword: "test",
+      logger,
+      webhookVerifier: () => true,
+    });
+    const bot = new Chat({
+      userName: "Chat SDK Demo",
+      adapters: { teams: adapter },
+      state,
+      logger,
+    });
+
+    const received: unknown[] = [];
+    bot.onOptionsLoad("assignee", async (event) => {
+      received.push(event);
+      return [
+        { label: "Ada Lovelace", value: "user-ada" },
+        { label: "Adam Smith", value: "user-adam" },
+      ];
+    });
+    await bot.initialize();
+
+    const response = await adapter.handleWebhook(
+      makeWebhookRequest(sampleSearchActivity)
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toStrictEqual({
+      statusCode: 200,
+      type: "application/vnd.microsoft.search.searchResponse",
+      value: {
+        results: [
+          { title: "Ada Lovelace", value: "user-ada" },
+          { title: "Adam Smith", value: "user-adam" },
+        ],
+      },
+    });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      actionId: "assignee",
+      adapter,
+      query: "ada",
+      raw: sampleSearchActivity,
+      user: {
+        userId: (sampleSearchActivity.from as { id: string }).id,
+        userName: "Test User",
+        fullName: "Test User",
+        isBot: false,
+        isMe: false,
+      },
+    });
+
+    const userId = (sampleSearchActivity.from as { id: string }).id;
+    expect(await state.get(`teams:serviceUrl:${userId}`)).toBe(
+      sampleSearchActivity.serviceUrl
+    );
+    expect(await state.get(`teams:aadObjectId:${userId}`)).toBe(
+      "00000000-1111-2222-3333-444444444444"
+    );
+    expect(await state.get(`teams:tenantId:${userId}`)).toBe(
+      "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+    );
+  });
+
+  it("rejects unverified application/search invokes without calling onOptionsLoad", async () => {
+    const adapter = createTeamsAdapter({
+      appId,
+      appPassword: "test",
+      logger,
+      webhookVerifier: () => false,
+    });
+    const bot = new Chat({
+      userName: "Chat SDK Demo",
+      adapters: { teams: adapter },
+      state: createMockState(),
+      logger,
+    });
+    const handler = vi.fn().mockResolvedValue([]);
+    bot.onOptionsLoad("assignee", handler);
+    await bot.initialize();
+
+    const response = await adapter.handleWebhook(
+      makeWebhookRequest(sampleSearchActivity)
+    );
+
+    expect(response.status).toBe(401);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("flattens grouped options returned by bot.onOptionsLoad", async () => {
+    const adapter = new TestTeamsAdapter({
+      appId,
+      appPassword: "test",
+      logger,
+    });
+    const bot = new Chat({
+      userName: "Chat SDK Demo",
+      adapters: { teams: adapter },
+      state: createMockState(),
+      logger,
+    });
+    bot.onOptionsLoad("assignee", () => [
+      { label: "Recent", options: [{ label: "Ada", value: "u-1" }] },
+      { label: "All", options: [{ label: "Grace", value: "u-2" }] },
+    ]);
+    await bot.initialize();
+
+    const response = await adapter.receive(
+      sampleSearchActivity as { type: string; [key: string]: unknown }
+    );
+
+    expect(response).toStrictEqual({
+      status: 200,
+      body: {
+        statusCode: 200,
+        type: "application/vnd.microsoft.search.searchResponse",
+        value: {
+          results: [
+            { title: "Ada", value: "u-1" },
+            { title: "Grace", value: "u-2" },
+          ],
+        },
+      },
+    });
+  });
+
+  it("returns a 200 empty results response when no handler matches", async () => {
+    const adapter = new TestTeamsAdapter({
+      appId,
+      appPassword: "test",
+      logger,
+    });
+    const bot = new Chat({
+      userName: "Chat SDK Demo",
+      adapters: { teams: adapter },
+      state: createMockState(),
+      logger,
+    });
+    await bot.initialize();
+
+    const response = await adapter.receive(
+      sampleSearchActivity as { type: string; [key: string]: unknown }
+    );
+
+    expect(response).toStrictEqual({
+      status: 200,
+      body: {
+        statusCode: 200,
+        type: "application/vnd.microsoft.search.searchResponse",
+        value: { results: [] },
+      },
+    });
+  });
+
+  it("logs handler errors and returns a 200 empty results response", async () => {
+    const testLogger = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      child: vi.fn(),
+    } as unknown as Logger;
+    const adapter = new TestTeamsAdapter({
+      appId,
+      appPassword: "test",
+      logger: testLogger,
+    });
+    const chat = createMockChatInstance();
+    (chat.processOptionsLoad as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("boom")
+    );
+    adapter.stubWebhookOptions(undefined);
+    await adapter.initialize(chat);
+
+    const response = await adapter.receive(
+      sampleSearchActivity as { type: string; [key: string]: unknown }
+    );
+
+    expect(response).toStrictEqual({
+      status: 200,
+      body: {
+        statusCode: 200,
+        type: "application/vnd.microsoft.search.searchResponse",
+        value: { results: [] },
+      },
+    });
+    expect(testLogger.error).toHaveBeenCalledWith(
+      "Teams card.search handler failed",
+      expect.objectContaining({ actionId: "assignee" })
+    );
+  });
+
+  it("handles missing or malformed value and queryOptions without throwing", async () => {
+    const adapter = new TestTeamsAdapter({
+      appId,
+      appPassword: "test",
+      logger,
+    });
+    const bot = new Chat({
+      userName: "Chat SDK Demo",
+      adapters: { teams: adapter },
+      state: createMockState(),
+      logger,
+    });
+    const seen: Array<{ actionId: string; query: string }> = [];
+    bot.onOptionsLoad((event) => {
+      seen.push({ actionId: event.actionId, query: event.query });
+      return [{ label: "Fallback", value: "fallback" }];
+    });
+    await bot.initialize();
+
+    const malformed = {
+      ...sampleSearchActivity,
+      value: { dataset: 123, queryText: null, queryOptions: "invalid" },
+    };
+    const missing = {
+      ...sampleSearchActivity,
+      value: undefined,
+    };
+
+    for (const activity of [malformed, missing]) {
+      const response = await adapter.receive(
+        activity as { type: string; [key: string]: unknown }
+      );
+      expect(response).toStrictEqual({
+        status: 200,
+        body: {
+          statusCode: 200,
+          type: "application/vnd.microsoft.search.searchResponse",
+          value: { results: [{ title: "Fallback", value: "fallback" }] },
+        },
+      });
+    }
+
+    expect(seen).toStrictEqual([
+      { actionId: "", query: "" },
+      { actionId: "", query: "" },
+    ]);
+  });
+
+  it("preserves raw channelData.tenant.id when conversation.tenantId differs", async () => {
+    const adapter = new TestTeamsAdapter({
+      appId,
+      appPassword: "test",
+      logger,
+    });
+    const bot = new Chat({
+      userName: "Chat SDK Demo",
+      adapters: { teams: adapter },
+      state: createMockState(),
+      logger,
+    });
+    let observedRaw: unknown;
+    bot.onOptionsLoad("assignee", (event) => {
+      observedRaw = event.raw;
+      return [];
+    });
+    await bot.initialize();
+
+    const sharedChannelInvoke = {
+      ...sampleSearchActivity,
+      conversation: {
+        ...(sampleSearchActivity.conversation as Record<string, unknown>),
+        tenantId: "host-tenant-id",
+      },
+      channelData: {
+        ...(sampleSearchActivity.channelData as Record<string, unknown>),
+        tenant: { id: "guest-tenant-id" },
+      },
+    };
+
+    await adapter.receive(
+      sharedChannelInvoke as { type: string; [key: string]: unknown }
+    );
+
+    expect(
+      (observedRaw as { channelData?: { tenant?: { id?: string } } })
+        ?.channelData?.tenant?.id
+    ).toBe("guest-tenant-id");
   });
 });

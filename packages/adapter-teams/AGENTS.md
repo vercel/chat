@@ -168,6 +168,10 @@ It performs:
    - `messageUpdate` / `messageDelete` → optional update/delete hooks.
    - `invoke` (`task/fetch`, `task/submit`, `adaptiveCard/action`) →
      modal lifecycle and action callbacks.
+   - `invoke` (`application/search`) → `chat.processOptionsLoad`
+     (matching `value.dataset` to `actionId` and returning Microsoft's
+     synchronous `SearchInvokeResponse`, with empty 200 fallback on
+     missing handler or error).
    - `invoke` (`message/submitAction`, a click on the native feedback
      buttons) → `chat.processAction` with the action ID
      `"message_feedback"`, matching the Slack adapter.
@@ -315,7 +319,9 @@ channel invoke's `conversation.id` carries `;messageid=<root>`. The `messageUpda
 `sample-messages.md` and derive channel edits from the captured channel
 post. Add a captured channel edit (a top-level post and a thread reply)
 when one is available, and check that its `conversation.id` still carries
-`;messageid=<root>`.
+`;messageid=<root>`. The `application/search` tests read a synthetic
+activity in `sample-messages.md` modeled on Microsoft's documented
+dynamic search payload; replace it with a real capture when available.
 
 ## Coding conventions
 

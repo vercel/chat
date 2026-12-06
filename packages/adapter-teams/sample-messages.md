@@ -41,3 +41,9 @@ Feedback button click (`invoke` with the name `message/submitAction`). No captur
 ```json
 {"actionName":"feedback","actionValue":{"reaction":"like","feedback":"{\"feedbackText\":\"This is my feedback.\"}"}}
 ```
+
+Dynamic typeahead search invoke (`invoke` with the name `application/search`) triggered by an Adaptive Card `Input.ChoiceSet` with `choices.data` (`Data.Query`). Modeled on Microsoft's documented dynamic search payload, with IDs, names, and tenant replaced by this file's placeholders; no captured traffic exists yet. Source: https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/dynamic-search
+
+```json
+{"type":"invoke","name":"application/search","id":"f:4a2b6c8d-1e3f-4a5b-8c7d-9e0f1a2b3c4d","timestamp":"2026-01-15T12:00:00.000Z","channelId":"msteams","serviceUrl":"https://smba.trafficmanager.net/amer/a1b2c3d4-e5f6-7890-abcd-ef1234567890/","from":{"id":"29:1xXxFakeUserBase64IdStringForTeamsPlatformAbcDeFgHiJkLmNoPqRsTuVwXyZ012345ABCDEF","name":"Test User","aadObjectId":"00000000-1111-2222-3333-444444444444"},"conversation":{"isGroup":true,"conversationType":"channel","tenantId":"a1b2c3d4-e5f6-7890-abcd-ef1234567890","id":"19:d441d38c655c47a085215b2726e76927@thread.tacv2;messageid=1767326091220"},"recipient":{"id":"28:11111111-2222-3333-4444-555555555555","name":"Chat SDK Demo"},"channelData":{"channel":{"id":"19:d441d38c655c47a085215b2726e76927@thread.tacv2"},"team":{"id":"19:8j-Mnacwmq2QFDbzykeQH5v55m6cN1X3QJ5viHvGIIQ1@thread.tacv2"},"tenant":{"id":"a1b2c3d4-e5f6-7890-abcd-ef1234567890"}},"value":{"dataset":"assignee","queryText":"ada","queryOptions":{"top":15,"skip":0}}}
+```

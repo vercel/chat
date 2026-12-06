@@ -8,6 +8,7 @@ import type {
 import {
   CardText,
   DateInput,
+  ExternalSelect,
   Field,
   Fields,
   Modal,
@@ -134,6 +135,60 @@ describe("modal child element conversion", () => {
     };
     expect(choiceSet.choices).toHaveLength(2);
     expect(choiceSet.choices[0]).toMatchObject({ title: "Red", value: "red" });
+  });
+
+  it("converts external_select to filtered ChoiceSetInput with Data.Query", () => {
+    const modal = makeModal({
+      children: [
+        ExternalSelect({
+          id: "assignee",
+          label: "Assignee",
+          placeholder: "Search people",
+          optional: true,
+        }),
+      ],
+    });
+    const card = modalToAdaptiveCard(modal, "ctx", "cb");
+
+    expect(card.body).toHaveLength(1);
+    expect(card.body[0]).toMatchObject({
+      type: "Input.ChoiceSet",
+      id: "assignee",
+      label: "Assignee",
+      style: "filtered",
+      placeholder: "Search people",
+      isRequired: false,
+      "choices.data": {
+        type: "Data.Query",
+        dataset: "assignee",
+      },
+    });
+  });
+
+  it("includes initialOption as an initial choice and value for external_select", () => {
+    const modal = makeModal({
+      children: [
+        ExternalSelect({
+          id: "assignee",
+          label: "Assignee",
+          initialOption: { label: "Ada Lovelace", value: "user-ada" },
+        }),
+      ],
+    });
+    const card = modalToAdaptiveCard(modal, "ctx", "cb");
+
+    expect(card.body[0]).toMatchObject({
+      type: "Input.ChoiceSet",
+      id: "assignee",
+      style: "filtered",
+      isRequired: true,
+      value: "user-ada",
+      choices: [{ title: "Ada Lovelace", value: "user-ada" }],
+      "choices.data": {
+        type: "Data.Query",
+        dataset: "assignee",
+      },
+    });
   });
 
   it("converts radio_select to ChoiceSetInput with expanded style", () => {

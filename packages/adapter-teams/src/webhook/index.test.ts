@@ -78,6 +78,57 @@ describe("Teams webhook primitives", () => {
         type: "invoke",
       })
     ).toMatchObject({ kind: "dialog_submit" });
+    expect(
+      parseTeamsWebhookBody({
+        ...baseActivity,
+        name: "application/search",
+        type: "invoke",
+        value: {
+          dataset: "assignee",
+          queryText: "ada",
+          queryOptions: { top: 15, skip: 5 },
+        },
+      })
+    ).toMatchObject({
+      dataset: "assignee",
+      kind: "card_search",
+      queryText: "ada",
+      skip: 5,
+      top: 15,
+    });
+  });
+
+  it("tolerates missing or malformed fields on application/search invokes", () => {
+    const missing = parseTeamsWebhookBody({
+      ...baseActivity,
+      name: "application/search",
+      type: "invoke",
+    });
+    expect(missing).toMatchObject({
+      kind: "card_search",
+      queryText: "",
+    });
+    expect(missing).not.toHaveProperty("dataset");
+    expect(missing).not.toHaveProperty("top");
+    expect(missing).not.toHaveProperty("skip");
+
+    const malformed = parseTeamsWebhookBody({
+      ...baseActivity,
+      name: "application/search",
+      type: "invoke",
+      value: {
+        dataset: 42,
+        queryText: null,
+        queryOptions: { top: Number.NaN, skip: "0" },
+      },
+    });
+    expect(malformed).toMatchObject({
+      kind: "card_search",
+      queryText: "",
+    });
+    expect(malformed).not.toHaveProperty("dataset");
+    expect(malformed).not.toHaveProperty("top");
+    expect(malformed).not.toHaveProperty("skip");
   });
 
   it("classifies reaction and lifecycle activities", () => {

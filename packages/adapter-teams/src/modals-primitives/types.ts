@@ -15,6 +15,7 @@ export type TeamsModalChild =
   | TeamsModalDateInputElement
   | TeamsModalNumberInputElement
   | TeamsModalSelectElement
+  | TeamsModalExternalSelectElement
   | TeamsModalRadioSelectElement;
 
 export interface TeamsModalTextElement {
@@ -72,6 +73,16 @@ export interface TeamsModalSelectElement {
   options: TeamsModalSelectOption[];
   placeholder?: string;
   type: "select";
+}
+
+export interface TeamsModalExternalSelectElement {
+  id: string;
+  initialOption?: TeamsModalSelectOption;
+  label: string;
+  minQueryLength?: number;
+  optional?: boolean;
+  placeholder?: string;
+  type: "external_select";
 }
 
 export interface TeamsModalRadioSelectElement

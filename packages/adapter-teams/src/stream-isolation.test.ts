@@ -125,6 +125,26 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: "an application/search invoke",
+    activity: {
+      ...dm,
+      id: "invoke-search-1",
+      name: "application/search",
+      type: "invoke",
+      value: {
+        dataset: "assignee",
+        queryText: "ada",
+        queryOptions: { top: 15, skip: 0 },
+      },
+    },
+    register: ({ adapter, bot, dmThreadId, reply }) => {
+      bot.onOptionsLoad("assignee", () => {
+        reply((stream) => adapter.stream(dmThreadId, stream));
+        return [];
+      });
+    },
+  },
+  {
     name: "a dialog open",
     activity: {
       ...dm,

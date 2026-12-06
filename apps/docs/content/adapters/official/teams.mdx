@@ -548,6 +548,54 @@ Card messages don't send `attachments`, whether the card is a Chat SDK card or a
 
 `editMessage` and `sent.edit()` don't upload bytes, so an edit sends neither `files` nor attachments that have `data` or `fetchData`. An edit does send image attachments that have only a `url`. To keep such an image on the message, include the attachment in the edited message.
 
+## Dynamic search (`onOptionsLoad`)
+
+Teams triggers an `application/search` invoke whenever a user types in an Adaptive Card `Input.ChoiceSet` with `style: "filtered"` and `choices.data` (`Data.Query`). The adapter routes these invokes through [`bot.onOptionsLoad`](/docs/api/chat#onoptionsload), matching `value.dataset` to `event.actionId` and `value.queryText` to `event.query`.
+
+```typescript title="lib/bot.ts"
+const teams = bot.getAdapter("teams");
+
+await teams.postMessage(thread.id, {
+  adaptiveCard: {
+    type: "AdaptiveCard",
+    version: "1.5",
+    body: [
+      {
+        type: "Input.ChoiceSet",
+        id: "assignee",
+        label: "Assignee",
+        style: "filtered",
+        placeholder: "Search people",
+        choices: [],
+        "choices.data": {
+          type: "Data.Query",
+          dataset: "assignee",
+        },
+      },
+    ],
+    actions: [
+      {
+        type: "Action.Submit",
+        title: "Assign",
+        data: { actionId: "assign_owner" },
+      },
+    ],
+  },
+  fallbackText: "Choose an assignee",
+});
+
+bot.onOptionsLoad("assignee", async (event) => {
+  const people = await searchPeople(event.query);
+  return people.map((person) => ({ label: person.name, value: person.id }));
+});
+```
+
+Return either a flat array of `{ label, value }` options or grouped `OptionsLoadGroup[]`. Teams choice sets do not support option groups, so the adapter flattens grouped results in order into `{ title, value }` entries in Microsoft's `SearchInvokeResponse`.
+
+`event.raw` holds the full Teams invoke activity, including `value.queryOptions` (`top` and `skip`) for pagination and `channelData.tenant.id` when you need the user's tenant in shared channels. If no `onOptionsLoad` handler matches or a handler throws, the adapter logs the error and returns an HTTP 200 response with an empty `results` array so Teams does not display "Unable to reach app".
+
+`<ExternalSelect>` in [modals](/docs/modals#externalselect) uses the same mechanism: the adapter renders it as an `Input.ChoiceSet` with `style: "filtered"` and `choices.data` set to `{ type: "Data.Query", dataset: select.id }`, and dispatches typeahead queries to `bot.onOptionsLoad(select.id, ...)`. If `initialOption` is set, the adapter includes it in `choices` and sets `value` so the pre-selected label renders before the user searches. Teams does not support `minQueryLength`, so the adapter ignores that prop.
+
 ## User lookup
 
 `bot.getUser()` looks up user profiles through the Microsoft Graph API. To enable it:
@@ -658,6 +706,7 @@ export async function POST(request: Request) {
 | `message` | Message activities |
 | `message_reaction` | Reaction activities |
 | `card_action` | Adaptive Card actions and `Action.Submit` message activities |
+| `card_search` | Adaptive Card dynamic typeahead search requests (`application/search` invokes), with `dataset`, `queryText`, `top`, and `skip` |
 | `dialog_open` | Task Module `task/fetch` invokes |
 | `dialog_submit` | Task Module `task/submit` invokes |
 | `message_feedback` | Feedback button clicks (`message/submitAction` invokes), with `value`, `comment`, and `messageId` |
