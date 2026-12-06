@@ -21,6 +21,8 @@ const schemaProbe = expect.stringContaining("has_table_privilege(");
 const migrationHeading = /^#{2,3} Migration-owned schema$/m;
 const sqlFences = /```sql[^\n]*\r?\n([\s\S]*?)```/g;
 const whitespace = /\s+/g;
+const deleteTarget = /DELETE FROM (\w+)/;
+const renewedRowGuard = /\)\s+AND expires_at <= now\(\)/;
 
 /** Statements of the DDL block under the migration heading, whitespace-normalized. */
 async function documentedSchemaStatements(path: string): Promise<string[]> {
@@ -458,6 +460,14 @@ describe("PostgresStateAdapter", () => {
         logger: mockLogger,
       });
       await expect(adapter.delete("key")).rejects.toThrow("not connected");
+    });
+
+    it("should throw when calling cleanup before connect", async () => {
+      const adapter = new PostgresStateAdapter({
+        client: createMockPool(),
+        logger: mockLogger,
+      });
+      await expect(adapter.cleanup()).rejects.toThrow("not connected");
     });
   });
 
@@ -897,6 +907,63 @@ describe("PostgresStateAdapter", () => {
         queryRows = [{ depth: "0" }];
         const depth = await adapter.queueDepth("thread1");
         expect(depth).toBe(0);
+      });
+    });
+
+    describe("cleanup", () => {
+      function cleanupCalls() {
+        return (pool.query as ReturnType<typeof vi.fn>).mock.calls.filter(
+          (c: unknown[]) =>
+            typeof c[0] === "string" && c[0].includes("LIMIT $1")
+        );
+      }
+
+      it("should run one bounded delete per table with expires_at", async () => {
+        await adapter.cleanup();
+
+        const calls = cleanupCalls();
+        expect(
+          calls.map((c: unknown[]) => String(c[0]).match(deleteTarget)?.at(1))
+        ).toEqual([
+          "chat_state_locks",
+          "chat_state_cache",
+          "chat_state_lists",
+          "chat_state_queues",
+        ]);
+        for (const [text, params] of calls) {
+          expect(text).toContain("WHERE expires_at <= now()");
+          expect(text).toContain("LIMIT $1");
+          expect(text).toMatch(renewedRowGuard);
+          expect(params).toEqual([1000]);
+        }
+      });
+
+      it("should pass a custom limit", async () => {
+        await adapter.cleanup({ limit: 50 });
+
+        for (const [, params] of cleanupCalls()) {
+          expect(params).toEqual([50]);
+        }
+      });
+
+      it("should return the total number of deleted rows", async () => {
+        const counts = [2, 0, 5, 1];
+        const client = {
+          query: vi
+            .fn()
+            .mockImplementation((text: string) =>
+              Promise.resolve(
+                text.includes("LIMIT $1")
+                  ? { rows: [], rowCount: counts.shift() }
+                  : { rows: [] }
+              )
+            ),
+          end: vi.fn(),
+        } as unknown as pg.Pool;
+        const a = new PostgresStateAdapter({ client, logger: mockLogger });
+        await a.connect();
+
+        expect(await a.cleanup()).toBe(8);
       });
     });
 

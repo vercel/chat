@@ -268,7 +268,23 @@ The Redis adapters use atomic `SET NX PX` for lock acquisition. The Postgres ada
 
 ## Expired row cleanup
 
-Postgres does not delete expired rows automatically. The adapter cleans up as it goes: the next `acquireLock()` overwrites an expired lock, the next `get()` deletes an expired cache entry, and so on. For high-throughput deployments, run a periodic job:
+Postgres does not delete expired rows automatically. The adapter cleans up as it goes: the next `acquireLock()` overwrites an expired lock, the next `get()` deletes an expired cache entry, and so on. Rows for keys that are never read again, such as the deduplication key Chat SDK writes for every incoming message, stay until a cleanup job removes them.
+
+Call `cleanup()` from a scheduled job, such as a cron route. Each call deletes up to `limit` expired rows (default `1000`) from each of the locks, cache, lists, and queues tables, across all key prefixes, and returns the number of rows it deleted. The adapter never calls it on its own.
+
+```typescript title="app/api/cron/chat-state/route.ts"
+import { createPostgresState } from "@chat-adapter/state-pg";
+
+const state = createPostgresState();
+
+export async function GET() {
+  await state.connect();
+  const deleted = await state.cleanup({ limit: 1000 });
+  return Response.json({ deleted });
+}
+```
+
+To schedule the cleanup inside the database instead, for example with `pg_cron`, run these statements:
 
 ```sql
 DELETE FROM chat_state_locks WHERE expires_at <= now();

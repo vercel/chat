@@ -83,7 +83,7 @@ Main exports from `src/index.ts`:
   `POSTGRES_URL` (a.k.a. `DATABASE_URL`).
 - `PostgresStateAdapter` class — implements the Chat SDK
   `StateAdapter` interface. Public methods cover subscriptions,
-  locks, cache, lists, queues, plus `disconnect()`.
+  locks, cache, lists, queues, plus `cleanup()` and `disconnect()`.
 - `PostgresStateAdapterOptions` — URL or external-client options union.
 - `postgresSchemaStatements` — the complete DDL, in execution order, for
   migration tooling and for the docs parity test.
@@ -182,7 +182,12 @@ opportunistic cleanup:
 - Expired queue entries are purged on enqueue/dequeue.
 - Expired list entries are filtered out of reads but are not deleted.
 
-For high-throughput deployments, run a periodic job:
+`cleanup({ limit = 1000 })` deletes up to `limit` expired rows per
+table from locks, cache, lists, and queues across all key prefixes and
+returns the count. It matches rows on their primary key rather than
+`ctid`, so it works with the column-level grants the probe accepts. The
+adapter never schedules it; applications call it from a cron job. The
+equivalent SQL for a database scheduler:
 
 ```sql
 DELETE FROM chat_state_locks  WHERE expires_at <= now();

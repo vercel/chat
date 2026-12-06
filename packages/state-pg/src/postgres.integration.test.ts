@@ -275,6 +275,7 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
     expect(await adapter.queueDepth("thread")).toBe(1);
     expect(await adapter.dequeue("thread")).toEqual(entry);
     expect(await adapter.dequeue("thread")).toBeNull();
+    expect(await adapter.cleanup()).toBe(0);
     await adapter.disconnect();
 
     for (const grant of [
@@ -391,6 +392,47 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
       expect(result.rows[0].expires_at.getTime()).toBeGreaterThan(Date.now());
     } else {
       expect(result.rows[0].expires_at).toBeNull();
+    }
+  });
+
+  it("cleanup() deletes expired rows in bounded batches and keeps live ones", async () => {
+    const prefix = "cleanup";
+    // Fixed identifiers, not user input.
+    const tables = [
+      ["chat_state_locks", "thread_id", ", token", ", 'token'"],
+      ["chat_state_cache", "cache_key", ", value", ", '1'"],
+      ["chat_state_lists", "list_key", ", value", ", '1'"],
+      ["chat_state_queues", "thread_id", ", value", ", '1'"],
+    ] as const;
+    for (const [table, column, extraColumn, extraValue] of tables) {
+      for (const [key, days] of [
+        ["expired-1", -1],
+        ["expired-2", -1],
+        ["live", 1],
+      ] as const) {
+        await runtime.query(
+          `INSERT INTO ${table} (key_prefix, ${column}${extraColumn}, expires_at) VALUES ($1, $2${extraValue}, now() + $3 * interval '1 day')`,
+          [prefix, key, days]
+        );
+      }
+    }
+    await runtime.query(
+      "INSERT INTO chat_state_cache (key_prefix, cache_key, value) VALUES ($1, 'permanent', '1')",
+      [prefix]
+    );
+
+    expect(await state.cleanup({ limit: 1 })).toBe(4);
+    expect(await state.cleanup()).toBe(4);
+    expect(await state.cleanup()).toBe(0);
+
+    for (const [table, column] of tables) {
+      const remaining = await runtime.query(
+        `SELECT ${column} AS key FROM ${table} WHERE key_prefix = $1 ORDER BY ${column}`,
+        [prefix]
+      );
+      expect(remaining.rows.map((row) => row.key)).toEqual(
+        table === "chat_state_cache" ? ["live", "permanent"] : ["live"]
+      );
     }
   });
 

@@ -96,6 +96,17 @@ export const postgresSchemaStatements: readonly string[] = [
     ON chat_state_queues (expires_at)`,
 ];
 
+/**
+ * Tables whose rows carry an `expires_at` column, with their primary key
+ * columns. `cleanup()` deletes their expired rows; subscriptions never expire.
+ */
+const expiringTables = {
+  chat_state_locks: "key_prefix, thread_id",
+  chat_state_cache: "key_prefix, cache_key",
+  chat_state_lists: "key_prefix, list_key, seq",
+  chat_state_queues: "key_prefix, thread_id, seq",
+} as const;
+
 // Privileges each table actually needs. Subscriptions and queues are never
 // updated: subscribe() uses ON CONFLICT DO NOTHING, which needs INSERT only.
 const tablePrivileges: Readonly<
@@ -586,6 +597,36 @@ export class PostgresStateAdapter implements StateAdapter {
     );
 
     return Number.parseInt(result.rows[0].depth as string, 10);
+  }
+
+  /**
+   * Delete expired rows from the locks, cache, lists, and queues tables, at
+   * most `limit` rows per table, and return how many rows were deleted.
+   * Reads already ignore expired rows, so this covers every key prefix. Call
+   * it from a scheduled job; the adapter never runs it on its own.
+   */
+  async cleanup({ limit = 1000 }: { limit?: number } = {}): Promise<number> {
+    this.ensureConnected();
+
+    let deleted = 0;
+    for (const [table, key] of Object.entries(expiringTables)) {
+      // Matching on the primary key needs only the column grants the adapter
+      // already requires. The outer expires_at check skips a row that another
+      // statement renewed after the subquery selected it.
+      const result = await this.pool.query(
+        `DELETE FROM ${table}
+         WHERE (${key}) IN (
+           SELECT ${key} FROM ${table}
+           WHERE expires_at <= now()
+           LIMIT $1
+         )
+           AND expires_at <= now()`,
+        [limit]
+      );
+      deleted += result.rowCount ?? 0;
+    }
+
+    return deleted;
   }
 
   getClient(): pg.Pool {
