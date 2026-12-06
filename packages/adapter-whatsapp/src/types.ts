@@ -30,6 +30,13 @@ export interface WhatsAppAdapterConfig {
   appSecret?: string;
   /** Logger instance for error reporting */
   logger?: Logger;
+  /**
+   * Called for each status update (sent, delivered, read, failed) on a
+   * message the bot sent, after the webhook signature is verified. The
+   * adapter does not await it before responding, and registers it with
+   * `waitUntil` when the webhook options provide one. Errors are logged.
+   */
+  onStatus?: (status: WhatsAppStatus) => void | Promise<void>;
   /** WhatsApp Business phone number ID (not the phone number itself). Defaults to WHATSAPP_PHONE_NUMBER_ID env var. */
   phoneNumberId?: string;
   /** Bot display name used for identification */
@@ -308,6 +315,18 @@ export interface WhatsAppMediaUploadResponse {
 }
 
 /**
+ * An error on a `failed` status update.
+ *
+ * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes/
+ */
+export interface WhatsAppStatusError {
+  code: number;
+  error_data?: { details: string };
+  message?: string;
+  title: string;
+}
+
+/**
  * Message delivery/read status update.
  */
 export interface WhatsAppStatus {
@@ -316,6 +335,8 @@ export interface WhatsAppStatus {
     id: string;
     origin: { type: string };
   };
+  /** Present when `status` is `failed` */
+  errors?: WhatsAppStatusError[];
   id: string;
   pricing?: {
     billable: boolean;

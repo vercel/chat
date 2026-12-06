@@ -56,6 +56,7 @@ import type {
   WhatsAppMediaUploadResponse,
   WhatsAppRawMessage,
   WhatsAppSendResponse,
+  WhatsAppStatus,
   WhatsAppTemplateComponent,
   WhatsAppTemplateMessage,
   WhatsAppThreadId,
@@ -294,6 +295,8 @@ export type {
   WhatsAppGraphErrorBody,
   WhatsAppMediaResponse,
   WhatsAppRawMessage,
+  WhatsAppStatus,
+  WhatsAppStatusError,
   WhatsAppTemplateButtonParameter,
   WhatsAppTemplateComponent,
   WhatsAppTemplateMessage,
@@ -337,6 +340,7 @@ export class WhatsAppAdapter
   protected readonly graphApiUrl: string;
   protected chat: ChatInstance | null = null;
   protected readonly logger: Logger;
+  protected readonly onStatus: WhatsAppAdapterConfig["onStatus"];
   protected _botUserId: string | null = null;
   protected readonly formatConverter = new WhatsAppFormatConverter();
 
@@ -361,6 +365,7 @@ export class WhatsAppAdapter
     this.verifyToken = config.verifyToken;
     this.logger = config.logger;
     this.userName = config.userName;
+    this.onStatus = config.onStatus;
     const apiVersion = config.apiVersion ?? DEFAULT_API_VERSION;
     const baseUrl = config.apiUrl ?? "https://graph.facebook.com";
     this.graphApiUrl = `${baseUrl}/${apiVersion}`;
@@ -472,10 +477,41 @@ export class WhatsAppAdapter
             }
           }
         }
+
+        // Status updates for messages the bot sent
+        for (const status of value.statuses ?? []) {
+          this.handleStatus(status, options);
+        }
       }
     }
 
     return new Response("ok", { status: 200 });
+  }
+
+  /**
+   * Pass a status update to the `onStatus` callback without delaying the
+   * webhook response. A callback error is logged and never fails the webhook.
+   */
+  protected handleStatus(
+    status: WhatsAppStatus,
+    options?: WebhookOptions
+  ): void {
+    const { onStatus } = this;
+    if (!onStatus) {
+      return;
+    }
+    const task = (async () => {
+      try {
+        await onStatus(status);
+      } catch (error) {
+        this.logger.error("WhatsApp onStatus callback failed", {
+          messageId: status.id,
+          status: status.status,
+          error,
+        });
+      }
+    })();
+    options?.waitUntil?.(task);
   }
 
   /**
@@ -2400,5 +2436,6 @@ export function createWhatsAppAdapter(
     verifyToken,
     userName,
     logger,
+    onStatus: config?.onStatus,
   });
 }

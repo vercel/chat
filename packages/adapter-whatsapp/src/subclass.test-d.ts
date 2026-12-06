@@ -1,6 +1,6 @@
 import { describe, expectTypeOf, it } from "vitest";
 import { WhatsAppAdapter } from "./index";
-import type { WhatsAppInboundMessage } from "./types";
+import type { WhatsAppInboundMessage, WhatsAppStatus } from "./types";
 
 describe("subclass extensibility", () => {
   it("exposes protected members and methods to subclasses", () => {
@@ -14,13 +14,14 @@ describe("subclass extensibility", () => {
         ] as const;
       }
 
-      checkMethods(message: WhatsAppInboundMessage) {
+      checkMethods(message: WhatsAppInboundMessage, status: WhatsAppStatus) {
         return [
           () => this.handleInboundMessage(message, undefined, "123"),
           () => this.handleReaction(message, undefined, "123"),
           () => this.handleInteractiveReply(message, undefined, "123"),
           () => this.handleButtonResponse(message, undefined, "123"),
           () => this.buildMessage(message, undefined, "thread", "text", "123"),
+          () => this.handleStatus(status),
         ];
       }
     }

@@ -77,6 +77,23 @@ For production, generate a permanent **System User Token** instead of the tempor
 
 Incoming media attachments expose a lazy `fetchData()`. Media is downloaded only from Meta's `fbcdn.net` and `fbsbx.com` hosts or the configured Graph origin. Downloads refuse private and internal addresses, are limited to 25 MB, and time out after 30 seconds, and the access token never follows a redirect off those hosts. Pass a custom transport to `downloadMedia()` to route downloads through a proxy.
 
+## Status updates
+
+Meta reports the status of each message the bot sends in the same webhook as inbound messages. Pass `onStatus` to receive them after the webhook signature is verified:
+
+```typescript
+createWhatsAppAdapter({
+  onStatus: async (status) => {
+    // status.id is the message ID that thread.post() returned
+    if (status.status === "failed") {
+      console.error(status.id, status.errors?.[0]?.code);
+    }
+  },
+});
+```
+
+The adapter doesn't await the callback before it responds to Meta. It registers the callback with `waitUntil` when you pass one to the webhook handler, and logs any error the callback throws.
+
 ## Configuration
 
 All options are auto-detected from environment variables when not provided. You can call `createWhatsAppAdapter()` with no arguments if the env vars are set.
@@ -91,6 +108,7 @@ All options are auto-detected from environment variables when not provided. You 
 | `userName` | No | Bot username for self-message detection. Auto-detected from `WHATSAPP_BOT_USERNAME` (defaults to `whatsapp-bot`) |
 | `apiUrl` | No | Override the Meta Graph API base URL. Auto-detected from `WHATSAPP_API_URL` |
 | `logger` | No | Logger instance (defaults to `ConsoleLogger("info")`) |
+| `onStatus` | No | Called with each `WhatsAppStatus` (sent, delivered, read, failed) for messages the bot sent. See [Status updates](#status-updates) |
 
 *Required at runtime — either via config or environment variable.
 

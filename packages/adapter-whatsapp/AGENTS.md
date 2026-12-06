@@ -91,16 +91,16 @@ Exports from `src/index.ts`:
 - Types: `WhatsAppAdapterConfig`, `WhatsAppThreadId`,
   `WhatsAppRawMessage`, `WhatsAppMediaType`, `WhatsAppMediaResponse`,
   `WhatsAppTemplateMessage` and its component and parameter types,
-  and the `WhatsAppGraphError` / `WhatsAppGraphErrorBody` envelope
-  types.
+  `WhatsAppStatus` and `WhatsAppStatusError`, and the
+  `WhatsAppGraphError` / `WhatsAppGraphErrorBody` envelope types.
 
 Nothing from `cards.ts` or `markdown.ts` is exported from the
 package.
 
 `WhatsAppAdapterConfig` fields: `accessToken`, `appSecret`,
 `phoneNumberId`, `verifyToken`, `apiVersion` (defaults to `v25.0`),
-`apiUrl` (defaults to `https://graph.facebook.com`), `userName`, and
-`logger`.
+`apiUrl` (defaults to `https://graph.facebook.com`), `userName`,
+`logger`, and `onStatus`.
 
 Public methods on `WhatsAppAdapter`:
 
@@ -116,8 +116,8 @@ Public methods on `WhatsAppAdapter`:
 The handlers and helpers that subclasses override are `protected`,
 for example `verifySignature`, `handleInboundMessage`,
 `handleReaction`, `handleInteractiveReply`, `handleButtonResponse`,
-and `buildMessage`. `subclass.test-d.ts` pins that surface. Keep it
-in sync when you add or rename a protected member.
+`handleStatus`, and `buildMessage`. `subclass.test-d.ts` pins that
+surface. Keep it in sync when you add or rename a protected member.
 
 ## Thread ID format
 
@@ -168,10 +168,14 @@ thread ID unchanged. `openDM` encodes the user ID with the configured
      - `system` (`user_changed_number`, `user_changed_user_id`):
        updates identity state, then skips dispatch.
      - Anything else is logged at debug level and ignored.
+   - `field: "messages"`, `value.statuses`: each status goes to
+     `handleStatus`, which calls the `onStatus` config callback
+     without awaiting it, registers it with `waitUntil`, and logs a
+     thrown error. Without `onStatus`, statuses are ignored.
    - `field: "user_id_update"`: aliases the previous and current
      BSUID to the same canonical user so the thread survives the
      change.
-   - `statuses` and any other field are ignored.
+   - Any other field is ignored.
 5. **`waitUntil`.** The adapter passes `options` to the `process*`
    calls and doesn't await them. Identity lookups and updates are
    awaited before the 200.

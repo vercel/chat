@@ -30,6 +30,7 @@ import { WhatsAppFormatConverter } from "./markdown";
 import type {
   WhatsAppContact,
   WhatsAppInboundMessage,
+  WhatsAppStatus,
   WhatsAppUserIdUpdate,
   WhatsAppWebhookPayload,
 } from "./types";
@@ -1099,6 +1100,106 @@ describe("handleWebhook - POST message processing", () => {
     const response = await adapter.handleWebhook(request);
     expect(response.status).toBe(200);
     expect(mockChat).not.toHaveDispatched("processMessage");
+  });
+});
+
+describe("handleWebhook - status updates", () => {
+  const failedStatus: WhatsAppStatus = {
+    id: "wamid.outbound",
+    status: "failed",
+    timestamp: "1700000005",
+    recipient_id: "15551234567",
+    errors: [
+      {
+        code: 131_047,
+        title: "Re-engagement message",
+        message: "Re-engagement message",
+        error_data: {
+          details:
+            "Message failed to send because more than 24 hours have passed since the customer last replied to this number.",
+        },
+      },
+    ],
+  };
+
+  function statusNotification(
+    statuses: WhatsAppStatus[]
+  ): WhatsAppWebhookPayload {
+    return {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "waba",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: {
+                  display_phone_number: "15550000000",
+                  phone_number_id: "123456789",
+                },
+                statuses,
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  it("passes a failed status with its errors to onStatus through waitUntil", async () => {
+    const onStatus = vi.fn();
+    const adapter = new WhatsAppAdapter({
+      accessToken: "test-token",
+      appSecret: "test-secret",
+      phoneNumberId: "123456789",
+      verifyToken: "test-verify-token",
+      userName: "test-bot",
+      logger: createMockLogger(),
+      onStatus,
+    });
+    await adapter.initialize(createMockChatInstance());
+    const waitUntil = vi.fn();
+
+    const response = await adapter.handleWebhook(
+      webhook(statusNotification([failedStatus])),
+      { waitUntil }
+    );
+
+    expect(response.status).toBe(200);
+    expect(waitUntil).toHaveBeenCalledOnce();
+    await waitUntil.mock.calls[0]?.[0];
+    expect(onStatus).toHaveBeenCalledExactlyOnceWith(failedStatus);
+  });
+
+  it("logs a throwing onStatus callback without failing the webhook", async () => {
+    const logger = createMockLogger();
+    const adapter = new WhatsAppAdapter({
+      accessToken: "test-token",
+      appSecret: "test-secret",
+      phoneNumberId: "123456789",
+      verifyToken: "test-verify-token",
+      userName: "test-bot",
+      logger,
+      onStatus: () => {
+        throw new Error("boom");
+      },
+    });
+    await adapter.initialize(createMockChatInstance());
+    const waitUntil = vi.fn();
+
+    const response = await adapter.handleWebhook(
+      webhook(statusNotification([failedStatus])),
+      { waitUntil }
+    );
+    await waitUntil.mock.calls[0]?.[0];
+
+    expect(response.status).toBe(200);
+    expect(logger.error).toHaveBeenCalledWith(
+      "WhatsApp onStatus callback failed",
+      expect.objectContaining({ messageId: "wamid.outbound", status: "failed" })
+    );
   });
 });
 
