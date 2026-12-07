@@ -622,6 +622,19 @@ describe("InstagramAdapter", () => {
       expect(message.text.endsWith("...")).toBe(true);
     });
 
+    it("keeps link destinations in markdown text", async () => {
+      const adapter = createAdapter();
+      mockFetch.mockResolvedValueOnce(
+        apiResponse({ recipient_id: "IGSID_456", message_id: "mid.link" })
+      );
+      await adapter.postMessage(THREAD_ID, {
+        markdown: "See [the docs](https://x.dev)",
+      });
+      expect(lastJsonBody()).toMatchObject({
+        message: { text: "See the docs (https://x.dev)" },
+      });
+    });
+
     it("renders card markdown as plain text and resolves emoji placeholders", async () => {
       const adapter = createAdapter();
       mockFetch.mockResolvedValueOnce(

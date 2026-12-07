@@ -10,7 +10,8 @@ import type {
   CardElement,
   LinkButtonElement,
 } from "chat";
-import { cardChildToFallbackText, parseMarkdown, toPlainText } from "chat";
+import { cardChildToFallbackText, parseMarkdown } from "chat";
+import { astToInstagramText } from "./markdown";
 import type {
   InstagramButton,
   InstagramQuickReply,
@@ -127,7 +128,7 @@ export function cardToInstagramText(card: CardElement): string {
 }
 
 function markdownToPlainText(text: string): string {
-  return toPlainText(parseMarkdown(text)).trim();
+  return astToInstagramText(parseMarkdown(text));
 }
 
 function extractQuickReplies(actions: ActionsElement): InstagramQuickReply[] {

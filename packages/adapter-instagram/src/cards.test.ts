@@ -101,6 +101,24 @@ describe("Instagram cards", () => {
     expect(cardToInstagram(card).type).toBe("text");
   });
 
+  it("keeps link destinations in fallback text", () => {
+    const card: CardElement = {
+      type: "card",
+      title: "Read [the guide](https://x.dev/guide)",
+      children: [
+        { type: "text", content: "See [the docs](https://x.dev)" },
+        { type: "link", label: "Status page", url: "https://x.dev/status" },
+      ],
+    };
+    expect(cardToInstagramText(card)).toBe(
+      [
+        "Read the guide (https://x.dev/guide)",
+        "See the docs (https://x.dev)",
+        "Status page (https://x.dev/status)",
+      ].join("\n")
+    );
+  });
+
   it("finds actions nested inside a section", () => {
     const result = cardToInstagram({
       type: "card",
