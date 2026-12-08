@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { WebhookOptions } from "chat";
 import { vi } from "vitest";
 import { TeamsAdapter } from "./index";
@@ -16,6 +17,34 @@ export const token = {
   toString: () => "test-token",
 };
 
+const SAMPLE_SEARCH_INVOKE_PATTERN =
+  /^\{"type":"invoke","name":"application\/search".+\}$/m;
+
+export interface SampleSearchInvoke {
+  from: { aadObjectId: string; id: string; name: string };
+  name: "application/search";
+  serviceUrl: string;
+  type: "invoke";
+  value: {
+    dataset: string;
+    queryOptions: { skip: number; top: number };
+    queryText: string;
+  };
+  [key: string]: unknown;
+}
+
+/** The `application/search` invoke recorded in sample-messages.md. */
+export function sampleSearchInvoke(): SampleSearchInvoke {
+  const json = readFileSync(
+    new URL("../sample-messages.md", import.meta.url),
+    "utf8"
+  ).match(SAMPLE_SEARCH_INVOKE_PATTERN)?.[0];
+  if (!json) {
+    throw new Error("sample-messages.md has no application/search invoke");
+  }
+  return JSON.parse(json) as SampleSearchInvoke;
+}
+
 /** TeamsAdapter with hooks to drive the Microsoft SDK router without a network. */
 export class TestTeamsAdapter extends TeamsAdapter {
   /** Return fixed WebhookOptions instead of the ones scoped to the current request. */
@@ -26,10 +55,10 @@ export class TestTeamsAdapter extends TeamsAdapter {
   }
 
   /** The SDK looks up a user token per activity; keep that off the network. */
-  private stubUserToken() {
-    vi.spyOn(this.app.api.users, "getToken").mockRejectedValue(
-      new Error("no user token in tests")
-    );
+  stubUserToken() {
+    return vi
+      .spyOn(this.app.api.users, "getToken")
+      .mockRejectedValue(new Error("no user token in tests"));
   }
 
   /** Stub outbound Bot Framework calls so posts do not hit the network. */

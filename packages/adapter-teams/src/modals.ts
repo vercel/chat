@@ -21,11 +21,13 @@ import {
   Fact,
   FactSet,
   NumberInput,
+  QueryData,
   SubmitAction,
   TextBlock,
 } from "@microsoft/teams.cards";
 import type {
   DateInputElement,
+  ExternalSelectElement,
   FieldsElement,
   ModalChild,
   ModalElement,
@@ -105,7 +107,7 @@ function modalChildToAdaptiveElements(child: ModalChild): CardElementArray {
     case "select":
       return [selectToAdaptive(child)];
     case "external_select":
-      throw new Error("ExternalSelect is only supported by the Slack adapter");
+      return [externalSelectToAdaptive(child)];
     case "radio_select":
       return [radioSelectToAdaptive(child)];
     case "text":
@@ -157,6 +159,31 @@ function selectToAdaptive(select: SelectElement): ChoiceSetInput {
     isRequired: !(select.optional ?? false),
     placeholder: select.placeholder,
     value: select.initialOption,
+  };
+
+  return new ChoiceSetInput(...choices).withOptions(options);
+}
+
+function externalSelectToAdaptive(
+  select: ExternalSelectElement
+): ChoiceSetInput {
+  const choices = select.initialOption
+    ? [
+        new Choice({
+          title: convertEmoji(select.initialOption.label),
+          value: select.initialOption.value,
+        }),
+      ]
+    : [];
+
+  const options: ChoiceSetInputOptions = {
+    id: select.id,
+    label: convertEmoji(select.label),
+    style: "filtered",
+    isRequired: !(select.optional ?? false),
+    placeholder: select.placeholder,
+    value: select.initialOption?.value,
+    "choices.data": new QueryData({ dataset: select.id }),
   };
 
   return new ChoiceSetInput(...choices).withOptions(options);
