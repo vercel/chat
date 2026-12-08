@@ -1697,7 +1697,7 @@ describe("BaseFormatConverter", () => {
         return parseMarkdown(inputText);
       }
 
-      private nodeToText(node: Content): string {
+      protected nodeToText(node: Content): string {
         if (isListNode(node)) {
           return this.renderList(node, 0, (child) => this.nodeToText(child));
         }
@@ -1705,6 +1705,12 @@ describe("BaseFormatConverter", () => {
           return `\`\`\`\n${node.value}\n\`\`\``;
         }
         return toPlainText({ type: "root", children: [node] });
+      }
+    }
+
+    class UnfencedCodeConverter extends ListTestConverter {
+      protected override nodeToText(node: Content): string {
+        return isCodeNode(node) ? node.value : super.nodeToText(node);
       }
     }
 
@@ -1786,6 +1792,25 @@ describe("BaseFormatConverter", () => {
       ]);
       expect(commonMarkConverter.fromAst(ast)).toBe(
         "- item\n\n  ```\n  x\n  y\n  ```"
+      );
+    });
+
+    it("leaves an empty first line of a later block unindented", () => {
+      const ast = root([
+        {
+          type: "list",
+          ordered: false,
+          children: [
+            {
+              type: "listItem",
+              children: [paragraph([text("item")]), codeBlock("\nx")],
+            },
+          ],
+        },
+      ]);
+      expect(new UnfencedCodeConverter().fromAst(ast)).toBe("- item\n\n\nx");
+      expect(new UnfencedCodeConverter(true).fromAst(ast)).toBe(
+        "- item\n\n\n  x"
       );
     });
 
