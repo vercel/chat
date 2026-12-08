@@ -399,6 +399,54 @@ BSUID. This is the payload that links the previous and current values.
 }
 ```
 
+## Status update (message failed)
+
+This sample is the `failed` example from Meta's
+[status webhook reference](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/status),
+with the IDs replaced by this file's placeholders. It is not a captured event.
+
+```json
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "000000000000000",
+      "changes": [
+        {
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550000000",
+              "phone_number_id": "000000000000000"
+            },
+            "statuses": [
+              {
+                "id": "wamid.HBgNMTU1NTEyMzQ1NjcVAgARGBI0QUQ2MjA4NEYyRkExNjMyREUA",
+                "status": "failed",
+                "timestamp": "1700000005",
+                "recipient_id": "15551234567",
+                "errors": [
+                  {
+                    "code": 131049,
+                    "title": "This message was not delivered to maintain healthy ecosystem engagement.",
+                    "message": "This message was not delivered to maintain healthy ecosystem engagement.",
+                    "error_data": {
+                      "details": "In order to maintain a healthy ecosystem engagement, the message failed to be delivered."
+                    },
+                    "href": "/documentation/business-messaging/whatsapp/support/error-codes"
+                  }
+                ]
+              }
+            ]
+          },
+          "field": "messages"
+        }
+      ]
+    }
+  ]
+}
+```
+
 ## Webhook verification handshake (GET)
 
 ```

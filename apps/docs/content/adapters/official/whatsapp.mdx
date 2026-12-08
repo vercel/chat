@@ -126,6 +126,11 @@ Deploy the GET and POST route shown above to a public HTTPS URL first, then:
       description:
         "Override the Meta Graph API base URL. Auto-detected from `WHATSAPP_API_URL`.",
     },
+    onStatus: {
+      type: "(status: WhatsAppStatus, context: WhatsAppStatusContext) => void | Promise<void>",
+      description:
+        "Called for each status update on a message the bot sent, with the ID of the business phone number that sent it. See [Status updates](#status-updates).",
+    },
   }}
 />
 
@@ -145,7 +150,7 @@ Deploy the GET and POST route shown above to a public HTTPS URL first, then:
 The route handles two kinds of request from Meta:
 
 - GET verification handshake: Meta sends a `hub.verify_token` challenge that must match `WHATSAPP_VERIFY_TOKEN`.
-- POST event delivery: incoming messages, reactions, and interactive responses, signed with `X-Hub-Signature-256` and verified against `WHATSAPP_APP_SECRET`.
+- POST event delivery: incoming messages, reactions, interactive responses, and [status updates](#status-updates), signed with `X-Hub-Signature-256` and verified against `WHATSAPP_APP_SECRET`.
 
 ## Message formatting
 
@@ -285,6 +290,28 @@ Meta does not support BSUID recipients for one-tap, zero-tap, or copy-code authe
 
 Use a persistent state adapter in production so identity aliases survive restarts. The adapter preserves the canonical thread when Meta rotates a BSUID by consuming `user_changed_number` and `user_changed_user_id` system messages plus the `user_id_update` webhook, which carries the previous and current BSUID. Subscribe your Meta app to the `user_id_update` webhook field so rotations reach the adapter. Current phone, BSUID, parent BSUID, and username fields remain available through `message.raw`.
 
+## Status updates
+
+Meta reports the status of each message the bot sends (`sent`, `delivered`, `read`, `played` for a voice message, or `failed`) in the same `messages` webhook as inbound messages. Pass `onStatus` to receive each update after the adapter verifies the webhook signature:
+
+```typescript
+createWhatsAppAdapter({
+  onStatus: async (status, { phoneNumberId }) => {
+    if (status.status === "failed") {
+      console.error(phoneNumberId, status.id, status.errors?.[0]?.code);
+    }
+  },
+});
+```
+
+`status.id` is the WhatsApp message ID of one sent message, and each message gets its own statuses, including messages sent with `sendTemplate`. A post goes out as several WhatsApp messages when, for example, the text is over 4096 characters, it has more than one file or attachment, or a caption has to go as separate text. `thread.post()` then returns only the last message's ID. The second argument's `phoneNumberId` is the ID of the business phone number that sent the message, which is the second segment of the [thread ID](#thread-ids). The adapter passes every status the webhook delivers and doesn't filter by the configured `phoneNumberId`, so compare the two if your webhook covers more than one number.
+
+A failed status carries Meta's error code, title, and details in `status.errors`. The adapter passes the `WhatsAppStatus` object through unchanged, including `recipient_id`, `timestamp`, `conversation`, and `pricing`. That includes the `status` value, so handle one outside the five above with a default branch.
+
+The adapter calls `onStatus` for the statuses of one webhook in payload order, each after the previous call settles, so a slow callback delays the rest of that webhook's statuses. If a call throws, the adapter logs the error, moves on to the next status, and still returns 200. It doesn't await those calls before it responds to Meta, and it registers them with `waitUntil` when you pass one to the webhook handler. Synchronous work in the callback can still run before the response, so keep it short and move slow work to a queue.
+
+The adapter doesn't deduplicate statuses or order them across separate webhooks. Meta [retries a webhook delivery that fails](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview), which can deliver the same status more than once, so compare `timestamp` and keep the handler idempotent.
+
 ## API errors
 
 A non-2xx Graph API response throws `WhatsAppApiError`, exported from `@chat-adapter/whatsapp`. It extends `AdapterError`, so existing `instanceof AdapterError` checks continue to work.
@@ -312,7 +339,7 @@ try {
 
 Meta recommends using [error codes and details](https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes/) for error handling. Subcodes are optional and deprecated in the Cloud API. Missing or malformed provider fields stay `undefined`, and numeric codes that a proxy serializes as strings are accepted. The error message combines the operation, the HTTP status, and Meta's `error.message`, or a bounded excerpt of a non-JSON body.
 
-This covers non-2xx responses from message sends, templates, reactions, read receipts, typing requests, media uploads, and media metadata requests. Transport failures and unparseable response bodies throw `NetworkError`, as do binary media download failures. A 2xx response that reports `success: false` for a typing request or read receipt throws a plain `AdapterError`. A successful API response can still be followed by an asynchronous delivery failure; those webhook errors are not thrown as `WhatsAppApiError`.
+This covers non-2xx responses from message sends, templates, reactions, read receipts, typing requests, media uploads, and media metadata requests. Transport failures and unparseable response bodies throw `NetworkError`, as do binary media download failures. A 2xx response that reports `success: false` for a typing request or read receipt throws a plain `AdapterError`. A successful API response can still be followed by an asynchronous delivery failure; those webhook errors are not thrown as `WhatsAppApiError`, and reach [`onStatus`](#status-updates) instead.
 
 ## Thread IDs
 
