@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { QueueEntry } from "chat";
+import type { Logger, QueueEntry } from "chat";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createPostgresState, postgresSchemaStatements } from "./index";
 
 // Explicit opt-in: never use an application's POSTGRES_URL for destructive tests.
@@ -12,6 +12,14 @@ const ttlMs = 300_000;
 // Postgres reports whichever missing relation it resolves first.
 const missingRelation =
   /^PostgreSQL state schema is not ready: relation "chat_state_[a-z]+" does not exist\. Run the adapter migration/;
+// Each table with an expires_at column: its key column, then the other NOT
+// NULL column and a value for it. Fixed identifiers, not user input.
+const expiringTables = [
+  ["chat_state_locks", "thread_id", ", token", ", 'token'"],
+  ["chat_state_cache", "cache_key", ", value", ", '1'"],
+  ["chat_state_lists", "list_key", ", value", ", '1'"],
+  ["chat_state_queues", "thread_id", ", value", ", '1'"],
+] as const;
 
 describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
   const suffix = randomUUID().replaceAll("-", "");
@@ -24,14 +32,55 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
   const schemas: string[] = [];
   let roleCreated = false;
 
-  function createRuntimePool(max = 1) {
+  function createRuntimePool(max = 1, searchPath = schema) {
     const pool = new pg.Pool({
       connectionString: testUrl,
-      options: `-c search_path=${schema} -c role=${role}`,
+      options: `-c search_path=${searchPath} -c role=${role}`,
       max,
     });
     pools.push(pool);
     return pool;
+  }
+
+  /**
+   * A schema of its own under the same least-privilege grants as the shared
+   * one. cleanup() deletes across the whole schema, so tests that count its
+   * deletions must not share tables with other tests.
+   */
+  async function createIsolatedState(name: string, logger?: Logger) {
+    const isolated = `${schema}_${name}`;
+    const owner = new pg.Pool({
+      connectionString: testUrl,
+      options: `-c search_path=${isolated}`,
+      max: 1,
+    });
+    pools.push(owner);
+    await owner.query(`CREATE SCHEMA ${isolated}`);
+    schemas.push(isolated);
+    for (const statement of postgresSchemaStatements) {
+      await owner.query(statement);
+    }
+    await owner.query(`GRANT USAGE ON SCHEMA ${isolated} TO ${role}`);
+    await owner.query(
+      `GRANT SELECT, INSERT, DELETE ON chat_state_subscriptions, chat_state_queues TO ${role}`
+    );
+    await owner.query(
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON chat_state_locks, chat_state_cache, chat_state_lists TO ${role}`
+    );
+    await owner.query(
+      `GRANT USAGE ON SEQUENCE chat_state_lists_seq_seq TO ${role}`
+    );
+    await owner.query(
+      `GRANT UPDATE ON SEQUENCE chat_state_queues_seq_seq TO ${role}`
+    );
+    const pool = createRuntimePool(1, isolated);
+    const adapter = createPostgresState({
+      client: pool,
+      autoCreateSchema: false,
+      logger,
+    });
+    await adapter.connect();
+    return { adapter, pool, schema: isolated };
   }
 
   beforeAll(async () => {
@@ -275,7 +324,15 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
     expect(await adapter.queueDepth("thread")).toBe(1);
     expect(await adapter.dequeue("thread")).toEqual(entry);
     expect(await adapter.dequeue("thread")).toBeNull();
+    for (const [table, column, extraColumn, extraValue] of expiringTables) {
+      await pool.query(
+        `INSERT INTO ${table} (key_prefix, ${column}${extraColumn}, expires_at) VALUES ('chat-sdk', 'expired'${extraValue}, now() - interval '1 day')`
+      );
+    }
+    expect(await adapter.cleanup()).toBe(4);
     expect(await adapter.cleanup()).toBe(0);
+    expect(await adapter.get("cache")).toBe("new");
+    expect(await adapter.getList("list")).toEqual(["second"]);
     await adapter.disconnect();
 
     for (const grant of [
@@ -396,43 +453,136 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
   });
 
   it("cleanup() deletes expired rows in bounded batches and keeps live ones", async () => {
+    const { adapter, pool } = await createIsolatedState("cleanup");
     const prefix = "cleanup";
-    // Fixed identifiers, not user input.
-    const tables = [
-      ["chat_state_locks", "thread_id", ", token", ", 'token'"],
-      ["chat_state_cache", "cache_key", ", value", ", '1'"],
-      ["chat_state_lists", "list_key", ", value", ", '1'"],
-      ["chat_state_queues", "thread_id", ", value", ", '1'"],
-    ] as const;
-    for (const [table, column, extraColumn, extraValue] of tables) {
+    for (const [table, column, extraColumn, extraValue] of expiringTables) {
       for (const [key, days] of [
         ["expired-1", -1],
         ["expired-2", -1],
         ["live", 1],
       ] as const) {
-        await runtime.query(
+        await pool.query(
           `INSERT INTO ${table} (key_prefix, ${column}${extraColumn}, expires_at) VALUES ($1, $2${extraValue}, now() + $3 * interval '1 day')`,
           [prefix, key, days]
         );
       }
     }
-    await runtime.query(
+    await pool.query(
       "INSERT INTO chat_state_cache (key_prefix, cache_key, value) VALUES ($1, 'permanent', '1')",
       [prefix]
     );
 
-    expect(await state.cleanup({ limit: 1 })).toBe(4);
-    expect(await state.cleanup()).toBe(4);
-    expect(await state.cleanup()).toBe(0);
+    expect(await adapter.cleanup({ limit: 1 })).toBe(4);
+    expect(await adapter.cleanup()).toBe(4);
+    expect(await adapter.cleanup()).toBe(0);
 
-    for (const [table, column] of tables) {
-      const remaining = await runtime.query(
+    for (const [table, column] of expiringTables) {
+      const remaining = await pool.query(
         `SELECT ${column} AS key FROM ${table} WHERE key_prefix = $1 ORDER BY ${column}`,
         [prefix]
       );
       expect(remaining.rows.map((row) => row.key)).toEqual(
         table === "chat_state_cache" ? ["live", "permanent"] : ["live"]
       );
+    }
+  });
+
+  it("cleanup() skips a table instead of waiting on a locked expired row", async () => {
+    const logger: Logger = {
+      child: () => logger,
+      debug: vi.fn(),
+      error: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+    };
+    const {
+      adapter,
+      pool,
+      schema: isolated,
+    } = await createIsolatedState("contended", logger);
+    for (const [table, column, extraColumn, extraValue] of expiringTables) {
+      await pool.query(
+        `INSERT INTO ${table} (key_prefix, ${column}${extraColumn}, expires_at) VALUES ('chat-sdk', 'expired'${extraValue}, now() - interval '1 day')`
+      );
+    }
+
+    // Another transaction holds a row of the second table cleanup() visits,
+    // so the tables after it show that cleanup() carries on.
+    const holder = await createRuntimePool(1, isolated).connect();
+    await holder.query("BEGIN");
+    await holder.query(
+      "DELETE FROM chat_state_cache WHERE cache_key = 'expired'"
+    );
+    const pending = adapter.cleanup();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // Postgres's default deadlock_timeout: cleanup() has to give up sooner.
+      const outcome = await Promise.race([
+        pending,
+        new Promise<string>((resolve) => {
+          timer = setTimeout(resolve, 1000, "still waiting on the row lock");
+        }),
+      ]);
+      expect(outcome).toBe(3);
+    } finally {
+      clearTimeout(timer);
+      await holder.query("ROLLBACK");
+      holder.release();
+      await pending.catch(() => undefined);
+    }
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("chat_state_cache"),
+      { error: expect.objectContaining({ code: "55P03" }) }
+    );
+
+    expect(await adapter.cleanup()).toBe(1);
+    expect(await adapter.cleanup()).toBe(0);
+  });
+
+  it("appendToList() leaves expired entries expired and renews the rest", async () => {
+    const { adapter, pool } = await createIsolatedState("lists");
+    async function seedExpired(key: string, values: number[]) {
+      for (const value of values) {
+        await pool.query(
+          "INSERT INTO chat_state_lists (key_prefix, list_key, value, expires_at) VALUES ('chat-sdk', $1, $2, now() - interval '1 day')",
+          [key, JSON.stringify(value)]
+        );
+      }
+    }
+
+    // A batch limit that stops cleanup() partway through an expired list.
+    await seedExpired("partial", [1, 2, 3]);
+    expect(await adapter.cleanup({ limit: 1 })).toBe(1);
+    await adapter.appendToList("partial", 4, { ttlMs });
+    expect(await adapter.getList("partial")).toEqual([4]);
+
+    await seedExpired("expired", [1, 2, 3]);
+    expect(await adapter.getList("expired")).toEqual([]);
+    await adapter.appendToList("expired", 4, { ttlMs });
+    expect(await adapter.getList("expired")).toEqual([4]);
+    expect(await adapter.cleanup()).toBe(5);
+
+    await adapter.appendToList("renewed", 1);
+    await adapter.appendToList("renewed", 2, { ttlMs: 60_000 });
+    await adapter.appendToList("renewed", 3, { ttlMs });
+    expect(await adapter.getList("renewed")).toEqual([1, 2, 3]);
+    const renewed = await pool.query(
+      "SELECT count(expires_at)::int AS expiring, count(DISTINCT expires_at)::int AS expiries, min(expires_at) > now() + interval '2 minutes' AS extended FROM chat_state_lists WHERE list_key = 'renewed'"
+    );
+    expect(renewed.rows).toEqual([
+      { expiring: 3, expiries: 1, extended: true },
+    ]);
+
+    // now() is fixed inside a transaction, so this entry expires exactly now.
+    await pool.query("BEGIN");
+    try {
+      await pool.query(
+        "INSERT INTO chat_state_lists (key_prefix, list_key, value, expires_at) VALUES ('chat-sdk', 'boundary', '1', now())"
+      );
+      await adapter.appendToList("boundary", 2, { ttlMs });
+      expect(await adapter.getList("boundary")).toEqual([2]);
+    } finally {
+      await pool.query("ROLLBACK");
     }
   });
 
