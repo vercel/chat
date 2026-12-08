@@ -863,7 +863,9 @@ describe("TwilioAdapter", () => {
 
   it("returns TwiML for status webhooks", async () => {
     const chat = createMockChatInstance();
+    const logger = createMockLogger();
     const adapter = createTwilioAdapter({
+      logger,
       webhookVerifier: () => true,
     });
     await adapter.initialize(chat);
@@ -882,6 +884,213 @@ describe("TwilioAdapter", () => {
     expect(response.status).toBe(200);
     expect(chat.processMessage).not.toHaveBeenCalled();
     expect(chat.processAction).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith("Twilio status callback", {
+      channelPrefix: "rcs",
+      eventType: "READ",
+      messageSid: "SM123",
+      messageStatus: "delivered",
+    });
+  });
+
+  it("logs the SmsMessageSid of an ignored webhook without a MessageSid", async () => {
+    const chat = createMockChatInstance();
+    const logger = createMockLogger();
+    const adapter = createTwilioAdapter({
+      logger,
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    const response = await adapter.handleWebhook(
+      formRequest({
+        Body: "",
+        From: "+15550000002",
+        NumMedia: "0",
+        SmsMessageSid: "SM127",
+        SmsStatus: "received",
+        To: "+15550000001",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith(
+      "Twilio webhook ignored - unsupported payload",
+      { messageSid: "SM127" }
+    );
+  });
+
+  it("does not dispatch status callbacks that carry message content", async () => {
+    const chat = createMockChatInstance();
+    const logger = createMockLogger();
+    const adapter = createTwilioAdapter({
+      fetch: mockFetch("media"),
+      logger,
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    // Apart from the status, this request has everything an inbound message
+    // has, so only the status value keeps it from being dispatched.
+    const status = await adapter.handleWebhook(
+      formRequest({
+        Body: "photo attached",
+        From: "+15550000001",
+        MediaContentType0: "image/jpeg",
+        MediaUrl0: "https://api.twilio.com/media/photo",
+        MessageSid: "MM123",
+        MessageStatus: "delivered",
+        NumMedia: "1",
+        SmsStatus: "delivered",
+        To: "+15550000002",
+      })
+    );
+
+    expect(status.status).toBe(200);
+    expect(await status.text()).toBe("<Response></Response>");
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.processAction).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith("Twilio status callback", {
+      channelPrefix: undefined,
+      eventType: undefined,
+      messageSid: "MM123",
+      messageStatus: "delivered",
+    });
+
+    const inbound = await adapter.handleWebhook(
+      formRequest({
+        Body: "",
+        From: "+15550000002",
+        MediaContentType0: "image/jpeg",
+        MediaUrl0: "https://api.twilio.com/media/photo",
+        MessageSid: "MM124",
+        NumMedia: "1",
+        SmsStatus: "received",
+        To: "+15550000001",
+      })
+    );
+
+    expect(inbound.status).toBe(200);
+    expect(chat.processMessage).toHaveBeenCalledOnce();
+    expect(chat.processMessage).toHaveBeenCalledWith(
+      adapter,
+      "twilio:%2B15550000001:%2B15550000002",
+      expect.objectContaining({ id: "MM124", text: "" }),
+      undefined
+    );
+  });
+
+  it("does not dispatch inbound webhooks without usable content", async () => {
+    const chat = createMockChatInstance();
+    const logger = createMockLogger();
+    const adapter = createTwilioAdapter({
+      fetch: mockFetch("media"),
+      logger,
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    const ignored = await adapter.handleWebhook(
+      formRequest({
+        Body: "",
+        From: "+15550000002",
+        MessageSid: "MM125",
+        NumMedia: "1",
+        SmsStatus: "received",
+        To: "+15550000001",
+      })
+    );
+
+    expect(ignored.status).toBe(200);
+    expect(await ignored.text()).toBe("<Response></Response>");
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.processAction).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith(
+      "Twilio webhook ignored - unsupported payload",
+      { messageSid: "MM125" }
+    );
+
+    const inbound = await adapter.handleWebhook(
+      formRequest({
+        Body: "hello",
+        From: "+15550000002",
+        MessageSid: "SM126",
+        NumMedia: "0",
+        SmsStatus: "received",
+        To: "+15550000001",
+      })
+    );
+
+    expect(inbound.status).toBe(200);
+    expect(chat.processMessage).toHaveBeenCalledOnce();
+    expect(chat.processMessage).toHaveBeenCalledWith(
+      adapter,
+      "twilio:%2B15550000001:%2B15550000002",
+      expect.objectContaining({ id: "SM126", text: "hello" }),
+      undefined
+    );
+  });
+
+  it("routes button taps with SmsStatus=received to processAction", async () => {
+    const chat = createMockChatInstance();
+    const adapter = createTwilioAdapter({
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    const response = await adapter.handleWebhook(
+      formRequest({
+        ButtonPayload: 'chat:{"a":"approve","v":"prod"}',
+        ButtonText: "Approve",
+        From: "rcs:+15550000002",
+        MessageSid: "SM789",
+        NumMedia: "0",
+        SmsStatus: "received",
+        To: "rcs:+15550000001",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.processAction).toHaveBeenCalledOnce();
+    expect(chat.processAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionId: "approve",
+        messageId: "SM789",
+        threadId: "twilio:rcs%3A%2B15550000001:rcs%3A%2B15550000002",
+        user: expect.objectContaining({ userId: "rcs:+15550000002" }),
+        value: "prod",
+      }),
+      undefined
+    );
+  });
+
+  it("logs status callbacks that have no EventType", async () => {
+    const chat = createMockChatInstance();
+    const logger = createMockLogger();
+    const adapter = createTwilioAdapter({
+      logger,
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    const response = await adapter.handleWebhook(
+      formRequest({
+        From: "+15550000001",
+        MessageSid: "SM123",
+        MessageStatus: "undelivered",
+        SmsStatus: "undelivered",
+        To: "+15550000002",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(logger.debug).toHaveBeenCalledWith("Twilio status callback", {
+      channelPrefix: undefined,
+      eventType: undefined,
+      messageSid: "SM123",
+      messageStatus: "undelivered",
+    });
   });
 
   it("throws on parsing action webhooks as messages", () => {

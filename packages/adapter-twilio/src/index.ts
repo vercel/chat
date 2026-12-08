@@ -166,16 +166,21 @@ export class TwilioAdapter
     }
 
     if (payload.kind === "status") {
-      if (payload.eventType) {
-        this.logger.debug("Twilio status event", {
-          eventType: payload.eventType,
-          messageSid: payload.messageSid,
-          channelPrefix: payload.channelPrefix,
-        });
-      }
+      this.logger.debug("Twilio status callback", {
+        channelPrefix: payload.channelPrefix,
+        eventType: payload.eventType,
+        messageSid: payload.messageSid,
+        messageStatus: payload.messageStatus,
+      });
       return twimlResponse();
     }
 
+    this.logger.debug("Twilio webhook ignored - unsupported payload", {
+      messageSid:
+        payload.raw.get("MessageSid") ??
+        payload.raw.get("SmsMessageSid") ??
+        undefined,
+    });
     return twimlResponse();
   }
 
