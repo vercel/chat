@@ -83,7 +83,7 @@ Main exports from `src/index.ts`:
   `POSTGRES_URL` (a.k.a. `DATABASE_URL`).
 - `PostgresStateAdapter` class — implements the Chat SDK
   `StateAdapter` interface. Public methods cover subscriptions,
-  locks, cache, lists, queues, plus `disconnect()`.
+  locks, cache, lists, queues, plus `cleanup()` and `disconnect()`.
 - `PostgresStateAdapterOptions` — URL or external-client options union.
 - `postgresSchemaStatements` — the complete DDL, in execution order, for
   migration tooling and for the docs parity test.
@@ -181,8 +181,36 @@ opportunistic cleanup:
   same key.
 - Expired queue entries are purged on enqueue/dequeue.
 - Expired list entries are filtered out of reads but are not deleted.
+  `appendToList` renews the TTL of live entries only, so an expired list
+  starts over with the new entry instead of becoming readable again.
 
-For high-throughput deployments, run a periodic job:
+`cleanup({ limit = 1000 })` deletes up to `limit` expired rows per
+table from locks, cache, lists, and queues across all key prefixes and
+returns the count. `limit` must be a positive integer. A backlog larger
+than `limit` takes several calls, so callers loop until the result is 0.
+It matches rows on their primary key rather than `ctid`, so it works
+with the column-level grants the probe accepts. The adapter never
+schedules it; applications call it from a cron job.
+
+`cleanup()` and the message path lock the same expired rows in different
+orders, and the lock order follows the query plan, so an `ORDER BY` in
+the subquery does not align them. `FOR UPDATE SKIP LOCKED` needs UPDATE,
+which the queues table does not grant. Each table's delete is therefore
+sent as `SET LOCAL lock_timeout = '100ms'; DELETE ...` in one
+simple-protocol string. The string runs as a single implicit
+transaction, so the timeout covers only that delete. Because 100 ms is
+well inside the default 1 s `deadlock_timeout`, `cleanup()` is normally
+the side that gives up. A message-path statement can still be the
+deadlock victim if a batch has held the contended row for most of that
+second, which takes a very large `limit` or a slow database. On `55P03`
+(lock timeout) or `40P01` (deadlock), `cleanup()` logs a warning, counts
+0 for the table, and moves on; other errors propagate. A multi-statement
+string cannot take bind parameters and returns an array of results, so
+`limit` is validated before it is interpolated and the row count comes
+from the last result.
+
+SQL for a database scheduler. These statements are unbatched and have
+no lock timeout, so they can deadlock with the message path:
 
 ```sql
 DELETE FROM chat_state_locks  WHERE expires_at <= now();
@@ -201,13 +229,18 @@ the adapter still checks connectivity on `connect()` and does not call
 `end()` on `disconnect()`. Concurrent connect calls share initialization;
 failed initialization can be retried.
 
-Queries are issued via `pool.query`. There are no implicit transactions.
-Individual lock/cache upserts and queue dequeue use atomic SQL statements.
+Queries are issued via `pool.query`. Each is a single statement in its
+own transaction, except `cleanup()`, which sends a two-statement string
+that Postgres runs as one implicit transaction (see
+[Expired row cleanup](#expired-row-cleanup)). Individual lock/cache
+upserts and queue dequeue use atomic SQL statements.
 
 ## Error handling
 
 Connection errors are logged and rethrown. Query errors propagate from
 `pg` without custom error mapping or automatic adapter-level retries.
+The exception is `cleanup()`, which logs lock timeouts and deadlocks and
+skips the table.
 
 ## Testing approach
 
@@ -228,7 +261,8 @@ Connection errors are logged and rethrown. Query errors propagate from
   math.
 - Top-level regex literals only.
 - Use parameterized queries everywhere — never string-concatenate
-  user input into SQL.
+  user input into SQL. The one interpolated value is the `cleanup()`
+  `limit`, which is checked to be a positive safe integer first.
 
 ## Releases
 

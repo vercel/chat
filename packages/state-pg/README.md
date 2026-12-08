@@ -221,9 +221,72 @@ The Redis state adapters use atomic `SET NX PX` for lock acquisition, which is a
 
 ## Expired row cleanup
 
-Unlike Redis (which handles TTL expiry natively), PostgreSQL does not automatically delete expired rows. The adapter performs opportunistic cleanup — expired locks are overwritten on the next `acquireLock()` call, expired cache entries are deleted on the next `get()` call for that key, and expired queue entries for a given thread are purged on the next `enqueue()` or `dequeue()` call. Expired list entries are filtered out on read but never deleted by the adapter.
+Unlike Redis (which handles TTL expiry natively), PostgreSQL does not automatically delete expired rows. The adapter performs opportunistic cleanup — expired locks are overwritten on the next `acquireLock()` call, expired cache entries are deleted on the next `get()` call for that key, and expired queue entries for a given thread are purged on the next `enqueue()` or `dequeue()` call. Expired list entries are filtered out on read but not deleted. Rows for keys that are never read again, such as the deduplication key Chat SDK writes for every incoming message, stay in the tables until a cleanup job removes them.
 
-For high-throughput deployments, you may want to run a periodic cleanup job:
+Call `cleanup()` from a scheduled job, such as a cron route. The adapter never calls it on its own. Each call deletes up to `limit` expired rows (default `1000`) from each of the locks, cache, lists, and queues tables, across all key prefixes, and returns the number of rows it deleted. A backlog larger than `limit` takes more than one call, so call `cleanup()` again until it returns `0`. Prefer more calls over a larger `limit`: a batch holds its row locks until it finishes, and one that runs for close to a second can stall message handling or deadlock with it.
+
+`cleanup()` waits at most 100 milliseconds for a lock that another statement holds. When the wait runs out, it logs a warning, skips that table for the call, and leaves the table's rows for a later call. If the other statement was also waiting on `cleanup()`, it continues after that delay instead of failing with a deadlock error.
+
+Export the state adapter from the module that creates your bot. The cron route then reuses its connection pool and settings, such as `autoCreateSchema`, instead of creating a second adapter:
+
+```typescript
+// lib/bot.ts
+import { Chat } from "chat";
+import { createPostgresState } from "@chat-adapter/state-pg";
+
+export const state = createPostgresState();
+
+export const bot = new Chat({
+  userName: "mybot",
+  adapters: { /* ... */ },
+  state,
+});
+```
+
+The route rejects requests that don't carry `CRON_SECRET`, then calls `cleanup()` until a call deletes nothing or its time budget runs out. The next run deletes any rows that are left:
+
+```typescript
+// app/api/cron/chat-state/route.ts
+import { state } from "@/lib/bot";
+
+export const maxDuration = 60;
+
+export async function GET(request: Request): Promise<Response> {
+  const cronSecret = process.env.CRON_SECRET;
+  if (!cronSecret) {
+    return new Response("CRON_SECRET not configured", { status: 500 });
+  }
+
+  if (request.headers.get("authorization") !== `Bearer ${cronSecret}`) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+
+  await state.connect();
+
+  // Stop before the function times out.
+  const deadline = Date.now() + 50_000;
+  let total = 0;
+  let deleted: number;
+  do {
+    deleted = await state.cleanup();
+    total += deleted;
+  } while (deleted > 0 && Date.now() < deadline);
+
+  return Response.json({ deleted: total });
+}
+```
+
+Schedule the route and add `CRON_SECRET` to your project's environment variables. Vercel sends the secret as a bearer token in the `Authorization` header of each cron request:
+
+```json
+{
+  "crons": [
+    { "path": "/api/cron/chat-state", "schedule": "0 0 * * *" }
+  ]
+}
+```
+
+To schedule the cleanup inside the database instead, for example with `pg_cron`, run the statements below. Unlike `cleanup()`, they delete every expired row at once and wait for locks without a time limit, so they can deadlock with message handling. Use `cleanup()` for a large backlog or a busy bot.
 
 ```sql
 DELETE FROM chat_state_locks WHERE expires_at <= now();
