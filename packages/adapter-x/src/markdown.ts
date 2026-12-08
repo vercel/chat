@@ -21,6 +21,19 @@ import { cardToXText } from "./cards";
 
 const URL_PATTERN = /https?:\/\/[^\s<>"')\]]+/g;
 const BLOCK_SEPARATOR = /\n{2,}/;
+// Inline nodes that render text. html is left out: parsed markdown only puts
+// it in a container as a block.
+const INLINE_NODE_TYPES = new Set([
+  "delete",
+  "emphasis",
+  "image",
+  "imageReference",
+  "inlineCode",
+  "link",
+  "linkReference",
+  "strong",
+  "text",
+]);
 
 /**
  * Format converter for X.
@@ -43,34 +56,45 @@ export class XFormatConverter extends BaseFormatConverter {
   }
 
   fromAst(ast: Root): string {
-    return this.fromAstWithNodeConverter(ast, (node) => this.nodeToText(node));
+    return joinBlocks(
+      ast.children.map((node) => this.nodeToText(node as Content))
+    );
   }
 
   protected override cardToFallbackText(card: CardElement): string {
     return cardToXText(card);
   }
 
-  protected nodeToText(node: Content): string {
+  protected nodeToText(node: Content, inLink = false): string {
     if (isTextNode(node)) {
       return getNodeValue(node);
     }
     if (isLinkNode(node)) {
       const label = getNodeChildren(node)
-        .map((child) => this.nodeToText(child))
+        .map((child) => this.nodeToText(child, true))
         .join("");
-      return label && label !== node.url ? `${label} (${node.url})` : node.url;
+      return withUrl(label, node.url);
+    }
+    if (node.type === "image") {
+      const alt = node.alt ?? "";
+      return inLink ? alt : withUrl(alt, node.url);
+    }
+    if (node.type === "imageReference") {
+      return node.alt ?? "";
     }
     if (isCodeNode(node)) {
-      return getNodeValue(node);
+      return trimBlankLines(getNodeValue(node));
     }
     if (isListNode(node)) {
       return this.renderList(node, 0, (child) => this.nodeToText(child), "•");
     }
-    if (isBlockquoteNode(node)) {
-      return getNodeChildren(node)
-        .map((child) => this.nodeToText(child))
-        .filter((block) => block.trim())
-        .join("\n\n");
+    if (isBlockquoteNode(node) || node.type === "footnoteDefinition") {
+      const children = getNodeChildren(node);
+      const blocks = children.map((child) => this.nodeToText(child));
+      // A container built by hand can hold inline nodes, which are not blocks
+      return children.some((child) => INLINE_NODE_TYPES.has(child.type))
+        ? blocks.join("")
+        : joinBlocks(blocks);
     }
     if (isTableNode(node)) {
       return tableToAscii(node);
@@ -81,8 +105,33 @@ export class XFormatConverter extends BaseFormatConverter {
     if (node.type === "thematicBreak") {
       return "---";
     }
-    return this.defaultNodeToText(node, (child) => this.nodeToText(child));
+    return this.defaultNodeToText(node, (child) =>
+      this.nodeToText(child, inLink)
+    );
   }
+}
+
+/** Join blocks with a blank line, skipping blocks that render to nothing. */
+function joinBlocks(blocks: string[]): string {
+  return blocks.filter((block) => block.trim()).join("\n\n");
+}
+
+function withUrl(label: string, url: string): string {
+  return label && label !== url ? `${label} (${url})` : url;
+}
+
+/** Drop blank lines from the start and end of a block. */
+function trimBlankLines(value: string): string {
+  const lines = value.split("\n");
+  let start = 0;
+  let end = lines.length;
+  while (start < end && !lines[start].trim()) {
+    start += 1;
+  }
+  while (end > start && !lines[end - 1].trim()) {
+    end -= 1;
+  }
+  return lines.slice(start, end).join("\n");
 }
 
 function splitLinks(block: string): Content[] {

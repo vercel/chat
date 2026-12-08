@@ -1,3 +1,15 @@
+import {
+  blockquote,
+  type Content,
+  emphasis,
+  inlineCode,
+  link,
+  paragraph,
+  root,
+  strikethrough,
+  strong,
+  text,
+} from "chat";
 import { describe, expect, it } from "vitest";
 import { TwitchFormatConverter, toSingleLine } from "./markdown";
 
@@ -47,6 +59,59 @@ describe("TwitchFormatConverter", () => {
     );
   });
 
+  it("renders images with their URL", () => {
+    expect(
+      converter.fromMarkdown("See ![chart](https://chat-sdk.dev/a.png) here")
+    ).toBe("See chart (https://chat-sdk.dev/a.png) here");
+    expect(converter.fromMarkdown("![](https://chat-sdk.dev/a.png)")).toBe(
+      "https://chat-sdk.dev/a.png"
+    );
+  });
+
+  it("renders a linked image as its alt text and the link URL", () => {
+    expect(
+      converter.fromMarkdown(
+        "[![chart](https://chat-sdk.dev/a.png)](https://chat-sdk.dev)"
+      )
+    ).toBe("chart (https://chat-sdk.dev)");
+    expect(
+      converter.fromMarkdown(
+        "[![](https://chat-sdk.dev/a.png)](https://chat-sdk.dev)"
+      )
+    ).toBe("https://chat-sdk.dev");
+    expect(
+      converter.fromMarkdown(
+        "[**![chart](https://chat-sdk.dev/a.png)**](https://chat-sdk.dev)"
+      )
+    ).toBe("chart (https://chat-sdk.dev)");
+  });
+
+  it("renders reference images as their alt text", () => {
+    const withAlt = paragraph([
+      text("See "),
+      {
+        type: "imageReference",
+        identifier: "a",
+        referenceType: "full",
+        alt: "chart",
+      },
+      text(" here"),
+    ]);
+    expect(converter.fromAst(root([withAlt]))).toBe("See chart here");
+    const withoutAlt = paragraph([
+      text("a"),
+      { type: "imageReference", identifier: "a", referenceType: "full" },
+      text("b"),
+    ]);
+    expect(converter.fromAst(root([withoutAlt]))).toBe("ab");
+  });
+
+  it("separates the paragraphs of a footnote definition with a space", () => {
+    expect(
+      converter.fromMarkdown("Text[^1]\n\n[^1]: First.\n\n    Second.")
+    ).toBe("Text First. Second.");
+  });
+
   it("drops thematic breaks and code fences", () => {
     expect(converter.fromMarkdown("a\n\n---\n\n```\nconst x = 1;\n```")).toBe(
       "a const x = 1;"
@@ -77,6 +142,61 @@ describe("TwitchFormatConverter block quotes", () => {
     expect(
       converter.fromMarkdown("> Outer.\n>\n> > Inner.\n>\n> ```\n> a\n> ```")
     ).toBe("Outer. Inner. a");
+  });
+
+  it("keeps inline children of a quote together", () => {
+    const ast = root([
+      blockquote([text("Hello "), strong([text("world")]), text("!")]),
+    ]);
+    expect(converter.fromAst(ast)).toBe("Hello world!");
+  });
+
+  it.each<[string, Content, string]>([
+    ["text", text("a"), "aa"],
+    ["emphasis", emphasis([text("a")]), "aa"],
+    ["strong", strong([text("a")]), "aa"],
+    ["delete", strikethrough([text("a")]), "aa"],
+    ["inlineCode", inlineCode("a"), "aa"],
+    [
+      "link",
+      link("https://chat-sdk.dev", [text("docs")]),
+      "docs (https://chat-sdk.dev)docs (https://chat-sdk.dev)",
+    ],
+    [
+      "linkReference",
+      {
+        type: "linkReference",
+        identifier: "a",
+        referenceType: "full",
+        children: [{ type: "text", value: "a" }],
+      },
+      "aa",
+    ],
+    [
+      "image",
+      { type: "image", url: "https://chat-sdk.dev/a.png", alt: "a" },
+      "a (https://chat-sdk.dev/a.png)a (https://chat-sdk.dev/a.png)",
+    ],
+    [
+      "imageReference",
+      {
+        type: "imageReference",
+        identifier: "a",
+        referenceType: "full",
+        alt: "a",
+      },
+      "aa",
+    ],
+  ])("joins %s children of a quote with nothing between them", (_type, node, expected) => {
+    expect(converter.fromAst(root([blockquote([node, node])]))).toBe(expected);
+  });
+
+  it("keeps a quoted image", () => {
+    expect(
+      converter.fromMarkdown(
+        "> ![chart](https://chat-sdk.dev/a.png)\n>\n> text"
+      )
+    ).toBe("chart (https://chat-sdk.dev/a.png) text");
   });
 
   it("keeps a single paragraph quote as is", () => {
