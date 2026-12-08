@@ -91,8 +91,9 @@ Exports from `src/index.ts`:
 - Types: `WhatsAppAdapterConfig`, `WhatsAppThreadId`,
   `WhatsAppRawMessage`, `WhatsAppMediaType`, `WhatsAppMediaResponse`,
   `WhatsAppTemplateMessage` and its component and parameter types,
-  `WhatsAppStatus` and `WhatsAppStatusError`, and the
-  `WhatsAppGraphError` / `WhatsAppGraphErrorBody` envelope types.
+  `WhatsAppStatus`, `WhatsAppStatusError`, `WhatsAppStatusContext`,
+  and the `WhatsAppGraphError` / `WhatsAppGraphErrorBody` envelope
+  types.
 
 Nothing from `cards.ts` or `markdown.ts` is exported from the
 package.
@@ -168,17 +169,29 @@ thread ID unchanged. `openDM` encodes the user ID with the configured
      - `system` (`user_changed_number`, `user_changed_user_id`):
        updates identity state, then skips dispatch.
      - Anything else is logged at debug level and ignored.
-   - `field: "messages"`, `value.statuses`: each status goes to
-     `handleStatus`, which calls the `onStatus` config callback
-     without awaiting it, registers it with `waitUntil`, and logs a
-     thrown error. Without `onStatus`, statuses are ignored.
+   - `field: "messages"`, `value.statuses`: the loop only collects
+     each status with a `{ phoneNumberId }` context read from
+     `metadata.phone_number_id`. Statuses are not filtered by the
+     configured `phoneNumberId`. A change whose statuses can't be
+     read is logged and skipped. After the loop, if any were
+     collected, `dispatchStatuses` starts one task that awaits
+     `handleStatus(status, context)` for each status in payload
+     order. `handleStatus` awaits the `onStatus` config callback
+     with the same two arguments and logs an error from it.
+     `dispatchStatuses` also logs anything an overridden
+     `handleStatus` throws, so a failing status doesn't stop the
+     rest. The task is registered once with `waitUntil` (step 5).
+     Without `onStatus`, the default `handleStatus` does nothing.
    - `field: "user_id_update"`: aliases the previous and current
      BSUID to the same canonical user so the thread survives the
      change.
    - Any other field is ignored.
 5. **`waitUntil`.** The adapter passes `options` to the `process*`
-   calls and doesn't await them. Identity lookups and updates are
-   awaited before the 200.
+   calls and doesn't await them. The status task isn't awaited
+   either. `dispatchStatuses` registers it once per webhook with
+   `options.waitUntil` when one is provided, and logs a `waitUntil`
+   call that throws. Identity lookups and updates are awaited
+   before the 200.
 
 There is no mention detection. Inbound messages don't set
 `isMention`.
@@ -357,8 +370,8 @@ completes. There is no post-then-edit mode.
   it. A length check alone passes for the wrong reason.
 - **Replay test** in
   `packages/integration-tests/src/replay-whatsapp.test.ts` consumes
-  a recorded webhook session, including a status event that the
-  adapter ignores.
+  a recorded webhook session, including a status event. The adapter
+  drops a status when `onStatus` is not set.
 
 When you add support for a new event subtype, capture a fresh fixture
 in `sample-messages.md`.

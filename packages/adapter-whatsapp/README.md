@@ -83,16 +83,18 @@ Meta reports the status of each message the bot sends in the same webhook as inb
 
 ```typescript
 createWhatsAppAdapter({
-  onStatus: async (status) => {
-    // status.id is the message ID that thread.post() returned
+  onStatus: async (status, { phoneNumberId }) => {
+    // status.id is the WhatsApp message ID of one sent message
     if (status.status === "failed") {
-      console.error(status.id, status.errors?.[0]?.code);
+      console.error(phoneNumberId, status.id, status.errors?.[0]?.code);
     }
   },
 });
 ```
 
-The adapter doesn't await the callback before it responds to Meta. It registers the callback with `waitUntil` when you pass one to the webhook handler, and logs any error the callback throws.
+Each WhatsApp message gets its own statuses. When a post is split into several messages, `thread.post()` returns only the last message's ID. `phoneNumberId` is the ID of the business phone number that sent the message, which is the second segment of the [thread ID](#thread-id-format). The adapter doesn't filter statuses by the configured `phoneNumberId`.
+
+The adapter calls `onStatus` for the statuses of one webhook in payload order, each after the previous call settles, so a slow callback delays the rest of that webhook's statuses. It doesn't await those calls before it responds to Meta, registers them with `waitUntil` when you pass one to the webhook handler, and logs any error the callback throws. Synchronous work in the callback can still run before the response, so keep it short and move slow work to a queue. The adapter doesn't deduplicate statuses or order them across separate webhooks, and Meta can deliver the same status more than once, so compare `timestamp` and keep the handler idempotent.
 
 ## Configuration
 
@@ -108,7 +110,7 @@ All options are auto-detected from environment variables when not provided. You 
 | `userName` | No | Bot username for self-message detection. Auto-detected from `WHATSAPP_BOT_USERNAME` (defaults to `whatsapp-bot`) |
 | `apiUrl` | No | Override the Meta Graph API base URL. Auto-detected from `WHATSAPP_API_URL` |
 | `logger` | No | Logger instance (defaults to `ConsoleLogger("info")`) |
-| `onStatus` | No | Called with each `WhatsAppStatus` (sent, delivered, read, failed) for messages the bot sent. See [Status updates](#status-updates) |
+| `onStatus` | No | Called with each `WhatsAppStatus` (sent, delivered, read, played, failed) for messages the bot sent, and a context with the business `phoneNumberId`. See [Status updates](#status-updates) |
 
 *Required at runtime — either via config or environment variable.
 
@@ -128,10 +130,11 @@ WHATSAPP_API_URL=...               # Optional, override the Meta Graph API base 
 WhatsApp uses two webhook mechanisms:
 
 1. **Verification handshake** (GET) — Meta sends a `hub.verify_token` challenge that must match your `WHATSAPP_VERIFY_TOKEN`.
-2. **Event delivery** (POST) — incoming messages, reactions, and interactive responses, verified via `X-Hub-Signature-256`.
+2. **Event delivery** (POST) — incoming messages, reactions, interactive responses, and [status updates](#status-updates), verified via `X-Hub-Signature-256`.
 
 ```typescript
 // Next.js App Router example
+import { after } from "next/server";
 import { bot } from "@/lib/bot";
 
 export async function GET(request: Request) {
@@ -139,7 +142,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  return bot.webhooks.whatsapp(request);
+  return bot.webhooks.whatsapp(request, {
+    waitUntil: (task) => after(() => task),
+  });
 }
 ```
 
@@ -296,7 +301,7 @@ try {
 
 Meta recommends using [error codes and details](https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes/) for error handling. Subcodes are optional and deprecated in the Cloud API. Missing or malformed provider fields stay `undefined`, and numeric codes that a proxy serializes as strings are accepted. The error message combines the operation, the HTTP status, and Meta's `error.message`, or a bounded excerpt of a non-JSON body.
 
-This covers non-2xx responses from message sends, templates, reactions, read receipts, typing requests, media uploads, and media metadata requests. Transport failures and unparseable response bodies throw `NetworkError`, as do binary media download failures. A 2xx response that reports `success: false` for a typing request or read receipt throws a plain `AdapterError`. A successful API response can still be followed by an asynchronous delivery failure; those webhook errors are not thrown as `WhatsAppApiError`.
+This covers non-2xx responses from message sends, templates, reactions, read receipts, typing requests, media uploads, and media metadata requests. Transport failures and unparseable response bodies throw `NetworkError`, as do binary media download failures. A 2xx response that reports `success: false` for a typing request or read receipt throws a plain `AdapterError`. A successful API response can still be followed by an asynchronous delivery failure; those webhook errors are not thrown as `WhatsAppApiError`, and reach [`onStatus`](#status-updates) instead.
 
 ## User identity
 

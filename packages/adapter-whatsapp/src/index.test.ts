@@ -8,14 +8,16 @@ import {
   createMockState,
   threadIdContract,
 } from "@chat-adapter/tests";
-import type { CardElement, Message } from "chat";
+import type { CardElement, Logger, Message } from "chat";
 import {
   afterEach,
   beforeEach,
   describe,
   expect,
   it,
+  type Mock,
   type MockInstance,
+  onTestFinished,
   vi,
 } from "vitest";
 import {
@@ -28,10 +30,13 @@ import {
 } from "./index";
 import { WhatsAppFormatConverter } from "./markdown";
 import type {
+  WhatsAppAdapterConfig,
   WhatsAppContact,
   WhatsAppInboundMessage,
   WhatsAppStatus,
+  WhatsAppStatusContext,
   WhatsAppUserIdUpdate,
+  WhatsAppWebhookChange,
   WhatsAppWebhookPayload,
 } from "./types";
 
@@ -887,6 +892,76 @@ function userIdUpdateNotification(
   };
 }
 
+type StatusCallback = NonNullable<WhatsAppAdapterConfig["onStatus"]>;
+type WaitUntil = (task: Promise<unknown>) => void;
+
+function statusChange(
+  phoneNumberId: string,
+  statuses?: WhatsAppStatus[]
+): WhatsAppWebhookChange {
+  return {
+    field: "messages",
+    value: {
+      messaging_product: "whatsapp",
+      metadata: {
+        display_phone_number: "15550000000",
+        phone_number_id: phoneNumberId,
+      },
+      ...(statuses ? { statuses } : {}),
+    },
+  };
+}
+
+/** Build a payload with one `entry` per inner array of changes. */
+function changesNotification(
+  entries: WhatsAppWebhookChange[][]
+): WhatsAppWebhookPayload {
+  return {
+    object: "whatsapp_business_account",
+    entry: entries.map((changes, index) => ({
+      id: `waba-${index}`,
+      changes,
+    })),
+  };
+}
+
+function statusNotification(
+  statuses: WhatsAppStatus[],
+  phoneNumberId: string
+): WhatsAppWebhookPayload {
+  return changesNotification([[statusChange(phoneNumberId, statuses)]]);
+}
+
+/**
+ * Return the promise a `waitUntil` mock was given. Throws unless the mock
+ * was called exactly once and with a promise.
+ */
+function registeredTask(waitUntil: Mock<WaitUntil>): Promise<unknown> {
+  const { calls } = waitUntil.mock;
+  const task: unknown = calls[0]?.[0];
+  if (calls.length !== 1 || !(task instanceof Promise)) {
+    throw new Error(
+      `Expected waitUntil to be called once with a promise, got ${calls.length} call(s)`
+    );
+  }
+  return task;
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+/** Wait one event loop turn, which drains every pending microtask first. */
+async function nextLoopTurn(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
 function makeWebhookPayload(overrides?: {
   field?: string;
   hasMessages?: boolean;
@@ -1104,6 +1179,12 @@ describe("handleWebhook - POST message processing", () => {
 });
 
 describe("handleWebhook - status updates", () => {
+  const CONFIGURED_PHONE_NUMBER_ID = "123456789";
+  // Differs from the configured ID, so a matching context can only come from
+  // the webhook metadata.
+  const WEBHOOK_PHONE_NUMBER_ID = "555000111";
+  const webhookContext = { phoneNumberId: WEBHOOK_PHONE_NUMBER_ID };
+
   const failedStatus: WhatsAppStatus = {
     id: "wamid.outbound",
     status: "failed",
@@ -1118,88 +1199,593 @@ describe("handleWebhook - status updates", () => {
           details:
             "Message failed to send because more than 24 hours have passed since the customer last replied to this number.",
         },
+        href: "/documentation/business-messaging/whatsapp/support/error-codes",
       },
     ],
   };
 
-  function statusNotification(
-    statuses: WhatsAppStatus[]
-  ): WhatsAppWebhookPayload {
+  function statusUpdate(
+    id: string,
+    status: WhatsAppStatus["status"]
+  ): WhatsAppStatus {
     return {
-      object: "whatsapp_business_account",
-      entry: [
-        {
-          id: "waba",
-          changes: [
-            {
-              field: "messages",
-              value: {
-                messaging_product: "whatsapp",
-                metadata: {
-                  display_phone_number: "15550000000",
-                  phone_number_id: "123456789",
-                },
-                statuses,
-              },
-            },
-          ],
-        },
-      ],
+      id,
+      status,
+      timestamp: "1700000005",
+      recipient_id: "15551234567",
     };
   }
 
-  it("passes a failed status with its errors to onStatus through waitUntil", async () => {
-    const onStatus = vi.fn();
-    const adapter = new WhatsAppAdapter({
+  function statusConfig(
+    overrides: { logger?: Logger; onStatus?: StatusCallback } = {}
+  ) {
+    return {
       accessToken: "test-token",
       appSecret: "test-secret",
-      phoneNumberId: "123456789",
+      phoneNumberId: CONFIGURED_PHONE_NUMBER_ID,
       verifyToken: "test-verify-token",
       userName: "test-bot",
       logger: createMockLogger(),
-      onStatus,
-    });
-    await adapter.initialize(createMockChatInstance());
-    const waitUntil = vi.fn();
+      ...overrides,
+    };
+  }
+
+  /**
+   * Run `run` and return the reasons of the unhandled rejections it left
+   * behind. Other listeners are detached meanwhile, so a rejection reaches
+   * only this collector and not the test runner.
+   */
+  async function unhandledRejectionsDuring(
+    run: () => Promise<void>
+  ): Promise<unknown[]> {
+    const reasons: unknown[] = [];
+    const record = (reason: unknown) => {
+      reasons.push(reason);
+    };
+    const listeners = process.listeners("unhandledRejection");
+    let detached = true;
+    const restore = () => {
+      if (!detached) {
+        return;
+      }
+      detached = false;
+      process.off("unhandledRejection", record);
+      for (const listener of listeners) {
+        process.on("unhandledRejection", listener);
+      }
+    };
+    process.removeAllListeners("unhandledRejection");
+    process.on("unhandledRejection", record);
+    // A test that times out inside `run` never reaches the `finally` below.
+    onTestFinished(restore);
+    try {
+      await run();
+      // Node reports an unhandled rejection only once the microtask queue has
+      // drained, so awaiting promises cannot observe it.
+      await nextLoopTurn();
+    } finally {
+      restore();
+    }
+    return reasons;
+  }
+
+  it("passes a failed status with its errors and the webhook's phone number ID to onStatus through waitUntil", async () => {
+    const onStatus = vi.fn<StatusCallback>();
+    const adapter = new WhatsAppAdapter(statusConfig({ onStatus }));
+    const waitUntil = vi.fn<WaitUntil>();
 
     const response = await adapter.handleWebhook(
-      webhook(statusNotification([failedStatus])),
+      webhook(statusNotification([failedStatus], WEBHOOK_PHONE_NUMBER_ID)),
       { waitUntil }
     );
 
     expect(response.status).toBe(200);
-    expect(waitUntil).toHaveBeenCalledOnce();
-    await waitUntil.mock.calls[0]?.[0];
-    expect(onStatus).toHaveBeenCalledExactlyOnceWith(failedStatus);
+    await expect(registeredTask(waitUntil)).resolves.toBeUndefined();
+    expect(onStatus).toHaveBeenCalledExactlyOnceWith(
+      failedStatus,
+      webhookContext
+    );
   });
 
   it("logs a throwing onStatus callback without failing the webhook", async () => {
+    const error = new Error("boom");
     const logger = createMockLogger();
-    const adapter = new WhatsAppAdapter({
-      accessToken: "test-token",
-      appSecret: "test-secret",
-      phoneNumberId: "123456789",
-      verifyToken: "test-verify-token",
-      userName: "test-bot",
-      logger,
-      onStatus: () => {
-        throw new Error("boom");
-      },
-    });
-    await adapter.initialize(createMockChatInstance());
-    const waitUntil = vi.fn();
+    const adapter = new WhatsAppAdapter(
+      statusConfig({
+        logger,
+        onStatus: () => {
+          throw error;
+        },
+      })
+    );
+    const waitUntil = vi.fn<WaitUntil>();
 
     const response = await adapter.handleWebhook(
-      webhook(statusNotification([failedStatus])),
+      webhook(statusNotification([failedStatus], WEBHOOK_PHONE_NUMBER_ID)),
       { waitUntil }
     );
-    await waitUntil.mock.calls[0]?.[0];
 
     expect(response.status).toBe(200);
-    expect(logger.error).toHaveBeenCalledWith(
+    await expect(registeredTask(waitUntil)).resolves.toBeUndefined();
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
       "WhatsApp onStatus callback failed",
-      expect.objectContaining({ messageId: "wamid.outbound", status: "failed" })
+      {
+        messageId: "wamid.outbound",
+        phoneNumberId: WEBHOOK_PHONE_NUMBER_ID,
+        status: "failed",
+        error,
+      }
     );
+  });
+
+  it("logs a rejecting onStatus callback once and still passes the next status", async () => {
+    const error = new Error("rejected");
+    const logger = createMockLogger();
+    const onStatus = vi
+      .fn<StatusCallback>()
+      .mockImplementationOnce(() => Promise.reject(error));
+    const adapter = new WhatsAppAdapter(statusConfig({ logger, onStatus }));
+    const waitUntil = vi.fn<WaitUntil>();
+    const first = statusUpdate("wamid.first", "sent");
+    const second = statusUpdate("wamid.second", "delivered");
+
+    const response = await adapter.handleWebhook(
+      webhook(statusNotification([first, second], WEBHOOK_PHONE_NUMBER_ID)),
+      { waitUntil }
+    );
+
+    expect(response.status).toBe(200);
+    await expect(registeredTask(waitUntil)).resolves.toBeUndefined();
+    expect(onStatus.mock.calls).toEqual([
+      [first, webhookContext],
+      [second, webhookContext],
+    ]);
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      "WhatsApp onStatus callback failed",
+      {
+        messageId: "wamid.first",
+        phoneNumberId: WEBHOOK_PHONE_NUMBER_ID,
+        status: "sent",
+        error,
+      }
+    );
+  });
+
+  it.each([
+    [
+      "throws synchronously",
+      (error: Error): Promise<void> => {
+        throw error;
+      },
+    ],
+    [
+      "returns a rejected promise",
+      (error: Error): Promise<void> => Promise.reject(error),
+    ],
+  ])("handles the remaining statuses when a handleStatus override %s", async (_name, fail) => {
+    const error = new Error("override failed");
+    const logger = createMockLogger();
+    const onStatus = vi.fn<StatusCallback>();
+    const first = statusUpdate("wamid.first", "sent");
+    const second = statusUpdate("wamid.second", "delivered");
+    const third = statusUpdate("wamid.third", "read");
+
+    class FailingFirstStatusAdapter extends WhatsAppAdapter {
+      // Not `async`, so the synchronous case throws out of the call itself.
+      protected override handleStatus(
+        status: WhatsAppStatus,
+        context: WhatsAppStatusContext
+      ): Promise<void> {
+        if (status.id === first.id) {
+          return fail(error);
+        }
+        return super.handleStatus(status, context);
+      }
+    }
+    const adapter = new FailingFirstStatusAdapter(
+      statusConfig({ logger, onStatus })
+    );
+    const waitUntil = vi.fn<WaitUntil>();
+
+    const response = await adapter.handleWebhook(
+      webhook(
+        statusNotification([first, second, third], WEBHOOK_PHONE_NUMBER_ID)
+      ),
+      { waitUntil }
+    );
+
+    expect(response.status).toBe(200);
+    await expect(registeredTask(waitUntil)).resolves.toBeUndefined();
+    expect(onStatus.mock.calls).toEqual([
+      [second, webhookContext],
+      [third, webhookContext],
+    ]);
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      "Failed to handle WhatsApp status update",
+      {
+        messageId: "wamid.first",
+        phoneNumberId: WEBHOOK_PHONE_NUMBER_ID,
+        status: "sent",
+        error,
+      }
+    );
+  });
+
+  it("logs a waitUntil that throws and still passes every status", async () => {
+    const error = new Error("waitUntil unavailable");
+    const logger = createMockLogger();
+    const onStatus = vi.fn<StatusCallback>();
+    const adapter = new WhatsAppAdapter(statusConfig({ logger, onStatus }));
+    const waitUntil = vi.fn<WaitUntil>(() => {
+      throw error;
+    });
+    const first = statusUpdate("wamid.first", "sent");
+    const second = statusUpdate("wamid.second", "delivered");
+
+    const response = await adapter.handleWebhook(
+      webhook(statusNotification([first, second], WEBHOOK_PHONE_NUMBER_ID)),
+      { waitUntil }
+    );
+
+    expect(response.status).toBe(200);
+    await expect(registeredTask(waitUntil)).resolves.toBeUndefined();
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      "WhatsApp waitUntil failed for status updates",
+      { error }
+    );
+    expect(onStatus.mock.calls).toEqual([
+      [first, webhookContext],
+      [second, webhookContext],
+    ]);
+  });
+
+  it("passes one status at a time and settles the waitUntil task after the last callback", async () => {
+    const firstGate = deferred();
+    const secondGate = deferred();
+    const secondCalled = deferred();
+    const onStatus = vi
+      .fn<StatusCallback>()
+      .mockImplementationOnce(() => firstGate.promise)
+      .mockImplementationOnce(() => {
+        secondCalled.resolve();
+        return secondGate.promise;
+      });
+    const adapter = new WhatsAppAdapter(statusConfig({ onStatus }));
+    const waitUntil = vi.fn<WaitUntil>();
+    const sent = statusUpdate("wamid.outbound", "sent");
+    const delivered = statusUpdate("wamid.outbound", "delivered");
+
+    // Resolves while the first callback's promise is still pending.
+    const response = await adapter.handleWebhook(
+      webhook(statusNotification([sent, delivered], WEBHOOK_PHONE_NUMBER_ID)),
+      { waitUntil }
+    );
+
+    expect(response.status).toBe(200);
+    const task = registeredTask(waitUntil);
+    let settled = false;
+    const settlement = task.then(() => {
+      settled = true;
+    });
+
+    await nextLoopTurn();
+    expect(onStatus.mock.calls).toEqual([[sent, webhookContext]]);
+    expect(settled).toBe(false);
+
+    firstGate.resolve();
+    await secondCalled.promise;
+    expect(onStatus.mock.calls).toEqual([
+      [sent, webhookContext],
+      [delivered, webhookContext],
+    ]);
+    await nextLoopTurn();
+    expect(settled).toBe(false);
+
+    secondGate.resolve();
+    await settlement;
+    expect(onStatus).toHaveBeenCalledTimes(2);
+    expect(waitUntil).toHaveBeenCalledOnce();
+  });
+
+  it("passes each status with its own change's phone number ID through one waitUntil task", async () => {
+    const onStatus = vi.fn<StatusCallback>();
+    const adapter = new WhatsAppAdapter(statusConfig({ onStatus }));
+    const waitUntil = vi.fn<WaitUntil>();
+    const first = statusUpdate("wamid.first", "sent");
+    const second = statusUpdate("wamid.second", "delivered");
+    const third = statusUpdate("wamid.third", "read");
+    const fourth = statusUpdate("wamid.fourth", "failed");
+
+    const response = await adapter.handleWebhook(
+      webhook(
+        changesNotification([
+          [
+            statusChange("555000111", [first, second]),
+            statusChange("555000222", [third]),
+          ],
+          [statusChange("555000333", [fourth])],
+        ])
+      ),
+      { waitUntil }
+    );
+
+    expect(response.status).toBe(200);
+    await expect(registeredTask(waitUntil)).resolves.toBeUndefined();
+    expect(onStatus.mock.calls).toEqual([
+      [first, { phoneNumberId: "555000111" }],
+      [second, { phoneNumberId: "555000111" }],
+      [third, { phoneNumberId: "555000222" }],
+      [fourth, { phoneNumberId: "555000333" }],
+    ]);
+  });
+
+  it("passes every status when the webhook has no waitUntil", async () => {
+    const lastCalled = deferred();
+    const first = statusUpdate("wamid.first", "sent");
+    const second = statusUpdate("wamid.second", "delivered");
+    const onStatus = vi.fn<StatusCallback>((status) => {
+      if (status.id === second.id) {
+        lastCalled.resolve();
+      }
+    });
+    const adapter = new WhatsAppAdapter(statusConfig({ onStatus }));
+
+    const response = await adapter.handleWebhook(
+      webhook(statusNotification([first, second], WEBHOOK_PHONE_NUMBER_ID))
+    );
+
+    expect(response.status).toBe(200);
+    await lastCalled.promise;
+    expect(onStatus.mock.calls).toEqual([
+      [first, webhookContext],
+      [second, webhookContext],
+    ]);
+  });
+
+  it.each([
+    {
+      name: "onStatus",
+      create: (logger: Logger, fail: () => Promise<void>) =>
+        new WhatsAppAdapter(statusConfig({ logger, onStatus: fail })),
+      message: "WhatsApp onStatus callback failed",
+      meta: {
+        messageId: "wamid.outbound",
+        phoneNumberId: WEBHOOK_PHONE_NUMBER_ID,
+        status: "failed",
+      },
+    },
+    {
+      name: "a handleStatus override",
+      create: (logger: Logger, fail: () => Promise<void>) => {
+        class RejectingStatusAdapter extends WhatsAppAdapter {
+          protected override handleStatus(): Promise<void> {
+            return fail();
+          }
+        }
+        return new RejectingStatusAdapter(statusConfig({ logger }));
+      },
+      message: "Failed to handle WhatsApp status update",
+      meta: {
+        messageId: "wamid.outbound",
+        phoneNumberId: WEBHOOK_PHONE_NUMBER_ID,
+        status: "failed",
+      },
+    },
+  ])("leaves no unhandled rejection when $name rejects and the webhook has no waitUntil", async ({
+    create,
+    message,
+    meta,
+  }) => {
+    const control = new Error("control");
+    const error = new Error("rejected");
+    const failed = deferred();
+    const logger = createMockLogger();
+    const adapter = create(logger, () => {
+      failed.resolve();
+      return Promise.reject(error);
+    });
+
+    const reasons = await unhandledRejectionsDuring(async () => {
+      // Deliberately unhandled, so the collector is known to observe a
+      // rejection in this run before it is trusted to report none.
+      Promise.reject(control);
+      const response = await adapter.handleWebhook(
+        webhook(statusNotification([failedStatus], WEBHOOK_PHONE_NUMBER_ID))
+      );
+      expect(response.status).toBe(200);
+      await failed.promise;
+    });
+
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toBe(control);
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(message, {
+      ...meta,
+      error,
+    });
+  });
+
+  it.each([
+    [
+      "an empty statuses array",
+      statusNotification([], WEBHOOK_PHONE_NUMBER_ID),
+    ],
+    [
+      "no statuses field",
+      changesNotification([[statusChange(WEBHOOK_PHONE_NUMBER_ID)]]),
+    ],
+    [
+      "only an inbound message",
+      notification([inbound({ from: "15551234567" })]),
+    ],
+  ])("starts no status task for a webhook with %s", async (_name, payload) => {
+    const onStatus = vi.fn<StatusCallback>();
+    const adapter = new WhatsAppAdapter(statusConfig({ onStatus }));
+    const waitUntil = vi.fn<WaitUntil>();
+
+    const response = await adapter.handleWebhook(webhook(payload), {
+      waitUntil,
+    });
+    await nextLoopTurn();
+
+    expect(response.status).toBe(200);
+    expect(waitUntil).not.toHaveBeenCalled();
+    expect(onStatus).not.toHaveBeenCalled();
+  });
+
+  it("accepts a status webhook without logging when onStatus is not configured", async () => {
+    const logger = createMockLogger();
+    const adapter = new WhatsAppAdapter(statusConfig({ logger }));
+
+    const response = await adapter.handleWebhook(
+      webhook(statusNotification([failedStatus], WEBHOOK_PHONE_NUMBER_ID))
+    );
+    await nextLoopTurn();
+
+    expect(response.status).toBe(200);
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "signed with another secret",
+      (body: string) => makeSignature(body, "wrong-secret"),
+    ],
+    ["signed for another body", (body: string) => makeSignature(`${body} `)],
+  ])("passes no status from a webhook %s", async (_name, sign) => {
+    const onStatus = vi.fn<StatusCallback>();
+    const adapter = new WhatsAppAdapter(statusConfig({ onStatus }));
+    const waitUntil = vi.fn<WaitUntil>();
+    const body = JSON.stringify(
+      statusNotification([failedStatus], WEBHOOK_PHONE_NUMBER_ID)
+    );
+
+    const response = await adapter.handleWebhook(
+      new Request("https://example.com/webhook", {
+        method: "POST",
+        headers: {
+          "x-hub-signature-256": sign(body),
+          "content-type": "application/json",
+        },
+        body,
+      }),
+      { waitUntil }
+    );
+    await nextLoopTurn();
+
+    expect(response.status).toBe(401);
+    expect(onStatus).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
+  });
+
+  it("dispatches an inbound message and passes a status from the same webhook", async () => {
+    const onStatus = vi.fn<StatusCallback>();
+    const adapter = new WhatsAppAdapter(statusConfig({ onStatus }));
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+    const waitUntil = vi.fn<WaitUntil>();
+    const options = { waitUntil };
+    const delivered = statusUpdate("wamid.outbound", "delivered");
+    const [messageChange] = notification([
+      inbound({ from: "15551234567" }),
+    ]).entry.flatMap((entry) => entry.changes);
+
+    const response = await adapter.handleWebhook(
+      webhook(
+        changesNotification([
+          [statusChange(WEBHOOK_PHONE_NUMBER_ID, [delivered]), messageChange],
+        ])
+      ),
+      options
+    );
+
+    expect(response.status).toBe(200);
+    await expect(registeredTask(waitUntil)).resolves.toBeUndefined();
+    expect(onStatus).toHaveBeenCalledExactlyOnceWith(delivered, webhookContext);
+    expect(chat.processMessage).toHaveBeenCalledOnce();
+    const [, threadId, , messageOptions] = vi.mocked(chat.processMessage).mock
+      .calls[0];
+    expect(threadId).toBe("whatsapp:123456789:15551234567");
+    expect(messageOptions).toBe(options);
+  });
+
+  it("logs a change with unreadable statuses and still passes the others", async () => {
+    const logger = createMockLogger();
+    const onStatus = vi.fn<StatusCallback>();
+    const adapter = new WhatsAppAdapter(statusConfig({ logger, onStatus }));
+    const waitUntil = vi.fn<WaitUntil>();
+    const dropped = statusUpdate("wamid.dropped", "sent");
+    const kept = statusUpdate("wamid.kept", "delivered");
+    const withoutMetadata = statusChange(WEBHOOK_PHONE_NUMBER_ID, [dropped]);
+    Reflect.deleteProperty(withoutMetadata.value, "metadata");
+
+    const response = await adapter.handleWebhook(
+      webhook(
+        changesNotification([
+          [withoutMetadata, statusChange(WEBHOOK_PHONE_NUMBER_ID, [kept])],
+        ])
+      ),
+      { waitUntil }
+    );
+
+    expect(response.status).toBe(200);
+    await expect(registeredTask(waitUntil)).resolves.toBeUndefined();
+    expect(onStatus.mock.calls).toEqual([[kept, webhookContext]]);
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      "Failed to read WhatsApp status updates",
+      { error: expect.any(TypeError) }
+    );
+  });
+
+  it("accepts a change without statuses or metadata without logging", async () => {
+    const logger = createMockLogger();
+    const onStatus = vi.fn<StatusCallback>();
+    const adapter = new WhatsAppAdapter(statusConfig({ logger, onStatus }));
+    const waitUntil = vi.fn<WaitUntil>();
+    const bare = statusChange(WEBHOOK_PHONE_NUMBER_ID);
+    Reflect.deleteProperty(bare.value, "metadata");
+
+    const response = await adapter.handleWebhook(
+      webhook(changesNotification([[bare]])),
+      { waitUntil }
+    );
+    await nextLoopTurn();
+
+    expect(response.status).toBe(200);
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(onStatus).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
+  });
+
+  it("passes no status when a later change makes the webhook reject", async () => {
+    const error = new Error("user ID update failed");
+    const onStatus = vi.fn<StatusCallback>();
+
+    class FailingUserIdUpdateAdapter extends WhatsAppAdapter {
+      protected override handleUserIdUpdate(): Promise<void> {
+        return Promise.reject(error);
+      }
+    }
+    const adapter = new FailingUserIdUpdateAdapter(statusConfig({ onStatus }));
+    const waitUntil = vi.fn<WaitUntil>();
+    const payload = changesNotification([
+      [
+        statusChange(WEBHOOK_PHONE_NUMBER_ID, [
+          statusUpdate("wamid.first", "sent"),
+        ]),
+        ...userIdUpdateNotification([
+          { user_id: { previous: "US.1", current: "US.2" } },
+        ]).entry.flatMap((entry) => entry.changes),
+      ],
+    ]);
+
+    await expect(
+      adapter.handleWebhook(webhook(payload), { waitUntil })
+    ).rejects.toBe(error);
+    await nextLoopTurn();
+
+    expect(onStatus).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
   });
 });
 
@@ -3628,6 +4214,36 @@ describe("createWhatsAppAdapter", () => {
         }
       }
     }
+  });
+
+  it("forwards onStatus so a signed status webhook reaches it", async () => {
+    const onStatus = vi.fn<StatusCallback>();
+    const adapter = createWhatsAppAdapter({
+      accessToken: "test-token",
+      appSecret: "test-secret",
+      phoneNumberId: "123456789",
+      verifyToken: "test-verify-token",
+      logger: createMockLogger(),
+      onStatus,
+    });
+    const waitUntil = vi.fn<WaitUntil>();
+    const status: WhatsAppStatus = {
+      id: "wamid.outbound",
+      status: "delivered",
+      timestamp: "1700000005",
+      recipient_id: "15551234567",
+    };
+
+    const response = await adapter.handleWebhook(
+      webhook(statusNotification([status], "555000111")),
+      { waitUntil }
+    );
+
+    expect(response.status).toBe(200);
+    await expect(registeredTask(waitUntil)).resolves.toBeUndefined();
+    expect(onStatus).toHaveBeenCalledExactlyOnceWith(status, {
+      phoneNumberId: "555000111",
+    });
   });
 
   it("uses apiUrl config to override base URL", () => {
