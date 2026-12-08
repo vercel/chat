@@ -5522,9 +5522,18 @@ describe("dynamic typeahead search invokes (application/search)", () => {
         from: { ...sampleSearchActivity.from, id },
       });
 
+    // Fill the remaining tracked pairs without the SDK pipeline, which is too
+    // slow to drive this many times inside the test timeout.
+    const internals = adapter as unknown as {
+      cacheSearchUserContext: (activity: unknown) => void;
+    };
+
     await searchFrom(sampleUserId);
     for (let index = 1; index < SEARCH_CONTEXT_MAX_TRACKED; index++) {
-      await searchFrom(`29:filler-${index}`);
+      internals.cacheSearchUserContext({
+        ...sampleSearchActivity,
+        from: { ...sampleSearchActivity.from, id: `29:filler-${index}` },
+      });
     }
     await searchFrom(sampleUserId);
     expect(userContextWrites()).toBe(3);
