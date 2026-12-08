@@ -120,6 +120,42 @@ describe("TwilioAdapter", () => {
     );
   });
 
+  it("claims E.164 user ids", () => {
+    const adapter = createTwilioAdapter({ phoneNumber: "+15550000001" });
+
+    expect(adapter.ownsUserId("+15550000002")).toBe(true);
+    expect(adapter.ownsUserId("whatsapp:+15550000002")).toBe(true);
+    expect(adapter.ownsUserId("rcs:+15550000002")).toBe(true);
+    expect(adapter.ownsUserId("sms:+15550000002")).toBe(false);
+    expect(adapter.ownsUserId("15550000002")).toBe(false);
+    expect(adapter.ownsUserId("+1555abc")).toBe(false);
+    expect(adapter.ownsUserId("U123456")).toBe(false);
+  });
+
+  it("lets chat.openDM and chat.getUser infer the adapter from a phone number", async () => {
+    const chat = new Chat({
+      adapters: {
+        twilio: createTwilioAdapter({ phoneNumber: "+15550000001" }),
+      },
+      logger: createMockLogger(),
+      state: createMockState(),
+      userName: "bot",
+    });
+
+    const dm = await chat.openDM("+15550000002");
+    expect(dm.id).toBe("twilio:%2B15550000001:%2B15550000002");
+
+    const rcsDm = await chat.openDM("rcs:+15550000003");
+    expect(rcsDm.id).toBe("twilio:%2B15550000001:rcs%3A%2B15550000003");
+
+    await expect(chat.getUser("whatsapp:+15550000004")).resolves.toMatchObject({
+      userId: "whatsapp:+15550000004",
+    });
+    await expect(chat.getUser("15550000002")).rejects.toMatchObject({
+      code: "UNKNOWN_USER_ID_FORMAT",
+    });
+  });
+
   it("routes incoming message webhooks to chat processing", async () => {
     const chat = createMockChatInstance();
     const adapter = createTwilioAdapter({

@@ -2676,6 +2676,210 @@ describe("Chat", () => {
 
       expect(mockAdapter.editMessage).toHaveBeenCalled();
     });
+
+    it("should use the adapter named in options, skipping inference", async () => {
+      const telegramAdapter = createMockAdapter("telegram");
+      const messengerAdapter = createMockAdapter("messenger");
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: { telegram: telegramAdapter, messenger: messengerAdapter },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      const thread = await multi.openDM("24000000000000001", {
+        adapter: "messenger",
+      });
+
+      expect(messengerAdapter.openDM).toHaveBeenCalledWith("24000000000000001");
+      expect(telegramAdapter.openDM).not.toHaveBeenCalled();
+      expect(thread.id).toBe("messenger:D24000000000000001:");
+    });
+
+    it("should find the adapter by its name when registered under another key", async () => {
+      const smsAdapter = createMockAdapter("twilio");
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: { slack: mockAdapter, sms: smsAdapter },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      await multi.openDM("+14155550123", { adapter: "twilio" });
+
+      expect(smsAdapter.openDM).toHaveBeenCalledWith("+14155550123");
+    });
+
+    it("should throw ADAPTER_NOT_FOUND for an unknown adapter option", async () => {
+      await expect(
+        chat.openDM("U123456", { adapter: "discord" })
+      ).rejects.toMatchObject({ code: "ADAPTER_NOT_FOUND" });
+      expect(mockAdapter.openDM).not.toHaveBeenCalled();
+    });
+
+    it("should route to the one adapter that claims the userId", async () => {
+      const twilioAdapter = {
+        ...createMockAdapter("twilio"),
+        ownsUserId: vi.fn((id: string) => id.startsWith("+")),
+      };
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: { slack: mockAdapter, twilio: twilioAdapter },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      const thread = await multi.openDM("+14155550123");
+
+      expect(twilioAdapter.ownsUserId).toHaveBeenCalledWith("+14155550123");
+      expect(twilioAdapter.openDM).toHaveBeenCalledWith("+14155550123");
+      expect(thread.id).toBe("twilio:D+14155550123:");
+    });
+
+    it("should treat a claim that overlaps a registered built-in format as ambiguous", async () => {
+      // "15551234567" is also a valid Telegram user ID
+      const telegramAdapter = createMockAdapter("telegram");
+      const whatsappAdapter = {
+        ...createMockAdapter("whatsapp"),
+        ownsUserId: (id: string) => id.startsWith("1555"),
+      };
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: { telegram: telegramAdapter, whatsapp: whatsappAdapter },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      const error = await multi.openDM("15551234567").catch((e) => e);
+      expect(error).toMatchObject({ code: "AMBIGUOUS_USER_ID" });
+      expect(error.message).toContain("telegram, whatsapp");
+      expect(whatsappAdapter.openDM).not.toHaveBeenCalled();
+
+      await multi.openDM("987654321");
+      expect(telegramAdapter.openDM).toHaveBeenCalledWith("987654321");
+    });
+
+    it("should not apply built-in formats to an adapter that implements ownsUserId", async () => {
+      // Registered under the "slack" key, but it decides for itself
+      const customAdapter = {
+        ...createMockAdapter("custom"),
+        ownsUserId: (id: string) => id.startsWith("custom-"),
+      };
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: { slack: customAdapter },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      await expect(multi.openDM("U123456")).rejects.toMatchObject({
+        code: "UNKNOWN_USER_ID_FORMAT",
+      });
+      await multi.openDM("custom-1");
+      expect(customAdapter.openDM).toHaveBeenCalledWith("custom-1");
+    });
+
+    it("should name openDM in the hint for an ambiguous numeric id", async () => {
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: {
+          discord: createMockAdapter("discord"),
+          telegram: createMockAdapter("telegram"),
+        },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      const error = await multi.openDM("175928847299117063").catch((e) => e);
+      expect(error).toMatchObject({ code: "AMBIGUOUS_USER_ID" });
+      expect(error.message).toContain("discord, telegram");
+      expect(error.message).toContain("chat.openDM(");
+    });
+
+    it("should mention the adapter option for an unknown format", async () => {
+      await expect(chat.openDM("invalid-user-id")).rejects.toThrow(
+        "{ adapter:"
+      );
+    });
+
+    it("should throw AMBIGUOUS_ADAPTER when an adapter name matches several registered adapters", async () => {
+      const twilioUs = createMockAdapter("twilio");
+      const twilioUk = createMockAdapter("twilio");
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: { twilioUs, twilioUk },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      const error = await multi
+        .openDM("+14155550123", { adapter: "twilio" })
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(ChatError);
+      expect(error.code).toBe("AMBIGUOUS_ADAPTER");
+      expect(error.message).toContain("twilioUs, twilioUk");
+      expect(twilioUs.openDM).not.toHaveBeenCalled();
+
+      await multi.openDM("+14155550123", { adapter: "twilioUk" });
+      expect(twilioUk.openDM).toHaveBeenCalledWith("+14155550123");
+      expect(twilioUs.openDM).not.toHaveBeenCalled();
+    });
+
+    it("should throw ADAPTER_NOT_FOUND for an empty adapter option", async () => {
+      await expect(
+        chat.openDM("U123456", { adapter: "" })
+      ).rejects.toMatchObject({ code: "ADAPTER_NOT_FOUND" });
+      expect(mockAdapter.openDM).not.toHaveBeenCalled();
+    });
+
+    it("should throw AMBIGUOUS_USER_ID when several adapters claim the userId", async () => {
+      const twilioAdapter = {
+        ...createMockAdapter("twilio"),
+        ownsUserId: (id: string) => id.startsWith("+"),
+      };
+      const hailAdapter = {
+        ...createMockAdapter("hail"),
+        ownsUserId: (id: string) => id.startsWith("+"),
+      };
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: { twilio: twilioAdapter, hail: hailAdapter },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      const error = await multi.openDM("+14155550123").catch((e) => e);
+      expect(error).toBeInstanceOf(ChatError);
+      expect(error.code).toBe("AMBIGUOUS_USER_ID");
+      expect(error.message).toContain("twilio, hail");
+      expect(error.message).toContain("chat.openDM(userId, { adapter:");
+      expect(twilioAdapter.openDM).not.toHaveBeenCalled();
+      expect(hailAdapter.openDM).not.toHaveBeenCalled();
+
+      await multi.openDM("+14155550123", { adapter: "hail" });
+      expect(hailAdapter.openDM).toHaveBeenCalledWith("+14155550123");
+    });
+
+    it("should fall back to the built-in patterns when no adapter claims the userId", async () => {
+      const twilioAdapter = {
+        ...createMockAdapter("twilio"),
+        ownsUserId: vi.fn(() => false),
+      };
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: { slack: mockAdapter, twilio: twilioAdapter },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      await multi.openDM("U123456");
+
+      expect(twilioAdapter.ownsUserId).toHaveBeenCalledWith("U123456");
+      expect(mockAdapter.openDM).toHaveBeenCalledWith("U123456");
+      await expect(multi.openDM("+14155550123")).rejects.toMatchObject({
+        code: "UNKNOWN_USER_ID_FORMAT",
+      });
+    });
   });
 
   describe("Options Load", () => {
@@ -3043,6 +3247,84 @@ describe("Chat", () => {
       await expect(multi.getUser("175928847299117063")).rejects.toThrow(
         "ambiguous"
       );
+    });
+
+    it("should use the adapter named in options for an ambiguous numeric id", async () => {
+      const discordAdapter = createMockAdapter("discord");
+      const telegramAdapter = createMockAdapter("telegram");
+      telegramAdapter.getUser = vi.fn().mockResolvedValue({
+        userId: "175928847299117063",
+        userName: "alice",
+        fullName: "Alice",
+        isBot: false,
+      });
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: { discord: discordAdapter, telegram: telegramAdapter },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      const user = await multi.getUser("175928847299117063", {
+        adapter: "telegram",
+      });
+      expect(user?.userName).toBe("alice");
+      expect(telegramAdapter.getUser).toHaveBeenCalledWith(
+        "175928847299117063"
+      );
+    });
+
+    it("should throw ADAPTER_NOT_FOUND for an unknown adapter option", async () => {
+      mockAdapter.getUser = vi.fn().mockResolvedValue(null);
+      await expect(
+        chat.getUser("U123456", { adapter: "discord" })
+      ).rejects.toMatchObject({ code: "ADAPTER_NOT_FOUND" });
+      expect(mockAdapter.getUser).not.toHaveBeenCalled();
+    });
+
+    it("should name getUser in the hint when several adapters claim the userId", async () => {
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: {
+          twilio: {
+            ...createMockAdapter("twilio"),
+            ownsUserId: (id: string) => id.startsWith("+"),
+          },
+          hail: {
+            ...createMockAdapter("hail"),
+            ownsUserId: (id: string) => id.startsWith("+"),
+          },
+        },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      const error = await multi.getUser("+14155550123").catch((e) => e);
+      expect(error).toMatchObject({ code: "AMBIGUOUS_USER_ID" });
+      expect(error.message).toContain("chat.getUser(userId, { adapter:");
+    });
+
+    it("should route getUser to the adapter that claims the userId", async () => {
+      const twilioAdapter = {
+        ...createMockAdapter("twilio"),
+        ownsUserId: (id: string) => id.startsWith("+"),
+        getUser: vi.fn().mockResolvedValue({
+          userId: "+14155550123",
+          userName: "+14155550123",
+          fullName: "+14155550123",
+          isBot: false,
+        }),
+      };
+      const multi = new Chat({
+        userName: "testbot",
+        adapters: { slack: mockAdapter, twilio: twilioAdapter },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+
+      const user = await multi.getUser("+14155550123");
+      expect(user?.userId).toBe("+14155550123");
+      expect(twilioAdapter.getUser).toHaveBeenCalledWith("+14155550123");
     });
 
     it("should not match GitHub-style logins as Slack ids (case sensitivity)", async () => {

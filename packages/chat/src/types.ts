@@ -486,6 +486,21 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
     contextId?: string
   ): Promise<{ viewId: string }>;
 
+  /**
+   * Claim a user ID for this adapter.
+   *
+   * `chat.openDM()` and `chat.getUser()` use this to infer the adapter when
+   * no `{ adapter }` option is passed. Return `true` when the ID is in a
+   * format this adapter owns (e.g. E.164 phone numbers for an SMS adapter).
+   * When an adapter implements it, the built-in ID formats no longer apply
+   * to that adapter. If the ID matches exactly one registered adapter
+   * (by claim or by built-in format) it is used; if it matches several, an
+   * `AMBIGUOUS_USER_ID` error asks the caller to pass `{ adapter }`.
+   *
+   * @param userId - The platform-specific user ID
+   */
+  ownsUserId?(userId: string): boolean;
+
   /** Parse platform message format to normalized format */
   parseMessage(raw: TRawMessage): Message<TRawMessage>;
   /**
@@ -1775,6 +1790,19 @@ export interface PostEphemeralOptions {
    * - `false`: Returns `null` if native ephemeral is not supported
    */
   fallbackToDM: boolean;
+}
+
+/**
+ * Options for `chat.openDM()` and `chat.getUser()`.
+ */
+export interface UserLookupOptions<TAdapterName extends string = string> {
+  /**
+   * Adapter to use, skipping inference from the user ID format: its key in
+   * `adapters`, or its `name` when only one registered adapter has it. In a
+   * handler, pass `thread.adapter.name` to reach the user on the platform
+   * the message came from.
+   */
+  adapter?: TAdapterName | (string & {});
 }
 
 // =============================================================================
