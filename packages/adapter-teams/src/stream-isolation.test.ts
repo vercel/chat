@@ -3,9 +3,18 @@ import type { IStreamer } from "@microsoft/teams.apps";
 import { Chat } from "chat";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUTO_SUBMIT_ACTION_ID } from "./cards";
-import { appId, botId, serviceUrl, TestTeamsAdapter } from "./test-utils";
+import {
+  appId,
+  botId,
+  sampleSearchInvoke,
+  serviceUrl,
+  TestTeamsAdapter,
+} from "./test-utils";
 
 const logger = createMockLogger();
+
+/** The documented search payload; the scenario re-homes it in the DM below. */
+const searchInvoke = sampleSearchInvoke();
 
 /** Fields shared by every activity in one personal chat with the bot. */
 const dm = {
@@ -129,16 +138,12 @@ const scenarios: Scenario[] = [
     activity: {
       ...dm,
       id: "invoke-search-1",
-      name: "application/search",
-      type: "invoke",
-      value: {
-        dataset: "assignee",
-        queryText: "ada",
-        queryOptions: { top: 15, skip: 0 },
-      },
+      name: searchInvoke.name,
+      type: searchInvoke.type,
+      value: searchInvoke.value,
     },
     register: ({ adapter, bot, dmThreadId, reply }) => {
-      bot.onOptionsLoad("assignee", () => {
+      bot.onOptionsLoad(searchInvoke.value.dataset, () => {
         reply((stream) => adapter.stream(dmThreadId, stream));
         return [];
       });

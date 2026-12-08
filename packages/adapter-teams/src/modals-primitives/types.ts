@@ -79,7 +79,6 @@ export interface TeamsModalExternalSelectElement {
   id: string;
   initialOption?: TeamsModalSelectOption;
   label: string;
-  minQueryLength?: number;
   optional?: boolean;
   placeholder?: string;
   type: "external_select";

@@ -590,9 +590,16 @@ bot.onOptionsLoad("assignee", async (event) => {
 });
 ```
 
-Return either a flat array of `{ label, value }` options or grouped `OptionsLoadGroup[]`. Teams choice sets do not support option groups, so the adapter flattens grouped results in order into `{ title, value }` entries in Microsoft's `SearchInvokeResponse`.
+Return either a flat array of `{ label, value }` options or grouped `OptionsLoadGroup[]`. Teams choice sets do not support option groups, so the adapter flattens grouped results in order into `{ title, value }` entries in Microsoft's `SearchInvokeResponse`. A choice set identifies a choice by its `value`, so when an option appears more than once, for example in both a "Recent" and an "All" group, the adapter lists it once at its first position.
 
-`event.raw` holds the full Teams invoke activity, including `value.queryOptions` (`top` and `skip`) for pagination and `channelData.tenant.id` when you need the user's tenant in shared channels. If no `onOptionsLoad` handler matches or a handler throws, the adapter logs the error and returns an HTTP 200 response with an empty `results` array so Teams does not display "Unable to reach app".
+`event.raw` holds the full Teams invoke activity, including `value.queryOptions` (`top` and `skip`) for pagination and `channelData.tenant.id` when you need the user's tenant in shared channels. The adapter doesn't apply `skip` for you. After it removes repeated values, it returns the first `top` results from your handler, and never more than 100.
+
+The adapter answers every verified search invoke with an HTTP 200 response so Teams does not display "Unable to reach app". The `results` array is empty in these cases:
+
+- No `onOptionsLoad` handler is registered for the `dataset`, or none of the matching handlers returns a value. The adapter logs this at the debug level only, so if a dropdown stays empty, check that the ID you pass to `bot.onOptionsLoad` matches `dataset`.
+- A handler throws and no other matching handler returns options. Chat SDK logs the error as `Options load handler error`.
+- The matching handlers take longer than 2.5 seconds in total, the same budget the Slack adapter uses. The adapter logs a warning and discards the late result, so cache or narrow slow lookups.
+- The invoke has no `dataset`. The adapter doesn't call any handler, including a catch-all one.
 
 `<ExternalSelect>` in [modals](/docs/modals#externalselect) uses the same mechanism: the adapter renders it as an `Input.ChoiceSet` with `style: "filtered"` and `choices.data` set to `{ type: "Data.Query", dataset: select.id }`, and dispatches typeahead queries to `bot.onOptionsLoad(select.id, ...)`. If `initialOption` is set, the adapter includes it in `choices` and sets `value` so the pre-selected label renders before the user searches. Teams does not support `minQueryLength`, so the adapter ignores that prop.
 

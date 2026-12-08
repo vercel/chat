@@ -383,10 +383,11 @@ class TeamsAdapterHarness extends TeamsAdapter {
         adapter.handleReactionFromContext(sdkCtx);
         return;
       case "invoke":
-        adapter.cacheUserContext(activity);
         if (ctx.activity.name === "application/search") {
+          adapter.cacheSearchUserContext(activity);
           return adapter.handleCardSearch(sdkCtx);
         }
+        adapter.cacheUserContext(activity);
         await adapter.handleAdaptiveCardAction(sdkCtx);
         return;
       default:

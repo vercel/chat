@@ -190,10 +190,10 @@ bot.onOptionsLoad("assignee", async (event) => {
 });
 ```
 
-Slack limits: max 100 groups, max 100 options per group, group label max 75 characters. On Microsoft Teams, Adaptive Card dynamic search responses do not support option groups, so the adapter flattens grouped results in order.
+Slack limits: max 100 groups, max 100 options per group, group label max 75 characters. On Microsoft Teams, Adaptive Card dynamic search responses do not support option groups, so the adapter flattens grouped results in order, lists a repeated `value` once, and returns at most 100 options.
 
 <Callout type="warn">
-Slack requires a response within 3 seconds for options requests. The adapter caps the loader at ~2.5s and returns an empty result on timeout, so keep your loader fast by caching, prefetching, or narrowing the query server-side.
+Slack requires a response within 3 seconds for options requests. The Slack and Microsoft Teams adapters cap the loader at ~2.5s and return an empty result on timeout, so keep your loader fast by caching, prefetching, or narrowing the query server-side.
 </Callout>
 
 <Callout type="info">

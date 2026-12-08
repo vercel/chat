@@ -170,8 +170,9 @@ It performs:
      modal lifecycle and action callbacks.
    - `invoke` (`application/search`) → `chat.processOptionsLoad`
      (matching `value.dataset` to `actionId` and returning Microsoft's
-     synchronous `SearchInvokeResponse`, with empty 200 fallback on
-     missing handler or error).
+     synchronous `SearchInvokeResponse`, with empty 200 fallback on a
+     missing `dataset`, missing handler, error, or a handler that
+     outlasts `SEARCH_INVOKE_TIMEOUT_MS`; see `search.ts`).
    - `invoke` (`message/submitAction`, a click on the native feedback
      buttons) → `chat.processAction` with the action ID
      `"message_feedback"`, matching the Slack adapter.
