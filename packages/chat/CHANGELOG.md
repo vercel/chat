@@ -1,5 +1,12 @@
 # chat
 
+## 4.47.0
+
+### Patch Changes
+
+- 6f9a7b5: `renderList` no longer indents an empty first line of a later block in a list item. A block whose text starts with a line break used to leave a line holding only spaces.
+- @chat-adapter/catalog@4.47.0
+
 ## 4.46.0
 
 ### Minor Changes

@@ -1,5 +1,13 @@
 # @chat-adapter/gmail
 
+## 4.47.0
+
+### Patch Changes
+
+- Updated dependencies [6f9a7b5]
+  - chat@4.47.0
+  - @chat-adapter/shared@4.47.0
+
 ## 4.46.0
 
 ### Patch Changes
