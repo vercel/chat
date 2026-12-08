@@ -5,10 +5,12 @@ import {
   encodeBase64Utf8,
   fetchTwilioMedia,
   fetchTwilioMessage,
+  listTwilioMessageMedia,
   listTwilioMessages,
   sendTwilioMessage,
   sendTwilioTypingIndicator,
   TwilioApiError,
+  twilioMediaResourceUrl,
   updateTwilioCall,
 } from "./index";
 
@@ -116,6 +118,90 @@ describe("Twilio api helpers", () => {
     expect(String(request.mock.calls[0]?.[0])).toBe(
       "https://api.twilio.com/2010-04-01/Accounts/AC123/Messages.json?From=%2B15550000001&PageSize=50&To=%2B15550000002"
     );
+  });
+
+  it("lists the media attached to a message", async () => {
+    const item = {
+      content_type: "image/jpeg",
+      parent_sid: "MM123",
+      sid: "ME123",
+      uri: "/2010-04-01/Accounts/AC123/Messages/MM123/Media/ME123.json",
+    };
+    const request = mockFetch({ media_list: [item], page: 0 });
+
+    const media = await listTwilioMessageMedia({
+      credentials: credentials(),
+      fetch: request,
+      messageSid: "MM123",
+    });
+
+    expect(media).toEqual([item]);
+    expect(String(request.mock.calls[0]?.[0])).toBe(
+      "https://api.twilio.com/2010-04-01/Accounts/AC123/Messages/MM123/Media.json"
+    );
+    expect(request.mock.calls[0]?.[1]?.method).toBe("GET");
+  });
+
+  it("returns no media when the response has no media list", async () => {
+    const request = mockFetch({ page: 0 });
+
+    const media = await listTwilioMessageMedia({
+      credentials: credentials(),
+      fetch: request,
+      messageSid: "MM123",
+    });
+
+    expect(media).toEqual([]);
+  });
+
+  it("returns no media when the response body is empty", async () => {
+    const request = mockFetch(null);
+
+    const media = await listTwilioMessageMedia({
+      credentials: credentials(),
+      fetch: request,
+      messageSid: "MM123",
+    });
+
+    expect(media).toEqual([]);
+  });
+
+  it("resolves media file URLs against apiBaseUrl when apiUrl is not set", () => {
+    const uri = "/2010-04-01/Accounts/AC123/Messages/MM123/Media/ME123.json";
+
+    expect(
+      twilioMediaResourceUrl({ uri }, { apiBaseUrl: "https://twilio.test" })
+    ).toBe(
+      "https://twilio.test/2010-04-01/Accounts/AC123/Messages/MM123/Media/ME123"
+    );
+    expect(
+      twilioMediaResourceUrl(
+        { uri },
+        {
+          apiBaseUrl: "https://twilio.test",
+          apiUrl: "https://api.dublin.ie1.twilio.com",
+        }
+      )
+    ).toBe(
+      "https://api.dublin.ie1.twilio.com/2010-04-01/Accounts/AC123/Messages/MM123/Media/ME123"
+    );
+  });
+
+  it("resolves a media resource uri to the media file URL", () => {
+    const uri = "/2010-04-01/Accounts/AC123/Messages/MM123/Media/ME123.json";
+
+    expect(twilioMediaResourceUrl({ uri })).toBe(
+      "https://api.twilio.com/2010-04-01/Accounts/AC123/Messages/MM123/Media/ME123"
+    );
+    expect(
+      twilioMediaResourceUrl(
+        { uri },
+        { apiUrl: "https://api.dublin.ie1.twilio.com" }
+      )
+    ).toBe(
+      "https://api.dublin.ie1.twilio.com/2010-04-01/Accounts/AC123/Messages/MM123/Media/ME123"
+    );
+    expect(twilioMediaResourceUrl({})).toBeUndefined();
   });
 
   it("deletes messages by sid", async () => {
