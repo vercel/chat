@@ -403,6 +403,7 @@ function createAgentSessionPayload(overrides?: {
   action?: "created" | "prompted";
   activityBody?: string;
   activityId?: string;
+  activitySignal?: string | null;
   appUserId?: string;
   commentId?: string;
   comment?: null;
@@ -482,6 +483,7 @@ function createAgentSessionPayload(overrides?: {
         type: overrides?.action === "prompted" ? "prompt" : "prompt",
         body: overrides?.activityBody ?? "Hello from app actor",
       },
+      signal: overrides?.activitySignal,
       user: {
         id: "user-456",
         name: "Test User",
@@ -1493,6 +1495,32 @@ describe("handleWebhook - agent session events", () => {
     const message = chat.processMessage.mock.calls[0][2];
     expect(message.threadId).toBe("linear:issue-123:s:agent-session-1");
     expect(message.text).toBe("Can you elaborate?");
+  });
+
+  it.each([
+    ["stop", "stop"],
+    ["an unknown signal", "future-signal"],
+    ["a null signal", null],
+    ["no signal", undefined],
+  ])("passes %s through on prompted events", async (_label, signal) => {
+    const logger = createMockLogger();
+    const adapter = createWebhookAdapter(logger, "agent-sessions");
+    const chat = createMockChatInstance({ state: createMockState(), logger });
+    (adapter as unknown as { chat: typeof chat }).chat = chat;
+
+    const payload = createAgentSessionPayload({
+      action: "prompted",
+      activityBody: "Stop request",
+      activitySignal: signal,
+    });
+    const body = JSON.stringify(payload);
+    await adapter.handleWebhook(buildWebhookRequest(body, signPayload(body)));
+
+    expect(chat.processMessage).toHaveBeenCalledTimes(1);
+    const message = chat.processMessage.mock.calls[0][2];
+    const raw = expectAgentSessionCommentRawMessage(message.raw);
+    expect(raw.agentActivitySignal).toBe(signal ?? undefined);
+    expect(message.text).toBe("Stop request");
   });
 
   it("routes prompted events without a source comment", async () => {
@@ -3331,6 +3359,59 @@ describe("fetchMessages", () => {
         (message) => message.threadId === "linear:issue-abc:s:session-789"
       )
     ).toBe(true);
+  });
+
+  it("should keep activity signals on fetched agent session messages", async () => {
+    const adapter = createWebhookAdapter(undefined, "agent-sessions");
+    setDefaultOrganizationId(adapter, "org-xyz");
+    setBotUserId(adapter, "bot-id");
+
+    const user = Promise.resolve({ id: "user-1", name: "Alice" });
+    const activities = vi.fn().mockResolvedValue({
+      nodes: [
+        {
+          id: "prompt-activity",
+          userId: "user-1",
+          createdAt: new Date("2025-06-01T10:00:00.000Z"),
+          updatedAt: new Date("2025-06-01T10:00:00.000Z"),
+          content: { type: "prompt", body: "User prompt" },
+          signal: null,
+          user,
+        },
+        {
+          id: "stop-activity",
+          userId: "user-1",
+          createdAt: new Date("2025-06-01T10:01:00.000Z"),
+          updatedAt: new Date("2025-06-01T10:01:00.000Z"),
+          content: { type: "prompt", body: "Stop request" },
+          signal: "stop",
+          user,
+        },
+      ],
+      pageInfo: { hasNextPage: false, hasPreviousPage: false },
+    });
+    const mockLinearClient = {
+      agentSession: vi.fn().mockResolvedValue({
+        id: "session-789",
+        issueId: "issue-abc",
+        comment: Promise.resolve(undefined),
+        activities,
+      }),
+    };
+    (
+      adapter as unknown as { linearClient: typeof mockLinearClient }
+    ).linearClient = mockLinearClient as never;
+
+    const result = await adapter.fetchMessages(
+      "linear:issue-abc:s:session-789"
+    );
+
+    expect(
+      result.messages.map(
+        (message) =>
+          expectAgentSessionCommentRawMessage(message.raw).agentActivitySignal
+      )
+    ).toEqual([undefined, "stop"]);
   });
 
   it("should surface root comment lookup failures", async () => {

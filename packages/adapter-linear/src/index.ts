@@ -1183,6 +1183,7 @@ export class LinearAdapter
         comment: commentData,
         agentSessionId: payload.agentSession.id,
         agentSessionPromptContext: payload.promptContext ?? undefined,
+        agentActivitySignal: agentActivity.signal ?? undefined,
       });
     }
 
@@ -2235,6 +2236,7 @@ export class LinearAdapter
           kind: "agent_session_comment",
           organizationId: this.organizationId,
           agentSessionId: agentSession.id,
+          agentActivitySignal: activity.signal ?? undefined,
           comment: {
             id: activity.sourceCommentId ?? activity.id,
             body: renderActivity(activity),

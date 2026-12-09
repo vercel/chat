@@ -286,6 +286,8 @@ Linear has four thread variants:
 
 When a user writes a comment, the bot replies within the same comment thread.
 
+When a user asks the agent to stop from Linear, the prompt arrives as a normal message with `message.raw.agentActivitySignal` set to `"stop"`. Linear expects the agent to stop working and post a final response or error activity. The field is undefined when the activity has no signal.
+
 ## Reactions
 
 | SDK emoji | Linear emoji |

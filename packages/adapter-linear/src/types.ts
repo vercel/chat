@@ -318,6 +318,7 @@ export interface LinearCommentRawMessage extends LinearRawMessageBase {
 export interface LinearAgentSessionCommentRawMessage
   extends LinearRawMessageBase {
   /** The agent session the comment belongs to. */
+  agentActivitySignal?: string;
   agentSessionId: string;
   /** The prompt context associated with this agent session comment. */
   agentSessionPromptContext?: string;
