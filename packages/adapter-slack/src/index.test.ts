@@ -14014,6 +14014,104 @@ describe("native stream rotation", () => {
     });
   });
 
+  /**
+   * Stream `parts` where Slack accepts only the first append and has expired
+   * the stream by the time it is stopped.
+   */
+  async function streamExpiringAfterFirstAppend(
+    parts: string[],
+    segments: ReturnType<typeof setup>["segments"],
+    adapter: ReturnType<typeof setup>["adapter"]
+  ) {
+    segments[0].append
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValue(null);
+    segments[0].stop.mockRejectedValue(expiredStreamError());
+    async function* stream() {
+      yield* parts;
+    }
+    return await adapter.stream(THREAD, stream());
+  }
+
+  it("does not repair an expired segment Slack accepted only whitespace for", async () => {
+    const { adapter, segments, update } = setup();
+
+    const result = await streamExpiringAfterFirstAppend(
+      ["   \n", "second\n"],
+      segments,
+      adapter
+    );
+
+    expect(update).not.toHaveBeenCalled();
+    expect(result?.id).toBe("1234567890.1");
+  });
+
+  it("leaves an open fence unclosed when the closer would pass Slack's limit", async () => {
+    const { adapter, segments, update } = setup();
+    const confirmed = `\`\`\`\n${"c".repeat(11_995)}\n`;
+
+    await streamExpiringAfterFirstAppend(
+      [confirmed, "more\n"],
+      segments,
+      adapter
+    );
+
+    expect(confirmed).toHaveLength(12_000);
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ markdown_text: confirmed })
+    );
+  });
+
+  it("closes an open fence on a new line when the confirmed text ends mid-line", async () => {
+    const { adapter, segments, update } = setup();
+
+    await streamExpiringAfterFirstAppend(
+      ["```ts\nconst a", " = 1;\n"],
+      segments,
+      adapter
+    );
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ markdown_text: "```ts\nconst a\n```" })
+    );
+  });
+
+  it("repairs a later segment with the table header it repeated", async () => {
+    await withClock(async (tick) => {
+      const { adapter, segments, update } = setup();
+      segments[1].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield "| a | b |\n|---|---|\n| 1 | 2 |\n";
+        tick(PAST_GRACE);
+        yield "| 3 | 4 |\n";
+        yield "| 5 | 6 |\n";
+      }
+
+      await adapter.stream(THREAD, stream());
+
+      expect(update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.1",
+        token: TOKEN,
+        markdown_text: "| a | b |\n|---|---|\n| 5 | 6 |\n",
+      });
+    });
+  });
+
+  it("does not repair an expired segment without a message ts", async () => {
+    const { adapter, segments, update } = setup();
+    (segments[0] as { ts?: string }).ts = undefined;
+
+    const result = await streamExpiringAfterFirstAppend(
+      ["first\n", "second\n"],
+      segments,
+      adapter
+    );
+
+    expect(update).not.toHaveBeenCalled();
+    expect(result?.id).toBe("1234567890.1");
+  });
+
   it("still propagates non-expiry failures during rotation", async () => {
     await withClock(async (tick) => {
       const { adapter, segments } = setup();
