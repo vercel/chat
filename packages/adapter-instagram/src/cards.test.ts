@@ -38,7 +38,7 @@ describe("Instagram cards", () => {
           payload: 'chat:{"a":"answer","v":"no"}',
         },
       ]);
-      expect(result.text).toContain("Is this helpful?");
+      expect(result.text).toBe("Choose\nIs this helpful?");
     }
   });
 
@@ -64,11 +64,12 @@ describe("Instagram cards", () => {
     const result = cardToInstagram(card);
     expect(result.type).toBe("template");
     if (result.type === "template") {
-      expect(result.payload).toMatchObject({
+      expect(result.payload).toEqual({
         template_type: "generic",
         elements: [
           {
             title: "Your order",
+            subtitle: "Ready to ship",
             image_url: "https://cdn.example.com/product.jpg",
             buttons: [
               {
@@ -97,8 +98,245 @@ describe("Instagram cards", () => {
         },
       ],
     };
-    expect(cardToInstagramText(card)).toContain("Status: Shipped");
+    expect(cardToInstagramText(card)).toBe(
+      "Order details\nStatus: Shipped\nCarrier: Correo Argentino"
+    );
     expect(cardToInstagram(card).type).toBe("text");
+  });
+
+  it("keeps link destinations in fallback text", () => {
+    const card: CardElement = {
+      type: "card",
+      title: "Read [the guide](https://x.dev/guide)",
+      subtitle: "**New** [notes](https://x.dev/notes)",
+      children: [
+        { type: "text", content: "See [the docs](https://x.dev)" },
+        {
+          type: "link",
+          label: "**Status** page",
+          url: "https://x.dev/status",
+        },
+      ],
+    };
+    expect(cardToInstagramText(card)).toBe(
+      [
+        "Read the guide (https://x.dev/guide)",
+        "New notes (https://x.dev/notes)",
+        "See the docs (https://x.dev)",
+        "Status page (https://x.dev/status)",
+      ].join("\n")
+    );
+  });
+
+  it("writes a link child whose label is its address once", () => {
+    const card: CardElement = {
+      type: "card",
+      children: [
+        { type: "link", label: "https://x.dev", url: "https://x.dev" },
+        { type: "link", label: "", url: "https://x.dev/empty" },
+        { type: "link", label: "Top", url: "#top" },
+      ],
+    };
+    expect(cardToInstagramText(card)).toBe(
+      ["https://x.dev", "https://x.dev/empty", "Top"].join("\n")
+    );
+  });
+
+  it("keeps link destinations for children nested in a section", () => {
+    const card: CardElement = {
+      type: "card",
+      children: [
+        {
+          type: "section",
+          children: [
+            { type: "text", content: "See [the docs](https://x.dev)" },
+            { type: "text", content: "[](#top)" },
+            { type: "link", label: "https://x.dev", url: "https://x.dev" },
+            { type: "link", label: "Status page", url: "https://x.dev/status" },
+          ],
+        },
+      ],
+    };
+    expect(cardToInstagramText(card)).toBe(
+      [
+        "See the docs (https://x.dev)",
+        "https://x.dev",
+        "Status page (https://x.dev/status)",
+      ].join("\n")
+    );
+  });
+
+  it("renders markdown in a generic template title and subtitle", () => {
+    const result = cardToInstagram({
+      type: "card",
+      title: "Read [the guide](https://x.dev/guide)",
+      subtitle: "**New** [notes](https://x.dev/notes)",
+      children: [
+        {
+          type: "actions",
+          children: [
+            { type: "link-button", label: "Open", url: "https://x.dev" },
+          ],
+        },
+      ],
+    });
+    expect(result).toEqual({
+      type: "template",
+      payload: {
+        template_type: "generic",
+        elements: [
+          {
+            title: "Read the guide (https://x.dev/guide)",
+            subtitle: "New notes (https://x.dev/notes)",
+            buttons: [{ type: "web_url", title: "Open", url: "https://x.dev" }],
+          },
+        ],
+      },
+    });
+  });
+
+  it.each([
+    ["the card text", [{ type: "text", content: "Body" }] as const, "Body"],
+    ["a placeholder when there is no text", [] as const, "Message"],
+  ])("falls back to %s when the title renders empty", (_name, children, expected) => {
+    const result = cardToInstagram({
+      type: "card",
+      title: "[](#top)",
+      children: [
+        ...children,
+        {
+          type: "actions",
+          children: [
+            { type: "link-button", label: "Open", url: "https://x.dev" },
+          ],
+        },
+      ],
+    });
+    expect(result).toEqual({
+      type: "template",
+      payload: {
+        template_type: "generic",
+        elements: [
+          {
+            title: expected,
+            buttons: [{ type: "web_url", title: "Open", url: "https://x.dev" }],
+          },
+        ],
+      },
+    });
+  });
+
+  it("leaves out a generic template subtitle that renders empty", () => {
+    const result = cardToInstagram({
+      type: "card",
+      title: "Title",
+      subtitle: "[](#top)",
+      children: [
+        {
+          type: "actions",
+          children: [
+            { type: "link-button", label: "Open", url: "https://x.dev" },
+          ],
+        },
+      ],
+    });
+    expect(result).toStrictEqual({
+      type: "template",
+      payload: {
+        template_type: "generic",
+        elements: [
+          {
+            title: "Title",
+            buttons: [{ type: "web_url", title: "Open", url: "https://x.dev" }],
+          },
+        ],
+      },
+    });
+  });
+
+  it.each([
+    {
+      name: "keeps a URL that ends at the 80-char limit",
+      title: `${"x".repeat(53)} [docs](https://x.dev/guide)`,
+      subtitle: `${"y".repeat(52)} [notes](https://x.dev/notes)`,
+      expectedTitle: `${"x".repeat(53)} docs (https://x.dev/guide)`,
+      expectedSubtitle: `${"y".repeat(52)} notes (https://x.dev/notes)`,
+      expectedLength: 80,
+    },
+    {
+      name: "drops a URL that the 80-char limit would cut",
+      title: `${"x".repeat(54)} [docs](https://x.dev/guide)`,
+      subtitle: `${"y".repeat(53)} [notes](https://x.dev/notes)`,
+      expectedTitle: `${"x".repeat(54)} docs…`,
+      expectedSubtitle: `${"y".repeat(53)} notes…`,
+      expectedLength: 60,
+    },
+  ])("$name in a generic template title and subtitle", (row) => {
+    const result = cardToInstagram({
+      type: "card",
+      title: row.title,
+      subtitle: row.subtitle,
+      children: [
+        {
+          type: "actions",
+          children: [
+            { type: "link-button", label: "Open", url: "https://x.dev" },
+          ],
+        },
+      ],
+    });
+    expect(row.expectedTitle).toHaveLength(row.expectedLength);
+    expect(row.expectedSubtitle).toHaveLength(row.expectedLength);
+    expect(result).toEqual({
+      type: "template",
+      payload: {
+        template_type: "generic",
+        elements: [
+          {
+            title: row.expectedTitle,
+            subtitle: row.expectedSubtitle,
+            buttons: [{ type: "web_url", title: "Open", url: "https://x.dev" }],
+          },
+        ],
+      },
+    });
+  });
+
+  it.each([
+    {
+      name: "keeps a URL that ends at the 640-char limit",
+      markdown: `${"word ".repeat(122)}abc [docs](https://x.dev/guide)`,
+      expected: `${"word ".repeat(122)}abc docs (https://x.dev/guide)`,
+      expectedLength: 640,
+    },
+    {
+      name: "drops a URL that the 640-char limit would cut",
+      markdown: `${"word ".repeat(122)}abcd [docs](https://x.dev/guide)`,
+      expected: `${"word ".repeat(122)}abcd docs…`,
+      expectedLength: 620,
+    },
+  ])("$name in button template text", (row) => {
+    const result = cardToInstagram({
+      type: "card",
+      children: [
+        { type: "text", content: row.markdown },
+        {
+          type: "actions",
+          children: [
+            { type: "link-button", label: "Open", url: "https://x.dev" },
+          ],
+        },
+      ],
+    });
+    expect(row.expected).toHaveLength(row.expectedLength);
+    expect(result).toEqual({
+      type: "template",
+      payload: {
+        template_type: "button",
+        text: row.expected,
+        buttons: [{ type: "web_url", title: "Open", url: "https://x.dev" }],
+      },
+    });
   });
 
   it("finds actions nested inside a section", () => {

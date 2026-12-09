@@ -46,6 +46,7 @@ import type {
   ListThreadsResult,
   Logger,
   ModalElement,
+  OptionsLoadEvent,
   RawMessage,
   ReactionEvent,
   StreamChunk,
@@ -98,6 +99,15 @@ import {
   parseDialogSubmitValues,
 } from "./modals";
 import {
+  optionsLoadResultToSearchResults,
+  SEARCH_CONTEXT_MAX_TRACKED,
+  SEARCH_CONTEXT_REFRESH_INTERVAL_MS,
+  SEARCH_INVOKE_TIMEOUT_MS,
+  searchInvokeResponse,
+  searchResultLimit,
+  type TeamsSearchInvokeResponse,
+} from "./search";
+import {
   conversationTypeFromActivity,
   decodeThreadId,
   encodeThreadId,
@@ -112,6 +122,7 @@ import type {
   TeamsPostableMessage,
   TeamsThreadId,
 } from "./types";
+import { parseTeamsSearchInvoke } from "./webhook/search";
 
 /**
  * Data payload from an Action.Submit button click. Teams merges the card's own
@@ -227,6 +238,8 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
   protected readonly formatConverter = new TeamsFormatConverter();
   protected readonly config: TeamsAdapterConfig;
   private readonly activeStreams = new Map<string, IStreamer>();
+  /** When each user's context was last written from a search invoke. */
+  private readonly searchContextCachedAt = new Map<string, number>();
   /**
    * Set while handling an activity that must not write into a DM's active
    * streamer, which belongs to the message request still in flight.
@@ -299,6 +312,11 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
       this.cacheUserContext(ctx.activity);
       await this.handleAdaptiveCardAction(ctx);
       return CARD_ACTION_INVOKE_ACK;
+    });
+
+    this.app.onCardSearch(async (ctx) => {
+      this.cacheSearchUserContext(ctx.activity);
+      return this.handleCardSearch(ctx);
     });
 
     // Teams expects an empty 200 for message/submitAction, which the SDK
@@ -560,6 +578,31 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
         )
         .catch(() => {});
     }
+  }
+
+  /**
+   * `cacheUserContext` for search invokes. Teams sends one per keystroke, so
+   * a user's context in a conversation is written at most once per
+   * `SEARCH_CONTEXT_REFRESH_INTERVAL_MS` on this instance.
+   */
+  protected cacheSearchUserContext(activity: Activity): void {
+    if (!(this.chat && activity.from?.id)) {
+      return;
+    }
+    const key = `${activity.from.id}:${activity.conversation?.id}`;
+    const now = Date.now();
+    const cachedAt = this.searchContextCachedAt.get(key);
+    if (
+      cachedAt !== undefined &&
+      now - cachedAt < SEARCH_CONTEXT_REFRESH_INTERVAL_MS
+    ) {
+      return;
+    }
+    if (this.searchContextCachedAt.size >= SEARCH_CONTEXT_MAX_TRACKED) {
+      this.searchContextCachedAt.clear();
+    }
+    this.searchContextCachedAt.set(key, now);
+    this.cacheUserContext(activity);
   }
 
   /**
@@ -852,6 +895,84 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
     this.withoutNativeStream(() =>
       chat.processAction(actionEvent, this.bridgeAdapter.getWebhookOptions())
     );
+  }
+
+  /**
+   * Handle Adaptive Card dynamic typeahead search invokes (application/search).
+   * Dispatches through `bot.onOptionsLoad`, keying on `value.dataset`.
+   */
+  protected async handleCardSearch(
+    ctx: IActivityContext<Activity>
+  ): Promise<TeamsSearchInvokeResponse> {
+    if (!this.chat) {
+      this.logger.warn("Chat instance not initialized, ignoring card.search");
+      return searchInvokeResponse();
+    }
+
+    const activity = ctx.activity;
+    const search = parseTeamsSearchInvoke(
+      (activity as { value?: unknown }).value
+    );
+    const actionId = search.dataset;
+    if (!actionId) {
+      this.logger.debug("Ignoring Teams card.search without a dataset");
+      return searchInvokeResponse();
+    }
+
+    const event: OptionsLoadEvent = {
+      actionId,
+      adapter: this,
+      query: search.queryText,
+      raw: activity,
+      user: this.authorFromActivity(activity),
+    };
+
+    this.logger.debug("Processing Teams card.search", {
+      actionId,
+      queryLength: search.queryText.length,
+    });
+
+    const chat = this.chat;
+    // The options go in the invoke response itself, so a handler that takes
+    // too long is answered with empty results instead of holding the request.
+    const timedOut = Symbol("card_search_timeout");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<typeof timedOut>((resolve) => {
+      timer = setTimeout(() => resolve(timedOut), SEARCH_INVOKE_TIMEOUT_MS);
+    });
+
+    try {
+      const load = this.withoutNativeStream(() =>
+        chat.processOptionsLoad(event, this.bridgeAdapter.getWebhookOptions())
+      );
+      const result = await Promise.race([load, timeout]);
+      if (result === timedOut) {
+        this.logger.warn("Teams card.search timed out", {
+          actionId,
+          timeoutMs: SEARCH_INVOKE_TIMEOUT_MS,
+        });
+        load.catch((error) =>
+          this.logger.error("Teams card.search failed after timeout", {
+            actionId,
+            error,
+          })
+        );
+        return searchInvokeResponse();
+      }
+      if (!result) {
+        this.logger.debug("Teams card.search returned no options", {
+          actionId,
+        });
+      }
+      return searchInvokeResponse(
+        optionsLoadResultToSearchResults(result, searchResultLimit(search.top))
+      );
+    } catch (error) {
+      this.logger.error("Teams card.search failed", { actionId, error });
+      return searchInvokeResponse();
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**

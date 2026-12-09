@@ -1,5 +1,41 @@
 # @chat-adapter/teams
 
+## 4.47.0
+
+### Minor Changes
+
+- 7130140: Add support for Microsoft Teams Adaptive Card dynamic typeahead search invokes (`application/search` / `card.search`) and `<ExternalSelect>` in Teams modals.
+  
+  Incoming `application/search` invokes run through the verified webhook pipeline, cache user context, and dispatch to `bot.onOptionsLoad` with `value.dataset` as `actionId`, `value.queryText` as `query`, and the full Teams activity as `raw`. Returned `SelectOptionElement[]` or `OptionsLoadGroup[]` entries are mapped to Microsoft's synchronous `SearchInvokeResponse` (option groups are flattened in order, a repeated `value` is listed once, and the response holds at most `queryOptions.top` results, capped at 100). The adapter answers a verified invoke with an HTTP 200 response. `results` is empty when no matching handler returns options, the matching handlers take longer than 2.5 seconds in total, or the invoke has no `dataset`.
+  
+  In modals (`modals.ts` and `@chat-adapter/teams/modals`), `<ExternalSelect>` now renders as an `Input.ChoiceSet` with `style: "filtered"` and `choices.data` (`Data.Query`) targeting `select.id`, including `initialOption` as an initial choice and value when set. `parseTeamsWebhookBody` from `@chat-adapter/teams/webhook` returns the new `card_search` kind with `dataset`, `queryText`, `top`, and `skip`.
+
+### Patch Changes
+
+- Updated dependencies [6f9a7b5]
+  - chat@4.47.0
+  - @chat-adapter/shared@4.47.0
+
+## 4.46.0
+
+### Minor Changes
+
+- 566e586: Add an optional `feedbackButtons` field to `PostableRaw`, `PostableMarkdown`, `PostableAst`, `PostableCard`, `StreamingPlanOptions`, and `StreamOptions`. When it's `true`, adapters that support native feedback buttons per message show them. The Teams adapter shows Teams' thumbs up and thumbs down buttons on new, edited, channel, targeted, and streamed messages, and on raw Adaptive Cards. An edit must set the flag again to keep the buttons. Clicks dispatch through `bot.onAction("message_feedback")` with the value `"positive"` or `"negative"`, the same as the Slack adapter's feedback buttons, and any comment the user typed is in `event.values.feedback`.
+  
+  With post+edit streaming, the buttons are added once the stream finishes, so a partial answer can't be rated. `channel.post()` now consumes a `StreamingPlan` and posts its text as one message with the plan's `aiGenerated` and `feedbackButtons` flags. Before, it posted an empty message and never read the stream.
+  
+  In the Teams adapter, handlers for actions, feedback clicks, reactions, dialogs, installs, and member joins no longer write into the native stream of a DM reply that is still in progress. They post a separate message. `parseTeamsWebhookBody` from `@chat-adapter/teams/webhook` returns the new `message_feedback` kind for feedback clicks.
+
+### Patch Changes
+
+- befc385: Send image `attachments` on Teams messages instead of dropping them. An image with `data` or `fetchData` is sent inline as a base64 data URI, and an image with only an HTTPS `url` is sent by reference. Other attachment types are skipped with a warning and the rest of the message still posts.
+- Updated dependencies [859d012]
+- Updated dependencies [34d5336]
+- Updated dependencies [566e586]
+- Updated dependencies [4ff668d]
+  - @chat-adapter/shared@4.46.0
+  - chat@4.46.0
+
 ## 4.45.0
 
 ### Minor Changes

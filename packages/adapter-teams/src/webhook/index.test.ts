@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { sampleSearchInvoke } from "../test-utils";
 import {
   extractTeamsAttachments,
   extractTeamsContinuation,
@@ -78,6 +79,67 @@ describe("Teams webhook primitives", () => {
         type: "invoke",
       })
     ).toMatchObject({ kind: "dialog_submit" });
+  });
+
+  it("classifies application/search invokes with their query and paging", () => {
+    const searchInvoke = sampleSearchInvoke();
+
+    const payload = parseTeamsWebhookBody(searchInvoke);
+
+    expect(payload).toMatchObject({
+      dataset: "assignee",
+      kind: "card_search",
+      queryText: "ada",
+      skip: 0,
+      top: 15,
+      user: {
+        aadObjectId: searchInvoke.from.aadObjectId,
+        id: searchInvoke.from.id,
+        name: "Test User",
+      },
+    });
+    expect(payload.raw).toBe(searchInvoke);
+
+    expect(
+      parseTeamsWebhookBody({
+        ...searchInvoke,
+        value: {
+          ...searchInvoke.value,
+          queryOptions: { top: 25, skip: 50 },
+        },
+      })
+    ).toMatchObject({ kind: "card_search", skip: 50, top: 25 });
+  });
+
+  it("tolerates missing or malformed fields on application/search invokes", () => {
+    const searchInvoke = sampleSearchInvoke();
+    const missing = parseTeamsWebhookBody({
+      ...searchInvoke,
+      value: undefined,
+    });
+    expect(missing).toMatchObject({
+      kind: "card_search",
+      queryText: "",
+    });
+    expect(missing).not.toHaveProperty("dataset");
+    expect(missing).not.toHaveProperty("top");
+    expect(missing).not.toHaveProperty("skip");
+
+    const malformed = parseTeamsWebhookBody({
+      ...searchInvoke,
+      value: {
+        dataset: 42,
+        queryText: null,
+        queryOptions: { top: Number.NaN, skip: "0" },
+      },
+    });
+    expect(malformed).toMatchObject({
+      kind: "card_search",
+      queryText: "",
+    });
+    expect(malformed).not.toHaveProperty("dataset");
+    expect(malformed).not.toHaveProperty("top");
+    expect(malformed).not.toHaveProperty("skip");
   });
 
   it("classifies reaction and lifecycle activities", () => {

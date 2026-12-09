@@ -41,6 +41,7 @@ import {
 import { cardToInstagram, decodeInstagramCallbackData } from "./cards";
 import { downloadInstagramAttachment } from "./fetch";
 import { InstagramFormatConverter } from "./markdown";
+import { truncateUtf8 } from "./truncate";
 import type {
   InstagramAdapterConfig,
   InstagramAttachment,
@@ -1055,23 +1056,6 @@ export function createInstagramAdapter(
     logger: config?.logger ?? new ConsoleLogger("info").child("instagram"),
     userName: config?.userName,
   });
-}
-
-function truncateUtf8(text: string, maxBytes: number): string {
-  const encoder = new TextEncoder();
-  if (encoder.encode(text).byteLength <= maxBytes) {
-    return text;
-  }
-  const suffix = "...";
-  const available = maxBytes - encoder.encode(suffix).byteLength;
-  let result = "";
-  for (const character of text) {
-    if (encoder.encode(result + character).byteLength > available) {
-      break;
-    }
-    result += character;
-  }
-  return result + suffix;
 }
 
 async function toInstagramBuffer(

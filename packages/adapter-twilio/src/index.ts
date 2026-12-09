@@ -29,11 +29,13 @@ import {
   deleteTwilioMessage,
   fetchTwilioMedia,
   fetchTwilioMessage,
+  listTwilioMessageMedia,
   listTwilioMessages,
   sendTwilioMessage,
   sendTwilioTypingIndicator,
   type TwilioApiOptions,
   type TwilioMessageResource,
+  twilioMediaResourceUrl,
 } from "./api";
 import { getOrCreateTwilioContent } from "./api/content";
 import {
@@ -166,16 +168,21 @@ export class TwilioAdapter
     }
 
     if (payload.kind === "status") {
-      if (payload.eventType) {
-        this.logger.debug("Twilio status event", {
-          eventType: payload.eventType,
-          messageSid: payload.messageSid,
-          channelPrefix: payload.channelPrefix,
-        });
-      }
+      this.logger.debug("Twilio status callback", {
+        channelPrefix: payload.channelPrefix,
+        eventType: payload.eventType,
+        messageSid: payload.messageSid,
+        messageStatus: payload.messageStatus,
+      });
       return twimlResponse();
     }
 
+    this.logger.debug("Twilio webhook ignored - unsupported payload", {
+      messageSid:
+        payload.raw.get("MessageSid") ??
+        payload.raw.get("SmsMessageSid") ??
+        undefined,
+    });
     return twimlResponse();
   }
 
@@ -449,7 +456,11 @@ export class TwilioAdapter
         ...this.apiOptions(),
         messageSid: messageId,
       });
-      return this.parseTwilioResource(raw, thread);
+      return this.parseTwilioResource(
+        raw,
+        thread,
+        await this.resourceAttachments(raw)
+      );
     } catch {
       return null;
     }
@@ -475,13 +486,18 @@ export class TwilioAdapter
         to: thread.sender,
       }),
     ]);
-    const messages = [...outbound, ...inbound]
-      .map((raw) => this.parseTwilioResource(raw, thread))
-      .sort(
-        (left, right) =>
-          left.metadata.dateSent.getTime() - right.metadata.dateSent.getTime()
-      )
-      .slice(-limit);
+    const recent = [...outbound, ...inbound]
+      .map((raw) => ({
+        raw,
+        sentAt: dateFromTwilio(raw.date_sent ?? raw.date_created).getTime(),
+      }))
+      .sort((left, right) => left.sentAt - right.sentAt)
+      .slice(-limit)
+      .map(({ raw }) => raw);
+    const attachments = await this.resourceAttachmentsBySid(recent);
+    const messages = recent.map((raw) =>
+      this.parseTwilioResource(raw, thread, attachments.get(raw.sid))
+    );
     return { messages };
   }
 
@@ -585,9 +601,69 @@ export class TwilioAdapter
     });
   }
 
+  // A message resource only reports a media count, so the media itself needs
+  // one more request. A failed lookup returns no attachments so the message
+  // text is still usable.
+  protected async resourceAttachments(
+    raw: TwilioMessageResource
+  ): Promise<Attachment[]> {
+    if (!hasResourceMedia(raw)) {
+      return [];
+    }
+    try {
+      const media = await listTwilioMessageMedia({
+        ...this.apiOptions(),
+        messageSid: raw.sid,
+      });
+      const attachments: Attachment[] = [];
+      for (const item of media) {
+        const url = twilioMediaResourceUrl(item, { apiUrl: this.apiUrl });
+        if (url) {
+          attachments.push(
+            this.twilioAttachment({
+              contentType: item.content_type ?? undefined,
+              url,
+            })
+          );
+        }
+      }
+      return attachments;
+    } catch (error) {
+      this.logger.warn("Twilio media lookup failed", {
+        error: String(error),
+        messageSid: raw.sid,
+      });
+      return [];
+    }
+  }
+
+  // History can hold many media messages, so the lookups run a few at a time
+  // instead of all at once.
+  protected async resourceAttachmentsBySid(
+    resources: TwilioMessageResource[]
+  ): Promise<Map<string, Attachment[]>> {
+    const withMedia = resources.filter(hasResourceMedia);
+    const attachments = new Map<string, Attachment[]>();
+    for (
+      let start = 0;
+      start < withMedia.length;
+      start += MEDIA_LOOKUP_BATCH_SIZE
+    ) {
+      const batch = withMedia.slice(start, start + MEDIA_LOOKUP_BATCH_SIZE);
+      const results = await Promise.all(
+        batch.map((raw) => this.resourceAttachments(raw))
+      );
+      for (const [index, raw] of batch.entries()) {
+        attachments.set(raw.sid, results[index] ?? []);
+      }
+    }
+    return attachments;
+  }
+
   protected parseTwilioResource(
     raw: TwilioMessageResource,
-    fallbackThread: TwilioThreadId | undefined
+    fallbackThread: TwilioThreadId | undefined,
+    attachments: Attachment[] = []
   ): Message<TwilioRawMessage> {
     const isMe = raw.direction?.startsWith("outbound") ?? false;
     const from =
@@ -607,7 +683,7 @@ export class TwilioAdapter
         }
       : { recipient: from, sender: to };
     return new Message({
-      attachments: [],
+      attachments,
       author: this.author(isMe ? thread.sender : from, isMe),
       formatted: this.formatConverter.parseIncoming(text).formatted,
       id: raw.sid,
@@ -795,6 +871,7 @@ export function createTwilioAdapter(
 }
 
 const HTTP_URL_PATTERN = /^https?:\/\//;
+const MEDIA_LOOKUP_BATCH_SIZE = 5;
 
 // Button webhooks without a MessageSid get a synthetic `action:` id, which
 // Twilio would reject as a typing target.
@@ -807,6 +884,10 @@ function isTwilioWebhookPayload(
   raw: TwilioRawMessage
 ): raw is TwilioWebhookPayload {
   return "kind" in raw;
+}
+
+function hasResourceMedia(raw: TwilioMessageResource): boolean {
+  return Number(raw.num_media ?? 0) > 0;
 }
 
 function dateFromTwilio(value: string | null | undefined): Date {

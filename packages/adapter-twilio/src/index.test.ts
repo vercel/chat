@@ -154,6 +154,38 @@ describe("TwilioAdapter", () => {
     });
   });
 
+  it("routes media-only MMS webhooks to chat processing", async () => {
+    const chat = createMockChatInstance();
+    const adapter = createTwilioAdapter({
+      fetch: mockFetch("media"),
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    const response = await adapter.handleWebhook(
+      formRequest({
+        Body: "",
+        From: "+15550000002",
+        MediaContentType0: "image/jpeg",
+        MediaUrl0: "https://api.twilio.com/media/photo",
+        MessageSid: "SM123",
+        NumMedia: "1",
+        SmsStatus: "received",
+        To: "+15550000001",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(chat.processMessage).toHaveBeenCalledOnce();
+    const [, , message] = chat.processMessage.mock.calls[0] ?? [];
+    expect(message.text).toBe("");
+    expect(message.attachments[0]).toMatchObject({
+      mimeType: "image/jpeg",
+      type: "image",
+      url: "https://api.twilio.com/media/photo",
+    });
+  });
+
   it("rehydrates private media fetchers with adapter credentials", async () => {
     const fetch = mockFetch("photo");
     const adapter = createTwilioAdapter({
@@ -831,7 +863,9 @@ describe("TwilioAdapter", () => {
 
   it("returns TwiML for status webhooks", async () => {
     const chat = createMockChatInstance();
+    const logger = createMockLogger();
     const adapter = createTwilioAdapter({
+      logger,
       webhookVerifier: () => true,
     });
     await adapter.initialize(chat);
@@ -850,6 +884,592 @@ describe("TwilioAdapter", () => {
     expect(response.status).toBe(200);
     expect(chat.processMessage).not.toHaveBeenCalled();
     expect(chat.processAction).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith("Twilio status callback", {
+      channelPrefix: "rcs",
+      eventType: "READ",
+      messageSid: "SM123",
+      messageStatus: "delivered",
+    });
+  });
+
+  it("logs the SmsMessageSid of an ignored webhook without a MessageSid", async () => {
+    const chat = createMockChatInstance();
+    const logger = createMockLogger();
+    const adapter = createTwilioAdapter({
+      logger,
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    const response = await adapter.handleWebhook(
+      formRequest({
+        Body: "",
+        From: "+15550000002",
+        NumMedia: "0",
+        SmsMessageSid: "SM127",
+        SmsStatus: "received",
+        To: "+15550000001",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith(
+      "Twilio webhook ignored - unsupported payload",
+      { messageSid: "SM127" }
+    );
+  });
+
+  it("does not dispatch status callbacks that carry message content", async () => {
+    const chat = createMockChatInstance();
+    const logger = createMockLogger();
+    const adapter = createTwilioAdapter({
+      fetch: mockFetch("media"),
+      logger,
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    // Apart from the status, this request has everything an inbound message
+    // has, so only the status value keeps it from being dispatched.
+    const status = await adapter.handleWebhook(
+      formRequest({
+        Body: "photo attached",
+        From: "+15550000001",
+        MediaContentType0: "image/jpeg",
+        MediaUrl0: "https://api.twilio.com/media/photo",
+        MessageSid: "MM123",
+        MessageStatus: "delivered",
+        NumMedia: "1",
+        SmsStatus: "delivered",
+        To: "+15550000002",
+      })
+    );
+
+    expect(status.status).toBe(200);
+    expect(await status.text()).toBe("<Response></Response>");
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.processAction).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith("Twilio status callback", {
+      channelPrefix: undefined,
+      eventType: undefined,
+      messageSid: "MM123",
+      messageStatus: "delivered",
+    });
+
+    const inbound = await adapter.handleWebhook(
+      formRequest({
+        Body: "",
+        From: "+15550000002",
+        MediaContentType0: "image/jpeg",
+        MediaUrl0: "https://api.twilio.com/media/photo",
+        MessageSid: "MM124",
+        NumMedia: "1",
+        SmsStatus: "received",
+        To: "+15550000001",
+      })
+    );
+
+    expect(inbound.status).toBe(200);
+    expect(chat.processMessage).toHaveBeenCalledOnce();
+    expect(chat.processMessage).toHaveBeenCalledWith(
+      adapter,
+      "twilio:%2B15550000001:%2B15550000002",
+      expect.objectContaining({ id: "MM124", text: "" }),
+      undefined
+    );
+  });
+
+  it("does not dispatch inbound webhooks without usable content", async () => {
+    const chat = createMockChatInstance();
+    const logger = createMockLogger();
+    const adapter = createTwilioAdapter({
+      fetch: mockFetch("media"),
+      logger,
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    const ignored = await adapter.handleWebhook(
+      formRequest({
+        Body: "",
+        From: "+15550000002",
+        MessageSid: "MM125",
+        NumMedia: "1",
+        SmsStatus: "received",
+        To: "+15550000001",
+      })
+    );
+
+    expect(ignored.status).toBe(200);
+    expect(await ignored.text()).toBe("<Response></Response>");
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.processAction).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith(
+      "Twilio webhook ignored - unsupported payload",
+      { messageSid: "MM125" }
+    );
+
+    const inbound = await adapter.handleWebhook(
+      formRequest({
+        Body: "hello",
+        From: "+15550000002",
+        MessageSid: "SM126",
+        NumMedia: "0",
+        SmsStatus: "received",
+        To: "+15550000001",
+      })
+    );
+
+    expect(inbound.status).toBe(200);
+    expect(chat.processMessage).toHaveBeenCalledOnce();
+    expect(chat.processMessage).toHaveBeenCalledWith(
+      adapter,
+      "twilio:%2B15550000001:%2B15550000002",
+      expect.objectContaining({ id: "SM126", text: "hello" }),
+      undefined
+    );
+  });
+
+  it("routes button taps with SmsStatus=received to processAction", async () => {
+    const chat = createMockChatInstance();
+    const adapter = createTwilioAdapter({
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    const response = await adapter.handleWebhook(
+      formRequest({
+        ButtonPayload: 'chat:{"a":"approve","v":"prod"}',
+        ButtonText: "Approve",
+        From: "rcs:+15550000002",
+        MessageSid: "SM789",
+        NumMedia: "0",
+        SmsStatus: "received",
+        To: "rcs:+15550000001",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.processAction).toHaveBeenCalledOnce();
+    expect(chat.processAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionId: "approve",
+        messageId: "SM789",
+        threadId: "twilio:rcs%3A%2B15550000001:rcs%3A%2B15550000002",
+        user: expect.objectContaining({ userId: "rcs:+15550000002" }),
+        value: "prod",
+      }),
+      undefined
+    );
+  });
+
+  it("logs status callbacks that have no EventType", async () => {
+    const chat = createMockChatInstance();
+    const logger = createMockLogger();
+    const adapter = createTwilioAdapter({
+      logger,
+      webhookVerifier: () => true,
+    });
+    await adapter.initialize(chat);
+
+    const response = await adapter.handleWebhook(
+      formRequest({
+        From: "+15550000001",
+        MessageSid: "SM123",
+        MessageStatus: "undelivered",
+        SmsStatus: "undelivered",
+        To: "+15550000002",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(logger.debug).toHaveBeenCalledWith("Twilio status callback", {
+      channelPrefix: undefined,
+      eventType: undefined,
+      messageSid: "SM123",
+      messageStatus: "undelivered",
+    });
+  });
+
+  describe("stored message media", () => {
+    const threadId = "twilio:%2B15550000001:%2B15550000002";
+    const mediaListUrl = (messageSid: string) =>
+      `https://api.twilio.com/2010-04-01/Accounts/AC123/Messages/${messageSid}/Media.json`;
+    const mediaUrl = (messageSid: string, mediaSid: string) =>
+      `https://api.twilio.com/2010-04-01/Accounts/AC123/Messages/${messageSid}/Media/${mediaSid}`;
+    const mediaItem = (messageSid: string, mediaSid: string) => ({
+      content_type: "image/jpeg",
+      parent_sid: messageSid,
+      sid: mediaSid,
+      uri: `/2010-04-01/Accounts/AC123/Messages/${messageSid}/Media/${mediaSid}.json`,
+    });
+    const inboundResource = (
+      sid: string,
+      numMedia: string,
+      dateSent: string
+    ) => ({
+      body: "",
+      date_sent: dateSent,
+      direction: "inbound",
+      from: "+15550000002",
+      num_media: numMedia,
+      sid,
+      to: "+15550000001",
+    });
+
+    // Answers each Twilio URL from `routes`; an unrouted request throws so a
+    // test cannot pass on a response meant for another endpoint.
+    function routedFetch(routes: Record<string, () => Response>) {
+      return vi.fn(async (input: URL | RequestInfo, _init?: RequestInit) => {
+        const route = routes[String(input)];
+        if (!route) {
+          throw new Error(`Unexpected Twilio request: ${String(input)}`);
+        }
+        return route();
+      });
+    }
+
+    function requestedUrls(fetch: ReturnType<typeof routedFetch>): string[] {
+      return fetch.mock.calls.map((call) => String(call[0]));
+    }
+
+    it("attaches media to a fetched message", async () => {
+      const messageUrl =
+        "https://api.twilio.com/2010-04-01/Accounts/AC123/Messages/MM901.json";
+      const fetch = routedFetch({
+        [messageUrl]: () =>
+          Response.json(
+            inboundResource("MM901", "1", "Mon, 01 Jan 2024 00:00:00 +0000")
+          ),
+        [mediaListUrl("MM901")]: () =>
+          Response.json({ media_list: [mediaItem("MM901", "ME1")] }),
+        [mediaUrl("MM901", "ME1")]: () => new Response("photo-bytes"),
+      });
+      const adapter = createTwilioAdapter({
+        accountSid: "AC123",
+        authToken: AUTH_TOKEN,
+        fetch,
+      });
+
+      const message = await adapter.fetchMessage(threadId, "MM901");
+
+      expect(message?.text).toBe("");
+      expect(message?.attachments).toHaveLength(1);
+      expect(message?.attachments[0]).toMatchObject({
+        fetchMetadata: { twilioMediaUrl: mediaUrl("MM901", "ME1") },
+        mimeType: "image/jpeg",
+        type: "image",
+        url: mediaUrl("MM901", "ME1"),
+      });
+      expect(requestedUrls(fetch)).toEqual([messageUrl, mediaListUrl("MM901")]);
+
+      const data = await message?.attachments[0]?.fetchData?.();
+
+      expect(data?.toString()).toBe("photo-bytes");
+      expect(requestedUrls(fetch)).toEqual([
+        messageUrl,
+        mediaListUrl("MM901"),
+        mediaUrl("MM901", "ME1"),
+      ]);
+      expect(
+        new Headers(fetch.mock.calls[2]?.[1]?.headers).get("authorization")
+      ).toBe(`Basic ${btoa(`AC123:${AUTH_TOKEN}`)}`);
+    });
+
+    it("does not look up media for a message without any", async () => {
+      const messageUrl =
+        "https://api.twilio.com/2010-04-01/Accounts/AC123/Messages/SM902.json";
+      const fetch = routedFetch({
+        [messageUrl]: () =>
+          Response.json({
+            ...inboundResource("SM902", "0", "Mon, 01 Jan 2024 00:00:00 +0000"),
+            body: "hello",
+          }),
+      });
+      const adapter = createTwilioAdapter({
+        accountSid: "AC123",
+        authToken: AUTH_TOKEN,
+        fetch,
+      });
+
+      const message = await adapter.fetchMessage(threadId, "SM902");
+
+      expect(message?.text).toBe("hello");
+      expect(message?.attachments).toEqual([]);
+      expect(requestedUrls(fetch)).toEqual([messageUrl]);
+    });
+
+    it("returns the message without attachments when the media lookup fails", async () => {
+      const messageUrl =
+        "https://api.twilio.com/2010-04-01/Accounts/AC123/Messages/MM903.json";
+      const fetch = routedFetch({
+        [messageUrl]: () =>
+          Response.json({
+            ...inboundResource("MM903", "1", "Mon, 01 Jan 2024 00:00:00 +0000"),
+            body: "caption",
+          }),
+        [mediaListUrl("MM903")]: () =>
+          Response.json({ code: 20500, message: "error" }, { status: 500 }),
+      });
+      const logger = createMockLogger();
+      const adapter = createTwilioAdapter({
+        accountSid: "AC123",
+        authToken: AUTH_TOKEN,
+        fetch,
+        logger,
+      });
+
+      const message = await adapter.fetchMessage(threadId, "MM903");
+
+      expect(message?.id).toBe("MM903");
+      expect(message?.text).toBe("caption");
+      expect(message?.attachments).toEqual([]);
+      expect(requestedUrls(fetch)).toEqual([messageUrl, mediaListUrl("MM903")]);
+      expect(logger.warn).toHaveBeenCalledWith("Twilio media lookup failed", {
+        error: expect.stringContaining("HTTP 500"),
+        messageSid: "MM903",
+      });
+    });
+
+    it("builds media URLs on the configured API origin", async () => {
+      const apiUrl = "https://api.dublin.ie1.twilio.com";
+      const messageUrl = `${apiUrl}/2010-04-01/Accounts/AC123/Messages/MM904.json`;
+      const regionalMediaUrl = `${apiUrl}/2010-04-01/Accounts/AC123/Messages/MM904/Media/ME1`;
+      const fetch = routedFetch({
+        [messageUrl]: () =>
+          Response.json(
+            inboundResource("MM904", "1", "Mon, 01 Jan 2024 00:00:00 +0000")
+          ),
+        [`${apiUrl}/2010-04-01/Accounts/AC123/Messages/MM904/Media.json`]: () =>
+          Response.json({ media_list: [mediaItem("MM904", "ME1")] }),
+        [regionalMediaUrl]: () => new Response("photo-bytes"),
+      });
+      const adapter = createTwilioAdapter({
+        accountSid: "AC123",
+        apiUrl,
+        authToken: AUTH_TOKEN,
+        fetch,
+      });
+
+      const message = await adapter.fetchMessage(threadId, "MM904");
+
+      expect(message?.attachments.map((attachment) => attachment.url)).toEqual([
+        regionalMediaUrl,
+      ]);
+      const data = await message?.attachments[0]?.fetchData?.();
+      expect(data?.toString()).toBe("photo-bytes");
+    });
+
+    it("looks up media only for the history messages it returns", async () => {
+      const listUrl = (from: string, to: string) =>
+        `https://api.twilio.com/2010-04-01/Accounts/AC123/Messages.json?From=${encodeURIComponent(from)}&To=${encodeURIComponent(to)}`;
+      const fetch = routedFetch({
+        [listUrl("+15550000001", "+15550000002")]: () =>
+          Response.json({
+            messages: [
+              {
+                body: "reply",
+                date_sent: "Mon, 01 Jan 2024 00:02:00 +0000",
+                direction: "outbound-api",
+                from: "+15550000001",
+                num_media: "0",
+                sid: "SM2",
+                to: "+15550000002",
+              },
+            ],
+          }),
+        [listUrl("+15550000002", "+15550000001")]: () =>
+          Response.json({
+            messages: [
+              inboundResource("MM3", "1", "Mon, 01 Jan 2024 00:03:00 +0000"),
+              inboundResource("MM1", "1", "Mon, 01 Jan 2024 00:01:00 +0000"),
+            ],
+          }),
+        [mediaListUrl("MM3")]: () =>
+          Response.json({ media_list: [mediaItem("MM3", "ME3")] }),
+      });
+      const adapter = createTwilioAdapter({
+        accountSid: "AC123",
+        authToken: AUTH_TOKEN,
+        fetch,
+      });
+
+      const { messages } = await adapter.fetchMessages(threadId, { limit: 2 });
+
+      expect(messages.map((message) => message.id)).toEqual(["SM2", "MM3"]);
+      expect(messages[0]?.attachments).toEqual([]);
+      expect(messages[1]?.attachments).toHaveLength(1);
+      expect(messages[1]?.attachments[0]).toMatchObject({
+        mimeType: "image/jpeg",
+        type: "image",
+        url: mediaUrl("MM3", "ME3"),
+      });
+      expect(requestedUrls(fetch)).not.toContain(mediaListUrl("MM1"));
+      expect(requestedUrls(fetch)).toHaveLength(3);
+    });
+
+    it("keeps history when one media lookup fails or an item has no uri", async () => {
+      const listUrl = (from: string, to: string) =>
+        `https://api.twilio.com/2010-04-01/Accounts/AC123/Messages.json?From=${encodeURIComponent(from)}&To=${encodeURIComponent(to)}`;
+      const fetch = routedFetch({
+        [listUrl("+15550000001", "+15550000002")]: () =>
+          Response.json({
+            messages: [
+              {
+                body: "",
+                date_sent: "Mon, 01 Jan 2024 00:02:00 +0000",
+                direction: "outbound-api",
+                from: "+15550000001",
+                num_media: "1",
+                sid: "MM2",
+                to: "+15550000002",
+              },
+            ],
+          }),
+        [listUrl("+15550000002", "+15550000001")]: () =>
+          Response.json({
+            messages: [
+              inboundResource("MM1", "1", "Mon, 01 Jan 2024 00:01:00 +0000"),
+              inboundResource("MM3", "2", "Mon, 01 Jan 2024 00:03:00 +0000"),
+            ],
+          }),
+        [mediaListUrl("MM1")]: () =>
+          Response.json({ code: 20500, message: "error" }, { status: 500 }),
+        [mediaListUrl("MM2")]: () =>
+          Response.json({ media_list: [mediaItem("MM2", "ME2")] }),
+        [mediaListUrl("MM3")]: () =>
+          Response.json({
+            media_list: [
+              { content_type: "image/png", sid: "ME0" },
+              { ...mediaItem("MM3", "ME3"), content_type: null },
+            ],
+          }),
+      });
+      const logger = createMockLogger();
+      const adapter = createTwilioAdapter({
+        accountSid: "AC123",
+        authToken: AUTH_TOKEN,
+        fetch,
+        logger,
+      });
+
+      const { messages } = await adapter.fetchMessages(threadId);
+
+      expect(messages.map((message) => message.id)).toEqual([
+        "MM1",
+        "MM2",
+        "MM3",
+      ]);
+      expect(messages[0]?.attachments).toEqual([]);
+      expect(messages[1]?.author.isMe).toBe(true);
+      expect(messages[1]?.attachments.map((item) => item.url)).toEqual([
+        mediaUrl("MM2", "ME2"),
+      ]);
+      expect(messages[2]?.attachments.map((item) => item.url)).toEqual([
+        mediaUrl("MM3", "ME3"),
+      ]);
+      expect(messages[2]?.attachments[0]?.mimeType).toBeUndefined();
+      expect(messages[2]?.attachments[0]?.type).toBe("file");
+      expect(logger.warn).toHaveBeenCalledOnce();
+      expect(logger.warn).toHaveBeenCalledWith("Twilio media lookup failed", {
+        error: expect.stringContaining("HTTP 500"),
+        messageSid: "MM1",
+      });
+    });
+
+    it("limits how many media lookups run at once", async () => {
+      const sids = ["MM1", "MM2", "MM3", "MM4", "MM5", "MM6", "MM7"];
+      let inFlight = 0;
+      let peak = 0;
+      const fetch = vi.fn(async (input: URL | RequestInfo) => {
+        const url = String(input);
+        if (url.includes("/Messages.json?From=%2B15550000001")) {
+          return Response.json({ messages: [] });
+        }
+        if (url.includes("/Messages.json?From=%2B15550000002")) {
+          return Response.json({
+            messages: sids.map((sid, index) =>
+              inboundResource(
+                sid,
+                "1",
+                `Mon, 01 Jan 2024 00:0${index}:00 +0000`
+              )
+            ),
+          });
+        }
+        const sid = sids.find((item) => url === mediaListUrl(item));
+        if (!sid) {
+          throw new Error(`Unexpected Twilio request: ${url}`);
+        }
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight -= 1;
+        return Response.json({ media_list: [mediaItem(sid, "ME1")] });
+      });
+      const adapter = createTwilioAdapter({
+        accountSid: "AC123",
+        authToken: AUTH_TOKEN,
+        fetch,
+      });
+
+      const { messages } = await adapter.fetchMessages(threadId);
+
+      expect(peak).toBe(5);
+      expect(
+        messages.map((message) => message.attachments.map((item) => item.url))
+      ).toEqual(sids.map((sid) => [mediaUrl(sid, "ME1")]));
+      const lookups = fetch.mock.calls
+        .map((call) => String(call[0]))
+        .filter((url) => url.endsWith("/Media.json"));
+      expect(lookups).toEqual(sids.map((sid) => mediaListUrl(sid)));
+    });
+
+    it("orders history by date_created when date_sent is missing", async () => {
+      const listUrl = (from: string, to: string) =>
+        `https://api.twilio.com/2010-04-01/Accounts/AC123/Messages.json?From=${encodeURIComponent(from)}&To=${encodeURIComponent(to)}`;
+      const fetch = routedFetch({
+        [listUrl("+15550000001", "+15550000002")]: () =>
+          Response.json({ messages: [] }),
+        [listUrl("+15550000002", "+15550000001")]: () =>
+          Response.json({
+            messages: [
+              {
+                ...inboundResource(
+                  "SM2",
+                  "0",
+                  "Mon, 01 Jan 2024 00:02:00 +0000"
+                ),
+                body: "second",
+              },
+              {
+                body: "first",
+                date_created: "Mon, 01 Jan 2024 00:01:00 +0000",
+                date_sent: null,
+                direction: "inbound",
+                from: "+15550000002",
+                num_media: "0",
+                sid: "SM1",
+                to: "+15550000001",
+              },
+            ],
+          }),
+      });
+      const adapter = createTwilioAdapter({
+        accountSid: "AC123",
+        authToken: AUTH_TOKEN,
+        fetch,
+      });
+
+      const { messages } = await adapter.fetchMessages(threadId);
+
+      expect(messages.map((message) => message.id)).toEqual(["SM1", "SM2"]);
+      expect(messages[0]?.metadata.dateSent).toEqual(
+        new Date("2024-01-01T00:01:00Z")
+      );
+    });
   });
 
   it("throws on parsing action webhooks as messages", () => {

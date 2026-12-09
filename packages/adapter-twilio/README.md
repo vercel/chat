@@ -82,7 +82,9 @@ On WhatsApp, Twilio also marks the referenced message as read. Phone-number thre
 
 ## Media
 
-Inbound MMS media is exposed as attachments. Twilio media URLs are private, so attachments include `fetchData()` for authenticated downloads.
+Inbound MMS media is exposed as attachments. Twilio media URLs are private, so attachments include `fetchData()` for authenticated downloads. A message with media and no caption arrives with an empty `text` and its attachments.
+
+`fetchMessages` and `fetchMessage` return the same media attachments, at the cost of one extra Twilio request for each returned message that has media.
 
 Outbound MMS supports attachments with public `url` values. Chat SDK cannot upload binary files to Twilio because Twilio's Messages API requires media URLs that Twilio can fetch.
 

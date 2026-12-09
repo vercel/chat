@@ -29,7 +29,7 @@
     "@chat-adapter/whatsapp": "workspace:*",
     "@tailwindcss/postcss": "^4.1.18",
     "@vercel/connect": "^0.3.0",
-    "@vercel/oidc": "^3.7.0",
+    "@vercel/oidc": "5.0.1",
     "ai": "^7.0.0",
     "chat": "workspace:*",
     "next": "^16.4.1",

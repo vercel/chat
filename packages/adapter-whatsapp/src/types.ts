@@ -30,6 +30,21 @@ export interface WhatsAppAdapterConfig {
   appSecret?: string;
   /** Logger instance for error reporting */
   logger?: Logger;
+  /**
+   * Called for each status update (sent, delivered, read, played, failed)
+   * on a sent message, after the webhook signature is verified. The second
+   * argument carries the business phone number the status belongs to, and
+   * statuses are not filtered by the configured `phoneNumberId`. The
+   * statuses of one webhook are passed in payload order, each after the
+   * previous call settles. The adapter does not await the calls
+   * before responding, though synchronous work in the callback can still
+   * run before the response. It registers the calls with `waitUntil` when
+   * the webhook options provide one. Errors are logged.
+   */
+  onStatus?: (
+    status: WhatsAppStatus,
+    context: WhatsAppStatusContext
+  ) => void | Promise<void>;
   /** WhatsApp Business phone number ID (not the phone number itself). Defaults to WHATSAPP_PHONE_NUMBER_ID env var. */
   phoneNumberId?: string;
   /** Bot display name used for identification */
@@ -308,24 +323,71 @@ export interface WhatsAppMediaUploadResponse {
 }
 
 /**
- * Message delivery/read status update.
+ * An error on a `failed` status update. The adapter passes Meta's payload
+ * through unchecked, so every field is optional. Meta recommends handling
+ * errors by `code` and `error_data.details`, not by `title`.
+ *
+ * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/status
+ * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes/
+ */
+export interface WhatsAppStatusError {
+  code?: number;
+  error_data?: { details?: string };
+  href?: string;
+  message?: string;
+  title?: string;
+}
+
+/**
+ * Context passed to the `onStatus` callback with each status update.
+ */
+export interface WhatsAppStatusContext {
+  /**
+   * ID of the business phone number that sent the message, from the
+   * webhook `metadata`. It is the second segment of the thread ID.
+   */
+  phoneNumberId: string;
+}
+
+/**
+ * Status update for a message the bot sent.
+ *
+ * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/status
  */
 export interface WhatsAppStatus {
+  /** Present when the message was sent with `biz_opaque_callback_data` */
+  biz_opaque_callback_data?: string;
   conversation?: {
     expiration_timestamp?: string;
     id: string;
     origin: { type: string };
   };
+  /** Present when `status` is `failed` */
+  errors?: WhatsAppStatusError[];
+  /** WhatsApp message ID of the sent message */
   id: string;
   pricing?: {
     billable: boolean;
     category: string;
     pricing_model: string;
+    subtype?: string;
+    type?: string;
   };
+  /** The user's phone number, or the group ID for a group message */
   recipient_id?: string;
+  /** Present when identity change checks are enabled */
+  recipient_identity_key_hash?: string;
   recipient_parent_user_id?: string;
+  /** The user's phone number. Present for a group message */
+  recipient_participant_id?: string;
+  /** `group` for a group message, otherwise absent */
+  recipient_type?: string;
   recipient_user_id?: string;
-  status: "sent" | "delivered" | "read" | "failed";
+  /**
+   * `played` is sent the first time a voice message is played. Meta's value
+   * is passed through unchecked and may be one not listed here.
+   */
+  status: "sent" | "delivered" | "read" | "played" | "failed" | (string & {});
   timestamp: string;
 }
 

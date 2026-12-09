@@ -65,6 +65,7 @@ export interface TeamsParseOptions {
 
 export type TeamsWebhookPayload =
   | TeamsCardActionPayload
+  | TeamsCardSearchPayload
   | TeamsConversationUpdatePayload
   | TeamsDialogOpenPayload
   | TeamsDialogSubmitPayload
@@ -110,6 +111,16 @@ export interface TeamsCardActionPayload extends TeamsPayloadBase {
   kind: "card_action";
   user?: TeamsWebhookUser;
   value?: unknown;
+}
+
+/** An Adaptive Card dynamic typeahead search request (`application/search`). */
+export interface TeamsCardSearchPayload extends TeamsPayloadBase {
+  dataset?: string;
+  kind: "card_search";
+  queryText: string;
+  skip?: number;
+  top?: number;
+  user?: TeamsWebhookUser;
 }
 
 export interface TeamsDialogOpenPayload extends TeamsPayloadBase {

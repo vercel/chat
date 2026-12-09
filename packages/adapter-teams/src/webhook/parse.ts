@@ -5,6 +5,7 @@ import {
   isTeamsMention,
 } from "./continuation";
 import { parseTeamsFeedbackInvoke } from "./feedback";
+import { parseTeamsSearchInvoke } from "./search";
 import type {
   TeamsActivity,
   TeamsParseOptions,
@@ -86,6 +87,16 @@ export function parseTeamsWebhookBody(
         raw: activity,
         user,
         value: activity.value,
+      };
+    }
+    if (activity.name === "application/search") {
+      const search = parseTeamsSearchInvoke(activity.value);
+      return {
+        ...search,
+        continuation,
+        kind: "card_search",
+        raw: activity,
+        user,
       };
     }
     // Mirrors the Teams SDK's `message.submit.feedback` route.

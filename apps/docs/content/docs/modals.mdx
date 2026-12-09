@@ -131,14 +131,14 @@ A dropdown for selecting a single option.
 
 ### ExternalSelect
 
-A dropdown that loads its options dynamically from a handler as the user types. Use it for large or remotely stored option sets, such as people, tickets, or records, where a static `<Select>` would be impractical. Slack-only.
+A dropdown that loads its options dynamically from a handler as the user types. Use it for large or remotely stored option sets, such as people, tickets, or records, where a static `<Select>` would be impractical. Supported on Slack and Microsoft Teams.
 
 | Prop | Type | Description |
 |------|------|-------------|
 | `id` | `string` | Field identifier (key in `event.values`) |
 | `label` | `string` | Field label |
 | `placeholder` | `string` (optional) | Placeholder text |
-| `minQueryLength` | `number` (optional) | Minimum characters before the loader fires (Slack default: 3) |
+| `minQueryLength` | `number` (optional) | Minimum characters before the loader fires (Slack only; default: 3) |
 | `initialOption` | `{ label, value }` (optional) | Pre-selected option when the modal opens (must match an option returned by the loader). For static `<Select>`, `initialOption` is the value string. For `<ExternalSelect>` it's the full `{ label, value }` object because the loader hasn't run yet. |
 | `optional` | `boolean` (optional) | Allow empty submission |
 
@@ -190,14 +190,16 @@ bot.onOptionsLoad("assignee", async (event) => {
 });
 ```
 
-Slack limits: max 100 groups, max 100 options per group, group label max 75 characters.
+Slack limits: max 100 groups, max 100 options per group, group label max 75 characters. On Microsoft Teams, Adaptive Card dynamic search responses do not support option groups, so the adapter flattens grouped results in order, lists a repeated `value` once, and returns at most 100 options.
 
 <Callout type="warn">
-Slack requires a response within 3 seconds for options requests. The adapter caps the loader at ~2.5s and returns an empty result on timeout, so keep your loader fast by caching, prefetching, or narrowing the query server-side.
+Slack requires a response within 3 seconds for options requests. The Slack and Microsoft Teams adapters cap the loader at ~2.5s and return an empty result on timeout, so keep your loader fast by caching, prefetching, or narrowing the query server-side.
 </Callout>
 
 <Callout type="info">
 On Slack, `ExternalSelect` uses Slack's `block_suggestion` payload, which is dispatched to the **Options Load URL**. In your [Slack app settings](https://api.slack.com/apps) go to **Interactivity & Shortcuts** → **Select Menus** and set the **Options Load URL** to the same endpoint as your Interactivity Request URL (e.g. `https://your-domain.com/api/webhooks/slack`). Without this setting, typing into an external select returns no results and no error.
+
+On Microsoft Teams, `ExternalSelect` renders as an `Input.ChoiceSet` with `style: "filtered"` and `choices.data` (`Data.Query`). Teams sends `application/search` invokes to your existing Teams webhook endpoint, and the adapter routes them to `bot.onOptionsLoad` using the select's `id` as the dataset name.
 </Callout>
 
 ### RadioSelect

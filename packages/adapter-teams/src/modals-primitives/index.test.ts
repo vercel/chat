@@ -123,6 +123,13 @@ describe("Teams modal primitives", () => {
               type: "select",
             },
             {
+              id: "assignee",
+              initialOption: { label: "Ada", value: "user-ada" },
+              label: "Assignee",
+              placeholder: "Search people",
+              type: "external_select",
+            },
+            {
               id: "strategy",
               label: "Strategy",
               options: [{ label: "BG", value: "bg" }],
@@ -158,6 +165,16 @@ describe("Teams modal primitives", () => {
           style: "compact",
           type: "Input.ChoiceSet",
           value: "prod",
+        }),
+        expect.objectContaining({
+          "choices.data": { dataset: "assignee", type: "Data.Query" },
+          choices: [{ title: "Ada", value: "user-ada" }],
+          id: "assignee",
+          isRequired: true,
+          placeholder: "Search people",
+          style: "filtered",
+          type: "Input.ChoiceSet",
+          value: "user-ada",
         }),
         expect.objectContaining({
           id: "strategy",
