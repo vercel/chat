@@ -68,10 +68,15 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
 
   constructor(opts: WebAdapterConfig) {
     const name = opts.name ?? DEFAULT_ADAPTER_NAME;
-    if (typeof name !== "string" || name.trim() === "" || name.includes(":")) {
+    if (
+      typeof name !== "string" ||
+      name.length === 0 ||
+      name !== name.trim() ||
+      name.includes(":")
+    ) {
       throw new ValidationError(
         DEFAULT_ADAPTER_NAME,
-        'name must be a non-empty string without ":"'
+        'name must be a non-empty string without leading/trailing whitespace or ":"'
       );
     }
     this.name = name;
@@ -254,7 +259,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
     if (parts.length < 3 || parts[0] !== this.name) {
       throw new ValidationError(
         this.name,
-        `Invalid web thread id: ${threadId}`
+        `Invalid ${this.name} thread id: ${threadId}`
       );
     }
     const [, userId, ...rest] = parts;

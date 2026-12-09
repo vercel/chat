@@ -75,14 +75,13 @@ export interface WebAdapterConfig {
   /** Optional logger override. */
   logger?: Logger;
   /**
-   * Adapter name used as the key in `Chat({ adapters: { ... } })` and as the
-   * thread ID prefix (`{name}:{user.id}:{conversationId}`).
+   * Thread ID prefix (`{name}:{user.id}:{conversationId}`). Must match the
+   * object key under which this adapter is registered in `Chat({ adapters })`.
    *
    * Default: `"web"`. Set a distinct name when registering multiple web
-   * adapters on one `Chat` instance (for example `"support"` and `"sales"`),
-   * matching the key under which the adapter is registered.
+   * adapters on one `Chat` instance (for example `support` and `sales`).
    *
-   * Must be non-empty and must not contain `":"`.
+   * Must be non-empty, with no leading/trailing whitespace and no `":"`.
    */
   name?: string;
   /**

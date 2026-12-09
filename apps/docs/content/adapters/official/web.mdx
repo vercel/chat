@@ -164,7 +164,7 @@ The resolved `user.id` is embedded in the Chat SDK thread ID. IDs containing `:`
       type: "string",
       default: '"web"',
       description:
-        "Adapter name used as the key in `Chat({ adapters: { ... } })` and thread ID prefix (`{name}:{user.id}:{conversationId}`). Must be non-empty and must not contain `:`.",
+        "Thread ID prefix (`{name}:{user.id}:{conversationId}`). Must match the key under which this adapter is registered in `Chat({ adapters })`. Must be non-empty, with no leading/trailing whitespace and no `:`.",
     },
     protocol: {
       type: '"ai-sdk" | "ag-ui"',

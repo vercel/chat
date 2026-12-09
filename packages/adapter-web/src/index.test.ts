@@ -205,8 +205,14 @@ describe("createWebAdapter — construction", () => {
     expect(adapter.name).toBe("support");
   });
 
-  it("throws when name is empty, whitespace-only, or contains ':'", () => {
-    for (const invalidName of ["", "   ", "support:chat"]) {
+  it("throws when name is empty, has leading/trailing whitespace, or contains ':'", () => {
+    for (const invalidName of [
+      "",
+      "   ",
+      " support ",
+      "support\n",
+      "support:chat",
+    ]) {
       expect(() =>
         createWebAdapter({
           name: invalidName,
@@ -242,7 +248,7 @@ describe("WebAdapter — thread id encoding", () => {
     expect(encoded).toBe("sales:u-test:abc-123");
     expect(custom.decodeThreadId(encoded)).toEqual(data);
     expect(() => custom.decodeThreadId("web:u-test:abc-123")).toThrow(
-      ValidationError
+      "Invalid sales thread id: web:u-test:abc-123"
     );
   });
 
@@ -282,7 +288,7 @@ describe("WebAdapter — thread id encoding", () => {
               {
                 id: `m-${key}`,
                 role: "user",
-                parts: [{ type: "text", text: "hi" }],
+                parts: [{ type: "text", text: `hi from ${key}` }],
               },
             ],
           }),
@@ -293,8 +299,19 @@ describe("WebAdapter — thread id encoding", () => {
     }
 
     expect(seenThreadIds).toEqual(["support:u-test:c1", "sales:u-test:c1"]);
-    expect(chat.thread("support:u-test:c1").id).toBe("support:u-test:c1");
-    expect(chat.thread("sales:u-test:c1").id).toBe("sales:u-test:c1");
+    expect(chat.thread("support:u-test:c1").adapter).toBe(support);
+    expect(chat.thread("sales:u-test:c1").adapter).toBe(sales);
+
+    const supportHistory = await chat.history.thread.list("support:u-test:c1");
+    const salesHistory = await chat.history.thread.list("sales:u-test:c1");
+    expect(supportHistory.messages.map((m) => m.text)).toEqual([
+      "hi from support",
+      "reply:support:u-test:c1",
+    ]);
+    expect(salesHistory.messages.map((m) => m.text)).toEqual([
+      "hi from sales",
+      "reply:sales:u-test:c1",
+    ]);
   });
 
   it("rejects malformed thread ids", () => {
