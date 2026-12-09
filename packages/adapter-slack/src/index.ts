@@ -304,6 +304,15 @@ const STREAM_SEGMENT_ROTATION_GRACE_MS = 30_000;
  * rotation may add.
  */
 const STREAM_SEGMENT_MAX_CHARS = 11_900;
+/** Slack's limit on a native stream's markdown_text, in characters. */
+const SLACK_STREAM_MAX_CHARS = 12_000;
+/**
+ * Longest code fence opening or table header a rotation repeats at the start
+ * of the next segment, so that segment keeps room for content.
+ */
+const STREAM_SEGMENT_MAX_PREFIX_CHARS = Math.floor(
+  STREAM_SEGMENT_MAX_CHARS / 2
+);
 /** Slack's error for appending to or stopping a stream it already expired. */
 const STREAM_EXPIRED_ERROR = "message_not_in_streaming_state";
 /**
@@ -6006,8 +6015,24 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       segment.flushNextAppend = true;
       segment.textLength = 0;
       const fence = openFenceIn(sent);
-      segment.reopenFence = fence ? `${fence.opening}\n` : "";
-      segment.tableHeader = fence ? "" : tableContinuation(sent);
+      // A long info string is dropped rather than repeated, and a prefix
+      // still too long is left out.
+      const reopenFence = fence
+        ? `${
+            fence.opening.length < STREAM_SEGMENT_MAX_PREFIX_CHARS
+              ? fence.opening
+              : fence.marker
+          }\n`
+        : "";
+      segment.reopenFence =
+        reopenFence.length <= STREAM_SEGMENT_MAX_PREFIX_CHARS
+          ? reopenFence
+          : "";
+      const tableHeader = fence ? "" : tableContinuation(sent);
+      segment.tableHeader =
+        tableHeader.length <= STREAM_SEGMENT_MAX_PREFIX_CHARS
+          ? tableHeader
+          : "";
       rotations++;
       const replay: StreamChunk[] = [
         ...(currentPlan ? [currentPlan] : []),
@@ -6042,9 +6067,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return segment.reopenFence + header;
     };
 
-    /** Prepend and consume the prefix a rotation queued (see segmentPrefix). */
-    const withSegmentPrefix = (text: string): string => {
-      const prefixed = segmentPrefix(text) + text;
+    /**
+     * Prepend and consume the prefix a rotation queued (see segmentPrefix).
+     * `prefixSource` is the text the prefix was budgeted for, when `text` is
+     * only its leading part.
+     */
+    const withSegmentPrefix = (text: string, prefixSource = text): string => {
+      const prefixed = segmentPrefix(prefixSource) + text;
       segment.reopenFence = "";
       segment.tableHeader = "";
       return prefixed;
@@ -6066,21 +6095,35 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       let tail = delta.slice(cutAt);
       let sent = lastAppended + head;
       let fence = openFenceIn(sent);
-      if (fence && sent.endsWith("\n") && closesFence(fence, tail)) {
-        // The pending partial line is the closing delimiter: finish the
-        // block in the old segment instead of reopening it in the new one.
-        head += tail;
-        sent += tail;
-        tail = "";
-        fence = undefined;
+      const prefixLength = head.length > 0 ? segmentPrefix(delta).length : 0;
+      /** Whether `text` still fits in the segment after `head`. */
+      const fits = (text: string): boolean =>
+        segment.textLength + prefixLength + head.length + text.length <=
+        SLACK_STREAM_MAX_CHARS;
+      if (fence && sent.endsWith("\n") && tail.length > 0) {
+        const lineEnd = tail.indexOf("\n");
+        const closingLine = lineEnd === -1 ? tail : tail.slice(0, lineEnd + 1);
+        if (
+          closesFence(fence, lineEnd === -1 ? tail : tail.slice(0, lineEnd)) &&
+          fits(closingLine)
+        ) {
+          // The next line is the closing delimiter: finish the block in the
+          // old segment instead of reopening it in the new one.
+          head += closingLine;
+          sent += closingLine;
+          tail = tail.slice(closingLine.length);
+          fence = undefined;
+        }
       }
       const closer = fence
         ? `${sent.endsWith("\n") ? "" : "\n"}${fence.marker}`
         : "";
       // `head` may be this segment's first text, so it takes any prefix a
-      // previous rotation queued for it.
+      // previous rotation queued for it. A closer too long to fit is left
+      // out: Slack would reject the whole stop call.
       const finalText =
-        (head.length > 0 ? withSegmentPrefix(head) : "") + closer;
+        (head.length > 0 ? withSegmentPrefix(head, delta) : "") +
+        (fits(closer) ? closer : "");
       const ageMs = segmentAgeMs();
       const closingTaskChunks =
         structuredChunksSupported && openTasks.size > 0
@@ -6131,6 +6174,12 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           ageMs,
         });
       } catch (error) {
+        // stop() starts the stream first when Slack has not started it yet;
+        // once that succeeded, the reply is rendering natively even if
+        // stopping failed.
+        if (segment.streamer.ts) {
+          fallback.nativeRendered = true;
+        }
         if (!isStreamExpired(error)) {
           throw error;
         }
@@ -6340,10 +6389,40 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     } as ChatStopStreamArguments & {
       session_status?: AgentSessionStatus;
     };
+    const lastFinalizedId = finalizedMessageIds.at(-1);
+    if (
+      lastFinalizedId &&
+      segment.startedAt === undefined &&
+      segment.textLength === 0
+    ) {
+      // The reply ended right at a rotation, so the new segment holds
+      // nothing. Report the finalized message rather than posting an empty
+      // one just to carry the stream-end blocks.
+      if (stopBlocks.length > 0) {
+        this.logger.warn(
+          "Slack: reply ended at a stream rotation, stream-end blocks skipped",
+          {
+            channel,
+            messageId: lastFinalizedId,
+            skippedBlocks: stopBlocks.length,
+          }
+        );
+      }
+      finalizedMessageIds.pop();
+      await this.endTyping(threadId, options?.sessionStatus ?? "active");
+      return toStreamResult({
+        id: lastFinalizedId,
+        threadId,
+        raw: { ts: lastFinalizedId },
+      });
+    }
     let result: Awaited<ReturnType<typeof segment.streamer.stop>>;
     try {
       result = await segment.streamer.stop(stopArgs);
     } catch (error) {
+      if (segment.streamer.ts) {
+        fallback.nativeRendered = true;
+      }
       if (!fallback.nativeRendered) {
         // Short streams can buffer every delta in the streamer, making stop()
         // the FIRST real API call — on an unsupported workspace this is where

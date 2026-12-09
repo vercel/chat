@@ -14328,6 +14328,163 @@ describe("native stream rotation", () => {
       expect(segments[0].stop).toHaveBeenCalledTimes(1);
       expect(postSpy).not.toHaveBeenCalled();
     });
+
+    /**
+     * Make a mock segment behave like ChatStreamer before Slack starts the
+     * stream: append() buffers (resolves null) and `ts` stays unset until
+     * stop() calls chat.startStream, which `stopError` then fails after.
+     */
+    function bufferUntilStop(
+      segment: ReturnType<typeof setup>["segments"][number],
+      stopError?: Error
+    ) {
+      const ts = segment.ts;
+      (segment as { ts?: string }).ts = undefined;
+      segment.append.mockResolvedValue(null);
+      segment.stop.mockImplementation(async () => {
+        (segment as { ts?: string }).ts = ts;
+        if (stopError) {
+          throw stopError;
+        }
+        return { ok: true, ts };
+      });
+    }
+
+    function longest(texts: string[]): number {
+      return Math.max(...texts.map((text) => text.length));
+    }
+
+    it("rotates a buffered segment whose stop is the first call Slack accepts", async () => {
+      const { adapter, segments, chatStream } = setup({
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      });
+      bufferUntilStop(segments[0]);
+      const postSpy = vi.spyOn(adapter, "postMessage");
+      const first = "hello\n";
+      const second = `${"a".repeat(11_898)}\n`;
+      async function* stream() {
+        yield first;
+        yield second;
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      expect(segmentTexts(segments, chatStream.mock.calls.length)).toEqual([
+        first,
+        second,
+      ]);
+      expect(result).toMatchObject({
+        messageIds: ["1234567890.0", "1234567890.1"],
+      });
+      expect(postSpy).not.toHaveBeenCalled();
+    });
+
+    it("does not fall back when a rotation started the stream but failed to stop it", async () => {
+      const { adapter, segments } = setup({
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      });
+      bufferUntilStop(segments[0], new Error("ratelimited"));
+      const postSpy = vi.spyOn(adapter, "postMessage");
+      async function* stream() {
+        yield "a".repeat(15_000);
+      }
+
+      await expect(adapter.stream(THREAD, stream())).rejects.toThrow(
+        "ratelimited"
+      );
+      expect(postSpy).not.toHaveBeenCalled();
+    });
+
+    it("does not fall back when the final stop started the stream but failed", async () => {
+      const { adapter, segments } = setup();
+      bufferUntilStop(segments[0], new Error("ratelimited"));
+      const postSpy = vi.spyOn(adapter, "postMessage");
+      async function* stream() {
+        yield "hello\n";
+      }
+
+      await expect(adapter.stream(THREAD, stream())).rejects.toThrow(
+        "ratelimited"
+      );
+      expect(postSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["with", "```\n"],
+      ["without", "```"],
+    ])("keeps a fence closer %s a newline that lands at the limit in the same message", async (_, closing) => {
+      const { adapter, segments, chatStream } = setup({
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      });
+      const body = `\`\`\`ts\n${"c".repeat(11_891)}\n`;
+      async function* stream() {
+        yield body;
+        yield closing;
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      const texts = segmentTexts(segments, chatStream.mock.calls.length);
+      expect(texts[0]).toBe(body + closing);
+      // The reply ended at the rotation: no empty trailing message.
+      expect(segments[1].stop).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        id: "1234567890.0",
+        messageIds: ["1234567890.0"],
+      });
+    });
+
+    it("leaves out a fence closer that would pass the limit", async () => {
+      const marker = "`".repeat(150);
+      const { texts } = await streamParts([
+        `${marker}\n${"c".repeat(11_740)}\n`,
+        `${"d".repeat(100)}\n`,
+        `${marker}\n`,
+      ]);
+
+      expect(longest(texts)).toBeLessThanOrEqual(12_000);
+      expect(texts[1]).toBe(`${marker}\n${"d".repeat(100)}\n${marker}\n`);
+    });
+
+    it("does not merge a closing line that would pass the limit", async () => {
+      const { texts } = await streamParts([
+        `\`\`\`\n${"c".repeat(11_886)}\n`,
+        `\`\`\`${" ".repeat(150)}`,
+      ]);
+
+      expect(longest(texts)).toBeLessThanOrEqual(12_000);
+      expect(texts).toHaveLength(2);
+    });
+
+    it("reopens a fence with a long info string without it", async () => {
+      const opening = `\`\`\`${"x".repeat(11_896)}\n`;
+      const { texts } = await streamParts([opening, "hello world!\n"]);
+
+      expect(longest(texts)).toBeLessThanOrEqual(12_000);
+      expect(texts).toEqual([`${opening}\`\`\``, "```\nhello world!\n"]);
+    });
+
+    it("leaves out a table header too long to repeat", async () => {
+      const header = `| ${"h".repeat(5945)} |\n|${"-".repeat(5940)}|\n`;
+      const { texts } = await streamParts([header, "| val |\n"]);
+
+      expect(longest(texts)).toBeLessThanOrEqual(12_000);
+      expect(texts).toEqual([header, "| val |\n"]);
+    });
+
+    it("applies the table header budgeted for a row cut mid-line", async () => {
+      const header = `| ${"a".repeat(100)} | ${"b".repeat(100)} |\n|---|---|\n`;
+      // The first row fills the first message, so the second, not a table
+      // row as a whole, starts the next one and is split there.
+      const { texts } = await streamParts([
+        header,
+        `| ${"1".repeat(11_000)} |\n`,
+        `| ${"x".repeat(11_897)}| trailing text\n`,
+      ]);
+
+      expect(longest(texts)).toBeLessThanOrEqual(12_000);
+      expect(texts[1].startsWith("| x")).toBe(true);
+    });
   });
 });
 
