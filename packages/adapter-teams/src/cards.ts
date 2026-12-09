@@ -66,6 +66,7 @@ import type {
   TextInputElement,
 } from "chat";
 import { cardChildToFallbackText } from "chat";
+import { MAX_SECTION_COLUMNS } from "./section-layout";
 import type { TeamsPostableMessage } from "./types";
 
 /**
@@ -503,19 +504,22 @@ function convertSectionToElements(element: SectionElement): ConvertResult {
   if (
     element.layout === "columns" &&
     columns.length > 0 &&
-    columns.length === element.children.length &&
-    columns.every((child) => child.children.length > 0)
+    columns.length <= MAX_SECTION_COLUMNS &&
+    columns.length === element.children.length
   ) {
-    return {
-      elements: [
-        new ColumnSet({
-          columns: columns.map((child) =>
-            new Column(...convertColumnItems(child)).withWidth("stretch")
-          ),
-        }),
-      ],
-      actions: [],
-    };
+    const columnItems = columns.map(convertColumnItems);
+    if (columnItems.every((items) => items.length > 0)) {
+      return {
+        elements: [
+          new ColumnSet({
+            columns: columnItems.map((items) =>
+              new Column(...items).withWidth("stretch")
+            ),
+          }),
+        ],
+        actions: [],
+      };
+    }
   }
   const elements: CardElementArray = [];
   const actions: ActionArray = [];
@@ -539,7 +543,7 @@ function convertSectionToElements(element: SectionElement): ConvertResult {
 function convertColumnItems(element: SectionElement): CardElementArray {
   const items: CardElementArray = [];
   for (const child of element.children) {
-    if (child.type === "section" && child.layout !== "columns") {
+    if (child.type === "section") {
       items.push(...convertColumnItems(child));
       continue;
     }

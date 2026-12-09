@@ -1008,6 +1008,116 @@ describe("portable section layouts", () => {
     );
   });
 
+  it.each([
+    Section([]),
+    Actions([]),
+    Table({ headers: [], rows: [] }),
+  ])("stacks the whole group if a column converts to nothing ($type)", (empty) => {
+    const columns = [Section([empty]), Section([CardText("Visible")])];
+    const native = Card({
+      children: [Section(columns, { layout: "columns" })],
+    });
+    const stacked = Card({ children: [Section(columns)] });
+    for (const render of [cardToAdaptiveCard, primitivesCardToAdaptiveCard]) {
+      expect(render(native)).toEqual(render(stacked));
+      expect(JSON.stringify(render(native))).toContain("Visible");
+    }
+  });
+
+  it("uses up to three native columns and keeps wider groups in source order", () => {
+    const sections = ["One", "Two", "Three", "Four"].map((label) =>
+      Section([CardText(label), Actions([Button({ id: label, label })])])
+    );
+    for (const render of [cardToAdaptiveCard, primitivesCardToAdaptiveCard]) {
+      const renderColumns = (count: number) =>
+        render(
+          Card({
+            children: [
+              Section(sections.slice(0, count), { layout: "columns" }),
+            ],
+          })
+        );
+      expect(renderColumns(3).body).toMatchObject([
+        {
+          type: "ColumnSet",
+          columns: [{ type: "Column" }, { type: "Column" }, { type: "Column" }],
+        },
+      ]);
+      expect(renderColumns(4)).toMatchObject({
+        body: [
+          {
+            type: "Container",
+            items: [
+              { items: [{ text: "One" }] },
+              { items: [{ text: "Two" }] },
+              { items: [{ text: "Three" }] },
+              { items: [{ text: "Four" }] },
+            ],
+          },
+        ],
+        actions: ["One", "Two", "Three", "Four"].map((actionId) => ({
+          data: { actionId },
+        })),
+      });
+    }
+  });
+
+  it("flattens descendant layout hints without moving inline actions", () => {
+    const card = Card({
+      children: [
+        Section(
+          [
+            Section([
+              Section(
+                [
+                  Section([CardText("Nested column")]),
+                  Section([CardText("Another nested column")]),
+                ],
+                { layout: "columns" }
+              ),
+              Section(
+                [
+                  CardText("Before"),
+                  Actions([
+                    Button({ id: "choose", label: "Choose", value: "chosen" }),
+                  ]),
+                  CardText("After"),
+                ],
+                { layout: "columns" }
+              ),
+              CardText("Last"),
+            ]),
+          ],
+          { layout: "columns" }
+        ),
+      ],
+    });
+    for (const render of [cardToAdaptiveCard, primitivesCardToAdaptiveCard]) {
+      const output = render(card);
+      expect(output.actions ?? []).toEqual([]);
+      expect(output.body).toMatchObject([
+        {
+          type: "ColumnSet",
+          columns: [
+            {
+              items: [
+                { type: "TextBlock", text: "Nested column" },
+                { type: "TextBlock", text: "Another nested column" },
+                { type: "TextBlock", text: "Before" },
+                {
+                  type: "ActionSet",
+                  actions: [{ data: { actionId: "choose", value: "chosen" } }],
+                },
+                { type: "TextBlock", text: "After" },
+                { type: "TextBlock", text: "Last" },
+              ],
+            },
+          ],
+        },
+      ]);
+    }
+  });
+
   it("retains automatic submit actions for inputs inside columns", () => {
     const card = Card({
       children: [

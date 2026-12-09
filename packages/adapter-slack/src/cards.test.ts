@@ -1457,6 +1457,17 @@ describe("cardToBlockKit with charts", () => {
 });
 
 describe("portable Section layouts", () => {
+  it("falls back vertically for unknown literal JSON layout hints", () => {
+    const stacked = Card({
+      children: [
+        Section([Section([CardText("First")]), Section([CardText("Second")])]),
+      ],
+    });
+    const future = JSON.parse(JSON.stringify(stacked));
+    future.children[0].layout = "grid";
+    expect(cardToBlockKit(future)).toEqual(cardToBlockKit(stacked));
+  });
+
   it("renders column hints in the runtime converter", () => {
     const blocks = cardToBlockKit(
       Card({

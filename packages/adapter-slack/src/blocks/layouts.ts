@@ -17,8 +17,7 @@ export function sectionToNativeLayout<T extends LayoutNode>(
   render: (child: T) => SlackBlock[]
 ): SlackBlock[] | null {
   if (
-    !section.layout ||
-    section.layout === "stack" ||
+    (section.layout !== "columns" && section.layout !== "carousel") ||
     !section.children.length
   ) {
     return null;

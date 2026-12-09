@@ -1,5 +1,5 @@
+import { layoutFallbackCard } from "@chat-adapter/tests";
 import { describe, expect, it } from "vitest";
-import { layoutFallbackCard } from "../../tests/src/layout-fallback.fixture";
 import { cardToTwitchText } from "./cards";
 
 describe("portable section layout fallbacks", () => {

@@ -13,6 +13,7 @@ export {
   type MockStateAdapter,
   mockLogger,
 } from "./factories";
+export { layoutFallbackCard } from "./layout-fallback.fixture";
 export { type ChatHandler, matchers } from "./matchers";
 export {
   type SelfMessageContractDescriptor,

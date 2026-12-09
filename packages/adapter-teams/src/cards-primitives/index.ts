@@ -1,4 +1,5 @@
 import { convertTeamsEmojiPlaceholders } from "../format";
+import { MAX_SECTION_COLUMNS } from "../section-layout";
 import type {
   TeamsActionsElement,
   TeamsAdaptiveCard,
@@ -234,22 +235,25 @@ function convertSection(section: TeamsSectionElement): ConvertedChild {
   if (
     section.layout === "columns" &&
     columns.length > 0 &&
-    columns.length === section.children.length &&
-    columns.every((child) => child.children.length > 0)
+    columns.length <= MAX_SECTION_COLUMNS &&
+    columns.length === section.children.length
   ) {
-    return {
-      actions: [],
-      body: [
-        {
-          type: "ColumnSet",
-          columns: columns.map((child) => ({
-            type: "Column",
-            width: "stretch",
-            items: convertColumnItems(child),
-          })),
-        },
-      ],
-    };
+    const columnItems = columns.map(convertColumnItems);
+    if (columnItems.every((items) => items.length > 0)) {
+      return {
+        actions: [],
+        body: [
+          {
+            type: "ColumnSet",
+            columns: columnItems.map((items) => ({
+              type: "Column",
+              width: "stretch",
+              items,
+            })),
+          },
+        ],
+      };
+    }
   }
   const body: unknown[] = [];
   const actions: unknown[] = [];
@@ -316,12 +320,10 @@ function tableColumnCount(headers: string[], rows: string[][]): number {
   return count;
 }
 
-// Returns an array so "no columns means nothing to draw" needs no null check at
-// the call site, matching what the empty ASCII fallback says.
 function convertColumnItems(section: TeamsSectionElement): unknown[] {
   const items: unknown[] = [];
   for (const child of section.children) {
-    if (child.type === "section" && child.layout !== "columns") {
+    if (child.type === "section") {
       items.push(...convertColumnItems(child));
       continue;
     }
@@ -334,6 +336,8 @@ function convertColumnItems(section: TeamsSectionElement): unknown[] {
   return items;
 }
 
+// Returns an array so "no columns means nothing to draw" needs no null check at
+// the call site, matching what the empty ASCII fallback says.
 function convertTable(table: TeamsTableElement): unknown[] {
   const columnCount = tableColumnCount(table.headers, table.rows);
   if (columnCount === 0) {

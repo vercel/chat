@@ -1,8 +1,21 @@
+import { layoutFallbackCard } from "@chat-adapter/tests";
 import { describe, expect, it } from "vitest";
-import { layoutFallbackCard } from "../../tests/src/layout-fallback.fixture";
 import { cardToXText } from "./cards";
+import { cardToXChat } from "./chat/cards";
 
 describe("portable section layout fallbacks", () => {
+  it.each([
+    "columns",
+    "carousel",
+  ] as const)("renders nested %s links once in XChat", (layout) => {
+    const output = cardToXChat(layoutFallbackCard(layout));
+    expect(output).toEqual(cardToXChat(layoutFallbackCard()));
+    expect(output.text).toContain("Details (https://example.com/details)");
+    expect(output.text.split("https://example.com/details")).toHaveLength(2);
+    expect(output.text.split("https://example.com/docs")).toHaveLength(2);
+    expect(output.urlCard).toMatchObject({ url: "https://example.com/docs" });
+  });
+
   it.each([
     "columns",
     "carousel",

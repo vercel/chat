@@ -143,6 +143,70 @@ describe("portable Slack layouts", () => {
     ]);
   });
 
+  it("renders carousel titles, subtitles, text, and hero images", () => {
+    const output = cardToSlackBlocks(
+      card([
+        {
+          type: "section",
+          layout: "carousel",
+          children: [
+            section([
+              { type: "text", content: "Project", style: "bold" },
+              { type: "text", content: "Release notes", style: "muted" },
+              text("Ready to deploy"),
+              {
+                type: "image",
+                url: "https://example.com/hero.png",
+                alt: "Release illustration",
+              },
+            ]),
+          ],
+        },
+      ])
+    );
+    expect(output).toMatchObject([
+      {
+        type: "carousel",
+        elements: [
+          {
+            type: "card",
+            title: { text: "*Project*" },
+            subtitle: { text: "Release notes" },
+            body: { text: "Ready to deploy" },
+            hero_image: {
+              type: "image",
+              image_url: "https://example.com/hero.png",
+              alt_text: "Release illustration",
+            },
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("falls back for unknown literal JSON layout hints", () => {
+    const children = [section([text("One")]), section([text("Two")])];
+    const input: SlackCardElement = JSON.parse(
+      JSON.stringify(
+        card([{ type: "section", layout: "grid" as never, children }])
+      )
+    );
+    expect(cardToSlackBlocks(input)).toEqual(cardToSlackBlocks(card(children)));
+  });
+
+  it("falls back for subtitle-only and nested carousel items", () => {
+    for (const children of [
+      [section([{ type: "text", content: "Only a subtitle", style: "muted" }])],
+      [section([section([text("Nested text")])])],
+    ]) {
+      expect(
+        cardToSlackBlocks(
+          card([{ type: "section", layout: "carousel", children }])
+        )
+      ).toEqual(cardToSlackBlocks(card(children)));
+    }
+  });
+
   it("falls back for overlong or complex carousel cards", () => {
     for (const children of [
       [section([text("x".repeat(201))])],
