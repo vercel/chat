@@ -1320,6 +1320,7 @@ export class TelegramAdapter
     }
 
     const message = this.parseTelegramMessage(telegramMessage, threadId);
+    message.metadata.edited = true;
     this.cacheMessage(message);
 
     return this.chat.processMessageUpdated(
@@ -4330,12 +4331,7 @@ export class TelegramAdapter
 
   private pollingGroup(update: TelegramUpdate): string | undefined {
     const message =
-      update.message ??
-      update.edited_message ??
-      update.channel_post ??
-      update.edited_channel_post ??
-      update.business_message ??
-      update.edited_business_message;
+      update.message ?? update.channel_post ?? update.business_message;
     if (
       this.allowedUserIds &&
       (message?.from === undefined ||
