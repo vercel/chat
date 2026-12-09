@@ -1,1 +1,3 @@
 @vercel/chat-sdk:team
+@vercel/ai-sdk:silent
+**/.vercel.approvers @cramforce:required
