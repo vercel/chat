@@ -1,5 +1,24 @@
 # @chat-adapter/notion
 
+## 4.47.0
+
+### Patch Changes
+
+- Updated dependencies [6f9a7b5]
+  - chat@4.47.0
+  - @chat-adapter/shared@4.47.0
+
+## 4.46.0
+
+### Patch Changes
+
+- Updated dependencies [859d012]
+- Updated dependencies [34d5336]
+- Updated dependencies [566e586]
+- Updated dependencies [4ff668d]
+  - @chat-adapter/shared@4.46.0
+  - chat@4.46.0
+
 ## 4.45.0
 
 ### Patch Changes

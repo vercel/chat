@@ -622,6 +622,95 @@ describe("InstagramAdapter", () => {
       expect(message.text.endsWith("...")).toBe(true);
     });
 
+    it("keeps link destinations in markdown text", async () => {
+      const adapter = createAdapter();
+      mockFetch.mockResolvedValueOnce(
+        apiResponse({ recipient_id: "IGSID_456", message_id: "mid.link" })
+      );
+      await adapter.postMessage(THREAD_ID, {
+        markdown: "See [the docs](https://x.dev)",
+      });
+      expect(lastJsonBody()).toMatchObject({
+        message: { text: "See the docs (https://x.dev)" },
+      });
+    });
+
+    it("sends a link whole when the text is exactly 1000 bytes", async () => {
+      const adapter = createAdapter();
+      mockFetch.mockResolvedValueOnce(
+        apiResponse({ recipient_id: "IGSID_456", message_id: "mid.fits" })
+      );
+      const prefix = `${"word ".repeat(190)}abcdefghijklmnopqr `;
+      await adapter.postMessage(THREAD_ID, {
+        markdown: `${prefix}[the guide](https://x.dev/guide)`,
+      });
+      const message = lastJsonBody().message as { text: string };
+      expect(message.text).toBe(`${prefix}the guide (https://x.dev/guide)`);
+      expect(new TextEncoder().encode(message.text).byteLength).toBe(1000);
+    });
+
+    it("drops a link destination that the 1000-byte limit would cut", async () => {
+      const adapter = createAdapter();
+      mockFetch.mockResolvedValueOnce(
+        apiResponse({ recipient_id: "IGSID_456", message_id: "mid.cut" })
+      );
+      const prefix = `${"word ".repeat(190)}abcdefghijklmnopqrs `;
+      await adapter.postMessage(THREAD_ID, {
+        markdown: `${prefix}[the guide](https://x.dev/guide)`,
+      });
+      const message = lastJsonBody().message as { text: string };
+      expect(message.text).toBe(`${prefix}the guide...`);
+    });
+
+    it("drops a cut link destination from streamed text", async () => {
+      const adapter = createAdapter();
+      mockFetch.mockResolvedValueOnce(
+        apiResponse({ recipient_id: "IGSID_456", message_id: "mid.stream" })
+      );
+      async function* chunks() {
+        yield "word ".repeat(190);
+        yield "[the guide](https://x.dev/gui";
+        yield `de/${"a".repeat(60)}) tail`;
+      }
+      await adapter.stream(THREAD_ID, chunks());
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const message = lastJsonBody().message as { text: string };
+      expect(message.text).toBe(`${"word ".repeat(190)}the guide...`);
+    });
+
+    it("drops a cut link destination from quick reply text", async () => {
+      const adapter = createAdapter();
+      mockFetch.mockResolvedValueOnce(
+        apiResponse({ recipient_id: "IGSID_456", message_id: "mid.quick" })
+      );
+      const prefix = `${"word ".repeat(190)}abcdefghijklmnopqrs `;
+      await adapter.postMessage(THREAD_ID, {
+        type: "card",
+        children: [
+          {
+            type: "text",
+            content: `${prefix}[the guide](https://x.dev/guide)`,
+          },
+          {
+            type: "actions",
+            children: [
+              { type: "button", id: "answer", label: "Yes", value: "yes" },
+            ],
+          },
+        ],
+      });
+      expect(lastJsonBody().message).toEqual({
+        text: `${prefix}the guide...`,
+        quick_replies: [
+          {
+            content_type: "text",
+            title: "Yes",
+            payload: 'chat:{"a":"answer","v":"yes"}',
+          },
+        ],
+      });
+    });
+
     it("renders card markdown as plain text and resolves emoji placeholders", async () => {
       const adapter = createAdapter();
       mockFetch.mockResolvedValueOnce(

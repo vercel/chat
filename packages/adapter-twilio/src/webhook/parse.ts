@@ -2,6 +2,8 @@ import { isTwilioChatCallback } from "../callback";
 import { parseChannelMetadata } from "../channel";
 import type { TwilioMediaPayload, TwilioWebhookPayload } from "./types";
 
+const INBOUND_STATUSES = new Set(["received", "receiving"]);
+
 export function parseTwilioWebhookBody(
   params: URLSearchParams
 ): TwilioWebhookPayload {
@@ -15,8 +17,13 @@ export function parseTwilioWebhookBody(
   const channelMetadata = parseChannelMetadata(
     value(params, "ChannelMetadata")
   );
+  const hasLocation =
+    value(params, "Latitude") !== undefined &&
+    value(params, "Longitude") !== undefined;
 
-  if (status && !body) {
+  // Inbound messages carry SmsStatus=received, so the status value, not its
+  // presence, separates a delivery status callback from a message.
+  if (status && !INBOUND_STATUSES.has(status)) {
     return {
       accountSid: value(params, "AccountSid"),
       channelPrefix: value(params, "ChannelPrefix"),
@@ -55,17 +62,8 @@ export function parseTwilioWebhookBody(
     };
   }
 
-  const hasLocation =
-    value(params, "Latitude") !== undefined &&
-    value(params, "Longitude") !== undefined;
-
-  if (
-    from &&
-    to &&
-    (body !== undefined ||
-      Number(value(params, "NumMedia") ?? 0) > 0 ||
-      hasLocation)
-  ) {
+  const media = mediaPayloads(params);
+  if (from && to && (body !== undefined || media.length > 0 || hasLocation)) {
     return {
       accountSid: value(params, "AccountSid"),
       address: value(params, "Address"),
@@ -76,7 +74,7 @@ export function parseTwilioWebhookBody(
       label: value(params, "Label"),
       latitude: value(params, "Latitude"),
       longitude: value(params, "Longitude"),
-      media: mediaPayloads(params),
+      media,
       messageSid,
       messagingServiceSid,
       raw: params,

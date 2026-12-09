@@ -96,6 +96,17 @@ export const postgresSchemaStatements: readonly string[] = [
     ON chat_state_queues (expires_at)`,
 ];
 
+/**
+ * Tables whose rows carry an `expires_at` column, with their primary key
+ * columns. `cleanup()` deletes their expired rows; subscriptions never expire.
+ */
+const expiringTables = {
+  chat_state_locks: "key_prefix, thread_id",
+  chat_state_cache: "key_prefix, cache_key",
+  chat_state_lists: "key_prefix, list_key, seq",
+  chat_state_queues: "key_prefix, thread_id, seq",
+} as const;
+
 // Privileges each table actually needs. Subscriptions and queues are never
 // updated: subscribe() uses ON CONFLICT DO NOTHING, which needs INSERT only.
 const tablePrivileges: Readonly<
@@ -132,6 +143,14 @@ const tablePrivileges: Readonly<
     INSERT: ["key_prefix", "thread_id", "value", "expires_at"],
   },
 };
+
+// cleanup() and the message path lock the same expired rows in different
+// orders. A lock wait this far inside Postgres's default 1s deadlock_timeout
+// makes cleanup() the side that gives up, provided its batch has not already
+// held the contended row for most of that second.
+const cleanupLockTimeoutMs = 100;
+// lock_not_available and deadlock_detected
+const lockContentionCodes: ReadonlySet<unknown> = new Set(["55P03", "40P01"]);
 
 const sequenceTables = ["chat_state_lists", "chat_state_queues"] as const;
 
@@ -465,12 +484,14 @@ export class PostgresStateAdapter implements StateAdapter {
       );
     }
 
-    // Update TTL on all entries for this key
+    // Renew the entries getList() still returns. Expired entries stay
+    // expired: cleanup() may already have deleted some of them.
     if (expiresAt) {
       await this.pool.query(
         `UPDATE chat_state_lists
          SET expires_at = $3
-         WHERE key_prefix = $1 AND list_key = $2`,
+         WHERE key_prefix = $1 AND list_key = $2
+           AND (expires_at IS NULL OR expires_at > now())`,
         [this.keyPrefix, key, expiresAt]
       );
     }
@@ -586,6 +607,62 @@ export class PostgresStateAdapter implements StateAdapter {
     );
 
     return Number.parseInt(result.rows[0].depth as string, 10);
+  }
+
+  /**
+   * Delete expired rows from the locks, cache, lists, and queues tables, at
+   * most `limit` rows per table, and return how many rows were deleted across
+   * the four tables. A backlog larger than `limit` takes several calls: call
+   * again until the result is 0. Prefer more calls over a larger `limit`,
+   * because a batch holds its row locks until it finishes. A table is skipped
+   * for this call, and counts as 0, when its delete waits more than 100 ms
+   * for a lock.
+   * Reads already ignore expired rows, so this covers every key prefix. Call
+   * it from a scheduled job; the adapter never runs it on its own.
+   */
+  async cleanup({ limit = 1000 }: { limit?: number } = {}): Promise<number> {
+    this.ensureConnected();
+
+    if (!(Number.isSafeInteger(limit) && limit > 0)) {
+      throw new Error(
+        `cleanup() limit must be a positive integer, received ${String(limit)}.`
+      );
+    }
+
+    let deleted = 0;
+    for (const [table, key] of Object.entries(expiringTables)) {
+      try {
+        // Two statements in one string run as a single implicit transaction,
+        // so SET LOCAL covers only this DELETE. Such a string cannot take bind
+        // parameters: limit is a checked integer and the rest is constant.
+        // Matching on the primary key needs only the column grants the
+        // adapter already requires. The outer expires_at check skips a row
+        // that another statement renewed after the subquery selected it.
+        const results: pg.QueryResult | pg.QueryResult[] =
+          await this.pool.query(
+            `SET LOCAL lock_timeout = '${cleanupLockTimeoutMs}ms';
+             DELETE FROM ${table}
+             WHERE (${key}) IN (
+               SELECT ${key} FROM ${table}
+               WHERE expires_at <= now()
+               LIMIT ${limit}
+             )
+               AND expires_at <= now()`
+          );
+        const result = Array.isArray(results) ? results.at(-1) : results;
+        deleted += result?.rowCount ?? 0;
+      } catch (error) {
+        if (!lockContentionCodes.has((error as { code?: unknown })?.code)) {
+          throw error;
+        }
+        this.logger.warn(
+          `Postgres cleanup skipped ${table} after waiting for a lock`,
+          { error }
+        );
+      }
+    }
+
+    return deleted;
   }
 
   getClient(): pg.Pool {
