@@ -16,6 +16,7 @@ import type {
   Comment,
 } from "@linear/sdk";
 import {
+  AgentActivitySignal,
   AgentActivityType,
   InvalidInputLinearError,
   LinearClient,
@@ -246,6 +247,7 @@ export class LinearAdapter
   }
 
   protected readonly mode: LinearAdapterMode;
+  readonly supportsTurnCancellation: boolean;
   private shouldRecommendAgentSessions: boolean;
   protected readonly webhookSecret?: string;
   protected readonly webhookVerifier?: LinearWebhookVerifier;
@@ -291,6 +293,7 @@ export class LinearAdapter
     this.webhookVerifier = webhookVerifier;
     this.logger = config.logger ?? new ConsoleLogger("info").child("linear");
     this.mode = config.mode ?? "comments";
+    this.supportsTurnCancellation = this.mode === "agent-sessions";
     this.shouldRecommendAgentSessions =
       config.mode === undefined &&
       typeof config.accessToken === "function" &&
@@ -1579,6 +1582,14 @@ export class LinearAdapter
       return;
     }
 
+    if (
+      payload.action === "prompted" &&
+      payload.agentActivity?.signal === AgentActivitySignal.Stop
+    ) {
+      this.handleAgentSessionStopped(payload, this.chat, options);
+      return;
+    }
+
     const message = this.parseMessageFromAgentSessionEvent(payload);
     if (!message) {
       this.logger.warn(
@@ -1590,6 +1601,50 @@ export class LinearAdapter
       return;
     }
     this.chat.processMessage(this, message.threadId, message, options);
+  }
+
+  protected handleAgentSessionStopped(
+    payload: AgentSessionEventWebhookPayload,
+    chat: ChatInstance,
+    options?: WebhookOptions
+  ): void {
+    const { agentSession, agentActivity } = payload;
+    const issueId = agentSession.issueId ?? agentSession.issue?.id;
+    if (
+      !(issueId && agentActivity && agentSession.appUserId === this.botUserId)
+    ) {
+      this.logger.warn("Ignoring Linear agent session stop", {
+        agentSessionId: agentSession.id,
+        appUserId: agentSession.appUserId,
+      });
+      return;
+    }
+
+    const threadId = this.encodeThreadId({
+      issueId,
+      agentSessionId: agentSession.id,
+    });
+    const task = (async () => {
+      try {
+        await chat.abortTurn(threadId);
+      } catch (error) {
+        this.logger.warn("Failed to abort stopped Linear agent session", {
+          error,
+          threadId,
+        });
+      }
+
+      chat.processAgentSessionStopped(
+        {
+          adapter: this,
+          channelId: this.channelIdFromThreadId(threadId),
+          threadId,
+          userId: agentActivity.user.id,
+        },
+        options
+      );
+    })();
+    options?.waitUntil?.(task);
   }
 
   /**
@@ -1931,13 +1986,14 @@ export class LinearAdapter
   protected async streamInAgentSession(
     decoded: LinearAgentSessionThreadId,
     textStream: AsyncIterable<string | StreamChunk>,
-    _options?: StreamOptions
+    options?: StreamOptions
   ): Promise<RawMessage<LinearRawMessage>> {
     const renderer = new StreamingMarkdownRenderer();
     const client = this.getClient();
     assertAgentSessionThread(decoded);
 
     let lastAppended = "";
+    let lastActivity: AgentActivityPayload | undefined;
 
     /** Flush the current markdown buffer into a new agent activity */
     const flushMarkdown = async (
@@ -1948,17 +2004,21 @@ export class LinearAdapter
       const delta = markdown.slice(lastAppended.length).trim();
       if (delta || force) {
         lastAppended = markdown;
-        return await client.createAgentActivity({
+        lastActivity = await client.createAgentActivity({
           agentSessionId: decoded.agentSessionId,
           content: {
             type,
             body: delta,
           },
         });
+        return lastActivity;
       }
     };
 
     for await (const chunk of textStream) {
+      if (options?.signal?.aborted) {
+        break;
+      }
       if (typeof chunk === "string") {
         renderer.push(chunk);
         continue;
@@ -2012,14 +2072,17 @@ export class LinearAdapter
       }
     }
 
-    const finalActivity = await flushMarkdown(
-      AgentActivityType.Response,
-      renderer.finish(),
-      true
-    );
+    const aborted = Boolean(options?.signal?.aborted);
+    const finalActivity =
+      (await flushMarkdown(
+        AgentActivityType.Response,
+        renderer.finish(),
+        !aborted
+      )) ?? lastActivity;
     if (!finalActivity) {
-      throw new Error(
-        "Failed to flush final markdown delta for agent session stream"
+      throw new AdapterError(
+        `Linear agent session ${decoded.agentSessionId} was stopped before the stream emitted an activity`,
+        "linear"
       );
     }
 

@@ -343,9 +343,10 @@ These handlers are specific to the Slack platform and require the Slack adapter.
 
 ### Handling agent session stop and title changes
 
-`onAgentSessionStopped` fires when a user clicks Slack's native stop button.
-Chat SDK aborts the active `thread.signal` and transitions the session out of
-`processing` before invoking your handler.
+`onAgentSessionStopped` fires when a user clicks Slack's native stop button,
+or asks a [Linear](/adapters/official/linear) agent session to stop. Chat SDK
+aborts the active `thread.signal` before invoking your handler, and on Slack
+also transitions the session out of `processing`.
 
 ```typescript title="lib/bot.ts" lineNumbers
 bot.onAgentSessionStopped(async (event) => {

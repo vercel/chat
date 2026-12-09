@@ -1,6 +1,6 @@
 import type { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac } from "node:crypto";
-import { ValidationError } from "@chat-adapter/shared";
+import { AdapterError, ValidationError } from "@chat-adapter/shared";
 import {
   connectWebhookContract,
   createMockChatInstance,
@@ -1498,7 +1498,7 @@ describe("handleWebhook - agent session events", () => {
   });
 
   it.each([
-    ["stop", "stop"],
+    ["continue", "continue"],
     ["an unknown signal", "future-signal"],
     ["a null signal", null],
     ["no signal", undefined],
@@ -1521,6 +1521,104 @@ describe("handleWebhook - agent session events", () => {
     const raw = expectAgentSessionCommentRawMessage(message.raw);
     expect(raw.agentActivitySignal).toBe(signal ?? undefined);
     expect(message.text).toBe("Stop request");
+  });
+
+  it("aborts the active turn on a stop signal instead of dispatching a message", async () => {
+    const logger = createMockLogger();
+    const adapter = createWebhookAdapter(logger, "agent-sessions");
+    const chat = createMockChatInstance({ state: createMockState(), logger });
+    (adapter as unknown as { chat: typeof chat }).chat = chat;
+    const waitUntil = vi.fn();
+
+    const payload = createAgentSessionPayload({
+      action: "prompted",
+      activityBody: "Stop",
+      activitySignal: "stop",
+    });
+    const body = JSON.stringify(payload);
+    const response = await adapter.handleWebhook(
+      buildWebhookRequest(body, signPayload(body)),
+      { waitUntil }
+    );
+    await waitUntil.mock.calls[0][0];
+
+    expect(response.status).toBe(200);
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.abortTurn).toHaveBeenCalledWith(
+      "linear:issue-123:s:agent-session-1"
+    );
+    expect(chat.processAgentSessionStopped).toHaveBeenCalledWith(
+      {
+        adapter,
+        channelId: "linear:issue-123",
+        threadId: "linear:issue-123:s:agent-session-1",
+        userId: "user-456",
+      },
+      { waitUntil }
+    );
+    expect(vi.mocked(chat.abortTurn).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(chat.processAgentSessionStopped).mock.invocationCallOrder[0]
+    );
+  });
+
+  it("still dispatches the stop when aborting the turn fails", async () => {
+    const logger = createMockLogger();
+    const adapter = createWebhookAdapter(logger, "agent-sessions");
+    const chat = createMockChatInstance({
+      state: createMockState(),
+      logger,
+      overrides: {
+        abortTurn: vi.fn().mockRejectedValue(new Error("state down")),
+      },
+    });
+    (adapter as unknown as { chat: typeof chat }).chat = chat;
+    const waitUntil = vi.fn();
+
+    const payload = createAgentSessionPayload({
+      action: "prompted",
+      activitySignal: "stop",
+    });
+    const body = JSON.stringify(payload);
+    await adapter.handleWebhook(buildWebhookRequest(body, signPayload(body)), {
+      waitUntil,
+    });
+    await waitUntil.mock.calls[0][0];
+
+    expect(chat.processAgentSessionStopped).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Failed to abort stopped Linear agent session",
+      expect.objectContaining({
+        threadId: "linear:issue-123:s:agent-session-1",
+      })
+    );
+  });
+
+  it("ignores stop signals for sessions owned by another app", async () => {
+    const logger = createMockLogger();
+    const adapter = createWebhookAdapter(logger, "agent-sessions");
+    const chat = createMockChatInstance({ state: createMockState(), logger });
+    (adapter as unknown as { chat: typeof chat }).chat = chat;
+
+    const payload = createAgentSessionPayload({
+      action: "prompted",
+      activitySignal: "stop",
+      appUserId: "other-bot",
+    });
+    const body = JSON.stringify(payload);
+    await adapter.handleWebhook(buildWebhookRequest(body, signPayload(body)));
+
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.abortTurn).not.toHaveBeenCalled();
+    expect(chat.processAgentSessionStopped).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["agent-sessions", true],
+    ["comments", false],
+  ] as const)("sets supportsTurnCancellation in %s mode", (mode, expected) => {
+    expect(createWebhookAdapter(undefined, mode).supportsTurnCancellation).toBe(
+      expected
+    );
   });
 
   it("routes prompted events without a source comment", async () => {
@@ -4292,6 +4390,116 @@ describe("runtime operations", () => {
     expect(mockUpdateAgentSession).not.toHaveBeenCalled();
     expect(result.id).toBe("comment-activity-final");
     expect(result.raw.kind).toBe("agent_session_comment");
+  });
+
+  it("stream stops on abort and posts only the text generated so far", async () => {
+    const adapter = createWebhookAdapter();
+    setDefaultOrganizationId(adapter, "org-123");
+    const mockCreateAgentActivity = vi.fn().mockResolvedValue(
+      createMockAgentActivityPayload("activity-partial", {
+        type: "response",
+        body: "Partial",
+      })
+    );
+    const mockUpdateAgentSession = vi.fn();
+    setDefaultClient(adapter, {
+      createAgentActivity: mockCreateAgentActivity,
+      updateAgentSession: mockUpdateAgentSession,
+    });
+    const controller = new AbortController();
+
+    async function* textStream() {
+      yield "Partial";
+      controller.abort();
+      yield {
+        type: "task_update" as const,
+        id: "task-1",
+        title: "Search docs",
+        status: "in_progress" as const,
+      };
+      yield { type: "plan_update" as const, title: "Plan" };
+      yield "never sent";
+    }
+
+    const result = await adapter.stream(
+      "linear:issue-123:s:session-789",
+      textStream(),
+      { signal: controller.signal }
+    );
+
+    expect(mockCreateAgentActivity).toHaveBeenCalledTimes(1);
+    expect(mockCreateAgentActivity).toHaveBeenCalledWith({
+      agentSessionId: "session-789",
+      content: { type: "response", body: "Partial" },
+    });
+    expect(mockUpdateAgentSession).not.toHaveBeenCalled();
+    expect(result.id).toBe("comment-activity-partial");
+  });
+
+  it("stream returns the last activity instead of an empty response on abort", async () => {
+    const adapter = createWebhookAdapter();
+    setDefaultOrganizationId(adapter, "org-123");
+    const mockCreateAgentActivity = vi
+      .fn()
+      .mockResolvedValueOnce(
+        createMockAgentActivityPayload("activity-thought", {
+          type: "thought",
+          body: "Looking",
+        })
+      )
+      .mockResolvedValueOnce(
+        createMockAgentActivityPayload("activity-task", {
+          type: "action",
+          action: "Search docs",
+        })
+      );
+    setDefaultClient(adapter, { createAgentActivity: mockCreateAgentActivity });
+    const controller = new AbortController();
+
+    async function* textStream() {
+      yield "Looking\n";
+      yield {
+        type: "task_update" as const,
+        id: "task-1",
+        title: "Search docs",
+        status: "in_progress" as const,
+      };
+      controller.abort();
+      yield "never sent";
+    }
+
+    const result = await adapter.stream(
+      "linear:issue-123:s:session-789",
+      textStream(),
+      { signal: controller.signal }
+    );
+
+    expect(mockCreateAgentActivity).toHaveBeenCalledTimes(2);
+    expect(result.id).toBe("comment-activity-thought");
+  });
+
+  it("stream throws without posting when aborted before any activity", async () => {
+    const adapter = createWebhookAdapter();
+    const mockCreateAgentActivity = vi.fn();
+    setDefaultClient(adapter, { createAgentActivity: mockCreateAgentActivity });
+    const controller = new AbortController();
+    controller.abort();
+
+    async function* textStream() {
+      yield "never sent";
+    }
+
+    await expect(
+      adapter.stream("linear:issue-123:s:session-789", textStream(), {
+        signal: controller.signal,
+      })
+    ).rejects.toThrowError(
+      new AdapterError(
+        "Linear agent session session-789 was stopped before the stream emitted an activity",
+        "linear"
+      )
+    );
+    expect(mockCreateAgentActivity).not.toHaveBeenCalled();
   });
 
   it("stream creates error activities for failed task updates", async () => {

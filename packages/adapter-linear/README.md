@@ -239,6 +239,16 @@ Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter tre
 - `thread.post(stream)` uses agent activities and session plan updates
 - Session threads are append-only, so `sent.edit()` / `sent.delete()` are not supported there
 
+When a user asks the agent to stop from Linear, Chat SDK aborts the active `thread.signal`, including a turn running on another instance that shares the state adapter, and calls `onAgentSessionStopped` instead of dispatching a message. A `thread.post(stream)` that is cut short sends no further task or plan updates and posts the text generated so far as its response, or rejects without posting if nothing was generated yet. Linear expects a final `response` or `error` activity after a stop: `thread.post()` emits a `response` activity, while an `error` activity needs `linearClient.createAgentActivity`.
+
+```typescript
+bot.onAgentSessionStopped(async (event) => {
+  await bot.thread(event.threadId).post("Stopped.");
+});
+```
+
+Other prompt signals, such as `"continue"`, arrive on `message.raw.agentActivitySignal`. It is `undefined` when the prompt has no signal.
+
 See the [Linear Agents docs](https://linear.app/developers/agents) for full details.
 
 ## Direct API client
@@ -285,8 +295,6 @@ Linear has four thread variants:
 | Agent session on comment thread | App-actor session attached to a comment thread | `linear:{issueId}:c:{commentId}:s:{agentSessionId}` |
 
 When a user writes a comment, the bot replies within the same comment thread.
-
-When a user asks the agent to stop from Linear, the prompt arrives as a normal message with `message.raw.agentActivitySignal` set to `"stop"`. Linear expects the agent to stop working and post a final response or error activity. The field is undefined when the activity has no signal.
 
 ## Reactions
 

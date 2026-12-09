@@ -1,5 +1,8 @@
 ---
 "@chat-adapter/linear": minor
+"chat": minor
 ---
 
-Add `agentActivitySignal` to `LinearAgentSessionCommentRawMessage`. It carries the signal Linear sets on an agent activity, such as `"stop"` when a user asks the agent to stop. Prompted agent session webhooks and messages fetched from an agent session now set it, so a bot can tell a stop request from an ordinary prompt by reading `message.raw.agentActivitySignal`. Unknown signals are passed through as is, and the field is undefined when the activity has no signal. Messages are still dispatched the same way as before.
+Handle Linear agent session stop requests. A prompt with the `stop` signal no longer reaches message handlers: in `agent-sessions` mode the adapter aborts the active turn's `thread.signal` across instances that share the state adapter, then calls `onAgentSessionStopped`. An aborted `thread.post(stream)` sends no further task or plan updates and never posts an empty response. `AgentSessionStoppedEvent.threadTs` and `streamingMessageTs` are now optional, since only Slack sets them.
+
+Add `agentActivitySignal` to `LinearAgentSessionCommentRawMessage` for the other signals Linear sets on agent activities, such as `"continue"`. Prompted webhooks and messages fetched from agent sessions, comment backed or not, now carry it. Unknown signals are passed through as is.
