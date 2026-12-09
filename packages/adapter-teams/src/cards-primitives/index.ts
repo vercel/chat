@@ -15,6 +15,7 @@ import type {
   TeamsTableAlignment,
   TeamsTableElement,
   TeamsTableVerticalAlignment,
+  TeamsTextColor,
   TeamsTextElement,
   TeamsTextInputElement,
 } from "./types";
@@ -95,10 +96,23 @@ function convertChild(child: TeamsCardChild): ConvertedChild {
   }
 }
 
+// Same casing as the full adapter, which takes it from `@microsoft/teams.cards`.
+const TEXT_COLOR: Record<
+  TeamsTextColor,
+  "Accent" | "Attention" | "Default" | "Good" | "Warning"
+> = {
+  accent: "Accent",
+  attention: "Attention",
+  default: "Default",
+  good: "Good",
+  warning: "Warning",
+};
+
 function convertText(element: TeamsTextElement): unknown {
   return textBlock(element.content, {
     ...(element.style === "bold" ? { weight: "Bolder" } : {}),
     ...(element.style === "muted" ? { isSubtle: true } : {}),
+    ...(element.color ? { color: TEXT_COLOR[element.color] } : {}),
   });
 }
 

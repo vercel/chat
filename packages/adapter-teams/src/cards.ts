@@ -16,6 +16,7 @@ import {
 import type {
   ActionArray,
   ActionStyle,
+  TextColor as AdaptiveTextColor,
   CardElementArray,
   ChoiceSetInputOptions,
   HorizontalAlignment,
@@ -59,6 +60,7 @@ import type {
   TableAlignment,
   TableElement,
   TableVerticalAlignment,
+  TextColor,
   TextElement,
   TextInputElement,
 } from "chat";
@@ -319,8 +321,16 @@ function convertChildToAdaptive(child: CardChild): ConvertResult {
   }
 }
 
+const TEXT_COLOR: Record<TextColor, AdaptiveTextColor> = {
+  default: "Default",
+  accent: "Accent",
+  good: "Good",
+  warning: "Warning",
+  attention: "Attention",
+};
+
 function convertTextToElement(element: TextElement): TextBlock {
-  const options: { wrap: boolean; weight?: "Bolder"; isSubtle?: boolean } = {
+  const options: TextBlockOptions = {
     wrap: true,
   };
 
@@ -328,6 +338,9 @@ function convertTextToElement(element: TextElement): TextBlock {
     options.weight = "Bolder";
   } else if (element.style === "muted") {
     options.isSubtle = true;
+  }
+  if (element.color) {
+    options.color = TEXT_COLOR[element.color];
   }
 
   return new TextBlock(convertEmoji(element.content), options);

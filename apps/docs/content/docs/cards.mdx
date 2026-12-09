@@ -77,6 +77,13 @@ Renders formatted text. Supports a subset of markdown.
 <CardText style="bold">Bold section header</CardText>
 ```
 
+Optional `color` gives the text a semantic color: `"default"`, `"accent"`, `"good"`, `"warning"`, or `"attention"`. Teams renders it as the Adaptive Card text color. Other adapters ignore it, so keep the meaning in the words and use the color as reinforcement:
+
+```tsx title="lib/bot.tsx" lineNumbers
+<CardText style="bold" color="good">On track</CardText>
+<CardText color="attention">Blocked: waiting on legal review</CardText>
+```
+
 <Callout type="info">
 Use `CardText` instead of `Text` when using JSX to avoid conflicts with React's built-in types.
 </Callout>

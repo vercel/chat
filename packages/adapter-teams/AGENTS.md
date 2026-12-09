@@ -244,6 +244,8 @@ Adaptive Card v1.5 JSON. Notable mappings:
 
 - `<Section>` → `Container`; `<Header>` → `TextBlock` with
   `size: large weight: bolder`.
+- `<CardText color>` → `TextBlock` `color`, capitalized the way
+  `@microsoft/teams.cards` types it (`good` → `Good`).
 - `<Field>` → `FactSet`.
 - `<Image>` → `Image` (data URLs and http(s) URLs both supported).
 - `<Actions>` / `<Button>` → `Action.Submit` (with `data` carrying the

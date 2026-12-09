@@ -466,6 +466,61 @@ describe("cardToAdaptiveCard with select and radio_select in Actions", () => {
   });
 });
 
+describe("cardToAdaptiveCard with text color", () => {
+  const renderText = (...args: Parameters<typeof CardText>) =>
+    JSON.parse(
+      JSON.stringify(
+        cardToAdaptiveCard(Card({ children: [CardText(...args)] }))
+      )
+    ).body[0];
+
+  it.each([
+    ["default", "Default"],
+    ["accent", "Accent"],
+    ["good", "Good"],
+    ["warning", "Warning"],
+    ["attention", "Attention"],
+  ] as const)("renders %s as the TextBlock color %s", (color, expected) => {
+    expect(renderText("Status", { color })).toMatchObject({
+      type: "TextBlock",
+      text: "Status",
+      color: expected,
+    });
+  });
+
+  it("combines a color with a style", () => {
+    expect(
+      renderText("Off track", { color: "attention", style: "bold" })
+    ).toMatchObject({ weight: "Bolder", color: "Attention" });
+    expect(
+      renderText("Note", { color: "accent", style: "muted" })
+    ).toMatchObject({ isSubtle: true, color: "Accent" });
+  });
+
+  it("leaves color off a TextBlock without one", () => {
+    expect(renderText("Plain")).not.toHaveProperty("color");
+  });
+
+  it.each([
+    "default",
+    "accent",
+    "good",
+    "warning",
+    "attention",
+  ] as const)("emits the same %s TextBlock as the cards subpath", (color) => {
+    const primitives = primitivesCardToAdaptiveCard({
+      children: [{ color, content: "Status", style: "bold", type: "text" }],
+      type: "card",
+    }).body[0];
+
+    // The library fills in its own defaults (spacing, isVisible, …), so check
+    // that every key the subpath emits matches.
+    expect(renderText("Status", { color, style: "bold" })).toMatchObject(
+      primitives as Record<string, unknown>
+    );
+  });
+});
+
 describe("cardToAdaptiveCard with CardLink", () => {
   it("converts CardLink to a TextBlock with markdown link", () => {
     const card = Card({
