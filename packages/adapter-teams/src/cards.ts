@@ -16,7 +16,6 @@ import {
 import type {
   ActionArray,
   ActionStyle,
-  TextColor as AdaptiveTextColor,
   CardElementArray,
   ChoiceSetInputOptions,
   HorizontalAlignment,
@@ -60,11 +59,11 @@ import type {
   TableAlignment,
   TableElement,
   TableVerticalAlignment,
-  TextColor,
   TextElement,
   TextInputElement,
 } from "chat";
 import { cardChildToFallbackText } from "chat";
+import { ADAPTIVE_TEXT_COLOR } from "./cards-primitives/text-color";
 import type { TeamsPostableMessage } from "./types";
 
 /**
@@ -277,7 +276,7 @@ interface ConvertResult {
 function convertChildToAdaptive(child: CardChild): ConvertResult {
   switch (child.type) {
     case "text":
-      return { elements: [convertTextToElement(child)], actions: [] };
+      return { elements: [textToAdaptive(child)], actions: [] };
     case "image":
       return { elements: [convertImageToElement(child)], actions: [] };
     case "divider":
@@ -321,15 +320,13 @@ function convertChildToAdaptive(child: CardChild): ConvertResult {
   }
 }
 
-const TEXT_COLOR: Record<TextColor, AdaptiveTextColor> = {
-  default: "Default",
-  accent: "Accent",
-  good: "Good",
-  warning: "Warning",
-  attention: "Attention",
-};
-
-function convertTextToElement(element: TextElement): TextBlock {
+/**
+ * Map a Chat SDK `Text` onto an Adaptive Card `TextBlock`.
+ *
+ * Exported because `modals.ts` renders the same element into a Task Module,
+ * and text should look the same on a card and in a dialog.
+ */
+export function textToAdaptive(element: TextElement): TextBlock {
   const options: TextBlockOptions = {
     wrap: true,
   };
@@ -340,7 +337,7 @@ function convertTextToElement(element: TextElement): TextBlock {
     options.isSubtle = true;
   }
   if (element.color) {
-    options.color = TEXT_COLOR[element.color];
+    options.color = ADAPTIVE_TEXT_COLOR[element.color];
   }
 
   return new TextBlock(convertEmoji(element.content), options);

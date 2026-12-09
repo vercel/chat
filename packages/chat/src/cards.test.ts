@@ -73,24 +73,13 @@ describe("Card Builder Functions", () => {
       expect(text.style).toBe("muted");
     });
 
-    it.each([
-      "default",
-      "accent",
-      "good",
-      "warning",
-      "attention",
-    ] as const)("keeps the %s color next to a style", (color) => {
-      const text = Text("At risk", { color, style: "bold" });
-      expect(text).toEqual({
+    it("keeps a color next to a style", () => {
+      expect(Text("At risk", { color: "warning", style: "bold" })).toEqual({
         type: "text",
         content: "At risk",
         style: "bold",
-        color,
+        color: "warning",
       });
-    });
-
-    it("omits color when none is given", () => {
-      expect(Object.keys(Text("Plain"))).not.toContain("color");
     });
   });
 

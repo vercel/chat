@@ -20,6 +20,7 @@ import {
   type TableOptions,
   TextInput,
   type TextInputOptions,
+  type TextOptions,
 } from "chat";
 import { describe, expect, it } from "vitest";
 import {
@@ -467,10 +468,13 @@ describe("cardToAdaptiveCard with select and radio_select in Actions", () => {
 });
 
 describe("cardToAdaptiveCard with text color", () => {
-  const renderText = (...args: Parameters<typeof CardText>) =>
+  const renderText = (
+    content: string,
+    options?: TextOptions
+  ): Record<string, unknown> =>
     JSON.parse(
       JSON.stringify(
-        cardToAdaptiveCard(Card({ children: [CardText(...args)] }))
+        cardToAdaptiveCard(Card({ children: [CardText(content, options)] }))
       )
     ).body[0];
 
@@ -511,13 +515,35 @@ describe("cardToAdaptiveCard with text color", () => {
     const primitives = primitivesCardToAdaptiveCard({
       children: [{ color, content: "Status", style: "bold", type: "text" }],
       type: "card",
-    }).body[0];
+    }).body[0] as Record<string, unknown>;
+    const sdk = renderText("Status", { color, style: "bold" });
 
-    // The library fills in its own defaults (spacing, isVisible, …), so check
-    // that every key the subpath emits matches.
-    expect(renderText("Status", { color, style: "bold" })).toMatchObject(
-      primitives as Record<string, unknown>
-    );
+    // Pin the key set the subpath owns, as the Input.Text parity test does, so
+    // a dropped `color` fails instead of vanishing from both sides.
+    expect(Object.keys(primitives).sort()).toEqual([
+      "color",
+      "text",
+      "type",
+      "weight",
+      "wrap",
+    ]);
+    expect(
+      Object.fromEntries(Object.keys(primitives).map((key) => [key, sdk[key]]))
+    ).toEqual(primitives);
+    // Everything else the full adapter emits must be a library default, so an
+    // SDK-only style field such as `isSubtle` fails here too.
+    expect(
+      Object.keys(sdk)
+        .filter((key) => !(key in primitives))
+        .sort()
+    ).toEqual([
+      "height",
+      "isSortKey",
+      "isVisible",
+      "requires",
+      "separator",
+      "spacing",
+    ]);
   });
 });
 

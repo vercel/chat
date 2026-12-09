@@ -865,7 +865,7 @@ await postTeamsMessage({
 
 Use the full Chat SDK card JSX when you want cross-platform rendering. Use `@chat-adapter/teams/cards` when you are building a Teams-only runtime and want Adaptive Card output directly.
 
-A text child's `color` renders as the `TextBlock` color (`Default`, `Accent`, `Good`, `Warning`, or `Attention`), alongside the `weight` or `isSubtle` that its `style` sets. `Text` and `CardText` take the same `color` option through the full adapter.
+A text child's `color` renders as the `TextBlock` color (`Default`, `Accent`, `Good`, `Warning`, or `Attention`), alongside the `weight` or `isSubtle` that its `style` sets. `Text` and `CardText` take the same `color` option through the full adapter, on cards and in dialogs, and a modals-subpath text child renders it the same way.
 
 Table children render as the Adaptive Card `Table` element with grid lines on by default. The optional `align`, `widths`, `verticalAlign`, `gridLines` and `gridStyle` fields tune the grid, a table with empty `headers` renders without a header row, and a table with no columns emits no element.
 

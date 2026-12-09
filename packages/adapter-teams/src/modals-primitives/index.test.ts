@@ -186,6 +186,29 @@ describe("Teams modal primitives", () => {
     });
   });
 
+  it("renders a text color as the TextBlock color", () => {
+    const card = modalToAdaptiveCard(
+      {
+        callbackId: "cb",
+        children: [
+          { color: "good", content: "On track", type: "text" },
+          { content: "Plain", type: "text" },
+        ],
+        title: "Status",
+        type: "modal",
+      },
+      {}
+    );
+
+    expect(card.body[0]).toEqual({
+      color: "Good",
+      text: "On track",
+      type: "TextBlock",
+      wrap: true,
+    });
+    expect(card.body[1]).not.toHaveProperty("color");
+  });
+
   it("prefers the callbackId option over the modal callbackId", () => {
     expect(
       modalToAdaptiveCard(modal, { callbackId: "override" })

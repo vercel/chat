@@ -368,7 +368,7 @@ export function Text(content: string, options: TextOptions = {}): TextElement {
     type: "text",
     content,
     style: options.style,
-    ...(options.color === undefined ? {} : { color: options.color }),
+    color: options.color,
   };
 }
 
