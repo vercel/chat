@@ -64,6 +64,10 @@ import type {
   TextInputElement,
 } from "chat";
 import { cardChildToFallbackText } from "chat";
+import {
+  hasContentAfterButtons,
+  keepFirstAction,
+} from "./cards-primitives/action-placement";
 import type { TeamsPostableMessage } from "./types";
 
 /**
@@ -218,10 +222,10 @@ export function submitValueToString(value: unknown): string | undefined {
 export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
   const body: CardElementArray = [];
   const actions: ActionArray = [];
-  const state: CardRenderState = {
-    autoSubmitAdded: false,
-    inlineActions: hasContentAfterButtons(card.children),
-  };
+  const inline = hasContentAfterButtons(
+    card.children,
+    (leaf) => convertChildToAdaptive(leaf, false).elements.length > 0
+  );
 
   // Add title as TextBlock
   if (card.title) {
@@ -251,10 +255,11 @@ export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
 
   // Convert children
   for (const child of card.children) {
-    const result = convertChildToAdaptive(child, state);
+    const result = convertChildToAdaptive(child, inline);
     body.push(...result.elements);
     actions.push(...result.actions);
   }
+  const barActions = keepFirstAction(actions, AUTO_SUBMIT_ACTION_ID);
 
   const adaptiveCard = new AdaptiveCard(...body).withOptions({
     $schema: ADAPTIVE_CARD_SCHEMA,
@@ -262,8 +267,8 @@ export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
     ...(card.width === "full" ? { msteams: { width: "full" } } : {}),
   });
 
-  if (actions.length > 0) {
-    adaptiveCard.withActions(...actions);
+  if (barActions.length > 0) {
+    adaptiveCard.withActions(...barActions);
   }
 
   return adaptiveCard;
@@ -275,85 +280,14 @@ interface ConvertResult {
   elements: CardElementArray;
 }
 
-/** Per-card rendering state shared by every converter below. */
-interface CardRenderState {
-  /** Set once the card has its auto-injected Submit, so it gets at most one. */
-  autoSubmitAdded: boolean;
-  /**
-   * Render each `Actions` in place as an `ActionSet` instead of moving its
-   * buttons to the card's action bar. See `hasContentAfterButtons`.
-   */
-  inlineActions: boolean;
-}
-
 /**
- * Whether any body content follows a button in document order, descending into
- * sections.
- *
- * The card's action bar sits below the whole body, so once content follows a
- * button, the bar would pull that button away from what it acts on. Every
- * `Actions` then renders in place as an `ActionSet`, the way Slack places an
- * actions block, and a card whose buttons all come last keeps the action bar it
- * always had. Inputs in an `Actions` render in the body either way, so a select
- * after a button counts as content.
- */
-function hasContentAfterButtons(children: CardChild[]): boolean {
-  let seenButton = false;
-  const visit = (nodes: CardChild[]): boolean => {
-    for (const child of nodes) {
-      if (child.type === "section") {
-        if (visit(child.children)) {
-          return true;
-        }
-        continue;
-      }
-      if (child.type === "actions") {
-        if (seenButton && child.children.some(isActionsInput)) {
-          return true;
-        }
-        if (child.children.some((item) => !isActionsInput(item))) {
-          seenButton = true;
-        }
-        continue;
-      }
-      if (seenButton && rendersBodyContent(child)) {
-        return true;
-      }
-    }
-    return false;
-  };
-  return visit(children);
-}
-
-function isActionsInput(
-  child: ActionsElement["children"][number]
-): child is RadioSelectElement | SelectElement {
-  return child.type === "select" || child.type === "radio_select";
-}
-
-/** Whether a leaf child adds anything to the body; mirrors `convertChildToAdaptive`. */
-function rendersBodyContent(child: CardChild): boolean {
-  switch (child.type) {
-    case "table":
-      return tableColumnCount(child.headers, child.rows) > 0;
-    case "text":
-    case "image":
-    case "divider":
-    case "fields":
-    case "link":
-    case "text_input":
-      return true;
-    default:
-      return Boolean(cardChildToFallbackText(child));
-  }
-}
-
-/**
- * Convert a card child element to Adaptive Card elements.
+ * Convert a card child element to Adaptive Card elements. With `inline`, each
+ * `Actions` renders in place as an `ActionSet` instead of moving its buttons to
+ * the card's action bar; see `hasContentAfterButtons`.
  */
 function convertChildToAdaptive(
   child: CardChild,
-  state: CardRenderState
+  inline: boolean
 ): ConvertResult {
   switch (child.type) {
     case "text":
@@ -363,9 +297,9 @@ function convertChildToAdaptive(
     case "divider":
       return { elements: [convertDividerToElement(child)], actions: [] };
     case "actions":
-      return convertActionsToElements(child, state);
+      return convertActionsToElements(child, inline);
     case "section":
-      return convertSectionToElements(child, state);
+      return convertSectionToElements(child, inline);
     case "fields":
       return { elements: [convertFieldsToElement(child)], actions: [] };
     case "link":
@@ -455,7 +389,7 @@ function convertDividerToElement(_element: DividerElement): Container {
 
 function convertActionsToElements(
   element: ActionsElement,
-  state: CardRenderState
+  inline: boolean
 ): ConvertResult {
   const buttons: ActionArray = [];
   const elements: CardElementArray = [];
@@ -485,21 +419,17 @@ function convertActionsToElements(
   }
 
   const actions: ActionArray = [];
-  if (state.inlineActions) {
-    if (buttons.length > 0) {
-      elements.push(new ActionSet(...buttons));
-    }
-  } else {
+  if (!inline) {
     actions.push(...buttons);
+  } else if (buttons.length > 0) {
+    elements.push(new ActionSet(...buttons));
   }
 
   // Auto-inject a submit button when there are inputs but no buttons.
   // Teams inputs don't auto-submit like Slack — they need an Action.Submit.
-  // Every Action.Submit sends every input on the card, so one is enough: a
-  // second group of inputs without buttons reuses the first group's Submit.
-  // It always goes to the action bar, below every input it submits.
-  if (hasInputs && !hasButtons && !state.autoSubmitAdded) {
-    state.autoSubmitAdded = true;
+  // It always goes to the action bar, below every input it submits, and
+  // `cardToAdaptiveCard` keeps only the first one.
+  if (hasInputs && !hasButtons) {
     actions.push(
       new SubmitAction({
         title: "Submit",
@@ -597,7 +527,7 @@ function convertLinkButtonToAction(button: LinkButtonElement): OpenUrlAction {
 
 function convertSectionToElements(
   element: SectionElement,
-  state: CardRenderState
+  inline: boolean
 ): ConvertResult {
   const elements: CardElementArray = [];
   const actions: ActionArray = [];
@@ -606,7 +536,7 @@ function convertSectionToElements(
   const containerItems: CardElementArray = [];
 
   for (const child of element.children) {
-    const result = convertChildToAdaptive(child, state);
+    const result = convertChildToAdaptive(child, inline);
     containerItems.push(...result.elements);
     actions.push(...result.actions);
   }
