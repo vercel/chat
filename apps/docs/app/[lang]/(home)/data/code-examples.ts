@@ -25,10 +25,10 @@ const withModelModes = ({
     let aiImports = imports;
     let providerImport = "";
     let setup = "";
-    let model = '"anthropic/claude-opus-5.5"';
+    let model = '"google/gemini-4-neon"';
     if (mode !== "gateway") {
-      providerImport = '\nimport { anthropic } from "@ai-sdk/anthropic";';
-      model = 'anthropic("claude-opus-5-5")';
+      providerImport = '\nimport { google } from "@ai-sdk/google";';
+      model = 'google("gemini-4-neon")';
     }
     if (mode === "custom") {
       aiImports += ", customProvider";
