@@ -131,7 +131,7 @@ curl -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
 
 ## Message edits
 
-`onMessageUpdated` fires for `edited_message`, `edited_channel_post`, and, in Business mode, `edited_business_message` updates. Telegram sends only the new version, so `previousMessage` is `undefined`. The updated message keeps the original message ID, `isMention` is worked out from the edited message like a new one, and `metadata.editedAt` is Telegram's `edit_date`. Edits never reach `onNewMessage`, `onNewMention`, `onSubscribedMessage`, or `onSlashCommand`, and they don't start a typing indicator.
+`onMessageUpdated` fires for `edited_message`, `edited_channel_post`, and, in Business mode, `edited_business_message` updates. Telegram sends only the new version, so `previousMessage` is `undefined`. The updated message keeps the original message ID, `isMention` is worked out from the edited message like a new one, and `metadata.editedAt` is Telegram's `edit_date`. Edits never reach `onNewMessage`, `onNewMention`, `onSubscribedMessage`, `onDirectMessage`, or `onSlashCommand`, and they don't start a typing indicator.
 
 Telegram reports an edited album caption as an edit of that one item, so its ID is the item's message ID rather than the ID of the combined album message.
 
