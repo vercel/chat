@@ -124,6 +124,16 @@ function withAiGenerated(
   return options?.aiGenerated ? { ...postable, aiGenerated: true } : postable;
 }
 
+function withMessageFlags(
+  postable: PostableMarkdown,
+  options: StreamOptions | undefined
+): PostableMarkdown {
+  return {
+    ...withAiGenerated(postable, options),
+    ...(options?.feedbackButtons ? { feedbackButtons: true } : {}),
+  };
+}
+
 let neverAbortedSignal: AbortSignal | undefined;
 
 /**
@@ -166,6 +176,37 @@ async function* withoutReasoning(
   }
 }
 
+function chunkText(chunk: string | StreamChunk): string | undefined {
+  if (typeof chunk === "string") {
+    return chunk;
+  }
+  if (chunk.type === "markdown_text") {
+    return chunk.text;
+  }
+  return undefined;
+}
+
+async function* tapText(
+  source: AsyncIterable<string | StreamChunk>,
+  onText: (text: string) => void
+): AsyncIterable<string | StreamChunk> {
+  for await (const chunk of source) {
+    onText(chunkText(chunk) ?? "");
+    yield chunk;
+  }
+}
+
+async function* textOnly(
+  source: AsyncIterable<string | StreamChunk>
+): AsyncIterable<string> {
+  for await (const chunk of source) {
+    const text = chunkText(chunk);
+    if (text !== undefined) {
+      yield text;
+    }
+  }
+}
+
 async function* takeUntilAborted<T>(
   source: AsyncIterable<T>,
   signal: AbortSignal
@@ -199,6 +240,12 @@ async function* takeUntilAborted<T>(
       });
     }
   }
+}
+
+function closeSource(open: () => AsyncIterator<unknown>): void {
+  Promise.resolve()
+    .then(() => open().return?.())
+    .catch(() => undefined);
 }
 
 export class ThreadImpl<TState = Record<string, unknown>>
@@ -522,6 +569,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
           stream: AsyncIterable<string | StreamChunk | StreamEvent>;
           options: {
             aiGenerated?: boolean;
+            feedbackButtons?: boolean;
             groupTasks?: "plan" | "timeline";
             endWith?: unknown[];
             sessionStatus?: StreamOptions["sessionStatus"];
@@ -530,6 +578,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
         };
         const streamOptions: StreamOptions = {
           ...(data.options.aiGenerated ? { aiGenerated: true } : {}),
+          ...(data.options.feedbackButtons ? { feedbackButtons: true } : {}),
           ...(data.options.updateIntervalMs !== undefined
             ? { updateIntervalMs: data.options.updateIntervalMs }
             : {}),
@@ -789,12 +838,28 @@ export class ThreadImpl<TState = Record<string, unknown>>
     return this.adapter.scheduleMessage(this.id, postable, options);
   }
 
+  private async handleStream(
+    rawStream: AsyncIterable<string | StreamChunk | StreamEvent>,
+    callerOptions?: StreamOptions
+  ): Promise<SentMessage> {
+    let iterator: AsyncIterator<string | StreamChunk | StreamEvent> | undefined;
+    const source = {
+      [Symbol.asyncIterator]: () =>
+        (iterator ??= rawStream[Symbol.asyncIterator]()),
+    };
+    try {
+      return await this.streamToThread(source, callerOptions);
+    } finally {
+      closeSource(() => iterator ?? rawStream[Symbol.asyncIterator]());
+    }
+  }
+
   /**
    * Handle streaming from an AsyncIterable.
    * Normalizes the stream (supports both textStream and fullStream from AI SDK),
    * then uses the adapter's stream implementation if available, otherwise falls back to post+edit.
    */
-  private async handleStream(
+  private async streamToThread(
     rawStream: AsyncIterable<string | StreamChunk | StreamEvent>,
     callerOptions?: StreamOptions
   ): Promise<SentMessage> {
@@ -839,29 +904,10 @@ export class ThreadImpl<TState = Record<string, unknown>>
 
     // Use adapter-provided streaming if available.
     if (adapter.stream) {
-      // Wrap stream to collect accumulated text while passing through to adapter.
-      // StreamChunk objects are passed through; only plain strings are accumulated.
       let accumulated = "";
-      const wrappedStream: AsyncIterable<string | StreamChunk> = {
-        [Symbol.asyncIterator]: () => {
-          const iterator = textStream[Symbol.asyncIterator]();
-          return {
-            async next() {
-              const result = await iterator.next();
-              if (!result.done) {
-                const value = result.value;
-                if (typeof value === "string") {
-                  accumulated += value;
-                } else if (value.type === "markdown_text") {
-                  accumulated += value.text;
-                }
-                // task_update, plan_update, and reasoning chunks don't contribute to accumulated text
-              }
-              return result;
-            },
-          };
-        },
-      };
+      const wrappedStream = tapText(textStream, (text) => {
+        accumulated += text;
+      });
 
       let raw: RawMessage<unknown> | null;
       try {
@@ -874,7 +920,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
         this._typingStarted = false;
         const sent = this.createSentMessage(
           raw.id,
-          withAiGenerated({ markdown: accumulated }, options),
+          withMessageFlags({ markdown: accumulated }, options),
           raw.threadId
         );
 
@@ -886,32 +932,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
       }
     }
 
-    // Fallback: post + edit with throttling.
-    // Extract only text content from the mixed stream for adapters without native streaming.
-    const textOnlyStream: AsyncIterable<string> = {
-      [Symbol.asyncIterator]: () => {
-        const iterator = textStream[Symbol.asyncIterator]();
-        return {
-          async next(): Promise<IteratorResult<string>> {
-            while (true) {
-              const result = await iterator.next();
-              if (result.done) {
-                return { value: undefined as unknown as string, done: true };
-              }
-              const value = result.value;
-              if (typeof value === "string") {
-                return { value, done: false };
-              }
-              if (value.type === "markdown_text") {
-                return { value: value.text, done: false };
-              }
-              // Skip non-text chunks (task_update, plan_update, reasoning) in fallback mode
-            }
-          },
-        };
-      },
-    };
-    return this.fallbackStream(textOnlyStream, options);
+    return this.fallbackStream(textOnly(textStream), options);
   }
 
   /**
@@ -1120,10 +1141,14 @@ export class ThreadImpl<TState = Record<string, unknown>>
     const accumulated = renderer.getText();
     const finalContent = renderer.finish();
 
+    // Messages written while the stream was running carry no feedback buttons
+    const needsFeedbackButtonsEdit =
+      msg !== null && Boolean(options?.feedbackButtons);
+
     if (!msg) {
       msg = await this.adapter.postMessage(
         this.id,
-        withAiGenerated(
+        withMessageFlags(
           { markdown: accumulated.trim() ? accumulated : " " },
           options
         )
@@ -1136,13 +1161,27 @@ export class ThreadImpl<TState = Record<string, unknown>>
       await this.adapter.editMessage(
         threadIdForEdits,
         msg.id,
-        withAiGenerated({ markdown: accumulated }, options)
+        withMessageFlags({ markdown: accumulated }, options)
       );
+    } else if (finalContent.trim() && needsFeedbackButtonsEdit) {
+      // The full text is already delivered, so a failed flag-only edit must not fail the post
+      try {
+        await this.adapter.editMessage(
+          threadIdForEdits,
+          msg.id,
+          withMessageFlags({ markdown: accumulated }, options)
+        );
+      } catch (error) {
+        this._logger?.warn(
+          "fallbackStream feedback buttons edit failed",
+          error
+        );
+      }
     }
 
     const sent = this.createSentMessage(
       msg.id,
-      withAiGenerated({ markdown: accumulated }, options),
+      withMessageFlags({ markdown: accumulated }, options),
       threadIdForEdits
     );
 

@@ -43,6 +43,7 @@ import { adeli } from "./vendor-official/adeli";
 import { agentphone } from "./vendor-official/agentphone";
 import { cloudflareAgents } from "./vendor-official/cloudflare-agents";
 import { dial } from "./vendor-official/dial";
+import { hibira } from "./vendor-official/hibira";
 import { kapso } from "./vendor-official/kapso";
 import { lark } from "./vendor-official/lark";
 import { linq } from "./vendor-official/linq";
@@ -53,6 +54,7 @@ import { photon } from "./vendor-official/photon";
 import { resend } from "./vendor-official/resend";
 import { sendblue } from "./vendor-official/sendblue";
 import { velt } from "./vendor-official/velt";
+import { wati } from "./vendor-official/wati";
 import { wayza } from "./vendor-official/wayza";
 import { zernio } from "./vendor-official/zernio";
 
@@ -99,6 +101,8 @@ export const ADAPTERS = {
   dial,
   adeli,
   wayza,
+  hibira,
+  wati,
 } as const satisfies Record<string, CatalogAdapter>;
 
 /**

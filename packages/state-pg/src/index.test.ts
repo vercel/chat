@@ -21,6 +21,11 @@ const schemaProbe = expect.stringContaining("has_table_privilege(");
 const migrationHeading = /^#{2,3} Migration-owned schema$/m;
 const sqlFences = /```sql[^\n]*\r?\n([\s\S]*?)```/g;
 const whitespace = /\s+/g;
+const deleteTarget = /DELETE FROM (\w+)/;
+const renewedRowGuard = /\)\s+AND expires_at <= now\(\)/;
+const lockTimeoutPrefix = /^SET LOCAL lock_timeout = '100ms';\s+DELETE FROM /;
+const liveListRowsGuard =
+  /WHERE key_prefix = \$1 AND list_key = \$2\s+AND \(expires_at IS NULL OR expires_at > now\(\)\)/;
 
 /** Statements of the DDL block under the migration heading, whitespace-normalized. */
 async function documentedSchemaStatements(path: string): Promise<string[]> {
@@ -459,6 +464,14 @@ describe("PostgresStateAdapter", () => {
       });
       await expect(adapter.delete("key")).rejects.toThrow("not connected");
     });
+
+    it("should throw when calling cleanup before connect", async () => {
+      const adapter = new PostgresStateAdapter({
+        client: createMockPool(),
+        logger: mockLogger,
+      });
+      await expect(adapter.cleanup()).rejects.toThrow("not connected");
+    });
   });
 
   describe("with mock client", () => {
@@ -726,6 +739,16 @@ describe("PostgresStateAdapter", () => {
         expect(updateCall).toBeTruthy();
       });
 
+      it("should only renew the TTL of entries that have not expired", async () => {
+        await adapter.appendToList("mylist", { id: 1 }, { ttlMs: 60000 });
+        const calls = (pool.query as ReturnType<typeof vi.fn>).mock.calls;
+        const updateCall = calls.find(
+          (c: unknown[]) =>
+            typeof c[0] === "string" && c[0].includes("UPDATE chat_state_lists")
+        );
+        expect(updateCall?.[0]).toMatch(liveListRowsGuard);
+      });
+
       it("should return parsed list items from getList", async () => {
         queryRows = [{ value: '{"id":1}' }, { value: '{"id":2}' }];
         const result = await adapter.getList("mylist");
@@ -897,6 +920,168 @@ describe("PostgresStateAdapter", () => {
         queryRows = [{ depth: "0" }];
         const depth = await adapter.queueDepth("thread1");
         expect(depth).toBe(0);
+      });
+    });
+
+    describe("cleanup", () => {
+      function cleanupCalls(client: pg.Pool = pool) {
+        return (client.query as ReturnType<typeof vi.fn>).mock.calls.filter(
+          (c: unknown[]) =>
+            typeof c[0] === "string" && c[0].includes("SET LOCAL lock_timeout")
+        );
+      }
+
+      function pgError(code: string, message: string) {
+        return Object.assign(new Error(message), { code });
+      }
+
+      /**
+       * A connected adapter whose pool answers the cleanup statements in
+       * order: a number is that table's deleted row count, in the two-result
+       * shape node-postgres returns for a two-statement string.
+       */
+      async function adapterWithCleanupOutcomes(
+        outcomes: Array<number | Error>
+      ) {
+        const logger = { ...mockLogger, warn: vi.fn() };
+        const client = {
+          query: vi.fn().mockImplementation((text: string) => {
+            if (!text.includes("DELETE FROM")) {
+              return Promise.resolve({ rows: [] });
+            }
+            const outcome = outcomes.shift();
+            return outcome instanceof Error
+              ? Promise.reject(outcome)
+              : Promise.resolve([
+                  { command: "SET", rowCount: null, rows: [] },
+                  { command: "DELETE", rowCount: outcome, rows: [] },
+                ]);
+          }),
+          end: vi.fn(),
+        } as unknown as pg.Pool;
+        const connected = new PostgresStateAdapter({ client, logger });
+        await connected.connect();
+        return { adapter: connected, client, logger };
+      }
+
+      it("should run one bounded delete per table with expires_at", async () => {
+        await adapter.cleanup();
+
+        const calls = cleanupCalls();
+        expect(
+          calls.map((c: unknown[]) => String(c[0]).match(deleteTarget)?.at(1))
+        ).toEqual([
+          "chat_state_locks",
+          "chat_state_cache",
+          "chat_state_lists",
+          "chat_state_queues",
+        ]);
+        for (const [text, params] of calls) {
+          expect(text).toMatch(lockTimeoutPrefix);
+          expect(text).toContain("WHERE expires_at <= now()");
+          expect(text).toContain("LIMIT 1000");
+          expect(text).toMatch(renewedRowGuard);
+          // A two-statement string is rejected when sent with bind parameters.
+          expect(params).toBeUndefined();
+        }
+      });
+
+      it("should pass a custom limit", async () => {
+        await adapter.cleanup({ limit: 50 });
+
+        const calls = cleanupCalls();
+        expect(calls).toHaveLength(4);
+        for (const [text] of calls) {
+          expect(text).toContain("LIMIT 50");
+        }
+      });
+
+      it.each([
+        0,
+        -1,
+        1.5,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        2 ** 53,
+        null,
+        "10",
+      ])("should reject limit %o without running a query", async (limit) => {
+        await expect(
+          adapter.cleanup({ limit: limit as unknown as number })
+        ).rejects.toThrow(
+          `cleanup() limit must be a positive integer, received ${String(limit)}.`
+        );
+        expect(
+          (pool.query as ReturnType<typeof vi.fn>).mock.calls.filter(
+            (c: unknown[]) => String(c[0]).includes("DELETE")
+          )
+        ).toEqual([]);
+      });
+
+      it("should use the default limit when limit is undefined", async () => {
+        await adapter.cleanup({ limit: undefined });
+
+        const calls = cleanupCalls();
+        expect(calls).toHaveLength(4);
+        for (const [text] of calls) {
+          expect(text).toContain("LIMIT 1000");
+        }
+      });
+
+      it("should return the total number of deleted rows", async () => {
+        const { adapter: a } = await adapterWithCleanupOutcomes([2, 0, 5, 1]);
+
+        expect(await a.cleanup()).toBe(8);
+      });
+
+      it("should count a result that is not wrapped in an array", async () => {
+        const counts = [2, 0, 5, 1];
+        const client = createMockPool((text) =>
+          text.includes("DELETE FROM")
+            ? { rows: [], rowCount: counts.shift() }
+            : { rows: [] }
+        );
+        const a = new PostgresStateAdapter({ client, logger: mockLogger });
+        await a.connect();
+
+        expect(await a.cleanup()).toBe(8);
+      });
+
+      it("should skip a table whose rows are locked and continue", async () => {
+        const {
+          adapter: a,
+          client,
+          logger,
+        } = await adapterWithCleanupOutcomes([
+          2,
+          pgError("55P03", "canceling statement due to lock timeout"),
+          5,
+          pgError("40P01", "deadlock detected"),
+        ]);
+
+        expect(await a.cleanup()).toBe(7);
+        expect(cleanupCalls(client)).toHaveLength(4);
+        expect(logger.warn.mock.calls.map((c: unknown[]) => c[0])).toEqual([
+          expect.stringContaining("chat_state_cache"),
+          expect.stringContaining("chat_state_queues"),
+        ]);
+      });
+
+      it("should rethrow errors that are not lock contention", async () => {
+        const {
+          adapter: a,
+          client,
+          logger,
+        } = await adapterWithCleanupOutcomes([
+          2,
+          pgError("42501", "permission denied for table chat_state_cache"),
+          5,
+          1,
+        ]);
+
+        await expect(a.cleanup()).rejects.toMatchObject({ code: "42501" });
+        expect(cleanupCalls(client)).toHaveLength(2);
+        expect(logger.warn).not.toHaveBeenCalled();
       });
     });
 

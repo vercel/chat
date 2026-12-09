@@ -56,6 +56,8 @@ import type {
   WhatsAppMediaUploadResponse,
   WhatsAppRawMessage,
   WhatsAppSendResponse,
+  WhatsAppStatus,
+  WhatsAppStatusContext,
   WhatsAppTemplateComponent,
   WhatsAppTemplateMessage,
   WhatsAppThreadId,
@@ -294,6 +296,9 @@ export type {
   WhatsAppGraphErrorBody,
   WhatsAppMediaResponse,
   WhatsAppRawMessage,
+  WhatsAppStatus,
+  WhatsAppStatusContext,
+  WhatsAppStatusError,
   WhatsAppTemplateButtonParameter,
   WhatsAppTemplateComponent,
   WhatsAppTemplateMessage,
@@ -337,6 +342,7 @@ export class WhatsAppAdapter
   protected readonly graphApiUrl: string;
   protected chat: ChatInstance | null = null;
   protected readonly logger: Logger;
+  protected readonly onStatus: WhatsAppAdapterConfig["onStatus"];
   protected _botUserId: string | null = null;
   protected readonly formatConverter = new WhatsAppFormatConverter();
 
@@ -361,6 +367,7 @@ export class WhatsAppAdapter
     this.verifyToken = config.verifyToken;
     this.logger = config.logger;
     this.userName = config.userName;
+    this.onStatus = config.onStatus;
     const apiVersion = config.apiVersion ?? DEFAULT_API_VERSION;
     const baseUrl = config.apiUrl ?? "https://graph.facebook.com";
     this.graphApiUrl = `${baseUrl}/${apiVersion}`;
@@ -418,6 +425,11 @@ export class WhatsAppAdapter
       return new Response("Invalid JSON", { status: 400 });
     }
 
+    const statuses: Array<{
+      context: WhatsAppStatusContext;
+      status: WhatsAppStatus;
+    }> = [];
+
     // Process entries
     for (const entry of payload.entry) {
       for (const change of entry.changes) {
@@ -472,10 +484,87 @@ export class WhatsAppAdapter
             }
           }
         }
+
+        // Status updates for sent messages
+        if (value.statuses) {
+          try {
+            const context = { phoneNumberId: value.metadata.phone_number_id };
+            for (const status of value.statuses) {
+              statuses.push({ context, status });
+            }
+          } catch (error) {
+            this.logger.error("Failed to read WhatsApp status updates", {
+              error,
+            });
+          }
+        }
       }
     }
 
+    if (statuses.length > 0) {
+      this.dispatchStatuses(statuses, options);
+    }
+
     return new Response("ok", { status: 200 });
+  }
+
+  /**
+   * Run `handleStatus` for every status update of one webhook, in payload
+   * order, as a single task that the webhook response does not await. The
+   * task never rejects: a status that fails is logged and the rest still run.
+   */
+  private dispatchStatuses(
+    statuses: Array<{ context: WhatsAppStatusContext; status: WhatsAppStatus }>,
+    options?: WebhookOptions
+  ): void {
+    const task = (async () => {
+      for (const { context, status } of statuses) {
+        try {
+          await this.handleStatus(status, context);
+        } catch (error) {
+          this.logger.error("Failed to handle WhatsApp status update", {
+            messageId: status.id,
+            phoneNumberId: context.phoneNumberId,
+            status: status.status,
+            error,
+          });
+        }
+      }
+    })();
+    if (!options?.waitUntil) {
+      return;
+    }
+    try {
+      options.waitUntil(task);
+    } catch (error) {
+      this.logger.error("WhatsApp waitUntil failed for status updates", {
+        error,
+      });
+    }
+  }
+
+  /**
+   * Pass one status update to the `onStatus` callback and wait for it. An
+   * error from the callback is logged and not rethrown.
+   */
+  protected async handleStatus(
+    status: WhatsAppStatus,
+    context: WhatsAppStatusContext
+  ): Promise<void> {
+    const { onStatus } = this;
+    if (!onStatus) {
+      return;
+    }
+    try {
+      await onStatus(status, context);
+    } catch (error) {
+      this.logger.error("WhatsApp onStatus callback failed", {
+        messageId: status.id,
+        phoneNumberId: context.phoneNumberId,
+        status: status.status,
+        error,
+      });
+    }
   }
 
   /**
@@ -2400,5 +2489,6 @@ export function createWhatsAppAdapter(
     verifyToken,
     userName,
     logger,
+    onStatus: config?.onStatus,
   });
 }

@@ -338,7 +338,7 @@ Returns `ModalResponse | undefined` to control the modal after submission:
 
 ### onOptionsLoad
 
-Fires when an `ExternalSelect` requests options dynamically. Slack only. The handler is keyed on the select's `id` and must return options within Slack's 3-second budget. The adapter caps the loader at about 2.5 seconds and returns an empty result on timeout.
+Fires when a dynamic select requests options as the user types. Supported on Slack (`ExternalSelect` via `block_suggestion`) and Microsoft Teams (`ExternalSelect` in modals and raw Adaptive Card `Data.Query` choice sets via `application/search`). The handler is keyed on the select's `id` (or Teams `dataset`). Both adapters give the handler about 2.5 seconds and return an empty result on timeout. On Slack, that budget keeps the response within Slack's 3-second limit.
 
 ```typescript
 bot.onOptionsLoad("assignee", async (event) => {
@@ -347,12 +347,12 @@ bot.onOptionsLoad("assignee", async (event) => {
 });
 ```
 
-Return an array of `OptionsLoadGroup` (`{ label, options }[]`) instead of a flat array to render grouped headers, such as "Recent" and "All". Slack allows at most 100 groups and 100 options per group.
+Return an array of `OptionsLoadGroup` (`{ label, options }[]`) instead of a flat array to render grouped headers, such as "Recent" and "All". Slack allows at most 100 groups and 100 options per group. Microsoft Teams flattens grouped options in order, lists a repeated `value` once, and returns at most 100 options.
 
 <TypeTable
   type={{
     'event.actionId': {
-      description: 'The `id` of the select requesting options. Matches the id passed to `bot.onOptionsLoad`.',
+      description: 'The `id` of the select (or Teams `Data.Query` `dataset`) requesting options. Matches the id passed to `bot.onOptionsLoad`.',
       type: 'string',
     },
     'event.query': {
