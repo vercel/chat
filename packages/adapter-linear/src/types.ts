@@ -317,7 +317,11 @@ export interface LinearCommentRawMessage extends LinearRawMessageBase {
 /** Platform-specific raw message for a comment backed by an agent session. */
 export interface LinearAgentSessionCommentRawMessage
   extends LinearRawMessageBase {
-  agentActivitySignal?: string;
+  /**
+   * The signal Linear set on the agent activity, such as `"stop"` or `"select"`.
+   * Unknown signals are passed through as is. Undefined when the activity has no signal.
+   */
+  agentActivitySignal?: "auth" | "continue" | "select" | "stop" | (string & {});
   /** The agent session the comment belongs to. */
   agentSessionId: string;
   /** The prompt context associated with this agent session comment. */
