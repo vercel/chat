@@ -49,8 +49,7 @@ const PLAIN_TEXT_ENTITY_PATTERN = /&(?:lt|gt|amp|quot|#39|nbsp);/g;
 const BLOCK_TAG_PATTERN =
   /^<(?:br\b|\/(?:p|div|li|tr|h[1-6]|blockquote|pre|table|ul|ol)\b)/i;
 const EXTRA_NEWLINES_PATTERN = /\n{3,}/g;
-const LEADING_NEWLINES_PATTERN = /^\n+/;
-const TRAILING_NEWLINES_PATTERN = /\n+$/;
+const SAFE_FALLBACK_LINK_PATTERN = /^(?:https?:\/\/|mailto:|tel:)\S+$/;
 const HREF_PREFIX_LENGTH = 'href="'.length;
 const LINK_END_LENGTH = "</a>".length;
 
@@ -246,9 +245,16 @@ function teamsHtmlToMarkdown(teamsText: string): string {
   return markdown.replace(ENTITY_PATTERN, (match) => ENTITIES[match] ?? match);
 }
 
+function expandInlineTags(html: string): string {
+  return html
+    .replace(MENTION_PATTERN, "@$1")
+    .replace(BOLD_PATTERN, "$2")
+    .replace(ITALIC_PATTERN, "$2")
+    .replace(STRIKE_PATTERN, "$2");
+}
+
 function teamsHtmlPlainSegment(segment: string): string {
-  const withMentions = segment.replace(MENTION_PATTERN, "@$1");
-  const stripped = replaceTags(withMentions, (tag) =>
+  const stripped = replaceTags(segment, (tag) =>
     BLOCK_TAG_PATTERN.test(tag) ? "\n" : ""
   );
   return stripped.replace(
@@ -257,29 +263,70 @@ function teamsHtmlPlainSegment(segment: string): string {
   );
 }
 
-/**
- * Convert Teams HTML to plain text without parsing it as markdown: mentions
- * become `@Name`, line breaks and block ends become newlines, other tags are
- * dropped, and entities are decoded. Runs in linear time.
- */
-function teamsHtmlToPlainText(teamsText: string): string {
-  return trimNewlines(
-    teamsHtmlPlainSegment(teamsText).replace(EXTRA_NEWLINES_PATTERN, "\n\n")
-  );
+type FallbackPart =
+  | { type: "text"; value: string }
+  | { type: "link"; url: string; value: string };
+
+function countTrailingNewlines(value: string): number {
+  let count = 0;
+  while (count < value.length && value.at(-1 - count) === "\n") {
+    count++;
+  }
+  return count;
+}
+
+function countLeadingNewlines(value: string): number {
+  let count = 0;
+  while (count < value.length && value[count] === "\n") {
+    count++;
+  }
+  return count;
+}
+
+function trimEdgeNewlines(parts: FallbackPart[]): void {
+  while (parts.length > 0) {
+    const first = parts[0];
+    const lead = countLeadingNewlines(first.value);
+    if (lead > 0) {
+      first.value = first.value.slice(lead);
+    }
+    if (first.value.length > 0) {
+      break;
+    }
+    parts.shift();
+  }
+  while (parts.length > 0) {
+    const last = parts.at(-1);
+    if (!last) {
+      break;
+    }
+    const trail = countTrailingNewlines(last.value);
+    if (trail > 0) {
+      last.value = last.value.slice(0, last.value.length - trail);
+    }
+    if (last.value.length > 0) {
+      break;
+    }
+    parts.pop();
+  }
 }
 
 /**
  * Render Teams HTML as plain text and explicit link nodes without parsing
- * markdown. Keeps `text` identical to `teamsHtmlToPlainText` while preserving
- * `<a href="...">label</a>` destinations in `formatted`. Runs in linear time.
+ * markdown. Preserves safe `<a href="...">label</a>` destinations (`http://`,
+ * `https://`, `mailto:`, `tel:`) in `formatted` while keeping `text` plain.
+ * Runs in linear time.
  */
 function teamsHtmlFallback(teamsText: string): {
   formatted: Root;
   text: string;
 } {
-  const links = findHtmlLinks(teamsText);
+  const expanded = expandInlineTags(teamsText);
+  const links = findHtmlLinks(expanded);
   if (links.length === 0) {
-    const plain = teamsHtmlToPlainText(teamsText);
+    const plain = trimNewlines(
+      teamsHtmlPlainSegment(expanded).replace(EXTRA_NEWLINES_PATTERN, "\n\n")
+    );
     return {
       text: plain,
       formatted: {
@@ -291,53 +338,96 @@ function teamsHtmlFallback(teamsText: string): {
     };
   }
 
-  const children: (Text | Link)[] = [];
-  let text = "";
-  let copied = 0;
-
-  const pushText = (raw: string, isFirst: boolean, isLast: boolean): void => {
-    let value = teamsHtmlPlainSegment(raw).replace(
-      EXTRA_NEWLINES_PATTERN,
-      "\n\n"
-    );
-    if (isFirst) {
-      value = value.replace(LEADING_NEWLINES_PATTERN, "");
+  const parts: FallbackPart[] = [];
+  const pushText = (value: string): void => {
+    if (!value) {
+      return;
     }
-    if (isLast) {
-      value = value.replace(TRAILING_NEWLINES_PATTERN, "");
-    }
-    if (value) {
-      children.push({ type: "text", value });
-      text += value;
+    const prev = parts.at(-1);
+    if (prev?.type === "text") {
+      prev.value += value;
+    } else {
+      parts.push({ type: "text", value });
     }
   };
 
+  let copied = 0;
   for (const link of links) {
     if (link.start > copied) {
-      pushText(
-        teamsText.slice(copied, link.start),
-        children.length === 0,
-        false
-      );
+      pushText(teamsHtmlPlainSegment(expanded.slice(copied, link.start)));
     }
     const label = teamsHtmlPlainSegment(link.text);
-    const url = link.url.replace(
-      ENTITY_PATTERN,
-      (match) => ENTITIES[match] ?? match
-    );
-    if (label) {
-      children.push({
-        type: "link",
-        url,
-        children: [{ type: "text", value: label }],
-      });
-      text += label;
+    const url = link.url
+      .replace(ENTITY_PATTERN, (match) => ENTITIES[match] ?? match)
+      .trim();
+    if (SAFE_FALLBACK_LINK_PATTERN.test(url)) {
+      if (label) {
+        parts.push({ type: "link", url, value: label });
+      }
+    } else {
+      pushText(label);
     }
     copied = link.end;
   }
+  if (copied < expanded.length) {
+    pushText(teamsHtmlPlainSegment(expanded.slice(copied)));
+  }
 
-  if (copied < teamsText.length) {
-    pushText(teamsText.slice(copied), children.length === 0, true);
+  for (const part of parts) {
+    part.value = part.value.replace(EXTRA_NEWLINES_PATTERN, "\n\n");
+  }
+
+  trimEdgeNewlines(parts);
+
+  for (let i = 1; i < parts.length; i++) {
+    const prev = parts[i - 1];
+    const curr = parts[i];
+    if (prev.type === "text" && curr.type === "text") {
+      prev.value = (prev.value + curr.value).replace(
+        EXTRA_NEWLINES_PATTERN,
+        "\n\n"
+      );
+      parts.splice(i, 1);
+      i--;
+      continue;
+    }
+    const trailing = countTrailingNewlines(prev.value);
+    const leading = countLeadingNewlines(curr.value);
+    const excess = trailing + leading - 2;
+    if (excess > 0) {
+      const cutLeading = Math.min(leading, excess);
+      curr.value = curr.value.slice(cutLeading);
+      const cutTrailing = excess - cutLeading;
+      if (cutTrailing > 0) {
+        prev.value = prev.value.slice(0, prev.value.length - cutTrailing);
+      }
+      if (curr.value.length === 0) {
+        parts.splice(i, 1);
+        i--;
+      }
+    }
+  }
+
+  trimEdgeNewlines(parts);
+
+  const children: (Text | Link)[] = [];
+  let text = "";
+  for (const part of parts) {
+    if (part.type === "link") {
+      children.push({
+        type: "link",
+        url: part.url,
+        children: [{ type: "text", value: part.value }],
+      });
+    } else {
+      const prev = children.at(-1);
+      if (prev?.type === "text") {
+        prev.value += part.value;
+      } else {
+        children.push({ type: "text", value: part.value });
+      }
+    }
+    text += part.value;
   }
 
   if (children.length === 0) {
@@ -403,7 +493,7 @@ export class TeamsFormatConverter extends BaseFormatConverter {
   }
 
   protected override incomingFallbackText(teamsText: string): string {
-    return teamsHtmlToPlainText(teamsText);
+    return teamsHtmlFallback(teamsText).text;
   }
 
   /**
