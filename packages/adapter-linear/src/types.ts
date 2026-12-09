@@ -317,8 +317,8 @@ export interface LinearCommentRawMessage extends LinearRawMessageBase {
 /** Platform-specific raw message for a comment backed by an agent session. */
 export interface LinearAgentSessionCommentRawMessage
   extends LinearRawMessageBase {
-  /** The agent session the comment belongs to. */
   agentActivitySignal?: string;
+  /** The agent session the comment belongs to. */
   agentSessionId: string;
   /** The prompt context associated with this agent session comment. */
   agentSessionPromptContext?: string;
