@@ -26,6 +26,7 @@ import type {
   VerticalAlignment,
 } from "@microsoft/teams.cards";
 import {
+  ActionSet,
   AdaptiveCard,
   Image as AdaptiveImage,
   Choice,
@@ -217,6 +218,10 @@ export function submitValueToString(value: unknown): string | undefined {
 export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
   const body: CardElementArray = [];
   const actions: ActionArray = [];
+  const state: CardRenderState = {
+    autoSubmitAdded: false,
+    inlineActions: hasContentAfterButtons(card.children),
+  };
 
   // Add title as TextBlock
   if (card.title) {
@@ -246,7 +251,7 @@ export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
 
   // Convert children
   for (const child of card.children) {
-    const result = convertChildToAdaptive(child);
+    const result = convertChildToAdaptive(child, state);
     body.push(...result.elements);
     actions.push(...result.actions);
   }
@@ -265,14 +270,91 @@ export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
 }
 
 interface ConvertResult {
+  /** Actions for the card's top-level action bar */
   actions: ActionArray;
   elements: CardElementArray;
+}
+
+/** Per-card rendering state shared by every converter below. */
+interface CardRenderState {
+  /** Set once the card has its auto-injected Submit, so it gets at most one. */
+  autoSubmitAdded: boolean;
+  /**
+   * Render each `Actions` in place as an `ActionSet` instead of moving its
+   * buttons to the card's action bar. See `hasContentAfterButtons`.
+   */
+  inlineActions: boolean;
+}
+
+/**
+ * Whether any body content follows a button in document order, descending into
+ * sections.
+ *
+ * The card's action bar sits below the whole body, so once content follows a
+ * button, the bar would pull that button away from what it acts on. Every
+ * `Actions` then renders in place as an `ActionSet`, the way Slack places an
+ * actions block, and a card whose buttons all come last keeps the action bar it
+ * always had. Inputs in an `Actions` render in the body either way, so a select
+ * after a button counts as content.
+ */
+function hasContentAfterButtons(children: CardChild[]): boolean {
+  let seenButton = false;
+  const visit = (nodes: CardChild[]): boolean => {
+    for (const child of nodes) {
+      if (child.type === "section") {
+        if (visit(child.children)) {
+          return true;
+        }
+        continue;
+      }
+      if (child.type === "actions") {
+        if (seenButton && child.children.some(isActionsInput)) {
+          return true;
+        }
+        if (child.children.some((item) => !isActionsInput(item))) {
+          seenButton = true;
+        }
+        continue;
+      }
+      if (seenButton && rendersBodyContent(child)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return visit(children);
+}
+
+function isActionsInput(
+  child: ActionsElement["children"][number]
+): child is RadioSelectElement | SelectElement {
+  return child.type === "select" || child.type === "radio_select";
+}
+
+/** Whether a leaf child adds anything to the body; mirrors `convertChildToAdaptive`. */
+function rendersBodyContent(child: CardChild): boolean {
+  switch (child.type) {
+    case "table":
+      return tableColumnCount(child.headers, child.rows) > 0;
+    case "text":
+    case "image":
+    case "divider":
+    case "fields":
+    case "link":
+    case "text_input":
+      return true;
+    default:
+      return Boolean(cardChildToFallbackText(child));
+  }
 }
 
 /**
  * Convert a card child element to Adaptive Card elements.
  */
-function convertChildToAdaptive(child: CardChild): ConvertResult {
+function convertChildToAdaptive(
+  child: CardChild,
+  state: CardRenderState
+): ConvertResult {
   switch (child.type) {
     case "text":
       return { elements: [convertTextToElement(child)], actions: [] };
@@ -281,9 +363,9 @@ function convertChildToAdaptive(child: CardChild): ConvertResult {
     case "divider":
       return { elements: [convertDividerToElement(child)], actions: [] };
     case "actions":
-      return convertActionsToElements(child);
+      return convertActionsToElements(child, state);
     case "section":
-      return convertSectionToElements(child);
+      return convertSectionToElements(child, state);
     case "fields":
       return { elements: [convertFieldsToElement(child)], actions: [] };
     case "link":
@@ -371,8 +453,11 @@ function convertDividerToElement(_element: DividerElement): Container {
   return new Container().withSeparator(true);
 }
 
-function convertActionsToElements(element: ActionsElement): ConvertResult {
-  const actions: ActionArray = [];
+function convertActionsToElements(
+  element: ActionsElement,
+  state: CardRenderState
+): ConvertResult {
+  const buttons: ActionArray = [];
   const elements: CardElementArray = [];
   let hasButtons = false;
   let hasInputs = false;
@@ -381,10 +466,10 @@ function convertActionsToElements(element: ActionsElement): ConvertResult {
     switch (child.type) {
       case "button":
         hasButtons = true;
-        actions.push(convertButtonToAction(child));
+        buttons.push(convertButtonToAction(child));
         break;
       case "link-button":
-        actions.push(convertLinkButtonToAction(child));
+        buttons.push(convertLinkButtonToAction(child));
         break;
       case "select":
         hasInputs = true;
@@ -399,9 +484,22 @@ function convertActionsToElements(element: ActionsElement): ConvertResult {
     }
   }
 
+  const actions: ActionArray = [];
+  if (state.inlineActions) {
+    if (buttons.length > 0) {
+      elements.push(new ActionSet(...buttons));
+    }
+  } else {
+    actions.push(...buttons);
+  }
+
   // Auto-inject a submit button when there are inputs but no buttons.
   // Teams inputs don't auto-submit like Slack — they need an Action.Submit.
-  if (hasInputs && !hasButtons) {
+  // Every Action.Submit sends every input on the card, so one is enough: a
+  // second group of inputs without buttons reuses the first group's Submit.
+  // It always goes to the action bar, below every input it submits.
+  if (hasInputs && !hasButtons && !state.autoSubmitAdded) {
+    state.autoSubmitAdded = true;
     actions.push(
       new SubmitAction({
         title: "Submit",
@@ -497,7 +595,10 @@ function convertLinkButtonToAction(button: LinkButtonElement): OpenUrlAction {
   return new OpenUrlAction(button.url, options);
 }
 
-function convertSectionToElements(element: SectionElement): ConvertResult {
+function convertSectionToElements(
+  element: SectionElement,
+  state: CardRenderState
+): ConvertResult {
   const elements: CardElementArray = [];
   const actions: ActionArray = [];
 
@@ -505,7 +606,7 @@ function convertSectionToElements(element: SectionElement): ConvertResult {
   const containerItems: CardElementArray = [];
 
   for (const child of element.children) {
-    const result = convertChildToAdaptive(child);
+    const result = convertChildToAdaptive(child, state);
     containerItems.push(...result.elements);
     actions.push(...result.actions);
   }

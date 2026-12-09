@@ -25,6 +25,10 @@ export type * from "./types";
 export function cardToAdaptiveCard(card: TeamsCardElement): TeamsAdaptiveCard {
   const body: unknown[] = [];
   const actions: unknown[] = [];
+  const state: RenderState = {
+    autoSubmitAdded: false,
+    inlineActions: hasContentAfterButtons(card.children),
+  };
 
   if (card.title) {
     body.push(textBlock(card.title, { size: "Large", weight: "Bolder" }));
@@ -41,7 +45,7 @@ export function cardToAdaptiveCard(card: TeamsCardElement): TeamsAdaptiveCard {
   }
 
   for (const child of card.children) {
-    const converted = convertChild(child);
+    const converted = convertChild(child, state);
     body.push(...converted.body);
     actions.push(...converted.actions);
   }
@@ -66,11 +70,75 @@ export function cardToTeamsFallbackText(card: TeamsCardElement): string {
 }
 
 interface ConvertedChild {
+  /** Actions for the card's top-level action bar */
   actions: unknown[];
   body: unknown[];
 }
 
-function convertChild(child: TeamsCardChild): ConvertedChild {
+// Same rules as `CardRenderState` in the full adapter's cards.ts, so both
+// subpaths place buttons the same way.
+interface RenderState {
+  autoSubmitAdded: boolean;
+  inlineActions: boolean;
+}
+
+// True once any body content follows a button in document order. The card's
+// action bar sits below the whole body, so every Actions then renders in place
+// as an ActionSet; a card whose buttons all come last keeps its action bar.
+function hasContentAfterButtons(children: TeamsCardChild[]): boolean {
+  let seenButton = false;
+  const visit = (nodes: TeamsCardChild[]): boolean => {
+    for (const child of nodes) {
+      if (child.type === "section") {
+        if (visit(child.children)) {
+          return true;
+        }
+        continue;
+      }
+      if (child.type === "actions") {
+        if (seenButton && child.children.some(isActionsInput)) {
+          return true;
+        }
+        if (child.children.some((item) => !isActionsInput(item))) {
+          seenButton = true;
+        }
+        continue;
+      }
+      if (seenButton && rendersBodyContent(child)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return visit(children);
+}
+
+function isActionsInput(
+  child: TeamsActionsElement["children"][number]
+): child is TeamsRadioSelectElement | TeamsSelectElement {
+  return child.type === "select" || child.type === "radio_select";
+}
+
+function rendersBodyContent(child: TeamsCardChild): boolean {
+  switch (child.type) {
+    case "table":
+      return tableColumnCount(child.headers, child.rows) > 0;
+    case "text":
+    case "image":
+    case "divider":
+    case "fields":
+    case "link":
+    case "text_input":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function convertChild(
+  child: TeamsCardChild,
+  state: RenderState
+): ConvertedChild {
   switch (child.type) {
     case "text":
       return { actions: [], body: [convertText(child)] };
@@ -79,9 +147,9 @@ function convertChild(child: TeamsCardChild): ConvertedChild {
     case "divider":
       return { actions: [], body: [{ separator: true, type: "Container" }] };
     case "actions":
-      return convertActions(child);
+      return convertActions(child, state);
     case "section":
-      return convertSection(child);
+      return convertSection(child, state);
     case "fields":
       return { actions: [], body: [convertFields(child)] };
     case "link":
@@ -145,19 +213,22 @@ function convertTextInput(input: TeamsTextInputElement): unknown {
   };
 }
 
-function convertActions(element: TeamsActionsElement): ConvertedChild {
+function convertActions(
+  element: TeamsActionsElement,
+  state: RenderState
+): ConvertedChild {
   const body: unknown[] = [];
-  const actions: unknown[] = [];
+  const buttons: unknown[] = [];
   let hasSubmitAction = false;
 
   for (const child of element.children) {
     switch (child.type) {
       case "button":
         hasSubmitAction = true;
-        actions.push(convertButton(child));
+        buttons.push(convertButton(child));
         break;
       case "link-button":
-        actions.push(convertLinkButton(child));
+        buttons.push(convertLinkButton(child));
         break;
       case "select":
         body.push(convertSelect(child, "compact"));
@@ -170,7 +241,18 @@ function convertActions(element: TeamsActionsElement): ConvertedChild {
     }
   }
 
-  if (body.length > 0 && !hasSubmitAction) {
+  const actions: unknown[] = [];
+  if (!state.inlineActions) {
+    actions.push(...buttons);
+  } else if (buttons.length > 0) {
+    body.push({ actions: buttons, type: "ActionSet" });
+  }
+
+  // One auto-injected Submit per card: every Action.Submit sends every input
+  // on the card, so a second group of inputs reuses the first group's Submit.
+  const hasInputs = element.children.some(isActionsInput);
+  if (hasInputs && !hasSubmitAction && !state.autoSubmitAdded) {
+    state.autoSubmitAdded = true;
     actions.push({
       data: { actionId: "__auto_submit" },
       title: "Submit",
@@ -224,11 +306,14 @@ function convertSelect(
   };
 }
 
-function convertSection(section: TeamsSectionElement): ConvertedChild {
+function convertSection(
+  section: TeamsSectionElement,
+  state: RenderState
+): ConvertedChild {
   const body: unknown[] = [];
   const actions: unknown[] = [];
   for (const child of section.children) {
-    const converted = convertChild(child);
+    const converted = convertChild(child, state);
     body.push(...converted.body);
     actions.push(...converted.actions);
   }

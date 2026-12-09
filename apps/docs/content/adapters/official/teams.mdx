@@ -873,6 +873,10 @@ A button with `actionType="modal"` is the exception. It renders with `associated
 
 Teams flattens the inputs into the same payload that carries the button's own `actionId`, `value`, and `msteams` keys, so an input with one of those IDs would overwrite the button's data. Posting a card with a `TextInput` that uses one of those IDs throws a `ValidationError`. Modal inputs can use `actionId` and `value`, because a dialog's submit data doesn't carry a button's keys.
 
+Where an `Actions` group's buttons render depends on what follows them. When the buttons come after the rest of the card's content, they go to the card's action bar at the bottom. Once any content follows a button, for example a row of buttons under each item in a list, every `Actions` on the card renders in place as an Adaptive Card `ActionSet`, so each button stays beside the content it acts on, the way Slack places an actions block. Selects and radio groups in an `Actions` render in the body either way, followed by that group's buttons. A button in an `ActionSet` submits the same data as one in the action bar: its own `actionId` and `value`, plus every input on the card in `event.values`.
+
+An `Actions` group that holds a `Select` or `RadioSelect` but no `Button` gets a **Submit** button in the action bar, and a click on it reaches `onAction` once per input, with the input's ID as the `actionId`. A card gets one such button however many groups need it, because any `Action.Submit` sends every input on the card. That also means a required input blocks every submit button on the card until it is filled, wherever the button sits, so mark per-item inputs `optional` when each item's buttons should work on their own.
+
 ### Modals
 
 Teams Task Modules are invoke-based dialogs backed by Adaptive Cards. The modals subpath builds those cards and parses submit data.
