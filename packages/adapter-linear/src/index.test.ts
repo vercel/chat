@@ -3335,6 +3335,10 @@ describe("fetchMessages", () => {
         issueId: "issue-abc",
         commentId: "root-comment",
         comment: Promise.resolve(mockRootComment),
+        activities: vi.fn().mockResolvedValue({
+          nodes: [],
+          pageInfo: { hasNextPage: false },
+        }),
       }),
       comments: vi.fn().mockResolvedValue(mockChildrenConnection),
     };
@@ -3359,6 +3363,64 @@ describe("fetchMessages", () => {
     expect(
       expectAgentSessionCommentRawMessage(result.messages[1].raw).agentSessionId
     ).toBe("session-789");
+  });
+
+  it("should keep activity signals on comment backed agent session messages", async () => {
+    const adapter = createWebhookAdapter(undefined, "agent-sessions");
+    setDefaultOrganizationId(adapter, "org-xyz");
+    setBotUserId(adapter, "bot-id");
+
+    const comment = (id: string, minute: number) => ({
+      id,
+      body: id,
+      parentId: id === "root-comment" ? undefined : "root-comment",
+      userId: "user-1",
+      createdAt: new Date(`2025-06-01T10:0${minute}:00.000Z`),
+      updatedAt: new Date(`2025-06-01T10:0${minute}:00.000Z`),
+      url: `https://linear.app/comment/${id}`,
+      user: Promise.resolve({ id: "user-1", displayName: "Alice", name: "A" }),
+    });
+    const activities = vi
+      .fn()
+      .mockResolvedValueOnce({
+        nodes: [{ sourceCommentId: "prompt", signal: null }],
+        pageInfo: { hasNextPage: true, endCursor: "page-2" },
+      })
+      .mockResolvedValueOnce({
+        nodes: [{ sourceCommentId: "stop", signal: "stop" }],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      });
+    const mockLinearClient = {
+      agentSession: vi.fn().mockResolvedValue({
+        id: "session-789",
+        issueId: "issue-abc",
+        comment: Promise.resolve(comment("root-comment", 0)),
+        activities,
+      }),
+      comments: vi.fn().mockResolvedValue({
+        nodes: [comment("prompt", 1), comment("stop", 2)],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      }),
+    };
+    (
+      adapter as unknown as { linearClient: typeof mockLinearClient }
+    ).linearClient = mockLinearClient as never;
+
+    const result = await adapter.fetchMessages(
+      "linear:issue-abc:c:root-comment:s:session-789"
+    );
+
+    const filter = {
+      sourceComment: { id: { in: ["root-comment", "prompt", "stop"] } },
+    };
+    expect(activities).toHaveBeenNthCalledWith(1, { filter });
+    expect(activities).toHaveBeenNthCalledWith(2, { filter, after: "page-2" });
+    expect(
+      result.messages.map(
+        (message) =>
+          expectAgentSessionCommentRawMessage(message.raw).agentActivitySignal
+      )
+    ).toEqual([undefined, undefined, "stop"]);
   });
 
   it("should fetch activities for agent sessions without a root comment", async () => {

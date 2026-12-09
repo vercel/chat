@@ -2246,11 +2246,19 @@ export class LinearAdapter
           }),
     });
 
-    const messages = await this.commentsToMessages(
-      [rootComment, ...childrenConnection.nodes],
-      issueId,
-      agentSession.id
-    );
+    const comments = [rootComment, ...childrenConnection.nodes];
+    const [messages, signals] = await Promise.all([
+      this.commentsToMessages(comments, issueId, agentSession.id),
+      this.fetchActivitySignalsByComment(
+        agentSession,
+        comments.map((comment) => comment.id)
+      ),
+    ]);
+    for (const { raw } of messages) {
+      if (raw.kind === "agent_session_comment") {
+        raw.agentActivitySignal = signals.get(raw.comment.id);
+      }
+    }
 
     return {
       messages,
@@ -2258,6 +2266,29 @@ export class LinearAdapter
         ? (childrenConnection.pageInfo.endCursor ?? undefined)
         : undefined,
     };
+  }
+
+  protected async fetchActivitySignalsByComment(
+    agentSession: AgentSession,
+    commentIds: string[]
+  ): Promise<Map<string, string>> {
+    const signals = new Map<string, string>();
+    let after: string | undefined;
+    do {
+      const connection = await agentSession.activities({
+        filter: { sourceComment: { id: { in: commentIds } } },
+        ...(after ? { after } : {}),
+      });
+      for (const activity of connection.nodes) {
+        if (activity.sourceCommentId && activity.signal) {
+          signals.set(activity.sourceCommentId, activity.signal);
+        }
+      }
+      after = connection.pageInfo.hasNextPage
+        ? (connection.pageInfo.endCursor ?? undefined)
+        : undefined;
+    } while (after);
+    return signals;
   }
 
   protected async fetchAgentSessionActivities(
