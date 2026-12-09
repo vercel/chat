@@ -10337,6 +10337,9 @@ describe("Telegram Business mode", () => {
     await adapter.initialize(chat);
 
     const pendingTasks: Promise<unknown>[] = [];
+    const waitUntil = (task: Promise<unknown>) => {
+      pendingTasks.push(task);
+    };
     await adapter.handleWebhook(
       new Request("https://example.com/webhooks/telegram", {
         method: "POST",
@@ -10347,11 +10350,7 @@ describe("Telegram Business mode", () => {
           edited_business_message: { ...message, edit_date: 1_735_689_700 },
         }),
       }),
-      {
-        waitUntil: (task: Promise<unknown>) => {
-          pendingTasks.push(task);
-        },
-      }
+      { waitUntil }
     );
     await Promise.all(pendingTasks);
 
@@ -10371,6 +10370,7 @@ describe("Telegram Business mode", () => {
     ];
     expect(event.threadId).toBe("telegram:biz:conn-abc:456");
     expect(event.message.text).toBe(message.text ?? message.caption);
+    expect(processMessageUpdated.mock.calls[0]?.[1]).toEqual({ waitUntil });
   });
 
   it.each([
