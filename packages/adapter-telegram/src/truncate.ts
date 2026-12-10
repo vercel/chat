@@ -25,18 +25,33 @@ export function truncateText(
   maxLength: number,
   suffix: string
 ): string {
+  if (maxLength <= 0) {
+    return "";
+  }
   if (text.length <= maxLength) {
     return text;
   }
   const available = maxLength - suffix.length;
+  if (available <= 0) {
+    return suffix.slice(0, fitCodeUnits(suffix, maxLength));
+  }
+  const end = fitCodeUnits(text, available);
+  return text.slice(0, endBeforeSplitUrl(text, end)) + suffix;
+}
+
+/**
+ * The longest prefix of `text`, in UTF-16 code units, that fits in
+ * `maxLength` without splitting a character.
+ */
+function fitCodeUnits(text: string, maxLength: number): number {
   let end = 0;
   for (const character of text) {
-    if (end + character.length > available) {
+    if (end + character.length > maxLength) {
       break;
     }
     end += character.length;
   }
-  return text.slice(0, endBeforeSplitUrl(text, end)) + suffix;
+  return end;
 }
 
 /**

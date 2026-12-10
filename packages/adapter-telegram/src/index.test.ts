@@ -5120,13 +5120,18 @@ describe("TelegramAdapter", () => {
   describe("plain-text fallback links", () => {
     /**
      * Rich messages are unavailable and Telegram rejects every send that
-     * sets `parse_mode`, so it retries as plain text. Drafts are accepted, so
-     * a stream keeps MarkdownV2 until its final send.
+     * sets `parse_mode`, so it retries as plain text. Drafts are accepted
+     * unless `rejectDrafts` is set, so by default a stream keeps MarkdownV2
+     * until its final send.
      */
-    function rejectMarkdownV2(): void {
+    function rejectMarkdownV2({ rejectDrafts = false } = {}): void {
       mockFetch.mockImplementation(async (url, init) => {
         const method = String(url).split("/").at(-1) ?? "";
-        const body = JSON.parse(String(init?.body ?? "{}")) as {
+        const body = (
+          init?.body instanceof FormData
+            ? Object.fromEntries(init.body)
+            : JSON.parse(String(init?.body ?? "{}"))
+        ) as {
           parse_mode?: string;
           rich_message?: unknown;
           text?: string;
@@ -5149,7 +5154,10 @@ describe("TelegramAdapter", () => {
             "Bad Request: rich message is unsupported"
           );
         }
-        if (method === "sendMessageDraft") {
+        if (
+          method === "sendMessageDraft" &&
+          !(rejectDrafts && body.parse_mode)
+        ) {
           return telegramOk(true);
         }
         if (body.parse_mode) {
@@ -5262,6 +5270,84 @@ describe("TelegramAdapter", () => {
         undefined,
       ]);
       expect(bodies[1]?.text).toBe("See the docs (https://example.com/docs)");
+    });
+
+    it("keeps link destinations in plain drafts when a draft rejects MarkdownV2", async () => {
+      rejectMarkdownV2({ rejectDrafts: true });
+      const adapter = await createAdapter();
+
+      async function* textStream(): AsyncIterable<string> {
+        yield "See [the docs]";
+        yield "(https://example.com/docs)";
+      }
+
+      await adapter.stream("telegram:123", textStream(), {
+        updateIntervalMs: 0,
+      });
+
+      const drafts = mockFetch.mock.calls
+        .filter(([url]) => String(url).endsWith("/sendMessageDraft"))
+        .map(
+          ([, init]) =>
+            JSON.parse(String(init?.body)) as {
+              parse_mode?: string;
+              text: string;
+            }
+        );
+      expect(drafts[0]?.parse_mode).toBe("MarkdownV2");
+      const plainDrafts = drafts.filter((draft) => !draft.parse_mode);
+      expect(plainDrafts.length).toBeGreaterThan(0);
+      expect(plainDrafts.at(-1)?.text).toBe(
+        "See the docs (https://example.com/docs)"
+      );
+      expect(sendMessageBodies().at(-1)?.text).toBe(
+        "See the docs (https://example.com/docs)"
+      );
+    });
+
+    it("leaves out a URL that the 1024 caption limit would split", async () => {
+      rejectMarkdownV2();
+      const adapter = await createAdapter();
+      const prefix = "word ".repeat(200);
+
+      await adapter.postMessage("telegram:123", {
+        markdown: `${prefix}See [the docs](https://example.com/docs/getting-started) today`,
+        files: [
+          {
+            filename: "report.txt",
+            data: Buffer.from("payload"),
+            mimeType: "text/plain",
+          },
+        ],
+      });
+
+      const captions = mockFetch.mock.calls
+        .filter(([url]) => String(url).endsWith("/sendDocument"))
+        .map(([, init]) => init?.body as FormData);
+      expect(captions.map((form) => form.get("parse_mode"))).toEqual([
+        "MarkdownV2",
+        null,
+      ]);
+      const caption = captions[1]?.get("caption");
+      expect(caption).toBe(`${prefix}See the docs...`);
+      expect((caption as string).length).toBeLessThanOrEqual(
+        TELEGRAM_CAPTION_LIMIT
+      );
+    });
+
+    it("leaves out a URL that the 4096 message limit would split", async () => {
+      rejectMarkdownV2();
+      const adapter = await createAdapter();
+      const prefix = "word ".repeat(814);
+
+      await adapter.postMessage("telegram:123", {
+        markdown: `${prefix}See [the docs](https://example.com/docs/getting-started) today`,
+      });
+
+      const fallback = sendMessageBodies().at(-1);
+      expect(fallback?.parse_mode).toBeUndefined();
+      expect(fallback?.text).toBe(`${prefix}See the docs...`);
+      expect(fallback?.text.length).toBeLessThanOrEqual(TELEGRAM_MESSAGE_LIMIT);
     });
   });
 

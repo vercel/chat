@@ -16,6 +16,27 @@ describe("truncateText", () => {
     expect(cut).toHaveLength(7);
   });
 
+  it("never returns more than maxLength code units", () => {
+    expect(truncateText("abcdef", 0, "...")).toBe("");
+    expect(truncateText("abcdef", -1, "...")).toBe("");
+    expect(truncateText("abcdef", 1, "...")).toBe(".");
+    expect(truncateText("abcdef", 2, "...")).toBe("..");
+    expect(truncateText("abcdef", 3, "...")).toBe("...");
+    // A suffix character that doesn't fit whole is left out.
+    expect(truncateText("abcdef", 1, "🌎")).toBe("");
+  });
+
+  it("ends an unclosed parenthesized URL at whitespace", () => {
+    const text = "See (https://x.dev/guide/getting-started and more";
+    expect(truncateText(text, 30, "...")).toBe("See...");
+    expect(truncateText(text, 43, "...")).toBe(
+      "See (https://x.dev/guide/getting-started..."
+    );
+    expect(truncateText(text, 47, "...")).toBe(
+      "See (https://x.dev/guide/getting-started and..."
+    );
+  });
+
   it("splits an ordinary word that holds no URL", () => {
     expect(truncateText("An extraordinarily long word", 12, "...")).toBe(
       "An extrao..."

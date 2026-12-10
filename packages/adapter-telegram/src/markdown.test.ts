@@ -720,11 +720,11 @@ describe("endsWithOrphanBackslash", () => {
 });
 
 function plain(markdown: string): string {
-  return markdownToTelegramPlainText(markdown).trim();
+  return markdownToTelegramPlainText(markdown);
 }
 
 function plainAst(ast: Root): string {
-  return astToTelegramPlainText(ast).trim();
+  return astToTelegramPlainText(ast);
 }
 
 function deepFreeze<T>(value: T): T {
@@ -891,7 +891,7 @@ describe("plain-text fallback", () => {
     expect(plain("[the guide](docs/guide.md)")).toBe("the guide");
     expect(plain("![chart](/img/chart.png)")).toBe("chart");
     expect(plain("![dot](data:image/png;base64,iVBORw0KGgo=)")).toBe("dot");
-    expect(plain("Back to top [](#top)")).toBe("Back to top");
+    expect(plain("Back to top [](#top)")).toBe("Back to top ");
     expect(plain("![dot](DATA:image/png;base64,iVBORw0KGgo=)")).toBe("dot");
   });
 
