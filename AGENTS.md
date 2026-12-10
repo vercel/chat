@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working in this repository. For PR workflow, signed commits, and changeset rules, see [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md).
+Guidance for coding agents working in this repository. All contributions must follow [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md), which defines the requirements for issues, pull requests, signed commits, DCO sign-off, and changesets.
 
 ## Commands
 
