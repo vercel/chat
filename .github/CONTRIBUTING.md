@@ -197,23 +197,3 @@ pnpm --filter docs dev
 ### Writing with AI coding agents
 
 If an AI coding agent writes any of your contribution's prose, it must use the [`technical-writer` skill](../.agents/skills/technical-writer/SKILL.md). That covers docs pages, READMEs, changesets, commit messages, PR descriptions, and issues. The skill sets the voice and editorial standards for this repo and checks technical claims against the source. Agents that read this repo's `AGENTS.md` pick up the requirement automatically.
-
-## Preview Branch Testing
-
-The example app includes a proxy that can forward webhook requests to a preview branch deployment. This allows testing preview branches with real webhook traffic from Slack/Teams/GChat.
-
-### Setup
-
-1. Deploy a preview branch to Vercel (e.g., `https://chat-sdk-git-feature-branch.vercel.app`)
-2. Go to `/settings` on the production deployment
-3. Enter the preview branch URL and save
-
-### To disable
-
-Clear the URL on the settings page.
-
-### Files
-
-- `examples/nextjs-chat/src/proxy.ts` - The proxy logic
-- `examples/nextjs-chat/src/app/settings/page.tsx` - Settings UI
-- `examples/nextjs-chat/src/app/api/settings/preview-branch/route.ts` - API to get/set the URL
