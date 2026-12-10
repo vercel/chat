@@ -120,7 +120,7 @@ Full documentation is available at [chat-sdk.dev/docs](https://chat-sdk.dev/docs
 
 ## Contributing
 
-See [CONTRIBUTING.md](./.github/CONTRIBUTING.md) for guidance on contributing to Chat SDK.
+All contributions to Chat SDK must follow [CONTRIBUTING.md](./.github/CONTRIBUTING.md). Read it before opening an issue or pull request.
 
 ## Support
 
