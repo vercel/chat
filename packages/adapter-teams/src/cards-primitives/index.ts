@@ -258,7 +258,10 @@ function convertSection(
     body.push(...converted.body);
     actions.push(...converted.actions);
   }
-  return { actions, body: [{ items: body, type: "Container" }] };
+  return {
+    actions,
+    body: body.length > 0 ? [{ items: body, type: "Container" }] : [],
+  };
 }
 
 function convertFields(fields: TeamsFieldsElement): unknown {

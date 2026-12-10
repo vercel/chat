@@ -618,18 +618,85 @@ describe("cardToAdaptiveCard with Actions among body content", () => {
   });
 
   it("ignores an empty section or a table with no columns after a button", () => {
-    const adaptive = cardToAdaptiveCard(
-      Card({
-        children: [
-          Actions([Button({ id: "ok", label: "OK" })]),
-          Section([]),
-          Table({ headers: [], rows: [] }),
-        ],
-      })
-    );
+    const card: TeamsCardElement = {
+      children: [
+        {
+          children: [{ id: "ok", label: "OK", type: "button" }],
+          type: "actions",
+        },
+        { children: [], type: "section" },
+        { headers: [], rows: [], type: "table" },
+      ],
+      type: "card",
+    };
 
-    expect(adaptive.body).toHaveLength(0);
-    expect(adaptive.actions).toHaveLength(1);
+    for (const adaptive of [
+      toJson(primitivesCardToAdaptiveCard(card)),
+      toJson(cardToAdaptiveCard(card as CardElement)),
+    ]) {
+      expect(adaptive.body).toHaveLength(0);
+      expect(adaptive.actions).toHaveLength(1);
+    }
+  });
+
+  it("drops a section left empty when its buttons move to the action bar", () => {
+    const card: TeamsCardElement = {
+      children: [
+        { content: "Deploy v2.4.1?", type: "text" },
+        {
+          children: [
+            {
+              children: [{ id: "ok", label: "OK", type: "button" }],
+              type: "actions",
+            },
+          ],
+          type: "section",
+        },
+      ],
+      type: "card",
+    };
+
+    for (const adaptive of [
+      toJson(primitivesCardToAdaptiveCard(card)),
+      toJson(cardToAdaptiveCard(card as CardElement)),
+    ]) {
+      expect(bodyTypes(adaptive)).toEqual(["TextBlock"]);
+      expect(adaptive.actions).toHaveLength(1);
+    }
+  });
+
+  it("renders a LinkButton-only group in place when content follows it", () => {
+    const card: TeamsCardElement = {
+      children: [
+        {
+          children: [
+            {
+              label: "Open",
+              type: "link-button",
+              url: "https://example.com/g1",
+            },
+          ],
+          type: "actions",
+        },
+        { content: "Details", type: "text" },
+      ],
+      type: "card",
+    };
+
+    for (const adaptive of [
+      toJson(primitivesCardToAdaptiveCard(card)),
+      toJson(cardToAdaptiveCard(card as CardElement)),
+    ]) {
+      expect(adaptive.actions).toBeUndefined();
+      expect(bodyTypes(adaptive)).toEqual(["ActionSet", "TextBlock"]);
+      expect(adaptive.body[0].actions).toEqual([
+        expect.objectContaining({
+          title: "Open",
+          type: "Action.OpenUrl",
+          url: "https://example.com/g1",
+        }),
+      ]);
+    }
   });
 
   it("keeps a dialog button's associatedInputs when it renders in place", () => {
