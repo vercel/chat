@@ -15,7 +15,7 @@ reproduction or failing test. Link the related issue below.
 ## End-to-end verification
 
 <!--
-For bug fixes and features. Remove this section for docs-only changes.
+For code changes. Remove this section for docs-only changes.
 Explain how you manually tested the changes end to end against locally built
 packages and a real platform or application flow.
 
@@ -36,7 +36,7 @@ replace manual end-to-end verification.
 - [ ] Changeset added (or N/A — see [CONTRIBUTING.md](./CONTRIBUTING.md))
 - [ ] Documentation updated (or N/A)
 - [ ] Any unit or integration tests assess only actual behavior, logic, and types
-- [ ] I manually tested this pull request end to end myself
+- [ ] I manually tested this pull request end to end myself (or N/A for docs-only changes)
 - [ ] I attest that, to the best of my knowledge, these changes are stable, non-breaking, and function properly
 
 ## Related issues

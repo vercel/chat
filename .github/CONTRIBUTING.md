@@ -36,10 +36,10 @@ For questions and getting help, see [SUPPORT.md](./SUPPORT.md). Report security 
 In your pull request description, you must:
 
 - Confirm that any unit or integration tests assess only actual behavior, logic, and types
-- Confirm that you manually tested the pull request end to end yourself
+- Confirm that you manually tested the pull request end to end yourself for any code change
 - Attest that, to the best of your knowledge, the changes are stable, non-breaking, and function properly
 
-For bug fixes and features, explain how you verified the changes end to end using locally built packages against a real platform or application flow. For bug fixes, reproduce the failure before your change and rerun the same steps afterward. Include the setup, commands, and observed before-and-after results in the pull request description, and keep reproduction-only files and secrets out of the repository. If you cannot verify part of the flow, state what was blocked and why. Unit tests and mocked requests do not replace manual end-to-end verification.
+For code changes, explain how you verified them end to end using locally built packages against a real platform or application flow. Docs-only changes do not require manual end-to-end testing. For bug fixes, reproduce the failure before your change and rerun the same steps afterward. Include the setup, commands, and observed before-and-after results in the pull request description, and keep reproduction-only files and secrets out of the repository. If you cannot verify part of the flow, state what was blocked and why. Unit tests and mocked requests do not replace manual end-to-end verification.
 
 Link any related issues in your description so we can keep context together and preserve contributor credit.
 
