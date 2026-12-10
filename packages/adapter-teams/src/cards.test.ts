@@ -506,6 +506,22 @@ describe("cardToAdaptiveCard with text color", () => {
   });
 
   it.each([
+    "red",
+    "__proto__",
+    "toString",
+    "constructor",
+  ])("drops an unknown color %s on both converters", (value) => {
+    const color = value as TextOptions["color"];
+    const primitives = primitivesCardToAdaptiveCard({
+      children: [{ color, content: "Status", type: "text" }],
+      type: "card",
+    }).body[0] as Record<string, unknown>;
+
+    expect(Object.keys(primitives)).not.toContain("color");
+    expect(Object.keys(renderText("Status", { color }))).not.toContain("color");
+  });
+
+  it.each([
     "default",
     "accent",
     "good",

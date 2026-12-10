@@ -837,10 +837,8 @@ export function fromReactElement(element: unknown): AnyCardElement | null {
     case "Text": {
       // JSX: <Text style="bold">content</Text>
       const content = extractTextContent(props.children);
-      return Text(content, {
-        style: props.style as TextStyle | undefined,
-        color: props.color as TextColor | undefined,
-      });
+      // Text() copies each option by name, so extra React props never leak.
+      return Text(content, props as TextOptions);
     }
 
     case "Image":

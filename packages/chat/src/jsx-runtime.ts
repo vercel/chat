@@ -672,7 +672,7 @@ function resolveJSXElement(element: JSXElement): AnyCardElement {
       processedChildren.length > 0
         ? processedChildren.map(String).join("")
         : String(textProps.children ?? "");
-    return Text(content, { style: textProps.style, color: textProps.color });
+    return Text(content, textProps);
   }
 
   if (type === Section) {

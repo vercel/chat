@@ -63,7 +63,7 @@ import type {
   TextInputElement,
 } from "chat";
 import { cardChildToFallbackText } from "chat";
-import { ADAPTIVE_TEXT_COLOR } from "./cards-primitives/text-color";
+import { adaptiveTextColor } from "./cards-primitives/text-color";
 import type { TeamsPostableMessage } from "./types";
 
 /**
@@ -336,8 +336,9 @@ export function textToAdaptive(element: TextElement): TextBlock {
   } else if (element.style === "muted") {
     options.isSubtle = true;
   }
-  if (element.color) {
-    options.color = ADAPTIVE_TEXT_COLOR[element.color];
+  const color = adaptiveTextColor(element.color);
+  if (color) {
+    options.color = color;
   }
 
   return new TextBlock(convertEmoji(element.content), options);
