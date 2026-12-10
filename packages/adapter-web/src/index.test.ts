@@ -195,6 +195,33 @@ describe("createWebAdapter — construction", () => {
     expect(adapter.userName).toBe("testbot");
     expect(adapter.persistMessageHistory).toBe(true);
   });
+
+  it("supports a custom adapter name", () => {
+    const adapter = createWebAdapter({
+      name: "support",
+      userName: "testbot",
+      getUser: () => TEST_USER,
+    });
+    expect(adapter.name).toBe("support");
+  });
+
+  it("throws when name is empty, has leading/trailing whitespace, or contains ':'", () => {
+    for (const invalidName of [
+      "",
+      "   ",
+      " support ",
+      "support\n",
+      "support:chat",
+    ]) {
+      expect(() =>
+        createWebAdapter({
+          name: invalidName,
+          userName: "testbot",
+          getUser: () => TEST_USER,
+        })
+      ).toThrow(ValidationError);
+    }
+  });
 });
 
 describe("WebAdapter — thread id encoding", () => {
@@ -208,6 +235,83 @@ describe("WebAdapter — thread id encoding", () => {
     const encoded = adapter.encodeThreadId(data);
     expect(encoded).toBe("web:u-test:abc-123");
     expect(adapter.decodeThreadId(encoded)).toEqual(data);
+  });
+
+  it("encodes and decodes thread ids using custom adapter name", () => {
+    const custom = createWebAdapter({
+      name: "sales",
+      userName: "testbot",
+      getUser: () => TEST_USER,
+    });
+    const data = { userId: "u-test", conversationId: "abc-123" };
+    const encoded = custom.encodeThreadId(data);
+    expect(encoded).toBe("sales:u-test:abc-123");
+    expect(custom.decodeThreadId(encoded)).toEqual(data);
+    expect(() => custom.decodeThreadId("web:u-test:abc-123")).toThrow(
+      "Invalid sales thread id: web:u-test:abc-123"
+    );
+  });
+
+  it("isolates multiple named web adapters on the same Chat instance", async () => {
+    const support = createWebAdapter({
+      name: "support",
+      userName: "testbot",
+      getUser: () => TEST_USER,
+    });
+    const sales = createWebAdapter({
+      name: "sales",
+      userName: "testbot",
+      getUser: () => TEST_USER,
+    });
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { support, sales },
+      state: createMemoryState(),
+    });
+
+    const seenThreadIds: string[] = [];
+    chat.onDirectMessage(async (thread) => {
+      seenThreadIds.push(thread.id);
+      await thread.post(`reply:${thread.id}`);
+    });
+
+    await chat.initialize();
+
+    for (const key of ["support", "sales"] as const) {
+      const response = await chat.webhooks[key](
+        new Request("https://example.com/api/chat", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            id: "c1",
+            messages: [
+              {
+                id: `m-${key}`,
+                role: "user",
+                parts: [{ type: "text", text: `hi from ${key}` }],
+              },
+            ],
+          }),
+        })
+      );
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+
+    expect(seenThreadIds).toEqual(["support:u-test:c1", "sales:u-test:c1"]);
+    expect(chat.thread("support:u-test:c1").adapter).toBe(support);
+    expect(chat.thread("sales:u-test:c1").adapter).toBe(sales);
+
+    const supportHistory = await chat.history.thread.list("support:u-test:c1");
+    const salesHistory = await chat.history.thread.list("sales:u-test:c1");
+    expect(supportHistory.messages.map((m) => m.text)).toEqual([
+      "hi from support",
+      "reply:support:u-test:c1",
+    ]);
+    expect(salesHistory.messages.map((m) => m.text)).toEqual([
+      "hi from sales",
+      "reply:sales:u-test:c1",
+    ]);
   });
 
   it("rejects malformed thread ids", () => {

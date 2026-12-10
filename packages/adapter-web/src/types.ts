@@ -75,6 +75,16 @@ export interface WebAdapterConfig {
   /** Optional logger override. */
   logger?: Logger;
   /**
+   * Thread ID prefix (`{name}:{user.id}:{conversationId}`). Must match the
+   * object key under which this adapter is registered in `Chat({ adapters })`.
+   *
+   * Default: `"web"`. Set a distinct name when registering multiple web
+   * adapters on one `Chat` instance (for example `support` and `sales`).
+   *
+   * Must be non-empty, with no leading/trailing whitespace and no `":"`.
+   */
+  name?: string;
+  /**
    * When true, chat-sdk persists incoming message history in the configured state adapter.
    *
    * Default: `true`. Web has no platform-side history API, so the only way for
@@ -95,7 +105,8 @@ export interface WebAdapterConfig {
    * Derive a chat-sdk thread id from the resolved user and the client's conversation id
    * (`id` with `"ai-sdk"`, `threadId` with `"ag-ui"`).
    *
-   * Default: `web:{user.id}:{conversationId}` — one thread per client conversation.
+   * Default: `{name}:{user.id}:{conversationId}` (where `name` defaults to `"web"`)
+   * — one thread per client conversation.
    * Override to implement different threading semantics (e.g., one thread per user).
    */
   threadIdFor?: (args: { user: WebUser; conversationId: string }) => string;
