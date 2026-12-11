@@ -923,29 +923,6 @@ describe("cardToAdaptiveCard with TextInput", () => {
     );
     expect(shared).toEqual(primitives);
   });
-
-  it("does not inject an auto-submit button when another Actions row has buttons", () => {
-    const card = Card({
-      title: "Rollout",
-      children: [
-        Actions([
-          Select({
-            id: "region",
-            label: "Region",
-            options: [SelectOption({ label: "US East", value: "iad1" })],
-          }),
-        ]),
-        Actions([
-          Button({ id: "approve", label: "Approve", style: "primary" }),
-          Button({ id: "deny", label: "Deny", style: "danger" }),
-        ]),
-      ],
-    });
-
-    const adaptive = cardToAdaptiveCard(card);
-    const titles = (adaptive.actions ?? []).map((a) => a.title);
-    expect(titles).toEqual(["Approve", "Deny"]);
-  });
 });
 
 describe("prepareTeamsMessage", () => {

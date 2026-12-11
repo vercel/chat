@@ -46,15 +46,6 @@ export function cardToAdaptiveCard(card: TeamsCardElement): TeamsAdaptiveCard {
     actions.push(...converted.actions);
   }
 
-  const { hasActionInputs, hasButtons } = cardActionFlags(card.children);
-  if (hasActionInputs && !hasButtons) {
-    actions.push({
-      data: { actionId: "__auto_submit" },
-      title: "Submit",
-      type: "Action.Submit",
-    });
-  }
-
   return {
     $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
     ...(actions.length > 0 ? { actions } : {}),
@@ -154,37 +145,15 @@ function convertTextInput(input: TeamsTextInputElement): unknown {
   };
 }
 
-function cardActionFlags(children: TeamsCardChild[]): {
-  hasActionInputs: boolean;
-  hasButtons: boolean;
-} {
-  let hasActionInputs = false;
-  let hasButtons = false;
-  for (const child of children) {
-    if (child.type === "actions") {
-      for (const el of child.children) {
-        if (el.type === "button") {
-          hasButtons = true;
-        } else if (el.type === "select" || el.type === "radio_select") {
-          hasActionInputs = true;
-        }
-      }
-    } else if (child.type === "section") {
-      const nested = cardActionFlags(child.children);
-      hasActionInputs = hasActionInputs || nested.hasActionInputs;
-      hasButtons = hasButtons || nested.hasButtons;
-    }
-  }
-  return { hasActionInputs, hasButtons };
-}
-
 function convertActions(element: TeamsActionsElement): ConvertedChild {
   const body: unknown[] = [];
   const actions: unknown[] = [];
+  let hasSubmitAction = false;
 
   for (const child of element.children) {
     switch (child.type) {
       case "button":
+        hasSubmitAction = true;
         actions.push(convertButton(child));
         break;
       case "link-button":
@@ -199,6 +168,14 @@ function convertActions(element: TeamsActionsElement): ConvertedChild {
       default:
         break;
     }
+  }
+
+  if (body.length > 0 && !hasSubmitAction) {
+    actions.push({
+      data: { actionId: "__auto_submit" },
+      title: "Submit",
+      type: "Action.Submit",
+    });
   }
 
   return { actions, body };

@@ -173,11 +173,11 @@ function stripInteractiveChildren(children: CardChild[]): CardChild[] {
   return nextChildren;
 }
 
-function defaultApprovalActions(
+function defaultApprovalButtons(
   options: Pick<ApprovalCardOptions, "approveLabel" | "denyLabel">,
   webhookUrl: string
-): ActionsElement {
-  return Actions([
+): ActionsElement["children"] {
+  return [
     Button({
       id: APPROVE_ACTION_ID,
       label: options.approveLabel ?? "Approve",
@@ -190,7 +190,42 @@ function defaultApprovalActions(
       style: "danger",
       callbackUrl: webhookUrl,
     }),
-  ]);
+  ];
+}
+
+function defaultApprovalActions(
+  options: Pick<ApprovalCardOptions, "approveLabel" | "denyLabel">,
+  webhookUrl: string
+): ActionsElement {
+  return Actions(defaultApprovalButtons(options, webhookUrl));
+}
+
+/**
+ * Append default Approve/Deny buttons to a custom card. If the card ends with
+ * an input-only `Actions` row (`Select` / `RadioSelect` with no buttons), merge
+ * the buttons into that row so Teams does not inject an extra auto-submit
+ * button for the select row.
+ */
+function appendDefaultApprovalActions(
+  children: CardChild[],
+  options: Pick<ApprovalCardOptions, "approveLabel" | "denyLabel">,
+  webhookUrl: string
+): CardChild[] {
+  const buttons = defaultApprovalButtons(options, webhookUrl);
+  const last = children.at(-1);
+  if (
+    last?.type === "actions" &&
+    last.children.some(
+      (el) => el.type === "select" || el.type === "radio_select"
+    ) &&
+    !last.children.some((el) => el.type === "button")
+  ) {
+    return [
+      ...children.slice(0, -1),
+      { type: "actions", children: [...last.children, ...buttons] },
+    ];
+  }
+  return [...children, Actions(buttons)];
 }
 
 function buildBody(options: ApprovalCardOptions): CardChild[] {
@@ -249,7 +284,7 @@ export function buildApprovalCard(
     const children =
       wired.foundApprovalButtons > 0
         ? wired.children
-        : [...wired.children, defaultApprovalActions(options, webhookUrl)];
+        : appendDefaultApprovalActions(wired.children, options, webhookUrl);
     return {
       ...card,
       children,

@@ -234,19 +234,25 @@ describe("Teams card primitives", () => {
       url: "https://example.com/banner.png",
     });
 
-    expect(card.actions).toEqual([
-      expect.objectContaining({
-        style: "destructive",
-        title: "Deny",
-        type: "Action.Submit",
-      }),
-      expect.objectContaining({
-        style: "positive",
-        title: "Docs",
-        type: "Action.OpenUrl",
-        url: "https://example.com",
-      }),
-    ]);
+    expect(card.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          style: "destructive",
+          title: "Deny",
+          type: "Action.Submit",
+        }),
+        expect.objectContaining({
+          style: "positive",
+          title: "Docs",
+          type: "Action.OpenUrl",
+          url: "https://example.com",
+        }),
+        expect.objectContaining({
+          data: { actionId: "__auto_submit" },
+          title: "Submit",
+        }),
+      ])
+    );
 
     expect(card.body).toEqual(
       expect.arrayContaining([
@@ -459,71 +465,5 @@ describe("Teams card primitives tables", () => {
         type: "card",
       })
     ).toBe("Feedback\n\nNotes");
-  });
-
-  it("injects an auto-submit button when a card has select inputs and no submit buttons", () => {
-    const card = cardToAdaptiveCard({
-      children: [
-        {
-          children: [
-            {
-              id: "region",
-              label: "Region",
-              options: [{ label: "US East", value: "iad1" }],
-              type: "select",
-            },
-          ],
-          type: "actions",
-        },
-      ],
-      title: "Pick region",
-      type: "card",
-    });
-
-    expect(card.actions).toEqual([
-      {
-        data: { actionId: "__auto_submit" },
-        title: "Submit",
-        type: "Action.Submit",
-      },
-    ]);
-  });
-
-  it("suppresses auto-submit when another Actions row already has submit buttons", () => {
-    const card = cardToAdaptiveCard({
-      children: [
-        {
-          children: [
-            {
-              id: "region",
-              label: "Region",
-              options: [{ label: "US East", value: "iad1" }],
-              type: "select",
-            },
-          ],
-          type: "actions",
-        },
-        {
-          children: [
-            {
-              id: "approve",
-              label: "Approve",
-              style: "primary",
-              type: "button",
-            },
-            { id: "deny", label: "Deny", style: "danger", type: "button" },
-          ],
-          type: "actions",
-        },
-      ],
-      title: "Rollout",
-      type: "card",
-    });
-
-    expect(
-      (card.actions as Array<{ title?: string }> | undefined)?.map(
-        (a) => a.title
-      )
-    ).toEqual(["Approve", "Deny"]);
   });
 });

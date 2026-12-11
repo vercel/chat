@@ -995,7 +995,7 @@ describe("requestApproval through Chat", () => {
 });
 
 describe("custom CardElement approval cards", () => {
-  it("appends default Approve/Deny buttons when a custom card has none", () => {
+  it("merges default Approve/Deny buttons into a trailing input-only Actions row and appends otherwise", () => {
     const bodyCard = Card({
       title: "Budget",
       subtitle: "Q3",
@@ -1023,12 +1023,19 @@ describe("custom CardElement approval cards", () => {
     expect(pending.subtitle).toBe("Q3");
     expect(pending.imageUrl).toBe("https://example.com/header.png");
     expect(pending.width).toBe("full");
+    // Input card was not mutated; Approve/Deny merged into the trailing Select row.
     expect(bodyCard.children).toHaveLength(4);
-    expect(pending.children).toHaveLength(5);
+    expect((bodyCard.children[3] as ActionsElement).children).toHaveLength(1);
+    expect(pending.children).toHaveLength(4);
 
-    const appended = pending.children.at(-1) as ActionsElement;
-    expect(appended.type).toBe("actions");
-    expect(appended.children).toEqual([
+    const merged = pending.children.at(-1) as ActionsElement;
+    expect(merged.type).toBe("actions");
+    expect(merged.children).toEqual([
+      Select({
+        id: "tier",
+        label: "Tier",
+        options: [SelectOption({ label: "Standard", value: "std" })],
+      }),
       Button({
         id: APPROVE_ACTION_ID,
         label: "Confirm",
@@ -1038,6 +1045,31 @@ describe("custom CardElement approval cards", () => {
       Button({
         id: DENY_ACTION_ID,
         label: "Cancel",
+        style: "danger",
+        callbackUrl: WEBHOOK_URL,
+      }),
+    ]);
+
+    // A card ending with a display block gets a new Actions row appended.
+    const displayOnly = Card({
+      title: "Summary",
+      children: [Table({ headers: ["Key"], rows: [["val"]] })],
+    });
+    const pendingDisplay = buildApprovalCard(
+      { card: displayOnly },
+      WEBHOOK_URL
+    );
+    expect(pendingDisplay.children).toHaveLength(2);
+    expect((pendingDisplay.children[1] as ActionsElement).children).toEqual([
+      Button({
+        id: APPROVE_ACTION_ID,
+        label: "Approve",
+        style: "primary",
+        callbackUrl: WEBHOOK_URL,
+      }),
+      Button({
+        id: DENY_ACTION_ID,
+        label: "Deny",
         style: "danger",
         callbackUrl: WEBHOOK_URL,
       }),
