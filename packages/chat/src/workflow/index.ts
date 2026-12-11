@@ -49,6 +49,7 @@ import {
 export {
   APPROVE_ACTION_ID,
   type ApprovalCardOptions,
+  type BuildApprovalCardOptions,
   buildApprovalCard,
   buildResolvedCard,
   DENY_ACTION_ID,
@@ -61,8 +62,11 @@ export type ApprovalTimeout =
 
 export interface RequestApprovalOptions extends ApprovalCardOptions {
   /**
-   * User IDs allowed to decide. Clicks from anyone else post a notice to
-   * the thread and the workflow keeps waiting. Omit to accept any user.
+   * User IDs allowed to decide. Must be non-empty when provided; omit to
+   * accept any user. Sets `visibleTo` on the Approve and Deny buttons so
+   * Slack hides them from other users (up to Slack's 10-user limit), while
+   * `requestApproval` still enforces the list server-side and posts a notice
+   * if anyone else clicks.
    */
   approvers?: string[];
   /**
@@ -230,10 +234,24 @@ export async function requestApproval(
   if (!hasStateAdapter(thread)) {
     throw new Error(UNSUPPORTED_THREAD_MESSAGE);
   }
+  if (options.approvers !== undefined && options.approvers.length === 0) {
+    throw new Error(
+      "requestApproval() requires `approvers` to be non-empty when provided; omit `approvers` to allow any user"
+    );
+  }
+
+  // Snapshot approvers once so button visibility and click authorization
+  // cannot diverge if the caller mutates its array while the workflow waits.
+  const approvers = options.approvers
+    ? [...new Set(options.approvers)]
+    : undefined;
 
   using webhook = createWebhook();
 
-  const pendingCard = buildApprovalCard(options, webhook.url);
+  const pendingCard = buildApprovalCard(
+    approvers ? { ...options, approvers } : options,
+    webhook.url
+  );
   const messageId = await postApprovalCard(thread, pendingCard);
 
   const timeoutPromise = startTimeout(options.timeout);
@@ -276,7 +294,7 @@ export async function requestApproval(
       continue;
     }
 
-    if (options.approvers && !options.approvers.includes(decision.user.id)) {
+    if (approvers && !approvers.includes(decision.user.id)) {
       await rejectUnauthorizedClick(
         thread,
         messageId,

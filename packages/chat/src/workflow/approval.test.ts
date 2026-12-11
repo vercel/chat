@@ -96,6 +96,7 @@ vi.mock("workflow", () => ({
 
 import {
   APPROVE_ACTION_ID,
+  type BuildApprovalCardOptions,
   buildApprovalCard,
   buildResolvedCard,
   DENY_ACTION_ID,
@@ -353,6 +354,32 @@ describe("buildApprovalCard", () => {
       el.type === "button" ? el.label : undefined
     );
     expect(labels).toEqual(["Ship", "Abort"]);
+  });
+
+  it("sets deduplicated visibleTo from non-empty approvers without aliasing the caller array", () => {
+    const approvers = ["U_ALICE", "U_BOB", "U_ALICE"];
+    const cardOpts: BuildApprovalCardOptions = { title: "Deploy?", approvers };
+    const restricted = buildApprovalCard(
+      cardOpts,
+      "https://example.com/webhook/t"
+    );
+    approvers.push("U_MALLORY");
+
+    const buttons = cardButtons(restricted);
+    expect(buttons.map((b) => b.visibleTo)).toEqual([
+      ["U_ALICE", "U_BOB"],
+      ["U_ALICE", "U_BOB"],
+    ]);
+    expect(buttons[0]?.visibleTo).not.toBe(buttons[1]?.visibleTo);
+
+    const emptyApprovers = buildApprovalCard(
+      { title: "Deploy?", approvers: [] },
+      "https://example.com/webhook/t"
+    );
+    expect(cardButtons(emptyApprovers).map((b) => b.visibleTo)).toEqual([
+      undefined,
+      undefined,
+    ]);
   });
 });
 
@@ -662,6 +689,39 @@ describe("requestApproval", () => {
     expect(editMessage).not.toHaveBeenCalled();
     expect(nextCalls).toBe(0);
   });
+
+  it("rejects an explicit empty approvers list before posting or creating a webhook", async () => {
+    const { thread, post, editMessage } = createFakeThread();
+    await expect(
+      requestApproval(thread, { title: "Deploy?", approvers: [] })
+    ).rejects.toThrow("requires `approvers` to be non-empty");
+    expect(post).not.toHaveBeenCalled();
+    expect(editMessage).not.toHaveBeenCalled();
+    expect(disposed).toBe(false);
+  });
+
+  it("snapshots approvers at request start so later caller mutation cannot change authorization", async () => {
+    const approvers = [ALICE.id];
+    const run = startApproval({ title: "Deploy?", approvers });
+    await vi.waitFor(() => expect(run.post).toHaveBeenCalledOnce());
+
+    // Mutate the caller's array after the card was posted.
+    approvers.splice(0, 1, BOB.id);
+
+    // Bob was added after start and is still rejected.
+    const bobNonce = await mintReceipt({ user: BOB });
+    expect(
+      await sendForged(run, callbackBody({ user: BOB, receipt: bobNonce }))
+    ).toEqual(REARMED_ONCE);
+
+    // Alice was in the initial snapshot and can still decide.
+    await click(APPROVE_ACTION_ID, ALICE);
+    await expect(run.pending).resolves.toEqual({
+      approved: true,
+      timedOut: false,
+      user: ALICE,
+    });
+  });
 });
 
 describe("requestApproval through Chat", () => {
@@ -713,6 +773,8 @@ describe("requestApproval through Chat", () => {
     expect(approve?.id).toBe(APPROVE_ACTION_ID);
     expect(approve?.callbackUrl).toBeUndefined();
     expect(approve?.value).toMatch(CALLBACK_VALUE_PATTERN);
+    expect(approve?.visibleTo).toEqual([ALICE.id]);
+    expect(deny?.visibleTo).toEqual([ALICE.id]);
 
     expect(await sendForged(run, callbackBody({ messageId: "msg-1" }))).toEqual(
       STILL_WAITING
@@ -767,6 +829,10 @@ describe("requestApproval through Chat", () => {
     expect(rearmed.map((button) => button.id)).toEqual([
       APPROVE_ACTION_ID,
       DENY_ACTION_ID,
+    ]);
+    expect(rearmed.map((button) => button.visibleTo)).toEqual([
+      [ALICE.id],
+      [ALICE.id],
     ]);
     expect(rearmed[0]?.value).not.toBe(approve?.value);
     expect(rearmed[1]?.value).not.toBe(deny?.value);

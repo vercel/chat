@@ -283,6 +283,21 @@ function convertActionsToBlock(element: ActionsElement): SlackBlock {
   };
 }
 
+const MAX_VISIBLE_TO_USER_IDS = 10;
+
+function resolveVisibleToUserIds(
+  visibleTo: string[] | undefined
+): string[] | undefined {
+  if (!visibleTo?.length) {
+    return undefined;
+  }
+  const unique = [...new Set(visibleTo)];
+  if (unique.length > MAX_VISIBLE_TO_USER_IDS) {
+    return undefined;
+  }
+  return unique;
+}
+
 function convertButtonToElement(button: ButtonElement): SlackButtonElement {
   const element: SlackButtonElement = {
     type: "button",
@@ -306,8 +321,9 @@ function convertButtonToElement(button: ButtonElement): SlackButtonElement {
     element.style = style as "primary" | "danger";
   }
 
-  if (button.visibleTo?.length) {
-    element.visible_to_user_ids = button.visibleTo;
+  const visibleTo = resolveVisibleToUserIds(button.visibleTo);
+  if (visibleTo) {
+    element.visible_to_user_ids = visibleTo;
   }
 
   return element;
@@ -335,8 +351,9 @@ function convertLinkButtonToElement(
     element.style = style as "primary" | "danger";
   }
 
-  if (button.visibleTo?.length) {
-    element.visible_to_user_ids = button.visibleTo;
+  const visibleTo = resolveVisibleToUserIds(button.visibleTo);
+  if (visibleTo) {
+    element.visible_to_user_ids = visibleTo;
   }
 
   return element;

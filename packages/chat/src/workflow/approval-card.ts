@@ -26,6 +26,17 @@ export interface ApprovalCardOptions {
   title: string;
 }
 
+/** Options for `buildApprovalCard`, extending `ApprovalCardOptions` with optional button visibility. */
+export interface BuildApprovalCardOptions extends ApprovalCardOptions {
+  /**
+   * User IDs allowed to decide. In `buildApprovalCard()`, sets `visibleTo` on
+   * the Approve and Deny buttons so platforms like Slack hide them from other
+   * users (up to Slack's 10-user limit). This only affects visibility; your
+   * webhook receiver (or `requestApproval()`) must still verify the user.
+   */
+  approvers?: string[];
+}
+
 function buildBody(options: ApprovalCardOptions): CardChild[] {
   const children: CardChild[] = [];
   if (options.description) {
@@ -44,12 +55,18 @@ function buildBody(options: ApprovalCardOptions): CardChild[] {
 
 /**
  * Build the pending approval card: body content plus Approve/Deny buttons
- * that POST the click to `webhookUrl`.
+ * that POST the click to `webhookUrl`. When `approvers` is non-empty, sets
+ * `visibleTo` on the buttons (deduplicated) so platforms that support button
+ * visibility (such as Slack via `visible_to_user_ids`) hide them from other
+ * users.
  */
 export function buildApprovalCard(
-  options: ApprovalCardOptions,
+  options: BuildApprovalCardOptions,
   webhookUrl: string
 ): CardElement {
+  const approvers = options.approvers?.length
+    ? [...new Set(options.approvers)]
+    : undefined;
   return Card({
     title: options.title,
     subtitle: options.subtitle,
@@ -61,12 +78,14 @@ export function buildApprovalCard(
           label: options.approveLabel ?? "Approve",
           style: "primary",
           callbackUrl: webhookUrl,
+          ...(approvers ? { visibleTo: [...approvers] } : {}),
         }),
         Button({
           id: DENY_ACTION_ID,
           label: options.denyLabel ?? "Deny",
           style: "danger",
           callbackUrl: webhookUrl,
+          ...(approvers ? { visibleTo: [...approvers] } : {}),
         }),
       ]),
     ],
