@@ -278,7 +278,7 @@ Before sending a card to the browser, the adapter filters `Button` and `LinkButt
 
 ### Rendering cards and sending actions
 
-`useChat<WebUIMessage>()` narrows `part.type === "data-card"` to `CardElement` and returns a `sendAction` helper (on the returned object in React, and on the `Chat` instance in Vue and Svelte). Disable card buttons while `status !== "ready"` or while an action is pending, because `sendAction` and `sendMessage` serialize against each other and reject concurrent calls:
+`useChat<WebUIMessage>()` narrows `part.type === "data-card"` to `CardElement` and returns a `sendAction` helper (on the returned object in React, and on the `Chat` instance in Vue and Svelte). Disable card buttons while `status !== "ready"` or while an action is pending, because `sendAction`, `sendMessage`, and `regenerate` serialize against each other and reject concurrent calls:
 
 ```tsx title="app/chat/page.tsx" lineNumbers
 "use client";

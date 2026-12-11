@@ -1921,7 +1921,7 @@ export class Chat<
       adapter: event.adapter.name,
       actionId: event.actionId,
       value: event.value,
-      user: event.user.userName,
+      userId: event.user.userId,
       messageId: event.messageId,
       threadId: event.threadId,
     });

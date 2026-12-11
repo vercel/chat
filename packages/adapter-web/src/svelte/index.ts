@@ -82,6 +82,16 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
     return rawSendMessage(...args);
   }) as Chat<UI_MESSAGE>["sendMessage"];
 
+  const rawRegenerate = chat.regenerate.bind(chat);
+  const regenerate = ((...args: Parameters<Chat<UI_MESSAGE>["regenerate"]>) => {
+    if (actionInFlight) {
+      return Promise.reject(
+        new Error("Cannot regenerate while a card action is in progress")
+      );
+    }
+    return rawRegenerate(...args);
+  }) as Chat<UI_MESSAGE>["regenerate"];
+
   const sendAction = async (
     action: WebActionInput,
     options?: WebSendActionOptions
@@ -110,7 +120,7 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
       actionInFlight = false;
     }
   };
-  return Object.assign(chat, { sendAction, sendMessage });
+  return Object.assign(chat, { regenerate, sendAction, sendMessage });
 }
 
 export type { Chat } from "@ai-sdk/svelte";

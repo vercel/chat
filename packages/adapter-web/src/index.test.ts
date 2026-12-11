@@ -2245,6 +2245,17 @@ describe("WebAdapter — card actions", () => {
           values: { adminOverride: "true" },
         },
       ],
+      [
+        "invalid select option in values",
+        {
+          type: "action",
+          conversationId: "conv-sec",
+          messageId: cardId,
+          actionId: "refund",
+          value: "order-1",
+          values: { tier: "enterprise" },
+        },
+      ],
     ];
 
     for (const [_label, body] of forbiddenCases) {
@@ -2253,7 +2264,7 @@ describe("WebAdapter — card actions", () => {
     }
     expect(handler).not.toHaveBeenCalled();
 
-    // Valid select change is allowed.
+    // Valid select change and valid select option in values are allowed.
     const validSelect = await chat.webhooks.web(
       makeWebRequest({
         type: "action",
@@ -2265,10 +2276,23 @@ describe("WebAdapter — card actions", () => {
     );
     expect(validSelect.status).toBe(200);
     await readSseEvents(validSelect);
-    expect(handler).toHaveBeenCalledTimes(1);
+
+    const validValues = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "conv-sec",
+        messageId: cardId,
+        actionId: "refund",
+        value: "order-1",
+        values: { tier: "pro", notes: "ok" },
+      })
+    );
+    expect(validValues.status).toBe(200);
+    await readSseEvents(validValues);
+    expect(handler).toHaveBeenCalledTimes(2);
   });
 
-  it("rejects action requests without Content-Type: application/json with 415", async () => {
+  it("rejects action requests without MIME essence application/json with 415", async () => {
     const { chat } = buildChat({});
     const cardId = await postCard(
       chat,
@@ -2281,10 +2305,31 @@ describe("WebAdapter — card actions", () => {
     const handler = vi.fn();
     chat.onAction(handler);
 
-    const res = await chat.webhooks.web(
+    for (const badContentType of [
+      "text/plain",
+      "text/plain; x=application/json",
+    ]) {
+      const res = await chat.webhooks.web(
+        new Request("https://example.com/api/chat", {
+          method: "POST",
+          headers: { "content-type": badContentType },
+          body: JSON.stringify({
+            type: "action",
+            conversationId: "conv-ct",
+            messageId: cardId,
+            actionId: "go",
+          }),
+        })
+      );
+      expect(res.status).toBe(415);
+    }
+    expect(handler).not.toHaveBeenCalled();
+
+    // application/json with parameters is accepted.
+    const okRes = await chat.webhooks.web(
       new Request("https://example.com/api/chat", {
         method: "POST",
-        headers: { "content-type": "text/plain" },
+        headers: { "content-type": "application/json; charset=utf-8" },
         body: JSON.stringify({
           type: "action",
           conversationId: "conv-ct",
@@ -2293,8 +2338,59 @@ describe("WebAdapter — card actions", () => {
         }),
       })
     );
-    expect(res.status).toBe(415);
-    expect(handler).not.toHaveBeenCalled();
+    expect(okRes.status).toBe(200);
+    await readSseEvents(okRes);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not emit getUser().name in debug logs when dispatching web actions", async () => {
+    const logs: unknown[] = [];
+    const spyLogger = {
+      child: () => spyLogger,
+      debug: (...args: unknown[]) => logs.push(args),
+      info: (...args: unknown[]) => logs.push(args),
+      warn: (...args: unknown[]) => logs.push(args),
+      error: (...args: unknown[]) => logs.push(args),
+    };
+    const secretName = "Alice Private Display Name";
+    const adapter = createWebAdapter({
+      userName: "testbot",
+      getUser: () => ({ id: "u-pii-test", name: secretName }),
+      logger: spyLogger,
+    });
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { web: adapter },
+      state: createMemoryState(),
+      logger: spyLogger,
+    });
+
+    const cardId = await postCard(
+      chat,
+      "conv-pii",
+      Card({
+        title: "Confirm",
+        children: [Actions([Button({ id: "go", label: "Go" })])],
+      })
+    );
+    let seenFullName = "";
+    chat.onAction("go", (event) => {
+      seenFullName = event.user.fullName;
+    });
+
+    const res = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "conv-pii",
+        messageId: cardId,
+        actionId: "go",
+      })
+    );
+    expect(res.status).toBe(200);
+    await readSseEvents(res);
+
+    expect(seenFullName).toBe(secretName);
+    expect(JSON.stringify(logs)).not.toContain(secretName);
   });
 
   it("tokenizes button callbackUrl and posts to the callback without exposing the URL to the browser", async () => {
@@ -3065,11 +3161,14 @@ describe("sendWebAction — client helper", () => {
       }
     );
 
-    // Concurrent sendAction and sendMessage are rejected while the action is in flight.
+    // Concurrent sendAction, sendMessage, and regenerate are rejected while the action is in flight.
     await expect(
       chat.sendAction({ actionId: "go", messageId: "card-1" })
     ).rejects.toThrow("already in progress");
     await expect(chat.sendMessage({ text: "hi" })).rejects.toThrow(
+      "card action is in progress"
+    );
+    await expect(chat.regenerate()).rejects.toThrow(
       "card action is in progress"
     );
 

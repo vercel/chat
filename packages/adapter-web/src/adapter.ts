@@ -174,8 +174,12 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
     const chat = this.chat;
     const action = parseActionRequest(body);
     if (action !== null) {
-      const contentType = request.headers.get("content-type")?.toLowerCase();
-      if (!contentType?.includes("application/json")) {
+      const mediaType = request.headers
+        .get("content-type")
+        ?.split(";", 1)[0]
+        ?.trim()
+        .toLowerCase();
+      if (mediaType !== "application/json") {
         return jsonError(
           415,
           "Action requests must use Content-Type: application/json"
@@ -337,9 +341,27 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
     }
     if (action.values !== undefined) {
       const allowedInputs = new Set(stored.inputIds);
-      for (const key of Object.keys(action.values)) {
+      const selectOptionsById = new Map<string, Set<string>>();
+      for (const control of stored.controls) {
+        if (control.kind !== "select") {
+          continue;
+        }
+        let allowed = selectOptionsById.get(control.actionId);
+        if (!allowed) {
+          allowed = new Set();
+          selectOptionsById.set(control.actionId, allowed);
+        }
+        for (const optionValue of control.allowedValues) {
+          allowed.add(optionValue);
+        }
+      }
+      for (const [key, val] of Object.entries(action.values)) {
         if (!allowedInputs.has(key)) {
           return `Unexpected input "${key}" for this card`;
+        }
+        const allowedOptions = selectOptionsById.get(key);
+        if (allowedOptions && !allowedOptions.has(val)) {
+          return `Invalid option for input "${key}" on this card`;
         }
       }
     }

@@ -138,7 +138,19 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
     [chat.sendMessage]
   );
 
-  return { ...chat, sendAction, sendMessage };
+  const regenerate = useCallback(
+    ((...args: Parameters<UseChatHelpers<UI_MESSAGE>["regenerate"]>) => {
+      if (actionControllerRef.current !== null) {
+        return Promise.reject(
+          new Error("Cannot regenerate while a card action is in progress")
+        );
+      }
+      return chat.regenerate(...args);
+    }) as UseChatHelpers<UI_MESSAGE>["regenerate"],
+    [chat.regenerate]
+  );
+
+  return { ...chat, regenerate, sendAction, sendMessage };
 }
 
 export type { UseChatHelpers } from "@ai-sdk/react";
