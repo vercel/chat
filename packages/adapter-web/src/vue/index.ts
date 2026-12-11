@@ -1,5 +1,7 @@
 import { Chat } from "@ai-sdk/vue";
 import { type ChatInit, DefaultChatTransport, type UIMessage } from "ai";
+import { sendWebAction, type WebSendActionOptions } from "../client-action";
+import type { WebActionInput } from "../types";
 
 export interface WebUseChatOptions<UI_MESSAGE extends UIMessage = UIMessage>
   extends Omit<ChatInit<UI_MESSAGE>, "transport"> {
@@ -13,13 +15,28 @@ export interface WebUseChatOptions<UI_MESSAGE extends UIMessage = UIMessage>
   threadId?: string;
 }
 
+export type WebChat<UI_MESSAGE extends UIMessage = UIMessage> =
+  Chat<UI_MESSAGE> & {
+    /**
+     * Send a card interaction (`Button` click or `Select` / `RadioSelect`
+     * change) to the Web adapter endpoint and apply streamed card edits and
+     * replies onto `chat.messages`. Rejects if a message or another action is
+     * already streaming.
+     */
+    sendAction: (
+      action: WebActionInput,
+      options?: WebSendActionOptions
+    ) => Promise<void>;
+  };
+
 /**
  * Creates a `Chat` instance preconfigured for `@chat-adapter/web`.
  *
  * Wraps `@ai-sdk/vue`'s `Chat` class with a `DefaultChatTransport` pointed
- * at `/api/chat` (or whatever you pass as `api`). The returned instance has
- * Vue-reactive `messages`, `status`, and `error` properties — access them
- * directly in your `<template>` or `<script setup>`.
+ * at `/api/chat` (or whatever you pass as `api`), and attaches `sendAction`
+ * for interactive `data-card` parts. The returned instance has Vue-reactive
+ * `messages`, `status`, and `error` properties — access them directly in your
+ * `<template>` or `<script setup>`.
  *
  * @example
  * ```vue
@@ -45,7 +62,7 @@ export interface WebUseChatOptions<UI_MESSAGE extends UIMessage = UIMessage>
  */
 export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
   opts: WebUseChatOptions<UI_MESSAGE> = {}
-): Chat<UI_MESSAGE> {
+): WebChat<UI_MESSAGE> {
   const { api = "/api/chat", threadId, ...rest } = opts;
   const id = threadId ?? rest.id;
   const init = {
@@ -56,9 +73,57 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
   // Cast resolves a pnpm multi-version type incompatibility between @ai-sdk/provider-utils
   // patch versions in monorepo dev environments. At runtime the types are identical.
   // biome-ignore lint/suspicious/noExplicitAny: pnpm peer resolution version mismatch
-  return new Chat<UI_MESSAGE>(init as any);
+  const chat = new Chat<UI_MESSAGE>(init as any);
+  let actionInFlight = false;
+  const rawSendMessage = chat.sendMessage.bind(chat);
+  const sendMessage = ((
+    ...args: Parameters<Chat<UI_MESSAGE>["sendMessage"]>
+  ) => {
+    if (actionInFlight) {
+      return Promise.reject(
+        new Error("Cannot send a message while a card action is in progress")
+      );
+    }
+    return rawSendMessage(...args);
+  }) as Chat<UI_MESSAGE>["sendMessage"];
+
+  const sendAction = async (
+    action: WebActionInput,
+    options?: WebSendActionOptions
+  ) => {
+    if (
+      chat.status === "submitted" ||
+      chat.status === "streaming" ||
+      actionInFlight
+    ) {
+      throw new Error(
+        "Cannot send a card action while a response or action is already in progress"
+      );
+    }
+    actionInFlight = true;
+    try {
+      await sendWebAction<UI_MESSAGE>({
+        api,
+        conversationId: chat.id,
+        action,
+        options,
+        updateMessages: (updater) => {
+          chat.messages = updater(chat.messages);
+        },
+      });
+    } finally {
+      actionInFlight = false;
+    }
+  };
+  return Object.assign(chat, { sendAction, sendMessage });
 }
 
 export type { Chat } from "@ai-sdk/vue";
 export type { UIMessage } from "ai";
+export {
+  type SendWebActionParams,
+  sendWebAction,
+  type WebSendActionOptions,
+} from "../client-action";
+export type { WebActionInput } from "../types";
 export type { WebUIMessage } from "../ui-message";

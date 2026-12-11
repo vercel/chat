@@ -9,14 +9,18 @@
 
 import { ValidationError } from "@chat-adapter/shared";
 import {
+  type ActionsElement,
   type Adapter,
   type AdapterPostableMessage,
+  type CardChild,
+  type CardElement,
   type ChatInstance,
   ConsoleLogger,
   type EmojiValue,
   type FetchOptions,
   type FetchResult,
   type FormattedContent,
+  isCardElement,
   type Logger,
   type MarkdownTextChunk,
   Message,
@@ -28,16 +32,22 @@ import {
   type ThreadInfo,
   type UserInfo,
 } from "chat";
-import { requireWebRequestContext, webRequestContext } from "./als";
+import {
+  requireWebRequestContext,
+  type WebRequestContext,
+  webRequestContext,
+} from "./als";
 import { WebFormatConverter } from "./format-converter";
 import {
   createSseResponse,
   generateId,
+  parseActionRequest,
   type WebProtocol,
   type WebStreamEvent,
   webProtocols,
 } from "./protocol";
 import type {
+  WebActionRequest,
   WebAdapterConfig,
   WebMessage,
   WebMessagePart,
@@ -51,6 +61,27 @@ export interface WebThreadIdData {
 }
 
 const ADAPTER_NAME = "web";
+const CARD_ACTIONS_KEY_PREFIX = "web:card-actions:";
+const CARD_ACTIONS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface StoredButtonControl {
+  actionId: string;
+  kind: "button";
+  value?: string;
+}
+
+interface StoredSelectControl {
+  actionId: string;
+  allowedValues: string[];
+  kind: "select";
+}
+
+type StoredCardControl = StoredButtonControl | StoredSelectControl;
+
+interface StoredCardControls {
+  controls: StoredCardControl[];
+  inputIds: string[];
+}
 
 /** Default thread id derivation: `web:{userId}:{conversationId}`. */
 const defaultThreadIdFor = (args: {
@@ -140,6 +171,58 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
       return jsonError(400, "Invalid user id");
     }
 
+    const chat = this.chat;
+    const action = parseActionRequest(body);
+    if (action !== null) {
+      const contentType = request.headers.get("content-type")?.toLowerCase();
+      if (!contentType?.includes("application/json")) {
+        return jsonError(
+          415,
+          "Action requests must use Content-Type: application/json"
+        );
+      }
+      if ("error" in action) {
+        return jsonError(400, action.error);
+      }
+      if (action.conversationId.includes(":")) {
+        return jsonError(400, "Invalid conversation id");
+      }
+      const threadId = this.threadIdFor({
+        user,
+        conversationId: action.conversationId,
+      });
+      const verifyError = await this.verifyCardAction(threadId, action);
+      if (verifyError) {
+        return jsonError(403, verifyError);
+      }
+      const run = {
+        conversationId: action.conversationId,
+        messageId: generateId(),
+        runId: action.runId ?? generateId(),
+      };
+      return this.runSseTurn(run, threadId, user, request.signal, () =>
+        chat.processAction(
+          {
+            actionId: action.actionId,
+            adapter: this,
+            messageId: action.messageId,
+            raw: action,
+            threadId,
+            user: {
+              userId: user.id,
+              userName: user.name ?? user.id,
+              fullName: user.name ?? user.id,
+              isBot: false,
+              isMe: false,
+            },
+            ...(action.value !== undefined ? { value: action.value } : {}),
+            ...(action.values !== undefined ? { values: action.values } : {}),
+          },
+          undefined
+        )
+      );
+    }
+
     const parsed = this.protocol.parseRequest(body);
     if ("error" in parsed) {
       return jsonError(400, parsed.error);
@@ -162,49 +245,123 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
 
     const message = this.buildMessageFromUI(userMessage, threadId, user);
 
-    const chat = this.chat;
     const run = {
       conversationId,
       messageId: generateId(),
       runId: parsed.runId ?? generateId(),
     };
+    return this.runSseTurn(
+      run,
+      threadId,
+      user,
+      request.signal,
+      // Web requests are never redelivered, so a repeated message id
+      // is a deliberate regenerate or reload and must reach the handler.
+      // The tradeoff is that history keeps the earlier reply and stores
+      // the user message twice.
+      () =>
+        chat.processMessage(this, threadId, message, {
+          deduplicate: false,
+        })
+    );
+  }
+
+  private runSseTurn(
+    run: { conversationId: string; messageId: string; runId: string },
+    threadId: string,
+    user: WebUser,
+    signal: AbortSignal,
+    execute: () => Promise<void>
+  ): Response {
     return createSseResponse(this.protocol, async (send) => {
       for (const payload of this.protocol.begin(run)) {
         send(payload);
       }
+      const ctx: WebRequestContext = {
+        write: (event) => {
+          for (const payload of this.protocol.encode(event)) {
+            send(payload);
+          }
+        },
+        signal,
+        threadId,
+        userId: user.id,
+        conversationId: run.conversationId,
+        messageId: run.messageId,
+        dataParts: new Set(),
+        closed: false,
+      };
       let errorText: string | undefined;
       try {
-        await webRequestContext.run(
-          {
-            write: (event) => {
-              for (const payload of this.protocol.encode(event)) {
-                send(payload);
-              }
-            },
-            signal: request.signal,
-            userId: user.id,
-            conversationId,
-            messageId: run.messageId,
-            dataParts: new Set(),
-          },
-          // Web requests are never redelivered, so a repeated message id
-          // is a deliberate regenerate or reload and must reach the handler.
-          // The tradeoff is that history keeps the earlier reply and stores
-          // the user message twice.
-          () =>
-            chat.processMessage(this, threadId, message, {
-              deduplicate: false,
-            })
-        );
+        await webRequestContext.run(ctx, execute);
       } catch (error) {
-        // chat.processMessage already logs handler errors at ERROR level.
-        // Just turn the error into a string for the client.
+        // chat.processMessage / processAction already log handler errors at
+        // ERROR level. Just turn the error into a string for the client.
         errorText = error instanceof Error ? error.message : "Internal error";
+      } finally {
+        ctx.closed = true;
       }
       for (const payload of this.protocol.end(run, errorText)) {
         send(payload);
       }
     });
+  }
+
+  private async verifyCardAction(
+    threadId: string,
+    action: WebActionRequest
+  ): Promise<string | null> {
+    if (!this.chat) {
+      return "Web adapter not initialized";
+    }
+    const stored = await this.chat
+      .getState()
+      .get<unknown>(cardActionsKey(threadId, action.messageId));
+    if (!isStoredCardControls(stored)) {
+      return "Unknown or expired card action";
+    }
+    const matched = stored.controls.some((control) => {
+      if (control.actionId !== action.actionId) {
+        return false;
+      }
+      if (control.kind === "button") {
+        return control.value === action.value;
+      }
+      return (
+        action.value !== undefined &&
+        control.allowedValues.includes(action.value)
+      );
+    });
+    if (!matched) {
+      return "Action is not allowed for this card";
+    }
+    if (action.values !== undefined) {
+      const allowedInputs = new Set(stored.inputIds);
+      for (const key of Object.keys(action.values)) {
+        if (!allowedInputs.has(key)) {
+          return `Unexpected input "${key}" for this card`;
+        }
+      }
+    }
+    return null;
+  }
+
+  private async persistCardControls(
+    threadId: string,
+    messageId: string,
+    card: CardElement
+  ): Promise<void> {
+    if (!this.chat) {
+      return;
+    }
+    const state = this.chat.getState();
+    const key = cardActionsKey(threadId, messageId);
+    const stored = collectCardControls(card);
+    if (stored.controls.length === 0) {
+      await state.delete(key);
+      return;
+    }
+    await state.set(key, stored, CARD_ACTIONS_TTL_MS);
   }
 
   parseMessage(raw: WebMessage): Message<WebMessage> {
@@ -277,11 +434,14 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
     threadId: string,
     message: AdapterPostableMessage
   ): Promise<RawMessage<WebMessage>> {
-    const ctx = requireWebRequestContext();
-    const text = adapterPostableToText(message, this.formatConverter);
+    const ctx = requireWebRequestContext(threadId);
     const id = generateId();
-    // Skip empty messages (e.g., a CardElement with no fallbackText) so
-    // the client doesn't render a blank assistant bubble.
+    const card = extractCard(message);
+    if (card) {
+      return this.writeCard(ctx, threadId, id, card);
+    }
+    const text = adapterPostableToText(message, this.formatConverter);
+    // Skip empty messages so the client doesn't render a blank assistant bubble.
     if (!text) {
       return {
         id,
@@ -300,6 +460,51 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
   }
 
   /**
+   * Replace an existing card during an active web request. Emits a `data-card`
+   * event with `messageId` as its part `id` so the client replaces that card
+   * in place. Non-card edits throw `NotImplementedError`.
+   */
+  async editMessage(
+    threadId: string,
+    messageId: string,
+    message: AdapterPostableMessage
+  ): Promise<RawMessage<WebMessage>> {
+    const card = extractCard(message);
+    if (!card) {
+      throw new NotImplementedError(
+        "WebAdapter.editMessage only supports replacing cards in v1."
+      );
+    }
+    const ctx = requireWebRequestContext(threadId);
+    return this.writeCard(ctx, threadId, messageId, card);
+  }
+
+  private async writeCard(
+    ctx: WebRequestContext,
+    threadId: string,
+    id: string,
+    card: CardElement
+  ): Promise<RawMessage<WebMessage>> {
+    const data = sanitizeCardForUser(card, ctx.userId);
+    await this.persistCardControls(threadId, id, data);
+    // Re-check after awaiting state in case the request closed concurrently.
+    if (ctx.closed) {
+      throw new Error(
+        "Web adapter operation invoked outside of an active request — " +
+          "ensure your handler is called via Chat.processMessage during handleWebhook."
+      );
+    }
+    ctx.closeOpenPart?.();
+    const event = { type: "data-card" as const, id, data };
+    ctx.write(event);
+    return {
+      id,
+      threadId,
+      raw: { id, role: "assistant", parts: [event] },
+    };
+  }
+
+  /**
    * Native streaming path. Pumps text chunks straight onto the per-request SSE
    * response body — no edit loop, no rate limiting concerns. Honors the
    * inbound request's abort signal so the client's `stop()` short-circuits
@@ -310,7 +515,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
     iterable: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<WebMessage>> {
-    const ctx = requireWebRequestContext();
+    const ctx = requireWebRequestContext(threadId);
     const id = generateId();
     // The parts this stream wrote, as a client assembles them from its events.
     const parts: WebMessagePart[] = [];
@@ -355,6 +560,8 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
       ctx.write({ type: `${kind}-delta`, id: target.id, delta });
     };
 
+    const prevCloseOpenPart = ctx.closeOpenPart;
+    ctx.closeOpenPart = closePart;
     try {
       for await (const chunk of iterable) {
         if (ctx.signal.aborted) {
@@ -394,6 +601,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
         }
       }
     } finally {
+      ctx.closeOpenPart = prevCloseOpenPart;
       // A stream that produced nothing still sends one (empty) text part.
       if (parts.length === 0) {
         openPart("text");
@@ -410,16 +618,6 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
   // ---------------------------------------------------------------------------
   // Required-by-interface methods that have no native concept on web (v1 stubs)
   // ---------------------------------------------------------------------------
-
-  editMessage(
-    _threadId: string,
-    _messageId: string,
-    _message: AdapterPostableMessage
-  ): Promise<RawMessage<WebMessage>> {
-    throw new NotImplementedError(
-      "WebAdapter.editMessage is not supported in v1 — every assistant turn is a fresh streamed response."
-    );
-  }
 
   deleteMessage(_threadId: string, _messageId: string): Promise<void> {
     throw new NotImplementedError(
@@ -569,6 +767,172 @@ function streamChunkToDataEvent(
   }
 }
 
+function cardActionsKey(threadId: string, messageId: string): string {
+  return `${CARD_ACTIONS_KEY_PREFIX}${threadId}:${messageId}`;
+}
+
+function collectCardControls(card: CardElement): StoredCardControls {
+  const controls: StoredCardControl[] = [];
+  const inputIds = new Set<string>();
+  collectChildrenControls(card.children, controls, inputIds);
+  return { controls, inputIds: [...inputIds] };
+}
+
+function collectChildrenControls(
+  children: CardChild[],
+  controls: StoredCardControl[],
+  inputIds: Set<string>
+): void {
+  for (const child of children) {
+    if (child.type === "actions") {
+      for (const item of child.children) {
+        if (item.type === "button") {
+          if (item.disabled) {
+            continue;
+          }
+          controls.push({
+            kind: "button",
+            actionId: item.id,
+            ...(item.value !== undefined ? { value: item.value } : {}),
+          });
+        } else if (item.type === "select" || item.type === "radio_select") {
+          controls.push({
+            kind: "select",
+            actionId: item.id,
+            allowedValues: item.options.map((opt) => opt.value),
+          });
+          inputIds.add(item.id);
+        }
+      }
+    } else if (child.type === "text_input") {
+      inputIds.add(child.id);
+    } else if (child.type === "section") {
+      collectChildrenControls(child.children, controls, inputIds);
+    }
+  }
+}
+
+function isStoredCardControls(value: unknown): value is StoredCardControls {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  if (!(Array.isArray(record.controls) && Array.isArray(record.inputIds))) {
+    return false;
+  }
+  for (const id of record.inputIds) {
+    if (typeof id !== "string") {
+      return false;
+    }
+  }
+  for (const item of record.controls) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return false;
+    }
+    const control = item as Record<string, unknown>;
+    if (typeof control.actionId !== "string") {
+      return false;
+    }
+    if (control.kind === "button") {
+      if (control.value !== undefined && typeof control.value !== "string") {
+        return false;
+      }
+    } else if (control.kind === "select") {
+      if (
+        !Array.isArray(control.allowedValues) ||
+        control.allowedValues.some((v) => typeof v !== "string")
+      ) {
+        return false;
+      }
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractCard(message: AdapterPostableMessage): CardElement | null {
+  if (typeof message === "string") {
+    return null;
+  }
+  if (isCardElement(message)) {
+    return message;
+  }
+  if ("card" in message && isCardElement(message.card)) {
+    return message.card;
+  }
+  return null;
+}
+
+/**
+ * Filter `visibleTo` buttons for the resolved web user and strip server-only
+ * fields (`visibleTo`, raw `callbackUrl`) before sending a card to the browser.
+ */
+function sanitizeCardForUser(card: CardElement, userId: string): CardElement {
+  return {
+    ...card,
+    children: sanitizeCardChildren(card.children, userId),
+  };
+}
+
+function sanitizeCardChildren(
+  children: CardChild[],
+  userId: string
+): CardChild[] {
+  const result: CardChild[] = [];
+  for (const child of children) {
+    if (child.type === "actions") {
+      const sanitized = sanitizeActionsElement(child, userId);
+      if (sanitized) {
+        result.push(sanitized);
+      }
+    } else if (child.type === "section") {
+      result.push({
+        ...child,
+        children: sanitizeCardChildren(child.children, userId),
+      });
+    } else {
+      result.push(child);
+    }
+  }
+  return result;
+}
+
+function sanitizeActionsElement(
+  actions: ActionsElement,
+  userId: string
+): ActionsElement | null {
+  const kept: ActionsElement["children"] = [];
+  let droppedAny = false;
+  for (const item of actions.children) {
+    if (item.type === "button") {
+      if (item.visibleTo?.length && !item.visibleTo.includes(userId)) {
+        droppedAny = true;
+        continue;
+      }
+      const {
+        callbackUrl: _callbackUrl,
+        visibleTo: _visibleTo,
+        ...rest
+      } = item;
+      kept.push(rest);
+    } else if (item.type === "link-button") {
+      if (item.visibleTo?.length && !item.visibleTo.includes(userId)) {
+        droppedAny = true;
+        continue;
+      }
+      const { visibleTo: _visibleTo, ...rest } = item;
+      kept.push(rest);
+    } else {
+      kept.push(item);
+    }
+  }
+  if (droppedAny && kept.length === 0) {
+    return null;
+  }
+  return { type: "actions", children: kept };
+}
+
 function adapterPostableToText(
   message: AdapterPostableMessage,
   formatConverter: WebFormatConverter
@@ -585,10 +949,6 @@ function adapterPostableToText(
   if ("ast" in message) {
     return formatConverter.fromAst(message.ast);
   }
-  if ("card" in message) {
-    return message.fallbackText ?? "";
-  }
-  // CardElement direct — degrade to empty (cards are out-of-scope for v1)
   return "";
 }
 

@@ -1,4 +1,17 @@
-import type { Logger, PlanUpdateChunk, TaskUpdateChunk } from "chat";
+import type {
+  CardElement,
+  Logger,
+  PlanUpdateChunk,
+  TaskUpdateChunk,
+} from "chat";
+
+/**
+ * Payload of a `data-card` part: a Chat SDK `CardElement` streamed when a
+ * handler posts or edits a card. The part's `id` is the posted message id,
+ * so calling `sent.edit(card)` within the same request or `adapter.editMessage`
+ * during a `sendAction` request replaces that card in place.
+ */
+export type WebCardData = CardElement;
 
 /**
  * Payload of a `data-task` part: a `task_update` chunk without its `type`.
@@ -14,15 +27,37 @@ export type WebTaskData = Omit<TaskUpdateChunk, "type">;
 export type WebPlanData = Omit<PlanUpdateChunk, "type">;
 
 /**
- * Data parts the Web adapter streams for structured `StreamChunk`s, keyed by
- * the part name after `data-`. Pass it as the data-parts type argument of
- * an AI SDK `UIMessage`, or use `WebUIMessage` from the framework entries.
+ * Data parts the Web adapter streams for structured content and `StreamChunk`s,
+ * keyed by the part name after `data-`. Pass it as the data-parts type argument
+ * of an AI SDK `UIMessage`, or use `WebUIMessage` from the framework entries.
  */
 // biome-ignore lint/style/useConsistentTypeDefinitions: UIMessage constrains its data-parts type to Record<string, unknown>, which an interface doesn't satisfy without an index signature that would erase the part names.
 export type WebDataParts = {
+  card: WebCardData;
   plan: WebPlanData;
   task: WebTaskData;
 };
+
+/** Card interaction details sent from a web client to trigger `bot.onAction`. */
+export interface WebActionInput {
+  /** The `id` of the clicked `Button` or changed `Select` / `RadioSelect`. */
+  actionId: string;
+  /** The `id` of the `data-card` part the user interacted with. */
+  messageId: string;
+  /** Optional payload value from the clicked button or selected option. */
+  value?: string;
+  /** Optional values of inputs on the card, keyed by input id. */
+  values?: Record<string, string>;
+}
+
+/** Wire request body accepted by `WebAdapter.handleWebhook` for card actions. */
+export interface WebActionRequest extends WebActionInput {
+  /** Client conversation id (`id` in AI SDK, `threadId` in AG-UI). */
+  conversationId: string;
+  /** Optional client run id (used with `"ag-ui"`). */
+  runId?: string;
+  type: "action";
+}
 
 /** Identity resolved from an inbound web request. */
 export interface WebUser {

@@ -268,6 +268,107 @@ case "reasoning":
 
 Reasoning isn't part of the message text, so it isn't included in the `text` of the message `thread.post()` returns.
 
+## Cards and interactive actions
+
+Posting a [`Card`](/docs/cards) or `{ card, fallbackText }` with `thread.post()` streams a `data-card` part on `"ai-sdk"`. The part's `id` is the posted message ID, and `part.data` is the `CardElement` (`WebCardData`). The same handler therefore renders Block Kit on Slack, Adaptive Cards on Microsoft Teams, and structured card data on Web.
+
+When you post `{ card, fallbackText }`, `fallbackText` still populates `SentMessage.text` and persisted thread history, while the browser receives a `data-card` part instead of a text part. Render `data-card` parts in your client UI if your handlers post cards.
+
+Before sending a card to the browser, the adapter filters `Button` and `LinkButton` items whose `visibleTo` list does not include the resolved `user.id`, removes empty `Actions` rows left behind by that filter, and strips `visibleTo` and raw `callbackUrl` fields. Buttons configured with `callbackUrl` carry only the opaque, single-use `__cb:` token created by Chat SDK, so webhook URLs never reach the browser. The adapter also stores the card's enabled button actions, select options, and input IDs in the state adapter under `(threadId, messageId)` for 7 days and rejects any action request whose `messageId`, `actionId`, `value`, or `values` keys do not match that issued card with HTTP 403.
+
+### Rendering cards and sending actions
+
+`useChat<WebUIMessage>()` narrows `part.type === "data-card"` to `CardElement` and returns a `sendAction` helper (on the returned object in React, and on the `Chat` instance in Vue and Svelte). Disable card buttons while `status !== "ready"` or while an action is pending, because `sendAction` and `sendMessage` serialize against each other and reject concurrent calls:
+
+```tsx title="app/chat/page.tsx" lineNumbers
+"use client";
+import { useChat, type WebUIMessage } from "@chat-adapter/web/react";
+
+export default function ChatPage() {
+  const { messages, sendAction, status } = useChat<WebUIMessage>({
+    api: "/api/chat",
+    threadId: "support-1",
+  });
+
+  return messages.map((message) => (
+    <div key={message.id}>
+      {message.parts.map((part, index) => {
+        if (part.type === "text") {
+          return <p key={`${message.id}-${index}`}>{part.text}</p>;
+        }
+        if (part.type === "data-card" && part.id) {
+          const cardId = part.id;
+          return (
+            <section key={`${message.id}-${cardId}`}>
+              {part.data.title ? <h3>{part.data.title}</h3> : null}
+              {part.data.children.map((child, childIndex) =>
+                child.type === "actions" ? (
+                  <div key={`${cardId}-${childIndex}`}>
+                    {child.children.map((item) =>
+                      item.type === "button" ? (
+                        <button
+                          disabled={item.disabled || status !== "ready"}
+                          key={item.id}
+                          onClick={() =>
+                            sendAction({
+                              actionId: item.id,
+                              messageId: cardId,
+                              value: item.value,
+                            })
+                          }
+                          type="button"
+                        >
+                          {item.label}
+                        </button>
+                      ) : null
+                    )}
+                  </div>
+                ) : null
+              )}
+            </section>
+          );
+        }
+        return null;
+      })}
+    </div>
+  ));
+}
+```
+
+Pass `values` on `sendAction` (a `Record<string, string>` keyed by input ID) when a card contains `TextInput`, `Select`, or `RadioSelect` elements. If you configure `@ai-sdk/react`, `@ai-sdk/vue`, or `@ai-sdk/svelte` directly without the wrapper, import `sendWebAction` from `@chat-adapter/web/react`, `/vue`, or `/svelte`.
+
+### Handling actions and editing cards in place
+
+`sendAction` POSTs `{ type: "action", conversationId, messageId, actionId, value?, values? }` with `Content-Type: application/json` to the Web adapter route. The adapter authenticates the caller with `getUser`, derives the user's thread ID, verifies the action against the card recorded in state, and runs matching `bot.onAction` handlers inside the request's SSE stream. If the clicked button carried a tokenized `callbackUrl`, Chat SDK sends that server-side callback POST during the action request.
+
+During an active message or action request, calling `sent.edit(updatedCard)` or `event.adapter.editMessage(event.threadId, event.messageId, updatedCard)` emits a `data-card` event with the original `messageId` and updates the card's allowed controls in state (clearing them when the updated card has no buttons or selects). `sendAction` replaces the matching `data-card` part in place on the existing assistant message without appending an empty reply bubble, and streams any follow-up `event.thread.post(...)` output into a new assistant message:
+
+```typescript title="lib/bot.ts" lineNumbers
+import { Card, CardText } from "chat";
+
+bot.onAction("approve", async (event) => {
+  await event.adapter.editMessage(
+    event.threadId,
+    event.messageId,
+    Card({
+      title: "Deploy v1.2.3",
+      children: [CardText(`Approved by ${event.user.fullName}.`)],
+    })
+  );
+  await event.thread?.post("Starting deployment.");
+});
+```
+
+Limits to keep in mind:
+
+- `editMessage` supports replacing cards only; non-card edits throw `NotImplementedError`.
+- `postMessage` and `editMessage` work only for the thread of the currently open `handleWebhook` request. Calling them for another thread, or after the request has closed, throws an error. Because out-of-band `callbackUrl` receivers run after the SSE response closes, they cannot call `editMessage` on a Web thread.
+- Calling `event.adapter.editMessage` directly skips `Thread`'s `callbackUrl` tokenization, so raw `callbackUrl` fields on edited buttons are stripped. Use `sent.edit(card)` or `event.thread?.post(card)` when posting new `callbackUrl` buttons.
+- Replacing a card from an earlier turn in place works through `sendAction` (or `sent.edit` within the same request). Editing an earlier turn's card from a later `sendMessage` turn adds a `data-card` part to the new message instead of modifying the earlier one.
+- Validate `event.values` in your handler as user input. If `getUser` authenticates with cookies, enforce same-origin or CSRF checks on your route in addition to `Content-Type: application/json`.
+
+With `protocol: "ag-ui"`, cards arrive as `CUSTOM` events named `"card"` whose `value` is `{ id, card }`, where `id` is the message ID to pass back as `messageId` in an action POST and to match when replacing an edited card. Action requests use the same `{ type: "action", conversationId, messageId, actionId, value?, values?, runId? }` body on both protocols.
+
 ## Framework integrations
 
 The `protocol` option sets the wire format the endpoint speaks:
@@ -369,7 +470,7 @@ export default function ChatPage() {
 
 `threadId` becomes the conversation ID in the Chat SDK thread ID. Each `thread.post` call in a handler arrives as its own assistant message. Handler errors end the run with a `RUN_ERROR` event.
 
-`reasoning` chunks stream as AG-UI `REASONING_*` events, which TanStack AI shows as thinking parts. `task_update` and `plan_update` chunks arrive as `CUSTOM` events named `task` and `plan`, whose `value` is the chunk without its `type` field. Handle them with TanStack AI's `onCustomEvent` callback. The first chunk for a task, or the first plan chunk, ends the current text message, so text yielded after it starts a new `TEXT_MESSAGE_START`. Later updates to the same task or plan leave the text message open.
+`reasoning` chunks stream as AG-UI `REASONING_*` events, which TanStack AI shows as thinking parts. `task_update` and `plan_update` chunks arrive as `CUSTOM` events named `task` and `plan`, whose `value` is the chunk without its `type` field. Posted and edited cards arrive as `CUSTOM` events named `card` with `value: { id, card }`. Handle them with TanStack AI's `onCustomEvent` callback. The first chunk for a task, or the first plan chunk, ends the current text message, so text yielded after it starts a new `TEXT_MESSAGE_START`. Later updates to the same task or plan leave the text message open.
 
 ## Message persistence
 
