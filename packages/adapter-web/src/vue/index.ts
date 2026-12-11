@@ -1,7 +1,11 @@
 import { Chat } from "@ai-sdk/vue";
 import { type ChatInit, DefaultChatTransport, type UIMessage } from "ai";
 import { ref } from "vue";
-import { sendWebAction, type WebSendActionOptions } from "../client-action";
+import {
+  resolveRegenerateOptions,
+  sendWebAction,
+  type WebSendActionOptions,
+} from "../client-action";
 import type { WebActionInput } from "../types";
 
 export interface WebUseChatOptions<UI_MESSAGE extends UIMessage = UIMessage>
@@ -97,7 +101,8 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
         new Error("Cannot regenerate while a card action is in progress")
       );
     }
-    return rawRegenerate(...args);
+    const nextOpts = resolveRegenerateOptions(chat.messages, args[0]);
+    return rawRegenerate(nextOpts);
   }) as Chat<UI_MESSAGE>["regenerate"];
 
   const sendAction = async (

@@ -3,7 +3,11 @@
 import { type UseChatHelpers, useChat as useChatRaw } from "@ai-sdk/react";
 import { type ChatInit, DefaultChatTransport, type UIMessage } from "ai";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { sendWebAction, type WebSendActionOptions } from "../client-action";
+import {
+  resolveRegenerateOptions,
+  sendWebAction,
+  type WebSendActionOptions,
+} from "../client-action";
 import type { WebActionInput } from "../types";
 
 export interface WebUseChatOptions<UI_MESSAGE extends UIMessage = UIMessage>
@@ -70,6 +74,8 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
 
   const activeChatIdRef = useRef(chat.id);
   activeChatIdRef.current = chat.id;
+  const messagesRef = useRef(chat.messages);
+  messagesRef.current = chat.messages;
   const statusRef = useRef(chat.status);
   statusRef.current = chat.status;
   const actionControllerRef = useRef<AbortController | null>(null);
@@ -151,7 +157,8 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
           new Error("Cannot regenerate while a card action is in progress")
         );
       }
-      return chat.regenerate(...args);
+      const nextOpts = resolveRegenerateOptions(messagesRef.current, args[0]);
+      return chat.regenerate(nextOpts);
     }) as UseChatHelpers<UI_MESSAGE>["regenerate"],
     [chat.regenerate]
   );

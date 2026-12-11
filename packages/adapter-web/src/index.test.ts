@@ -3243,6 +3243,64 @@ describe("sendWebAction — client helper", () => {
     ]);
   });
 
+  it("rewinds across action-appended assistant messages when calling regenerate()", async () => {
+    const { chat: bot } = buildChat({});
+    let turn = 0;
+    bot.onDirectMessage(async (thread) => {
+      turn++;
+      await thread.post(
+        Card({
+          title: `Card v${turn}`,
+          children: [Actions([Button({ id: "go", label: "Go" })])],
+        })
+      );
+    });
+    bot.onAction("go", async (event) => {
+      await event.thread?.post("Action reply");
+    });
+
+    const chat = useVueChat<WebUIMessage>({
+      api: "https://example.com/api/chat",
+      threadId: "conv-regen",
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) =>
+        bot.webhooks.web(new Request(input, init))
+      );
+    try {
+      await chat.sendMessage({ text: "hello" });
+      expect(chat.messages).toHaveLength(2);
+      const cardPart = chat.messages[1]?.parts.find(
+        (p) => p.type === "data-card"
+      );
+      const cardId =
+        cardPart?.type === "data-card" ? (cardPart.id as string) : "";
+
+      await chat.sendAction({ actionId: "go", messageId: cardId });
+      // History is now [user, assistant(card), assistant(action reply)].
+      expect(chat.messages.map((m) => m.role)).toEqual([
+        "user",
+        "assistant",
+        "assistant",
+      ]);
+
+      // Calling regenerate() rewinds past both assistant messages so the server
+      // receives a history ending in the user message (HTTP 200, not 400).
+      await chat.regenerate();
+      expect(chat.error).toBeUndefined();
+      expect(chat.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+      const regeneratedCard = chat.messages[1]?.parts.find(
+        (p) => p.type === "data-card"
+      );
+      expect(
+        regeneratedCard?.type === "data-card" ? regeneratedCard.data.title : ""
+      ).toBe("Card v2");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("rejects on HTTP errors and SSE error chunks", async () => {
     const { chat: unauthChat } = buildChat({ getUser: () => null });
     let messages: WebUIMessage[] = [];

@@ -43,6 +43,45 @@ const CRLF_PATTERN = /\r\n/g;
 const CR_PATTERN = /\r/g;
 
 /**
+ * Normalize `regenerate()` options when consecutive assistant messages sit at
+ * the target position (for example `[user, assistant(card), assistant(reply)]`
+ * after a card action posted a follow-up). AI SDK's `regenerate()` slices off
+ * only the single target assistant message, which would otherwise leave the
+ * history ending in an assistant message that the Web adapter rejects with 400.
+ * Walking back to the first assistant message in the contiguous run ensures
+ * the sliced history ends with the preceding user message.
+ */
+export function resolveRegenerateOptions<
+  UI_MESSAGE extends UIMessage,
+  TOptions extends { messageId?: string } | undefined,
+>(messages: readonly UI_MESSAGE[], options: TOptions): TOptions {
+  if (messages.length === 0) {
+    return options;
+  }
+  const targetIndex =
+    options?.messageId == null
+      ? messages.length - 1
+      : messages.findIndex((msg) => msg.id === options.messageId);
+  if (targetIndex <= 0 || messages[targetIndex]?.role !== "assistant") {
+    return options;
+  }
+  let firstAssistant = targetIndex;
+  while (
+    firstAssistant > 0 &&
+    messages[firstAssistant - 1]?.role === "assistant"
+  ) {
+    firstAssistant--;
+  }
+  if (firstAssistant === targetIndex) {
+    return options;
+  }
+  return {
+    ...options,
+    messageId: messages[firstAssistant].id,
+  } as TOptions;
+}
+
+/**
  * POST a card interaction to the Web adapter endpoint and apply the streamed
  * AI SDK UI message chunks onto `useChat` state.
  *
