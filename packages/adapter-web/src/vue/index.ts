@@ -1,5 +1,6 @@
 import { Chat } from "@ai-sdk/vue";
 import { type ChatInit, DefaultChatTransport, type UIMessage } from "ai";
+import { ref } from "vue";
 import { sendWebAction, type WebSendActionOptions } from "../client-action";
 import type { WebActionInput } from "../types";
 
@@ -17,6 +18,8 @@ export interface WebUseChatOptions<UI_MESSAGE extends UIMessage = UIMessage>
 
 export type WebChat<UI_MESSAGE extends UIMessage = UIMessage> =
   Chat<UI_MESSAGE> & {
+    /** Vue-reactive flag indicating whether a `sendAction` request is in flight. */
+    readonly isActionPending: boolean;
     /**
      * Send a card interaction (`Button` click or `Select` / `RadioSelect`
      * change) to the Web adapter endpoint and apply streamed card edits and
@@ -74,12 +77,12 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
   // patch versions in monorepo dev environments. At runtime the types are identical.
   // biome-ignore lint/suspicious/noExplicitAny: pnpm peer resolution version mismatch
   const chat = new Chat<UI_MESSAGE>(init as any);
-  let actionInFlight = false;
+  const actionPending = ref(false);
   const rawSendMessage = chat.sendMessage.bind(chat);
   const sendMessage = ((
     ...args: Parameters<Chat<UI_MESSAGE>["sendMessage"]>
   ) => {
-    if (actionInFlight) {
+    if (actionPending.value) {
       return Promise.reject(
         new Error("Cannot send a message while a card action is in progress")
       );
@@ -89,7 +92,7 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
 
   const rawRegenerate = chat.regenerate.bind(chat);
   const regenerate = ((...args: Parameters<Chat<UI_MESSAGE>["regenerate"]>) => {
-    if (actionInFlight) {
+    if (actionPending.value) {
       return Promise.reject(
         new Error("Cannot regenerate while a card action is in progress")
       );
@@ -104,13 +107,13 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
     if (
       chat.status === "submitted" ||
       chat.status === "streaming" ||
-      actionInFlight
+      actionPending.value
     ) {
       throw new Error(
         "Cannot send a card action while a response or action is already in progress"
       );
     }
-    actionInFlight = true;
+    actionPending.value = true;
     try {
       await sendWebAction<UI_MESSAGE>({
         api,
@@ -122,10 +125,18 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
         },
       });
     } finally {
-      actionInFlight = false;
+      actionPending.value = false;
     }
   };
-  return Object.assign(chat, { regenerate, sendAction, sendMessage });
+  Object.defineProperty(chat, "isActionPending", {
+    enumerable: true,
+    get: () => actionPending.value,
+  });
+  return Object.assign(chat, {
+    regenerate,
+    sendAction,
+    sendMessage,
+  }) as WebChat<UI_MESSAGE>;
 }
 
 export type { Chat } from "@ai-sdk/vue";

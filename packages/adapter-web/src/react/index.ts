@@ -2,7 +2,7 @@
 
 import { type UseChatHelpers, useChat as useChatRaw } from "@ai-sdk/react";
 import { type ChatInit, DefaultChatTransport, type UIMessage } from "ai";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sendWebAction, type WebSendActionOptions } from "../client-action";
 import type { WebActionInput } from "../types";
 
@@ -24,6 +24,8 @@ export interface WebUseChatOptions<UI_MESSAGE extends UIMessage = UIMessage>
 
 export type WebUseChatHelpers<UI_MESSAGE extends UIMessage = UIMessage> =
   UseChatHelpers<UI_MESSAGE> & {
+    /** True while a `sendAction` request is in flight. */
+    readonly isActionPending: boolean;
     /**
      * Send a card interaction (`Button` click or `Select` / `RadioSelect`
      * change) to the Web adapter endpoint and apply streamed card edits and
@@ -71,6 +73,7 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
   const statusRef = useRef(chat.status);
   statusRef.current = chat.status;
   const actionControllerRef = useRef<AbortController | null>(null);
+  const [isActionPending, setIsActionPending] = useState(false);
 
   // Abort any in-flight action when switching conversations or unmounting so
   // its response cannot write into the newly active chat.
@@ -79,6 +82,7 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
     return () => {
       actionControllerRef.current?.abort();
       actionControllerRef.current = null;
+      setIsActionPending(false);
     };
   }, [chat.id]);
 
@@ -107,6 +111,7 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
       }
       const originChatId = chat.id;
       actionControllerRef.current = controller;
+      setIsActionPending(true);
       try {
         await sendWebAction<UI_MESSAGE>({
           api,
@@ -120,6 +125,7 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
         externalSignal?.removeEventListener("abort", onExternalAbort);
         if (actionControllerRef.current === controller) {
           actionControllerRef.current = null;
+          setIsActionPending(false);
         }
       }
     },
@@ -150,7 +156,7 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
     [chat.regenerate]
   );
 
-  return { ...chat, regenerate, sendAction, sendMessage };
+  return { ...chat, isActionPending, regenerate, sendAction, sendMessage };
 }
 
 export type { UseChatHelpers } from "@ai-sdk/react";

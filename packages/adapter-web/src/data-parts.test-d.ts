@@ -40,8 +40,15 @@ describe("WebUIMessage", () => {
     expectTypeOf<
       WebUseChatHelpers<WebUIMessage>["sendAction"]
     >().toBeFunction();
+    expectTypeOf<
+      WebUseChatHelpers<WebUIMessage>["isActionPending"]
+    >().toBeBoolean();
     expectTypeOf<VueWebChat<WebUIMessage>["sendAction"]>().toBeFunction();
+    expectTypeOf<VueWebChat<WebUIMessage>["isActionPending"]>().toBeBoolean();
     expectTypeOf<SvelteWebChat<WebUIMessage>["sendAction"]>().toBeFunction();
+    expectTypeOf<
+      SvelteWebChat<WebUIMessage>["isActionPending"]
+    >().toBeBoolean();
     expectTypeOf(reactSendWebAction).toBeFunction();
     expectTypeOf(vueSendWebAction).toBeFunction();
     expectTypeOf(svelteSendWebAction).toBeFunction();

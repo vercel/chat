@@ -278,17 +278,18 @@ Before sending a card to the browser, the adapter filters `Button` and `LinkButt
 
 ### Rendering cards and sending actions
 
-`useChat<WebUIMessage>()` narrows `part.type === "data-card"` to `CardElement` and returns a `sendAction` helper (on the returned object in React, and on the `Chat` instance in Vue and Svelte). Disable card buttons while `status !== "ready"` or while an action is pending, because `sendAction`, `sendMessage`, and `regenerate` serialize against each other and reject concurrent calls:
+`useChat<WebUIMessage>()` narrows `part.type === "data-card"` to `CardElement` and returns a `sendAction` helper plus a reactive `isActionPending` flag (on the returned object in React, and on the `Chat` instance in Vue and Svelte). Disable card buttons while `status !== "ready"` or `isActionPending` is `true`, because `sendAction`, `sendMessage`, and `regenerate` serialize against each other and reject concurrent calls:
 
 ```tsx title="app/chat/page.tsx" lineNumbers
 "use client";
 import { useChat, type WebUIMessage } from "@chat-adapter/web/react";
 
 export default function ChatPage() {
-  const { messages, sendAction, status } = useChat<WebUIMessage>({
-    api: "/api/chat",
-    threadId: "support-1",
-  });
+  const { messages, sendAction, isActionPending, status } =
+    useChat<WebUIMessage>({
+      api: "/api/chat",
+      threadId: "support-1",
+    });
 
   return messages.map((message) => (
     <div key={message.id}>
@@ -307,15 +308,22 @@ export default function ChatPage() {
                     {child.children.map((item) =>
                       item.type === "button" ? (
                         <button
-                          disabled={item.disabled || status !== "ready"}
+                          disabled={
+                            item.disabled ||
+                            status !== "ready" ||
+                            isActionPending
+                          }
                           key={item.id}
-                          onClick={() =>
-                            sendAction({
+                          onClick={() => {
+                            void sendAction({
                               actionId: item.id,
                               messageId: cardId,
                               value: item.value,
-                            })
-                          }
+                            }).catch((err: unknown) => {
+                              // Handle or display action errors in your UI.
+                              console.error(err);
+                            });
+                          }}
                           type="button"
                         >
                           {item.label}

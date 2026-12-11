@@ -195,7 +195,11 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
         user,
         conversationId: action.conversationId,
       });
-      const verifyError = await this.verifyCardAction(threadId, action);
+      const verifyError = await this.verifyCardAction(
+        threadId,
+        user.id,
+        action
+      );
       if (verifyError) {
         return jsonError(403, verifyError);
       }
@@ -313,6 +317,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
 
   private async verifyCardAction(
     threadId: string,
+    userId: string,
     action: WebActionRequest
   ): Promise<string | null> {
     if (!this.chat) {
@@ -320,7 +325,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
     }
     const stored = await this.chat
       .getState()
-      .get<unknown>(cardActionsKey(threadId, action.messageId));
+      .get<unknown>(cardActionsKey(threadId, userId, action.messageId));
     if (!isStoredCardControls(stored)) {
       return "Unknown or expired card action";
     }
@@ -370,6 +375,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
 
   private async persistCardControls(
     threadId: string,
+    userId: string,
     messageId: string,
     card: CardElement
   ): Promise<void> {
@@ -377,7 +383,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
       return;
     }
     const state = this.chat.getState();
-    const key = cardActionsKey(threadId, messageId);
+    const key = cardActionsKey(threadId, userId, messageId);
     const stored = collectCardControls(card);
     if (stored.controls.length === 0) {
       await state.delete(key);
@@ -508,7 +514,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
     card: CardElement
   ): Promise<RawMessage<WebMessage>> {
     const data = sanitizeCardForUser(card, ctx.userId);
-    await this.persistCardControls(threadId, id, data);
+    await this.persistCardControls(threadId, ctx.userId, id, data);
     // Re-check after awaiting state in case the request closed concurrently.
     if (ctx.closed) {
       throw new Error(
@@ -789,8 +795,12 @@ function streamChunkToDataEvent(
   }
 }
 
-function cardActionsKey(threadId: string, messageId: string): string {
-  return `${CARD_ACTIONS_KEY_PREFIX}${threadId}:${messageId}`;
+function cardActionsKey(
+  threadId: string,
+  userId: string,
+  messageId: string
+): string {
+  return `${CARD_ACTIONS_KEY_PREFIX}${threadId}:${userId}:${messageId}`;
 }
 
 function collectCardControls(card: CardElement): StoredCardControls {

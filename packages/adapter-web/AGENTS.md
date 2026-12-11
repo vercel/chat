@@ -111,8 +111,9 @@ Framework entries (`@chat-adapter/web/react`, `/vue`, `/svelte`):
 
 - `useChat(options)` — wraps the framework's AI SDK `useChat` / `Chat`
   with a `DefaultChatTransport` pointed at `/api/chat` and adds
-  `sendAction` (returning `WebUseChatHelpers` in React and `WebChat` in
-  Vue/Svelte). Serializes `sendAction` against `sendMessage`.
+  `sendAction` and reactive `isActionPending` (returning
+  `WebUseChatHelpers` in React and `WebChat` in Vue/Svelte). Serializes
+  `sendAction` against `sendMessage` and `regenerate`.
 - `sendWebAction`, `SendWebActionParams`, `WebSendActionOptions`,
   `WebActionInput`, `WebUIMessage`.
 
@@ -237,8 +238,8 @@ filters `visibleTo` buttons for the resolved `user.id`, drops empty
 `Actions` rows left behind, and strips `visibleTo` and raw `callbackUrl`
 fields. `persistCardControls` stores the card's enabled button actions,
 select options, and input IDs in the state adapter under
-`web:card-actions:{threadId}:{messageId}` (7-day TTL, cleared when an
-edited card has no controls).
+`web:card-actions:{threadId}:{userId}:{messageId}` (7-day TTL, cleared
+when an edited card has no controls).
 
 `handleWebhook` also accepts `{ type: "action", conversationId,
 messageId, actionId, value?, values?, runId? }` requests with

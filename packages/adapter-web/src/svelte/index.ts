@@ -1,5 +1,6 @@
 import { Chat } from "@ai-sdk/svelte";
 import { type ChatInit, DefaultChatTransport, type UIMessage } from "ai";
+import { createSubscriber } from "svelte/reactivity";
 import { sendWebAction, type WebSendActionOptions } from "../client-action";
 import type { WebActionInput } from "../types";
 
@@ -17,6 +18,8 @@ export interface WebUseChatOptions<UI_MESSAGE extends UIMessage = UIMessage>
 
 export type WebChat<UI_MESSAGE extends UIMessage = UIMessage> =
   Chat<UI_MESSAGE> & {
+    /** True while a `sendAction` request is in flight. */
+    readonly isActionPending: boolean;
     /**
      * Send a card interaction (`Button` click or `Select` / `RadioSelect`
      * change) to the Web adapter endpoint and apply streamed card edits and
@@ -70,6 +73,17 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
   // biome-ignore lint/suspicious/noExplicitAny: pnpm peer resolution version mismatch
   const chat = new Chat<UI_MESSAGE>(init as any);
   let actionInFlight = false;
+  let notifyActionPending: (() => void) | undefined;
+  const subscribeActionPending = createSubscriber((update) => {
+    notifyActionPending = update;
+    return () => {
+      notifyActionPending = undefined;
+    };
+  });
+  const setActionInFlight = (value: boolean) => {
+    actionInFlight = value;
+    notifyActionPending?.();
+  };
   const rawSendMessage = chat.sendMessage.bind(chat);
   const sendMessage = ((
     ...args: Parameters<Chat<UI_MESSAGE>["sendMessage"]>
@@ -105,7 +119,7 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
         "Cannot send a card action while a response or action is already in progress"
       );
     }
-    actionInFlight = true;
+    setActionInFlight(true);
     try {
       await sendWebAction<UI_MESSAGE>({
         api,
@@ -117,10 +131,21 @@ export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
         },
       });
     } finally {
-      actionInFlight = false;
+      setActionInFlight(false);
     }
   };
-  return Object.assign(chat, { regenerate, sendAction, sendMessage });
+  Object.defineProperty(chat, "isActionPending", {
+    enumerable: true,
+    get: () => {
+      subscribeActionPending();
+      return actionInFlight;
+    },
+  });
+  return Object.assign(chat, {
+    regenerate,
+    sendAction,
+    sendMessage,
+  }) as WebChat<UI_MESSAGE>;
 }
 
 export type { Chat } from "@ai-sdk/svelte";

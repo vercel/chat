@@ -2393,6 +2393,66 @@ describe("WebAdapter — card actions", () => {
     expect(JSON.stringify(logs)).not.toContain(secretName);
   });
 
+  it("scopes stored card controls by userId even when a custom threadIdFor shares a thread", async () => {
+    let currentUser: WebUser = { id: "u-admin", name: "Admin" };
+    const adapter = createWebAdapter({
+      userName: "testbot",
+      getUser: () => currentUser,
+      threadIdFor: ({ conversationId }) => `web:shared:${conversationId}`,
+    });
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { web: adapter },
+      state: createMemoryState(),
+    });
+    const handler = vi.fn();
+    chat.onAction("approve", handler);
+
+    const cardId = await postCard(
+      chat,
+      "room-1",
+      Card({
+        title: "Admin action",
+        children: [
+          Actions([
+            Button({
+              id: "approve",
+              label: "Approve",
+              visibleTo: ["u-admin"],
+            }),
+          ]),
+        ],
+      })
+    );
+
+    // Another user sharing the same derived thread cannot trigger u-admin's button.
+    currentUser = { id: "u-guest", name: "Guest" };
+    const guestRes = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "room-1",
+        messageId: cardId,
+        actionId: "approve",
+      })
+    );
+    expect(guestRes.status).toBe(403);
+    expect(handler).not.toHaveBeenCalled();
+
+    // The issuing user can still trigger it.
+    currentUser = { id: "u-admin", name: "Admin" };
+    const adminRes = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "room-1",
+        messageId: cardId,
+        actionId: "approve",
+      })
+    );
+    expect(adminRes.status).toBe(200);
+    await readSseEvents(adminRes);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
   it("tokenizes button callbackUrl and posts to the callback without exposing the URL to the browser", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
@@ -3148,6 +3208,7 @@ describe("sendWebAction — client helper", () => {
       api: "https://example.com/api/chat",
       threadId: "conv-serial",
     });
+    expect(chat.isActionPending).toBe(false);
 
     const actionPromise = chat.sendAction(
       { actionId: "go", messageId: "card-1" },
@@ -3160,6 +3221,7 @@ describe("sendWebAction — client helper", () => {
           ),
       }
     );
+    expect(chat.isActionPending).toBe(true);
 
     // Concurrent sendAction, sendMessage, and regenerate are rejected while the action is in flight.
     await expect(
@@ -3174,6 +3236,7 @@ describe("sendWebAction — client helper", () => {
 
     releaseAction();
     await actionPromise;
+    expect(chat.isActionPending).toBe(false);
     expect(chat.messages).toHaveLength(1);
     expect(renderedParts(chat.messages[0])).toEqual([
       { type: "text", text: "ok" },
