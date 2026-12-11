@@ -75,9 +75,9 @@ bot.onAction("report", async (event) => {
 });
 ```
 
-## Read a text box on the card
+## Read inputs on the card
 
-On Teams, a card can carry a [`TextInput`](/docs/cards). What the user typed arrives on the action as `event.values`, keyed by input ID, in the same shape as `ModalSubmitEvent.values`:
+On Teams and Slack, a card can carry inline inputs (`TextInput` on Teams; `Select` and `RadioSelect` on both Slack and Teams). The current input values arrive on button actions as `event.values`, keyed by input ID:
 
 ```tsx title="lib/bot.tsx" lineNumbers
 <Card title="Deploy to production?">
@@ -96,7 +96,7 @@ bot.onAction("approve", async (event) => {
 });
 ```
 
-`recordApproval` stands in for your own storage or deploy logic. `values` is absent on platforms that cannot put an input on a card, and on cards that have none.
+`recordApproval` stands in for your own storage or deploy logic. `values` is absent on platforms that cannot put an input on a card, and on cards that have none. On Slack, `event.values` flattens populated `static_select`, `radio_buttons`, `plain_text_input`, and `datepicker` entries from `payload.state.values`, omitting unset inputs and any `action_id` duplicated across multiple blocks.
 
 Treat `event.values` as untrusted user input. Teams enforces `optional` and `maxLength` in its own UI, but a value can still arrive missing, empty, or longer than the limit, so validate it in the handler. If you post a value back into the thread, the platform renders any markdown the user typed, such as a link, in a message that appears to come from the bot. Wrapping the value in a code span or sending it as `{ raw }` does not prevent this, so store or process the value instead of echoing it.
 

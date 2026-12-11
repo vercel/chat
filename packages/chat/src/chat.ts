@@ -1921,7 +1921,7 @@ export class Chat<
       adapter: event.adapter.name,
       actionId: event.actionId,
       value: event.value,
-      user: event.user.userName,
+      userId: event.user.userId,
       messageId: event.messageId,
       threadId: event.threadId,
     });
@@ -1965,6 +1965,13 @@ export class Chat<
             user,
             threadId: event.threadId,
             messageId: event.messageId,
+            ...(resolved.originalValue !== undefined
+              ? { value: resolved.originalValue }
+              : {}),
+            ...(event.values !== undefined &&
+            Object.keys(event.values).length > 0
+              ? { values: event.values }
+              : {}),
           });
         } catch (error) {
           // Without a receipt the receiver cannot verify the click, so skip

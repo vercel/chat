@@ -1003,6 +1003,90 @@ interface SlackWebhookPayload {
   type: string;
 }
 
+const RESERVED_STATE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+interface SlackBlockStateInput {
+  selected_date?: string | null;
+  selected_option?: { value?: string } | null;
+  type?: string;
+  value?: string | null;
+}
+
+function readSlackStateInputValue(
+  input: SlackBlockStateInput
+): string | undefined {
+  if (typeof input.value === "string") {
+    return input.value;
+  }
+  if (typeof input.selected_date === "string") {
+    return input.selected_date;
+  }
+  if (typeof input.selected_option?.value === "string") {
+    return input.selected_option.value;
+  }
+  return undefined;
+}
+
+/**
+ * Flatten Slack's nested `state.values[blockId][actionId]` from a
+ * `block_actions` payload into a `Record<string, string>` matching
+ * `ActionEvent.values`, or `undefined` when no stateful inputs have values.
+ *
+ * Slack scopes `action_id` uniqueness to a block; if multiple blocks populate
+ * the same `action_id`, that key is omitted rather than letting the last block
+ * silently overwrite an earlier one.
+ */
+function extractBlockActionStateValues(
+  payload: SlackBlockActionsPayload
+): Record<string, string> | undefined {
+  const stateValues = payload.state?.values;
+  if (
+    !stateValues ||
+    typeof stateValues !== "object" ||
+    Array.isArray(stateValues)
+  ) {
+    return undefined;
+  }
+
+  const values: Record<string, string> = {};
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+
+  for (const blockValues of Object.values(stateValues)) {
+    if (
+      !blockValues ||
+      typeof blockValues !== "object" ||
+      Array.isArray(blockValues)
+    ) {
+      continue;
+    }
+    for (const [actionId, input] of Object.entries(blockValues)) {
+      if (
+        RESERVED_STATE_KEYS.has(actionId) ||
+        !input ||
+        typeof input !== "object"
+      ) {
+        continue;
+      }
+      const extracted = readSlackStateInputValue(input);
+      if (extracted === undefined) {
+        continue;
+      }
+      if (seen.has(actionId)) {
+        ambiguous.add(actionId);
+        delete values[actionId];
+        continue;
+      }
+      seen.add(actionId);
+      if (!ambiguous.has(actionId)) {
+        values[actionId] = extracted;
+      }
+    }
+  }
+
+  return Object.keys(values).length > 0 ? values : undefined;
+}
+
 /** Slack interactive payload (block_actions) for button clicks */
 interface SlackBlockActionsPayload {
   actions: Array<{
@@ -1029,6 +1113,9 @@ interface SlackBlockActionsPayload {
     thread_ts?: string;
   };
   response_url?: string;
+  state?: {
+    values?: Record<string, Record<string, SlackBlockStateInput>>;
+  };
   trigger_id: string;
   type: "block_actions";
   user: {
@@ -2696,6 +2783,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         ? this.encodeEphemeralMessageId(messageTs, responseUrl, payload.user.id)
         : messageTs || "";
 
+    const stateValues = extractBlockActionStateValues(payload);
+
     // Process each action (usually just one, but can be multiple)
     for (const action of payload.actions) {
       const actionValue = action.selected_option?.value ?? action.value;
@@ -2704,6 +2793,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       } = {
         actionId: action.action_id,
         value: actionValue,
+        ...(stateValues ? { values: { ...stateValues } } : {}),
         user: {
           userId: payload.user.id,
           userName: payload.user.username || payload.user.name || "unknown",

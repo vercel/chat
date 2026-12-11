@@ -2251,6 +2251,7 @@ describe("Chat", () => {
         const expectedReceipt = {
           url: "https://example.com/webhook/hook1",
           actionId: "approve",
+          value: "order-789",
           user: { id: "U123", name: "user" },
           threadId: "slack:C123:1234.5678",
           messageId: "msg-1",

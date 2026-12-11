@@ -56,33 +56,121 @@ chat.registerSingleton();
 
 ## Options
 
+Pass either standard fields (`title` plus optional `subtitle`, `description`, and `fields`) or a custom `card` (`CardElement`).
+
 | Option | Type | Description |
 |--------|------|-------------|
-| `title` | `string` | Card title (required) |
-| `subtitle` | `string` | Rendered under the title |
-| `description` | `string` | Body text (markdown) above the fields |
-| `fields` | `Record<string, string>` | Key/value pairs rendered as a bold-label list |
-| `approveLabel` / `denyLabel` | `string` | Button labels. Default: "Approve" / "Deny" |
+| `title` | `string` | Card title. Required unless `card` is provided; with `card`, overrides the label used in unauthorized-click notices |
+| `subtitle` | `string` | Rendered under the title (standard card only) |
+| `description` | `string` | Body text (markdown) above the fields (standard card only) |
+| `fields` | `Record<string, string>` | Key/value pairs rendered as a bold-label list (standard card only) |
+| `card` | `CardElement \| ChatElement` | Custom card to post instead of the default layout, such as a card containing `Chart`, `Table`, `Select`, `RadioSelect`, or (on Teams) `TextInput` elements |
+| `approveLabel` / `denyLabel` | `string` | Labels for the Approve / Deny buttons (default: `"Approve"` / `"Deny"`). Ignored when `card` already defines `"approve"` or `"deny"` buttons |
 | `timeout` | `` number \| `${number}${"ms"\|"s"\|"m"\|"h"\|"d"}` `` | Give up after this long. Omit to wait indefinitely |
-| `approvers` | `string[]` | User IDs allowed to decide. Sets `visibleTo` on the Approve and Deny buttons when 1 to 10 unique IDs are given (hidden from others on Slack) and rejects clicks from anyone else (an empty array authorizes no one) |
+| `approvers` | `string[]` | User IDs allowed to decide. Sets `visibleTo` on Approve and Deny buttons when 1 to 10 unique IDs are given (unless a custom button sets its own `visibleTo`), hides them on Slack and Web, and rejects clicks from anyone else (an empty array authorizes no one) |
 
 ## Result
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `approved` | `boolean` | True when the approve button was clicked |
+| `approved` | `boolean` | True when an `"approve"` button was clicked |
 | `timedOut` | `boolean` | True when `timeout` elapsed with no decision |
 | `user` | `{ id: string; name?: string }` | Who decided. Absent on timeout |
+| `value` | `string` | Original `value` of the clicked `"approve"` or `"deny"` button, verified from the server-side receipt. Absent when unset or on timeout |
+| `values` | `Record<string, string>` | Verified values of inputs on the card (`Select` and `RadioSelect` on Slack and Teams; `TextInput` on Teams only), keyed by input ID. Absent when the card carried none or on timeout |
 
-Once a decision lands (or the timeout elapses), the card is edited in place: the buttons are removed and replaced with an outcome line, leaving an audit trail in the thread and preventing stale clicks.
+Once a decision lands (or the timeout elapses), the card is edited in place: buttons and inputs are removed (while preserving `LinkButton` links and display elements such as charts and tables) and an outcome line is appended, leaving an audit trail in the thread and preventing stale clicks.
+
+## Custom cards
+
+Pass `card` with any [`CardElement`](/docs/cards) (or Chat JSX `<Card>`) to pause a durable workflow with charts, tables, selects, or inputs. Construct the `CardElement` inside a `"use step"` function (or before calling `start()`) rather than directly inside `"use workflow"`, because root `"chat"` imports Node's `async_hooks`:
+
+```typescript title="workflows/rollout.ts" lineNumbers
+import {
+  Actions,
+  Card,
+  type CardElement,
+  Chart,
+  Select,
+  SelectOption,
+  Table,
+  type Thread,
+} from "chat";
+import { requestApproval } from "chat/workflow";
+
+async function buildRolloutCard(version: string): Promise<CardElement> {
+  "use step";
+
+  return Card({
+    title: `Shift traffic to ${version}?`,
+    children: [
+      Chart({
+        title: "Canary responses",
+        chart: {
+          type: "pie",
+          segments: [
+            { label: "2xx", value: 99 },
+            { label: "5xx", value: 1 },
+          ],
+        },
+      }),
+      Table({
+        headers: ["Region", "p95 latency"],
+        rows: [
+          ["iad1", "42 ms"],
+          ["sfo1", "55 ms"],
+        ],
+      }),
+      Actions([
+        Select({
+          id: "region",
+          label: "Target region",
+          optional: true,
+          options: [
+            SelectOption({ label: "US East", value: "iad1" }),
+            SelectOption({ label: "US West", value: "sfo1" }),
+          ],
+        }),
+      ]),
+    ],
+  });
+}
+
+export async function rolloutApproval(opts: {
+  thread: Thread;
+  version: string;
+}) {
+  "use workflow";
+
+  const card = await buildRolloutCard(opts.version);
+  const { approved, user, values, timedOut } = await requestApproval(
+    opts.thread,
+    { card, timeout: "24h" }
+  );
+
+  if (approved) {
+    await promote(values?.region ?? "iad1");
+  }
+}
+```
+
+How `requestApproval` wires custom cards:
+
+- If `card` contains no `Button` with `id: "approve"` or `id: "deny"`, `requestApproval` adds Approve and Deny buttons (using `approveLabel`, `denyLabel`, and `visibleTo` from `approvers` when 1 to 10 unique approvers are given). When the card ends with an input-only `Actions` row (`Select` or `RadioSelect` with no buttons), the buttons merge into that row so Teams does not add a separate Submit button; otherwise a new `Actions` row is appended.
+- If `card` already defines one or more `Button` elements with `id: "approve"` (`APPROVE_ACTION_ID`) or `id: "deny"` (`DENY_ACTION_ID`), `requestApproval` wires `callbackUrl` onto those buttons in place while keeping their labels, styles, tooltips, explicit `visibleTo`, and `value` props intact (and applying `visibleTo` from `approvers` when 1 to 10 unique approvers are given and the button does not already set `visibleTo`). On Teams, place any `Select` or `RadioSelect` in the same `Actions` row as your decision buttons so Teams does not inject an extra Submit button. Place each same-ID decision button in its own `Actions` row (Slack requires unique `action_id` values within a block, and `buildApprovalCard` enforces this), and do not set `actionType: "modal"` on approve or deny buttons. Multiple `"approve"` buttons in separate rows with distinct `value` props return the clicked button's verified `value` on `ApprovalResult`.
+- Unrelated buttons and `LinkButton` elements are left untouched while pending; on resolution or timeout, `requestApproval` removes buttons, selects, radio selects, and text inputs, keeps `LinkButton` elements and display blocks, and appends the outcome line.
+- When passing a card across a workflow or step boundary, return a plain `CardElement` (built with `Card()` or converted with `toCardElement(<Card>...</Card>)`), because JSX elements contain functions and symbols that cannot serialize across boundaries.
+- `Select` and `RadioSelect` selections arrive in `values` on both Slack and Teams. Card `TextInput` elements render on Teams only (Slack displays their label as static text, so `values` does not include them on Slack). On Teams, mark card inputs `optional: true` if users should be able to click Deny without filling them in. Use globally unique input IDs across the card, and validate `values` as user input before acting on it.
 
 ## Who can approve
 
-Anyone who can see the card can decide the approval. When someone clicks, Chat SDK verifies the platform's signature on the event and stores a receipt in your state adapter that records which button was clicked, by whom, and on which thread. It then calls the workflow's webhook with that receipt. `requestApproval` takes the decision and `user` from the receipt rather than from the webhook request and accepts each receipt only once, so a POST to the webhook URL without a valid receipt is ignored and the workflow keeps waiting.
+Anyone who can see the card can decide the approval. When someone clicks, Chat SDK verifies the platform's signature on the event and stores a receipt in your state adapter that records which button was clicked, by whom, on which thread, the button's original `value`, and any card input `values`. It then calls the workflow's webhook with that receipt. `requestApproval` takes the decision, `user`, `value`, and `values` from the receipt rather than from the webhook request and accepts each receipt only once, so a POST to the webhook URL without a valid receipt is ignored and the workflow keeps waiting.
 
 The `Chat` instance that handles the click and the one that runs the workflow must use the same state adapter, such as Redis or Postgres, so the workflow can find the receipt. The memory state adapter works only when both run in the same process. The thread you pass must also come from Chat SDK, such as the one a handler receives or one from `bot.thread()` or `bot.openDM()`. `requestApproval` throws when given a custom `Thread` implementation.
 
-If only certain people should decide, pass `approvers` with their user IDs. `requestApproval` sets `visibleTo` on the Approve and Deny buttons when there are 1 to 10 unique approvers, so Slack hides them from other users via `visible_to_user_ids` (above Slack's 10-user limit, `visibleTo` is omitted so the card still posts while `requestApproval` enforces the full allowlist server-side; an empty `approvers: []` array authorizes no one). When anyone outside `approvers` clicks (for example on platforms that ignore `visibleTo`, or when more than 10 approvers are listed on Slack), the bot posts a notice in the thread, refreshes the card's buttons so an approver can still decide, and keeps the workflow waiting:
+If only certain people should decide, pass `approvers` with their user IDs for the thread's platform. When 1 to 10 unique IDs are given, `requestApproval` sets `visibleTo` on the Approve and Deny buttons (preserving any explicit non-empty `visibleTo` on custom buttons), so Slack (`visible_to_user_ids`) and Web hide them from other users. Above 10 unique approvers, `visibleTo` is omitted so Slack still posts the card while `requestApproval` enforces the full allowlist server-side; an empty `approvers: []` array authorizes no one.
+
+When anyone outside `approvers` clicks—such as on platforms that ignore `visibleTo`, or when more than 10 approvers are listed on Slack—the bot posts a notice in the thread, refreshes the card's buttons so an approver can still decide, and keeps the workflow waiting:
 
 ```typescript
 await requestApproval(thread, {
@@ -93,7 +181,7 @@ await requestApproval(thread, {
 
 Set `approvers` for anything consequential.
 
-## Custom cards
+## Card builders
 
 The card builders are exported for cases the wrapper doesn't cover, such as posting an approval card whose buttons target a webhook you manage yourself:
 
@@ -106,7 +194,7 @@ const card = buildApprovalCard(
 );
 ```
 
-When the buttons target your own webhook, it receives the [callback payload](/docs/actions#callback-payload) directly, and nothing verifies its fields for you. Anyone who knows the URL can POST to it, so don't trust `user` or `actionId` from the body. Passing `approvers` to `buildApprovalCard` (`BuildApprovalCardOptions`) only sets `visibleTo` on the buttons; your own webhook receiver must still verify the clicking user.
+When the buttons target your own webhook, it receives the [callback payload](/docs/actions#callback-payload) directly, and nothing verifies its fields for you. Anyone who knows the URL can POST to it, so don't trust `user`, `actionId`, `value`, or `values` from the body. Passing `approvers` to `buildApprovalCard` (`BuildApprovalCardOptions` / `CustomBuildApprovalCardOptions`) only sets `visibleTo` on the buttons; your own webhook receiver must still verify the clicking user.
 
 <Callout type="info">
   The [Human-in-the-Loop guide](https://vercel.com/kb/guide/human-in-the-loop-with-chat-sdk-and-workflow-sdk)

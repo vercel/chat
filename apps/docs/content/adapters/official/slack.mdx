@@ -994,7 +994,7 @@ App mention and direct message payloads also include typed `files` parsed from S
 
 Interaction payloads expose convenience fields from Slack's raw payload:
 
-- `block_actions` includes `actions`, `messageBlocks`, `messagePromptBlock`, `messagePromptText`, `messageTs`, `triggerId`, `responseUrl`, `user`, and `continuation`
+- `block_actions` includes `actions`, `values` (when `state.values` is present), `messageBlocks`, `messagePromptBlock`, `messagePromptText`, `messageTs`, `triggerId`, `responseUrl`, `user`, and `continuation`
 - `view_submission` includes `callbackId`, `privateMetadata`, `values`, `responseUrls`, and `user`
 
 #### Mention detection
@@ -1218,6 +1218,8 @@ const report = {
 ```
 
 Tables and charts that exceed Slack limits (100 data rows / 20 columns / 10,000 characters for tables; 12 segments or series, 20 categories, 20-character labels, 50-character titles, and 2 charts per message for charts) fall back to a text rendering instead of being rejected by the Slack API.
+
+Buttons and link buttons also accept `visibleTo?: string[]`, which maps to Slack's `visible_to_user_ids`. Unlike tables and charts, passing more than 10 unique user IDs in `visibleTo` throws a `SlackBlockError` instead of falling back to showing a restricted button to everyone.
 
 The blocks subpath also includes small input request helpers for Slack-only runtimes:
 

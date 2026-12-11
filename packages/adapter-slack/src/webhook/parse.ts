@@ -235,6 +235,8 @@ function parseBlockActions(
     : undefined;
   const messagePromptBlock = findPromptBlock(messageBlocks);
 
+  const stateValues = parseViewValues(raw);
+
   return {
     actions: Array.isArray(raw.actions)
       ? raw.actions.map((action) => parseAction(action, user))
@@ -260,6 +262,7 @@ function parseBlockActions(
     user,
     userId: user.id,
     userName: user.username || user.name,
+    ...(stateValues.length > 0 ? { values: stateValues } : {}),
   };
 }
 
