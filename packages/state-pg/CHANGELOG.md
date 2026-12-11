@@ -1,5 +1,14 @@
 # @chat-adapter/state-pg
 
+## 4.48.0
+
+### Patch Changes
+
+- Updated dependencies [2ad1904]
+- Updated dependencies [4259613]
+- Updated dependencies [b169dcc]
+  - chat@4.48.0
+
 ## 4.47.0
 
 ### Minor Changes
