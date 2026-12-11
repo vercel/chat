@@ -1,5 +1,15 @@
 # @chat-adapter/github
 
+## 4.48.0
+
+### Patch Changes
+
+- Updated dependencies [2ad1904]
+- Updated dependencies [4259613]
+- Updated dependencies [b169dcc]
+  - chat@4.48.0
+  - @chat-adapter/shared@4.48.0
+
 ## 4.47.0
 
 ### Patch Changes

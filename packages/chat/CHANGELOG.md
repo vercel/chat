@@ -1,5 +1,36 @@
 # chat
 
+## 4.48.0
+
+### Minor Changes
+
+- 2ad1904: Add `visibleTo` support to `@chat-adapter/slack/blocks`, enforce Slack's 10-user `visible_to_user_ids` limit fail-closed in Slack converters, and wire `requestApproval()` `approvers` to `visibleTo` on Approve and Deny buttons.
+  
+  - `@chat-adapter/slack/blocks` (`SlackButtonElement`, `SlackLinkButtonElement`, `cardToSlackBlocks`) now accepts `visibleTo?: string[]` and emits Slack's `visible_to_user_ids`, matching `@chat-adapter/slack`'s main card converter.
+  - Both `@chat-adapter/slack` card converters (`cardToBlockKit` and `cardToSlackBlocks`) deduplicate `visibleTo` user IDs and throw a `ValidationError` / `SlackBlockError` when more than 10 unique IDs are given, matching Slack's 10-item `visible_to_user_ids` cap fail-closed rather than silently showing restricted buttons to everyone.
+  - `buildApprovalCard()` (via `BuildApprovalCardOptions` / `CustomBuildApprovalCardOptions`) and `requestApproval()` in `chat/workflow` set deduplicated `visibleTo` on Approve and Deny buttons for both standard and custom cards when 1 to 10 unique `approvers` are provided (preserving any explicit `visibleTo` on custom buttons, and omitting `visibleTo` above 10 so Slack still posts the card while `requestApproval()` enforces the full allowlist server-side). `requestApproval()` also snapshots `approvers` at request start so button visibility and click authorization cannot diverge.
+- b169dcc: Allow `requestApproval()` in `chat/workflow` to take a custom `CardElement`, persist verified `value` and `values` on callback receipts, and extract Slack `block_actions` `state.values` into `ActionEvent.values`.
+  
+  - `requestApproval()`, `buildApprovalCard()`, and `buildResolvedCard()` now accept `CustomApprovalCardOptions` / `CustomRequestApprovalOptions` (`{ card: CardElement | ChatElement }`) while preserving the existing `ApprovalCardOptions` and `RequestApprovalOptions` interfaces unchanged.
+  - If `card` already contains `Button` elements with `id: "approve"` or `id: "deny"`, `buildApprovalCard()` wires their `callbackUrl` to the workflow webhook in place without mutating the input card (rejecting `actionType: "modal"` and duplicate approve/deny IDs in the same `Actions` row); otherwise it adds the default Approve and Deny buttons (merging into a trailing input-only `Actions` row so Teams does not inject an extra Submit button). `buildResolvedCard()` preserves display blocks and `LinkButton` elements while stripping buttons, selects, radio selects, text inputs, and empty sections before appending the outcome line.
+  - `CallbackReceipt` now stores the clicked button's original `value` and verified card input `values`, and `ApprovalResult` exposes `value?: string` and `values?: Record<string, string>` read exclusively from that server-side receipt.
+  - `SlackAdapter.handleBlockActions()` now flattens populated `payload.state.values` (`static_select`, `radio_buttons`, `plain_text_input`, `datepicker`) into `ActionEvent.values`, omitting unset controls and ambiguous `action_id`s duplicated across blocks, and `parseSlackWebhookBody()` exposes `values` on `block_actions` payloads.
+
+### Patch Changes
+
+- 4259613: Stream posted and edited Chat SDK cards as `data-card` parts in `@chat-adapter/web` and add verified same-request interactive card actions.
+  
+  - `WebAdapter.postMessage()` and `WebAdapter.editMessage()` now emit `data-card` events (`WebCardData = CardElement`) keyed by message ID when passed a `CardElement` or `{ card, fallbackText }`. With `protocol: "ag-ui"`, cards arrive as `CUSTOM` events named `"card"` with `value: { id, card }`. Note: `{ card, fallbackText }` now streams as a `data-card` part instead of a plain text part (`fallbackText` still populates `SentMessage.text` and persisted thread history).
+  - `WebAdapter.editMessage()` supports replacing cards during the active request for the matching thread; non-card edits continue to throw `NotImplementedError`, and writes to a different thread or after the request closes throw an error.
+  - `WebDataParts` gains `card: WebCardData`, so `useChat<WebUIMessage>()` narrows `part.type === "data-card"` to `CardElement`.
+  - Before emitting a card, the adapter filters `visibleTo` buttons for the resolved user ID, removes empty `Actions` rows left by that filter, strips `visibleTo` and raw `callbackUrl` fields, and stores the card's enabled button actions, select options, and input IDs in the state adapter for 7 days.
+  - `WebAdapter.handleWebhook()` now accepts `application/json` `{ type: "action", conversationId, messageId, actionId, value?, values?, runId? }` requests authenticated by `getUser` and verified against the stored card controls (including `Select` and `RadioSelect` option values in `values`, rejecting unknown, forged, disabled, or hidden controls with HTTP 403 and non-JSON MIME types with HTTP 415). Verified actions dispatch to `chat.processAction()` inside an SSE stream so `onAction` handlers can edit the card in place and post follow-up replies, and tokenized `callbackUrl` buttons fire their server-side callback POST during the request.
+  - `@chat-adapter/web/react`, `@chat-adapter/web/vue`, and `@chat-adapter/web/svelte` expose `sendAction` (serialized against `sendMessage` and `regenerate`), reactive `isActionPending`, and `sendWebAction` to post card actions and apply in-place `data-card` updates and streamed replies onto `messages`.
+  - `Chat.handleActionEvent()` debug logs now record `userId` instead of `userName` to avoid logging display names on incoming actions.
+  - Update `@chat-adapter/catalog` capabilities for `@chat-adapter/web` to reflect client-rendered `data-card` support and card-only in-request `editMessage`.
+- Updated dependencies [4259613]
+  - @chat-adapter/catalog@4.48.0
+
 ## 4.47.0
 
 ### Patch Changes
