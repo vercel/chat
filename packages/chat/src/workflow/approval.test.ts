@@ -12,20 +12,34 @@ import {
   createCallbackReceipt,
   decodeCallbackValue,
 } from "../callback-url";
-import type {
-  ActionsElement,
-  ButtonElement,
-  CardElement,
-  TextElement,
+import {
+  Actions,
+  type ActionsElement,
+  Button,
+  type ButtonElement,
+  Card,
+  type CardElement,
+  CardLink,
+  Chart,
+  Divider,
+  Field,
+  Fields,
+  LinkButton,
+  Section,
+  Table,
+  Text,
+  type TextElement,
 } from "../cards";
 import { Chat } from "../chat";
 import { clearChatSingleton } from "../chat-singleton";
+import { jsx } from "../jsx-runtime";
 import {
   createMockAdapter,
   createMockState,
   type MockStateAdapter,
   mockLogger,
 } from "../mock-adapter";
+import { RadioSelect, Select, SelectOption, TextInput } from "../modals";
 import { ThreadImpl } from "../thread";
 import type { SentMessage, Thread } from "../types";
 
@@ -96,8 +110,10 @@ vi.mock("workflow", () => ({
 
 import {
   APPROVE_ACTION_ID,
+  type ApprovalCardOptions,
   buildApprovalCard,
   buildResolvedCard,
+  type CustomRequestApprovalOptions,
   DENY_ACTION_ID,
   type RequestApprovalOptions,
   requestApproval,
@@ -193,7 +209,11 @@ interface ApprovalRun {
   status: { settled: boolean };
 }
 
-function startApproval(options: RequestApprovalOptions = { title: "Deploy?" }) {
+function startApproval(
+  options: RequestApprovalOptions | CustomRequestApprovalOptions = {
+    title: "Deploy?",
+  }
+) {
   const fake = createFakeThread();
   const pending = requestApproval(fake.thread, options);
   return { ...fake, pending, status: trackSettled(pending) };
@@ -815,5 +835,540 @@ describe("requestApproval through Chat", () => {
     const resolvedCard = run.editMessage.mock.calls[1]?.[2] as CardElement;
     expect(cardActions(resolvedCard)).toBeUndefined();
     expect(cardTexts(resolvedCard)).toContain("Approved by @alice.");
+  });
+
+  it("posts a custom generative CardElement and returns verified value and values through Chat", async () => {
+    const adapter = createMockAdapter("slack");
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { slack: adapter },
+      state,
+      logger: mockLogger,
+    }).registerSingleton();
+    await chat.webhooks.slack(
+      new Request("http://test.com", { method: "POST" })
+    );
+
+    const fetchMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        expect(input).toBe(WEBHOOK_URL);
+        // Tamper with the webhook POST body's value/values to confirm
+        // requestApproval reads them only from the server-side receipt.
+        const body = JSON.parse(init?.body as string) as Record<
+          string,
+          unknown
+        >;
+        deliver(
+          new Request(WEBHOOK_URL, {
+            method: "POST",
+            body: JSON.stringify({
+              ...body,
+              value: "forged-value",
+              values: { region: "forged", notes: "forged" },
+            }),
+          })
+        );
+        return new Response("ok");
+      }
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const generativeCard = Card({
+      title: "Q3 Traffic Shift",
+      subtitle: "Canary rollout",
+      width: "full",
+      children: [
+        Chart({
+          title: "Error Rate",
+          chart: {
+            type: "pie",
+            segments: [
+              { label: "2xx", value: 99 },
+              { label: "5xx", value: 1 },
+            ],
+          },
+        }),
+        Table({
+          headers: ["Region", "Latency"],
+          rows: [
+            ["iad1", "42ms"],
+            ["sfo1", "55ms"],
+          ],
+        }),
+        TextInput({ id: "notes", label: "Notes", optional: true }),
+        Actions([
+          Select({
+            id: "region",
+            label: "Region",
+            optional: true,
+            options: [
+              SelectOption({ label: "US East", value: "iad1" }),
+              SelectOption({ label: "US West", value: "sfo1" }),
+            ],
+          }),
+          Button({
+            id: APPROVE_ACTION_ID,
+            label: "Shift 100%",
+            style: "primary",
+            value: "prod-100",
+          }),
+          Button({
+            id: DENY_ACTION_ID,
+            label: "Hold",
+            style: "danger",
+          }),
+          LinkButton({
+            label: "Dashboard",
+            url: "https://example.com/metrics",
+          }),
+        ]),
+      ],
+    });
+
+    const thread = ThreadImpl.fromJSON(
+      (chat.thread(THREAD_ID) as ThreadImpl).toJSON()
+    );
+    const pending = requestApproval(thread, { card: generativeCard });
+    const run = {
+      editMessage: adapter.editMessage as Mock,
+      status: trackSettled(pending),
+    };
+
+    await vi.waitFor(() => expect(adapter.postMessage).toHaveBeenCalledOnce());
+    const postedCard = (adapter.postMessage as Mock).mock
+      .calls[0]?.[1] as CardElement;
+    // Caller's input card was not mutated.
+    expect(
+      cardButtons(generativeCard).every((b) => b.callbackUrl === undefined)
+    ).toBe(true);
+    const [approveBtn] = cardButtons(postedCard);
+    expect(approveBtn?.id).toBe(APPROVE_ACTION_ID);
+    expect(approveBtn?.value).toMatch(CALLBACK_VALUE_PATTERN);
+
+    let action: Promise<void> | undefined;
+    await handle(run, () => {
+      action = chat.processAction(
+        {
+          actionId: APPROVE_ACTION_ID,
+          value: approveBtn?.value,
+          values: { region: "iad1", notes: "looks good" },
+          user: {
+            userId: ALICE.id,
+            userName: ALICE.name,
+            fullName: ALICE.name,
+            isBot: false,
+            isMe: false,
+          },
+          messageId: "msg-1",
+          threadId: THREAD_ID,
+          adapter,
+          raw: {},
+        },
+        undefined
+      );
+    });
+    await action;
+
+    await expect(pending).resolves.toEqual({
+      approved: true,
+      timedOut: false,
+      user: ALICE,
+      value: "prod-100",
+      values: { region: "iad1", notes: "looks good" },
+    });
+
+    const resolvedCard = run.editMessage.mock.calls[0]?.[2] as CardElement;
+    expect(resolvedCard.title).toBe("Q3 Traffic Shift");
+    expect(resolvedCard.width).toBe("full");
+    expect(resolvedCard.children.map((c) => c.type)).toEqual([
+      "chart",
+      "table",
+      "actions",
+      "text",
+    ]);
+    // LinkButton is kept in the resolved card while buttons/selects/inputs are stripped.
+    expect(cardActions(resolvedCard)?.children).toEqual([
+      LinkButton({ label: "Dashboard", url: "https://example.com/metrics" }),
+    ]);
+    expect(cardTexts(resolvedCard)).toContain("Approved by @alice.");
+  });
+});
+
+describe("custom CardElement approval cards", () => {
+  it("merges default Approve/Deny buttons into a trailing input-only Actions row and appends otherwise", () => {
+    const bodyCard = Card({
+      title: "Budget",
+      subtitle: "Q3",
+      imageUrl: "https://example.com/header.png",
+      width: "full",
+      children: [
+        Fields([Field({ label: "Delta", value: "+12%" })]),
+        Divider(),
+        CardLink({ label: "Sheet", url: "https://example.com/sheet" }),
+        Actions([
+          Select({
+            id: "tier",
+            label: "Tier",
+            options: [SelectOption({ label: "Standard", value: "std" })],
+          }),
+        ]),
+      ],
+    });
+
+    const pending = buildApprovalCard(
+      { card: bodyCard, approveLabel: "Confirm", denyLabel: "Cancel" },
+      WEBHOOK_URL
+    );
+    expect(pending.title).toBe("Budget");
+    expect(pending.subtitle).toBe("Q3");
+    expect(pending.imageUrl).toBe("https://example.com/header.png");
+    expect(pending.width).toBe("full");
+    // Input card was not mutated; Approve/Deny merged into the trailing Select row.
+    expect(bodyCard.children).toHaveLength(4);
+    expect((bodyCard.children[3] as ActionsElement).children).toHaveLength(1);
+    expect(pending.children).toHaveLength(4);
+
+    const merged = pending.children.at(-1) as ActionsElement;
+    expect(merged.type).toBe("actions");
+    expect(merged.children).toEqual([
+      Select({
+        id: "tier",
+        label: "Tier",
+        options: [SelectOption({ label: "Standard", value: "std" })],
+      }),
+      Button({
+        id: APPROVE_ACTION_ID,
+        label: "Confirm",
+        style: "primary",
+        callbackUrl: WEBHOOK_URL,
+      }),
+      Button({
+        id: DENY_ACTION_ID,
+        label: "Cancel",
+        style: "danger",
+        callbackUrl: WEBHOOK_URL,
+      }),
+    ]);
+
+    // A card ending with a display block gets a new Actions row appended.
+    const displayOnly = Card({
+      title: "Summary",
+      children: [Table({ headers: ["Key"], rows: [["val"]] })],
+    });
+    const pendingDisplay = buildApprovalCard(
+      { card: displayOnly },
+      WEBHOOK_URL
+    );
+    expect(pendingDisplay.children).toHaveLength(2);
+    expect((pendingDisplay.children[1] as ActionsElement).children).toEqual([
+      Button({
+        id: APPROVE_ACTION_ID,
+        label: "Approve",
+        style: "primary",
+        callbackUrl: WEBHOOK_URL,
+      }),
+      Button({
+        id: DENY_ACTION_ID,
+        label: "Deny",
+        style: "danger",
+        callbackUrl: WEBHOOK_URL,
+      }),
+    ]);
+  });
+
+  it("wires existing approve/deny buttons across separate Actions rows and nested sections without touching unrelated buttons", () => {
+    const customCard = Card({
+      children: [
+        Section([
+          Actions([
+            Button({
+              id: APPROVE_ACTION_ID,
+              label: "Deploy Staging",
+              value: "staging",
+              tooltip: "Ship to staging",
+            }),
+            Button({ id: "details", label: "Details", value: "open" }),
+          ]),
+          Actions([
+            Button({
+              id: APPROVE_ACTION_ID,
+              label: "Deploy Prod",
+              value: "prod",
+              style: "primary",
+            }),
+          ]),
+        ]),
+      ],
+    });
+
+    const pending = buildApprovalCard({ card: customCard }, WEBHOOK_URL);
+    // Single-sided custom card does not auto-append an extra Actions row.
+    expect(pending.children).toHaveLength(1);
+    const section = pending.children[0];
+    expect(section?.type).toBe("section");
+    const firstActions =
+      section?.type === "section"
+        ? (section.children[0] as ActionsElement)
+        : undefined;
+    const secondActions =
+      section?.type === "section"
+        ? (section.children[1] as ActionsElement)
+        : undefined;
+    expect(firstActions?.children).toEqual([
+      Button({
+        id: APPROVE_ACTION_ID,
+        label: "Deploy Staging",
+        value: "staging",
+        tooltip: "Ship to staging",
+        callbackUrl: WEBHOOK_URL,
+      }),
+      Button({ id: "details", label: "Details", value: "open" }),
+    ]);
+    expect(secondActions?.children).toEqual([
+      Button({
+        id: APPROVE_ACTION_ID,
+        label: "Deploy Prod",
+        value: "prod",
+        style: "primary",
+        callbackUrl: WEBHOOK_URL,
+      }),
+    ]);
+  });
+
+  it("rejects duplicate approve/deny IDs in one Actions row and modal decision buttons", () => {
+    const duplicateRow = Card({
+      title: "Bad layout",
+      children: [
+        Actions([
+          Button({ id: APPROVE_ACTION_ID, label: "Staging", value: "staging" }),
+          Button({ id: APPROVE_ACTION_ID, label: "Prod", value: "prod" }),
+        ]),
+      ],
+    });
+    expect(() =>
+      buildApprovalCard({ card: duplicateRow }, WEBHOOK_URL)
+    ).toThrow('multiple "approve" buttons in the same Actions row');
+
+    const modalDecision = Card({
+      title: "Bad modal button",
+      children: [
+        Actions([
+          Button({
+            id: APPROVE_ACTION_ID,
+            label: "Approve",
+            actionType: "modal",
+          }),
+        ]),
+      ],
+    });
+    expect(() =>
+      buildApprovalCard({ card: modalDecision }, WEBHOOK_URL)
+    ).toThrow('cannot use actionType: "modal"');
+  });
+
+  it("normalizes Chat JSX <Card> elements in buildApprovalCard, buildResolvedCard, and requestApproval", async () => {
+    const jsxCard = jsx(Card, {
+      title: "JSX Deploy?",
+      children: jsx(Text, { children: "Ready from JSX." }),
+    });
+
+    const pendingCard = buildApprovalCard({ card: jsxCard }, WEBHOOK_URL);
+    expect(pendingCard.type).toBe("card");
+    expect(pendingCard.title).toBe("JSX Deploy?");
+    expect(cardTexts(pendingCard)).toEqual(["Ready from JSX."]);
+    expect(cardButtons(pendingCard).map((b) => b.id)).toEqual([
+      APPROVE_ACTION_ID,
+      DENY_ACTION_ID,
+    ]);
+
+    const resolvedCard = buildResolvedCard(
+      { card: jsxCard },
+      "Approved by @alice."
+    );
+    expect(resolvedCard.type).toBe("card");
+    expect(cardTexts(resolvedCard)).toEqual([
+      "Ready from JSX.",
+      "Approved by @alice.",
+    ]);
+
+    const run = startApproval({ card: jsxCard });
+    await vi.waitFor(() => expect(run.post).toHaveBeenCalledOnce());
+    const posted = run.post.mock.calls[0]?.[0] as CardElement;
+    expect(posted.type).toBe("card");
+    await click(APPROVE_ACTION_ID, ALICE);
+    await expect(run.pending).resolves.toEqual({
+      approved: true,
+      timedOut: false,
+      user: ALICE,
+    });
+  });
+
+  it("preserves interface extensibility on ApprovalCardOptions and RequestApprovalOptions", () => {
+    interface ExtendedCard extends ApprovalCardOptions {
+      custom?: boolean;
+    }
+    interface ExtendedRequest extends RequestApprovalOptions {
+      custom?: boolean;
+    }
+    const cardOpts: ExtendedCard = { title: "Deploy?", custom: true };
+    const reqOpts: ExtendedRequest = { title: "Deploy?", timeout: "5m" };
+    const title: string = cardOpts.title;
+    expect(title).toBe("Deploy?");
+    expect(reqOpts.timeout).toBe("5m");
+  });
+
+  it("times out a custom card and finalizes it with display blocks and links intact", async () => {
+    const customCard = Card({
+      title: "Canary shift",
+      children: [
+        Table({ headers: ["Region"], rows: [["iad1"]] }),
+        Actions([
+          Select({
+            id: "region",
+            label: "Region",
+            options: [SelectOption({ label: "US East", value: "iad1" })],
+          }),
+          LinkButton({ label: "Runbook", url: "https://example.com/runbook" }),
+        ]),
+      ],
+    });
+    const { post, editMessage, pending } = startApproval({
+      card: customCard,
+      timeout: "1h",
+    });
+
+    await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(sleepResolvers.length).toBeGreaterThan(0));
+    elapseTimeout();
+
+    await expect(pending).resolves.toEqual({ approved: false, timedOut: true });
+    const resolvedCard = editMessage.mock
+      .calls[0]?.[2] as unknown as CardElement;
+    expect(resolvedCard.children.map((c) => c.type)).toEqual([
+      "table",
+      "actions",
+      "text",
+    ]);
+    expect(cardActions(resolvedCard)?.children).toEqual([
+      LinkButton({ label: "Runbook", url: "https://example.com/runbook" }),
+    ]);
+    expect(cardTexts(resolvedCard)).toContain(
+      "Timed out after 1h with no decision recorded."
+    );
+  });
+
+  it("strips interactive controls and empty sections in buildResolvedCard", () => {
+    const customCard = Card({
+      title: "Review",
+      children: [
+        Text("Details"),
+        TextInput({ id: "reason", label: "Reason", optional: true }),
+        Section([
+          Actions([
+            RadioSelect({
+              id: "env",
+              label: "Env",
+              options: [SelectOption({ label: "Prod", value: "prod" })],
+            }),
+            Button({ id: APPROVE_ACTION_ID, label: "Go" }),
+          ]),
+        ]),
+        Section([
+          Text("Keep me"),
+          Actions([
+            LinkButton({ label: "PR", url: "https://example.com/pr" }),
+            Button({ id: DENY_ACTION_ID, label: "Stop" }),
+          ]),
+        ]),
+      ],
+    });
+
+    const resolved = buildResolvedCard(
+      { card: customCard },
+      "Approved by @alice."
+    );
+    expect(resolved.children).toEqual([
+      Text("Details"),
+      Section([
+        Text("Keep me"),
+        Actions([LinkButton({ label: "PR", url: "https://example.com/pr" })]),
+      ]),
+      Text("Approved by @alice."),
+    ]);
+  });
+
+  it("rejects invalid card values and cards whose approve/deny buttons are all disabled", async () => {
+    expect(() =>
+      buildApprovalCard(
+        { card: { type: "not-a-card" } as unknown as CardElement },
+        WEBHOOK_URL
+      )
+    ).toThrow("CardElement");
+
+    const disabledCard = Card({
+      title: "Locked",
+      children: [
+        Actions([
+          Button({ id: APPROVE_ACTION_ID, label: "Approve", disabled: true }),
+        ]),
+      ],
+    });
+    expect(() =>
+      buildApprovalCard({ card: disabledCard }, WEBHOOK_URL)
+    ).toThrow("at least one enabled approve or deny button");
+
+    const { thread, post } = createFakeThread();
+    await expect(
+      requestApproval(thread, { card: disabledCard })
+    ).rejects.toThrow("at least one enabled approve or deny button");
+    expect(post).not.toHaveBeenCalled();
+    expect(disposed).toBe(false);
+  });
+
+  it("uses fallback wording in unauthorized notices when a custom card has no title", async () => {
+    const untitled = Card({ children: [Text("Approve this action?")] });
+    const run = startApproval({ card: untitled, approvers: [ALICE.id] });
+    const nonce = await mintReceipt({ user: MALLORY });
+
+    expect(
+      await sendForged(run, callbackBody({ user: MALLORY, receipt: nonce }))
+    ).toEqual(REARMED_ONCE);
+    expect(run.post).toHaveBeenLastCalledWith({
+      markdown: "@mallory isn't authorized to decide this request.",
+    });
+
+    await click(APPROVE_ACTION_ID, ALICE);
+    await expect(run.pending).resolves.toEqual({
+      approved: true,
+      timedOut: false,
+      user: ALICE,
+    });
+  });
+
+  it("prefers options.title over card.title in unauthorized notices", async () => {
+    const cardWithTitle = Card({
+      title: "Card Title",
+      children: [Text("Body")],
+    });
+    const run = startApproval({
+      card: cardWithTitle,
+      title: "Override Title",
+      approvers: [ALICE.id],
+    });
+    const nonce = await mintReceipt({ user: MALLORY });
+
+    expect(
+      await sendForged(run, callbackBody({ user: MALLORY, receipt: nonce }))
+    ).toEqual(REARMED_ONCE);
+    expect(run.post).toHaveBeenLastCalledWith({
+      markdown: '@mallory isn\'t authorized to decide "Override Title".',
+    });
+
+    await click(DENY_ACTION_ID, ALICE);
+    await expect(run.pending).resolves.toEqual({
+      approved: false,
+      timedOut: false,
+      user: ALICE,
+    });
   });
 });

@@ -411,6 +411,49 @@ describe("parseSlackWebhookBody", () => {
     });
   });
 
+  it("parses state.values on block_actions payloads", () => {
+    const raw = {
+      actions: [{ action_id: "approve", type: "button", value: "ok" }],
+      channel: { id: "C123" },
+      message: { ts: "1710000000.000002" },
+      state: {
+        values: {
+          b1: {
+            region: {
+              selected_option: {
+                text: { text: "US East", type: "plain_text" },
+                value: "iad1",
+              },
+              type: "static_select",
+            },
+          },
+        },
+      },
+      type: "block_actions",
+      user: { id: "U123", username: "josh" },
+    };
+    const body = new URLSearchParams({
+      payload: JSON.stringify(raw),
+    }).toString();
+
+    const payload = parseSlackWebhookBody(body, {
+      contentType: "application/x-www-form-urlencoded",
+    });
+
+    expect(payload).toMatchObject({
+      kind: "block_actions",
+      values: [
+        {
+          actionId: "region",
+          blockId: "b1",
+          selectedOptionLabel: "US East",
+          selectedOptionValue: "iad1",
+          type: "static_select",
+        },
+      ],
+    });
+  });
+
   it("parses block suggestion payloads", () => {
     const raw = {
       action_id: "external",

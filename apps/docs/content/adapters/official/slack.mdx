@@ -994,7 +994,7 @@ App mention and direct message payloads also include typed `files` parsed from S
 
 Interaction payloads expose convenience fields from Slack's raw payload:
 
-- `block_actions` includes `actions`, `messageBlocks`, `messagePromptBlock`, `messagePromptText`, `messageTs`, `triggerId`, `responseUrl`, `user`, and `continuation`
+- `block_actions` includes `actions`, `values` (when `state.values` is present), `messageBlocks`, `messagePromptBlock`, `messagePromptText`, `messageTs`, `triggerId`, `responseUrl`, `user`, and `continuation`
 - `view_submission` includes `callbackId`, `privateMetadata`, `values`, `responseUrls`, and `user`
 
 #### Mention detection
