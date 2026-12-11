@@ -155,6 +155,7 @@ export interface SlackBlockActionsPayload {
   user?: SlackUser;
   userId: string;
   userName?: string;
+  values?: SlackViewStateValue[];
 }
 
 export interface SlackBlockSuggestionPayload {

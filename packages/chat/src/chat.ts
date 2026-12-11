@@ -1965,6 +1965,13 @@ export class Chat<
             user,
             threadId: event.threadId,
             messageId: event.messageId,
+            ...(resolved.originalValue !== undefined
+              ? { value: resolved.originalValue }
+              : {}),
+            ...(event.values !== undefined &&
+            Object.keys(event.values).length > 0
+              ? { values: event.values }
+              : {}),
           });
         } catch (error) {
           // Without a receipt the receiver cannot verify the click, so skip

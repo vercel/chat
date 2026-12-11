@@ -251,6 +251,19 @@ export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
     actions.push(...result.actions);
   }
 
+  // Auto-inject a single submit button when the card has action inputs
+  // (Select / RadioSelect) but no submit button anywhere on the card.
+  // Teams inputs don't auto-submit like Slack — they need an Action.Submit.
+  const { hasActionInputs, hasButtons } = cardActionFlags(card.children);
+  if (hasActionInputs && !hasButtons) {
+    actions.push(
+      new SubmitAction({
+        title: "Submit",
+        data: { actionId: AUTO_SUBMIT_ACTION_ID },
+      })
+    );
+  }
+
   const adaptiveCard = new AdaptiveCard(...body).withOptions({
     $schema: ADAPTIVE_CARD_SCHEMA,
     version: ADAPTIVE_CARD_VERSION,
@@ -371,43 +384,51 @@ function convertDividerToElement(_element: DividerElement): Container {
   return new Container().withSeparator(true);
 }
 
+function cardActionFlags(children: CardChild[]): {
+  hasActionInputs: boolean;
+  hasButtons: boolean;
+} {
+  let hasActionInputs = false;
+  let hasButtons = false;
+  for (const child of children) {
+    if (child.type === "actions") {
+      for (const el of child.children) {
+        if (el.type === "button") {
+          hasButtons = true;
+        } else if (el.type === "select" || el.type === "radio_select") {
+          hasActionInputs = true;
+        }
+      }
+    } else if (child.type === "section") {
+      const nested = cardActionFlags(child.children);
+      hasActionInputs = hasActionInputs || nested.hasActionInputs;
+      hasButtons = hasButtons || nested.hasButtons;
+    }
+  }
+  return { hasActionInputs, hasButtons };
+}
+
 function convertActionsToElements(element: ActionsElement): ConvertResult {
   const actions: ActionArray = [];
   const elements: CardElementArray = [];
-  let hasButtons = false;
-  let hasInputs = false;
 
   for (const child of element.children) {
     switch (child.type) {
       case "button":
-        hasButtons = true;
         actions.push(convertButtonToAction(child));
         break;
       case "link-button":
         actions.push(convertLinkButtonToAction(child));
         break;
       case "select":
-        hasInputs = true;
         elements.push(convertSelectToElement(child));
         break;
       case "radio_select":
-        hasInputs = true;
         elements.push(convertRadioSelectToElement(child));
         break;
       default:
         break;
     }
-  }
-
-  // Auto-inject a submit button when there are inputs but no buttons.
-  // Teams inputs don't auto-submit like Slack — they need an Action.Submit.
-  if (hasInputs && !hasButtons) {
-    actions.push(
-      new SubmitAction({
-        title: "Submit",
-        data: { actionId: AUTO_SUBMIT_ACTION_ID },
-      })
-    );
   }
 
   return { elements, actions };

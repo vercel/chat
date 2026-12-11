@@ -1,11 +1,14 @@
 import {
   Actions,
+  type ActionsElement,
   Button,
   Card,
   type CardChild,
   type CardElement,
+  isCardElement,
   Text,
 } from "../cards";
+import { type ChatElement, isJSX, toCardElement } from "../jsx-runtime";
 
 export const APPROVE_ACTION_ID = "approve";
 export const DENY_ACTION_ID = "deny";
@@ -26,6 +29,170 @@ export interface ApprovalCardOptions {
   title: string;
 }
 
+/**
+ * Custom card options for `requestApproval`, letting agents and handlers post
+ * any `CardElement` (such as charts, tables, selects, or inputs).
+ */
+export interface CustomApprovalCardOptions {
+  /** Label for the auto-appended approve button when `card` has no approve/deny buttons. Default: "Approve" */
+  approveLabel?: string;
+  /**
+   * Custom `CardElement` (or Chat JSX `<Card>`) to post for approval.
+   *
+   * When the card already includes `Button` elements with `id: "approve"` or
+   * `id: "deny"`, their `callbackUrl` is wired to the workflow webhook in
+   * place. Otherwise, an `Actions` row with Approve and Deny buttons is
+   * appended automatically.
+   */
+  card: CardElement | ChatElement;
+  /** Label for the auto-appended deny button when `card` has no approve/deny buttons. Default: "Deny" */
+  denyLabel?: string;
+  description?: never;
+  fields?: never;
+  subtitle?: never;
+  /** Optional label for unauthorized-click notices. Overrides `card.title` when set. */
+  title?: string;
+}
+
+/** Standard or custom card options accepted by the approval card builders. */
+export type AnyApprovalCardOptions =
+  | ApprovalCardOptions
+  | CustomApprovalCardOptions;
+
+function isCustomCardOptions(
+  options: AnyApprovalCardOptions
+): options is CustomApprovalCardOptions {
+  return "card" in options && options.card !== undefined;
+}
+
+function normalizeApprovalCard(card: unknown): CardElement {
+  if (isCardElement(card) && Array.isArray(card.children)) {
+    return card;
+  }
+  if (isJSX(card)) {
+    const converted = toCardElement(card);
+    if (converted && Array.isArray(converted.children)) {
+      return converted;
+    }
+  }
+  throw new Error(
+    "requestApproval() requires `card` to be a CardElement created with Card() or a Chat JSX <Card> element"
+  );
+}
+
+function isApprovalActionId(id: string): boolean {
+  return id === APPROVE_ACTION_ID || id === DENY_ACTION_ID;
+}
+
+interface WireResult {
+  children: CardChild[];
+  enabledApprovalButtons: number;
+  foundApprovalButtons: number;
+}
+
+function wireApprovalButtons(
+  children: CardChild[],
+  webhookUrl: string
+): WireResult {
+  let foundApprovalButtons = 0;
+  let enabledApprovalButtons = 0;
+  const nextChildren: CardChild[] = [];
+
+  for (const child of children) {
+    if (child.type === "actions") {
+      const seenDecisionIds = new Set<string>();
+      const nextActionChildren = child.children.map((el) => {
+        if (el.type === "button" && isApprovalActionId(el.id)) {
+          if (el.actionType === "modal") {
+            throw new Error(
+              `Approval card "${el.id}" button cannot use actionType: "modal"`
+            );
+          }
+          if (seenDecisionIds.has(el.id)) {
+            throw new Error(
+              `Approval card cannot have multiple "${el.id}" buttons in the same Actions row; place each in its own Actions row`
+            );
+          }
+          seenDecisionIds.add(el.id);
+          foundApprovalButtons++;
+          if (!el.disabled) {
+            enabledApprovalButtons++;
+            return { ...el, callbackUrl: webhookUrl };
+          }
+          return el;
+        }
+        return el;
+      });
+      nextChildren.push({ type: "actions", children: nextActionChildren });
+    } else if (child.type === "section") {
+      const nested = wireApprovalButtons(child.children, webhookUrl);
+      foundApprovalButtons += nested.foundApprovalButtons;
+      enabledApprovalButtons += nested.enabledApprovalButtons;
+      nextChildren.push({ ...child, children: nested.children });
+    } else {
+      nextChildren.push(child);
+    }
+  }
+
+  return {
+    children: nextChildren,
+    foundApprovalButtons,
+    enabledApprovalButtons,
+  };
+}
+
+function stripInteractiveChildren(children: CardChild[]): CardChild[] {
+  const nextChildren: CardChild[] = [];
+  for (const child of children) {
+    if (child.type === "text_input") {
+      continue;
+    }
+    if (child.type === "actions") {
+      const linksOnly = child.children.filter(
+        (
+          el
+        ): el is Extract<
+          ActionsElement["children"][number],
+          { type: "link-button" }
+        > => el.type === "link-button"
+      );
+      if (linksOnly.length > 0) {
+        nextChildren.push({ type: "actions", children: linksOnly });
+      }
+      continue;
+    }
+    if (child.type === "section") {
+      const nested = stripInteractiveChildren(child.children);
+      if (nested.length > 0) {
+        nextChildren.push({ ...child, children: nested });
+      }
+      continue;
+    }
+    nextChildren.push(child);
+  }
+  return nextChildren;
+}
+
+function defaultApprovalActions(
+  options: Pick<ApprovalCardOptions, "approveLabel" | "denyLabel">,
+  webhookUrl: string
+): ActionsElement {
+  return Actions([
+    Button({
+      id: APPROVE_ACTION_ID,
+      label: options.approveLabel ?? "Approve",
+      style: "primary",
+      callbackUrl: webhookUrl,
+    }),
+    Button({
+      id: DENY_ACTION_ID,
+      label: options.denyLabel ?? "Deny",
+      style: "danger",
+      callbackUrl: webhookUrl,
+    }),
+  ]);
+}
+
 function buildBody(options: ApprovalCardOptions): CardChild[] {
   const children: CardChild[] = [];
   if (options.description) {
@@ -43,44 +210,79 @@ function buildBody(options: ApprovalCardOptions): CardChild[] {
 }
 
 /**
- * Build the pending approval card: body content plus Approve/Deny buttons
- * that POST the click to `webhookUrl`.
+ * Resolve a human-readable label for notices (such as unauthorized clicks).
+ * `options.title` takes precedence over `card.title`.
+ */
+export function getApprovalCardLabel(
+  options: AnyApprovalCardOptions
+): string | undefined {
+  const fromOption = options.title?.trim();
+  if (fromOption) {
+    return fromOption;
+  }
+  if (isCustomCardOptions(options)) {
+    const normalized = normalizeApprovalCard(options.card);
+    const fromCard = normalized.title?.trim();
+    if (fromCard) {
+      return fromCard;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Build the pending approval card: body content (or custom `CardElement`) plus
+ * Approve/Deny buttons that POST the click to `webhookUrl`.
  */
 export function buildApprovalCard(
-  options: ApprovalCardOptions,
+  options: AnyApprovalCardOptions,
   webhookUrl: string
 ): CardElement {
+  if (isCustomCardOptions(options)) {
+    const card = normalizeApprovalCard(options.card);
+    const wired = wireApprovalButtons(card.children, webhookUrl);
+    if (wired.foundApprovalButtons > 0 && wired.enabledApprovalButtons === 0) {
+      throw new Error(
+        "Custom approval card must include at least one enabled approve or deny button"
+      );
+    }
+    const children =
+      wired.foundApprovalButtons > 0
+        ? wired.children
+        : [...wired.children, defaultApprovalActions(options, webhookUrl)];
+    return {
+      ...card,
+      children,
+    };
+  }
+
   return Card({
     title: options.title,
     subtitle: options.subtitle,
     children: [
       ...buildBody(options),
-      Actions([
-        Button({
-          id: APPROVE_ACTION_ID,
-          label: options.approveLabel ?? "Approve",
-          style: "primary",
-          callbackUrl: webhookUrl,
-        }),
-        Button({
-          id: DENY_ACTION_ID,
-          label: options.denyLabel ?? "Deny",
-          style: "danger",
-          callbackUrl: webhookUrl,
-        }),
-      ]),
+      defaultApprovalActions(options, webhookUrl),
     ],
   });
 }
 
 /**
- * Build the resolved approval card: same body with the buttons replaced by
- * a static outcome line, leaving an audit trail in the thread.
+ * Build the resolved approval card: same body (or custom card with interactive
+ * controls removed) plus a static outcome line, leaving an audit trail in the
+ * thread.
  */
 export function buildResolvedCard(
-  options: ApprovalCardOptions,
+  options: AnyApprovalCardOptions,
   outcome: string
 ): CardElement {
+  if (isCustomCardOptions(options)) {
+    const card = normalizeApprovalCard(options.card);
+    return {
+      ...card,
+      children: [...stripInteractiveChildren(card.children), Text(outcome)],
+    };
+  }
+
   return Card({
     title: options.title,
     subtitle: options.subtitle,

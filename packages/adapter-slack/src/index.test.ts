@@ -1147,6 +1147,192 @@ describe("handleWebhook - interactive payloads", () => {
     const response = await adapter.handleWebhook(request);
     expect(response.status).toBe(200);
   });
+
+  it("extracts payload.state.values into ActionEvent.values on block_actions", async () => {
+    const slackAdapter = createSlackAdapter({
+      botToken: "xoxb-test-token",
+      botUserId: "U_BOT",
+      signingSecret: secret,
+      logger: mockLogger,
+    });
+    const mockChat = createMockChatInstance({ state: createMockState() });
+    (slackAdapter as unknown as { chat: ChatInstance }).chat = mockChat;
+
+    const payload = JSON.stringify({
+      type: "block_actions",
+      trigger_id: "trigger789",
+      user: { id: "U123", username: "alice", name: "Alice" },
+      container: {
+        type: "message",
+        message_ts: "1234567890.123456",
+        channel_id: "C456",
+      },
+      channel: { id: "C456", name: "general" },
+      message: { ts: "1234567890.123456", thread_ts: "1234567890.000000" },
+      state: {
+        values: {
+          block_1: {
+            region: {
+              type: "static_select",
+              selected_option: {
+                text: { type: "plain_text", text: "US East" },
+                value: "iad1",
+              },
+            },
+            unset_select: {
+              type: "static_select",
+              selected_option: null,
+            },
+          },
+          block_2: {
+            env: {
+              type: "radio_buttons",
+              selected_option: {
+                text: { type: "mrkdwn", text: "Production" },
+                value: "prod",
+              },
+            },
+            notes: {
+              type: "plain_text_input",
+              value: "ship it",
+            },
+            release_date: {
+              type: "datepicker",
+              selected_date: "2026-12-15",
+            },
+          },
+        },
+      },
+      actions: [
+        {
+          type: "button",
+          action_id: "approve",
+          value: "__cb:token123",
+        },
+      ],
+    });
+    const body = `payload=${encodeURIComponent(payload)}`;
+    const request = createWebhookRequest(body, secret, {
+      contentType: "application/x-www-form-urlencoded",
+    });
+
+    const response = await slackAdapter.handleWebhook(request);
+    expect(response.status).toBe(200);
+    expect(mockChat.processAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionId: "approve",
+        value: "__cb:token123",
+        values: {
+          region: "iad1",
+          env: "prod",
+          notes: "ship it",
+          release_date: "2026-12-15",
+        },
+      }),
+      undefined
+    );
+  });
+
+  it("omits ambiguous action_id keys duplicated across multiple Slack state blocks", async () => {
+    const slackAdapter = createSlackAdapter({
+      botToken: "xoxb-test-token",
+      botUserId: "U_BOT",
+      signingSecret: secret,
+      logger: mockLogger,
+    });
+    const mockChat = createMockChatInstance({ state: createMockState() });
+    (slackAdapter as unknown as { chat: ChatInstance }).chat = mockChat;
+
+    const payload = JSON.stringify({
+      type: "block_actions",
+      trigger_id: "trigger791",
+      user: { id: "U123", username: "alice", name: "Alice" },
+      container: {
+        type: "message",
+        message_ts: "1234567890.123456",
+        channel_id: "C456",
+      },
+      channel: { id: "C456", name: "general" },
+      message: { ts: "1234567890.123456" },
+      state: {
+        values: {
+          block_1: {
+            region: {
+              type: "static_select",
+              selected_option: { value: "iad1" },
+            },
+            tier: {
+              type: "static_select",
+              selected_option: { value: "pro" },
+            },
+          },
+          block_2: {
+            region: {
+              type: "static_select",
+              selected_option: { value: "sfo1" },
+            },
+          },
+        },
+      },
+      actions: [{ type: "button", action_id: "approve", value: "ok" }],
+    });
+    const body = `payload=${encodeURIComponent(payload)}`;
+    const request = createWebhookRequest(body, secret, {
+      contentType: "application/x-www-form-urlencoded",
+    });
+
+    const response = await slackAdapter.handleWebhook(request);
+    expect(response.status).toBe(200);
+    expect(mockChat.processAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionId: "approve",
+        values: { tier: "pro" },
+      }),
+      undefined
+    );
+  });
+
+  it("omits ActionEvent.values when block_actions state.values has no populated inputs", async () => {
+    const slackAdapter = createSlackAdapter({
+      botToken: "xoxb-test-token",
+      botUserId: "U_BOT",
+      signingSecret: secret,
+      logger: mockLogger,
+    });
+    const mockChat = createMockChatInstance({ state: createMockState() });
+    (slackAdapter as unknown as { chat: ChatInstance }).chat = mockChat;
+
+    const payload = JSON.stringify({
+      type: "block_actions",
+      trigger_id: "trigger790",
+      user: { id: "U123", username: "alice", name: "Alice" },
+      container: {
+        type: "message",
+        message_ts: "1234567890.123456",
+        channel_id: "C456",
+      },
+      channel: { id: "C456", name: "general" },
+      message: { ts: "1234567890.123456" },
+      state: {
+        values: {
+          block_1: {
+            unset_select: { type: "static_select", selected_option: null },
+          },
+        },
+      },
+      actions: [{ type: "button", action_id: "approve", value: "ok" }],
+    });
+    const body = `payload=${encodeURIComponent(payload)}`;
+    const request = createWebhookRequest(body, secret, {
+      contentType: "application/x-www-form-urlencoded",
+    });
+
+    const response = await slackAdapter.handleWebhook(request);
+    expect(response.status).toBe(200);
+    const dispatched = (mockChat.processAction as ReturnType<typeof vi.fn>).mock
+      .calls[0]?.[0] as Record<string, unknown>;
+    expect("values" in dispatched).toBe(false);
+  });
 });
 
 // ============================================================================
