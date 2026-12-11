@@ -109,6 +109,122 @@ describe("Slack Block Kit primitives", () => {
     ]);
   });
 
+  it("sets visible_to_user_ids from visibleTo on buttons and link buttons", () => {
+    const approvers = ["U123"];
+    const blocks = cardToSlackBlocks(
+      card([
+        {
+          children: [
+            {
+              id: "approve",
+              label: "Approve",
+              type: "button",
+              visibleTo: approvers,
+            },
+            {
+              label: "Open",
+              type: "link-button",
+              url: "https://example.com",
+              visibleTo: ["U123", "U456"],
+            },
+            {
+              id: "everyone",
+              label: "Everyone",
+              type: "button",
+            },
+            {
+              id: "empty",
+              label: "Empty",
+              type: "button",
+              visibleTo: [],
+            },
+          ],
+          type: "actions",
+        },
+      ])
+    );
+
+    approvers.push("U999");
+
+    const elements = (
+      blocks[0] as { elements: Array<{ visible_to_user_ids?: string[] }> }
+    ).elements;
+    expect(elements[0].visible_to_user_ids).toEqual(["U123"]);
+    expect(elements[1].visible_to_user_ids).toEqual(["U123", "U456"]);
+    expect(elements[2]).not.toHaveProperty("visible_to_user_ids");
+    expect(elements[3]).not.toHaveProperty("visible_to_user_ids");
+  });
+
+  it("deduplicates visibleTo and throws SlackBlockError above Slack's 10-user limit", () => {
+    const tenUsers = Array.from({ length: 10 }, (_, i) => `U${i + 1}`);
+    const elevenWithDup = [...tenUsers, "U1"];
+    const elevenUnique = [...tenUsers, "U11"];
+
+    const blocks = cardToSlackBlocks(
+      card([
+        {
+          children: [
+            {
+              id: "ten",
+              label: "Ten",
+              type: "button",
+              visibleTo: tenUsers,
+            },
+            {
+              id: "deduped",
+              label: "Deduped",
+              type: "button",
+              visibleTo: elevenWithDup,
+            },
+          ],
+          type: "actions",
+        },
+      ])
+    );
+
+    const elements = (
+      blocks[0] as { elements: Array<{ visible_to_user_ids?: string[] }> }
+    ).elements;
+    expect(elements[0].visible_to_user_ids).toEqual(tenUsers);
+    expect(elements[1].visible_to_user_ids).toEqual(tenUsers);
+
+    expect(() =>
+      cardToSlackBlocks(
+        card([
+          {
+            children: [
+              {
+                id: "eleven-btn",
+                label: "Eleven",
+                type: "button",
+                visibleTo: elevenUnique,
+              },
+            ],
+            type: "actions",
+          },
+        ])
+      )
+    ).toThrow("at most 10 unique user IDs");
+
+    expect(() =>
+      cardToSlackBlocks(
+        card([
+          {
+            children: [
+              {
+                label: "Eleven Link",
+                type: "link-button",
+                url: "https://example.com",
+                visibleTo: elevenUnique,
+              },
+            ],
+            type: "actions",
+          },
+        ])
+      )
+    ).toThrow("at most 10 unique user IDs");
+  });
+
   it("converts actions", () => {
     const blocks = cardToSlackBlocks(
       card([

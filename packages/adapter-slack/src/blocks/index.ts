@@ -246,6 +246,23 @@ function actionToElement(
   }
 }
 
+function resolveVisibleToUserIds(
+  visibleTo: string[] | undefined
+): string[] | undefined {
+  if (!visibleTo?.length) {
+    return undefined;
+  }
+  const unique = [...new Set(visibleTo)];
+  // Slack rejects buttons with more than 10 visible_to_user_ids. Throw
+  // instead of silently broadening visibility or dropping recipients.
+  if (unique.length > LIMITS.buttonVisibleToUserIds) {
+    throw new SlackBlockError(
+      `Slack supports at most ${LIMITS.buttonVisibleToUserIds} unique user IDs in button visibleTo (got ${unique.length})`
+    );
+  }
+  return unique;
+}
+
 function buttonToElement(
   button: SlackButtonElement,
   convertEmoji: (text: string) => string
@@ -259,6 +276,7 @@ function buttonToElement(
       button.value === undefined
         ? undefined
         : truncateText(button.value, LIMITS.buttonValue),
+    visible_to_user_ids: resolveVisibleToUserIds(button.visibleTo),
   });
 }
 
@@ -272,6 +290,7 @@ function linkButtonToElement(
     text: plainText(button.label, convertEmoji, LIMITS.buttonText),
     type: "button",
     url: truncateText(button.url, LIMITS.buttonUrl),
+    visible_to_user_ids: resolveVisibleToUserIds(button.visibleTo),
   });
 }
 

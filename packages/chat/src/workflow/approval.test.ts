@@ -111,8 +111,10 @@ vi.mock("workflow", () => ({
 import {
   APPROVE_ACTION_ID,
   type ApprovalCardOptions,
+  type BuildApprovalCardOptions,
   buildApprovalCard,
   buildResolvedCard,
+  type CustomBuildApprovalCardOptions,
   type CustomRequestApprovalOptions,
   DENY_ACTION_ID,
   type RequestApprovalOptions,
@@ -373,6 +375,54 @@ describe("buildApprovalCard", () => {
       el.type === "button" ? el.label : undefined
     );
     expect(labels).toEqual(["Ship", "Abort"]);
+  });
+
+  it("sets deduplicated visibleTo from non-empty approvers without aliasing the caller array", () => {
+    const approvers = ["U_ALICE", "U_BOB", "U_ALICE"];
+    const cardOpts: BuildApprovalCardOptions = { title: "Deploy?", approvers };
+    const restricted = buildApprovalCard(
+      cardOpts,
+      "https://example.com/webhook/t"
+    );
+    approvers.push("U_MALLORY");
+
+    const buttons = cardButtons(restricted);
+    expect(buttons.map((b) => b.visibleTo)).toEqual([
+      ["U_ALICE", "U_BOB"],
+      ["U_ALICE", "U_BOB"],
+    ]);
+    expect(buttons[0]?.visibleTo).not.toBe(buttons[1]?.visibleTo);
+
+    const emptyApprovers = buildApprovalCard(
+      { title: "Deploy?", approvers: [] },
+      "https://example.com/webhook/t"
+    );
+    expect(cardButtons(emptyApprovers).map((b) => b.visibleTo)).toEqual([
+      undefined,
+      undefined,
+    ]);
+
+    const tenApprovers = Array.from({ length: 10 }, (_, i) => `U_${i + 1}`);
+    const atLimit = buildApprovalCard(
+      { title: "Deploy?", approvers: [...tenApprovers, "U_1"] },
+      "https://example.com/webhook/t"
+    );
+    expect(cardButtons(atLimit).map((b) => b.visibleTo)).toEqual([
+      tenApprovers,
+      tenApprovers,
+    ]);
+
+    // Above Slack's 10-user cap, omit visibleTo so the card still posts while
+    // requestApproval enforces the full approvers list server-side.
+    const elevenApprovers = [...tenApprovers, "U_11"];
+    const overLimit = buildApprovalCard(
+      { title: "Deploy?", approvers: elevenApprovers },
+      "https://example.com/webhook/t"
+    );
+    expect(cardButtons(overLimit).map((b) => b.visibleTo)).toEqual([
+      undefined,
+      undefined,
+    ]);
   });
 });
 
@@ -682,6 +732,50 @@ describe("requestApproval", () => {
     expect(editMessage).not.toHaveBeenCalled();
     expect(nextCalls).toBe(0);
   });
+
+  it("keeps an explicit empty approvers list fail-closed without breaking replay", async () => {
+    const run = startApproval({
+      title: "Deploy?",
+      approvers: [],
+      timeout: "1h",
+    });
+    await vi.waitFor(() => expect(run.post).toHaveBeenCalledOnce());
+
+    const aliceNonce = await mintReceipt({ user: ALICE });
+    expect(
+      await sendForged(run, callbackBody({ user: ALICE, receipt: aliceNonce }))
+    ).toEqual(REARMED_ONCE);
+
+    await vi.waitFor(() => expect(sleepResolvers.length).toBeGreaterThan(0));
+    elapseTimeout();
+    await expect(run.pending).resolves.toEqual({
+      approved: false,
+      timedOut: true,
+    });
+  });
+
+  it("snapshots approvers at request start so later caller mutation cannot change authorization", async () => {
+    const approvers = [ALICE.id];
+    const run = startApproval({ title: "Deploy?", approvers });
+    await vi.waitFor(() => expect(run.post).toHaveBeenCalledOnce());
+
+    // Mutate the caller's array after the card was posted.
+    approvers.splice(0, 1, BOB.id);
+
+    // Bob was added after start and is still rejected.
+    const bobNonce = await mintReceipt({ user: BOB });
+    expect(
+      await sendForged(run, callbackBody({ user: BOB, receipt: bobNonce }))
+    ).toEqual(REARMED_ONCE);
+
+    // Alice was in the initial snapshot and can still decide.
+    await click(APPROVE_ACTION_ID, ALICE);
+    await expect(run.pending).resolves.toEqual({
+      approved: true,
+      timedOut: false,
+      user: ALICE,
+    });
+  });
 });
 
 describe("requestApproval through Chat", () => {
@@ -733,6 +827,8 @@ describe("requestApproval through Chat", () => {
     expect(approve?.id).toBe(APPROVE_ACTION_ID);
     expect(approve?.callbackUrl).toBeUndefined();
     expect(approve?.value).toMatch(CALLBACK_VALUE_PATTERN);
+    expect(approve?.visibleTo).toEqual([ALICE.id]);
+    expect(deny?.visibleTo).toEqual([ALICE.id]);
 
     expect(await sendForged(run, callbackBody({ messageId: "msg-1" }))).toEqual(
       STILL_WAITING
@@ -787,6 +883,10 @@ describe("requestApproval through Chat", () => {
     expect(rearmed.map((button) => button.id)).toEqual([
       APPROVE_ACTION_ID,
       DENY_ACTION_ID,
+    ]);
+    expect(rearmed.map((button) => button.visibleTo)).toEqual([
+      [ALICE.id],
+      [ALICE.id],
     ]);
     expect(rearmed[0]?.value).not.toBe(approve?.value);
     expect(rearmed[1]?.value).not.toBe(deny?.value);
@@ -1367,6 +1467,274 @@ describe("custom CardElement approval cards", () => {
     await click(DENY_ACTION_ID, ALICE);
     await expect(run.pending).resolves.toEqual({
       approved: false,
+      timedOut: false,
+      user: ALICE,
+    });
+  });
+
+  it("wires approvers to visibleTo on custom cards (auto-appended and explicit buttons)", () => {
+    const autoAppendedOpts: CustomBuildApprovalCardOptions = {
+      card: Card({
+        title: "Rollout",
+        children: [Text("Review metrics")],
+      }),
+      approvers: ["U_ALICE", "U_BOB", "U_ALICE"],
+    };
+    const autoAppended = buildApprovalCard(
+      autoAppendedOpts,
+      "https://example.com/webhook/t"
+    );
+    expect(cardButtons(autoAppended).map((b) => b.visibleTo)).toEqual([
+      ["U_ALICE", "U_BOB"],
+      ["U_ALICE", "U_BOB"],
+    ]);
+
+    // Existing approve/deny buttons inherit approvers when visibleTo is unset,
+    // while explicit button visibleTo and unrelated buttons are preserved.
+    const explicitButtons = buildApprovalCard(
+      {
+        card: Card({
+          title: "Custom",
+          children: [
+            Actions([
+              Button({ id: APPROVE_ACTION_ID, label: "Ship" }),
+              Button({
+                id: DENY_ACTION_ID,
+                label: "Hold",
+                visibleTo: ["U_LEAD"],
+              }),
+              Button({ id: "preview", label: "Preview" }),
+            ]),
+          ],
+        }),
+        approvers: ["U_ALICE", "U_BOB"],
+      },
+      "https://example.com/webhook/t"
+    );
+    const buttons = cardButtons(explicitButtons);
+    expect(buttons[0]?.visibleTo).toEqual(["U_ALICE", "U_BOB"]);
+    expect(buttons[1]?.visibleTo).toEqual(["U_LEAD"]);
+    expect(buttons[2]?.visibleTo).toBeUndefined();
+
+    // Above 10 unique approvers, omit visibleTo on auto-appended and wired
+    // buttons while preserving any explicit button visibleTo.
+    const elevenApprovers = Array.from({ length: 11 }, (_, i) => `U_${i + 1}`);
+    const overLimit = buildApprovalCard(
+      {
+        card: Card({
+          title: "Large team",
+          children: [
+            Actions([
+              Button({ id: APPROVE_ACTION_ID, label: "Approve" }),
+              Button({
+                id: DENY_ACTION_ID,
+                label: "Deny",
+                visibleTo: ["U_LEAD"],
+              }),
+            ]),
+          ],
+        }),
+        approvers: elevenApprovers,
+      },
+      "https://example.com/webhook/t"
+    );
+    expect(cardButtons(overLimit).map((b) => b.visibleTo)).toEqual([
+      undefined,
+      ["U_LEAD"],
+    ]);
+  });
+
+  it("applies approvers visibleTo on custom cards in requestApproval and snapshots approvers", async () => {
+    const approvers = [ALICE.id];
+    const customCard = Card({
+      title: "Custom Rollout",
+      children: [
+        Actions([
+          Button({ id: APPROVE_ACTION_ID, label: "Ship" }),
+          Button({ id: DENY_ACTION_ID, label: "Cancel" }),
+        ]),
+      ],
+    });
+    const run = startApproval({ card: customCard, approvers });
+    await vi.waitFor(() => expect(run.post).toHaveBeenCalledOnce());
+
+    const posted = run.post.mock.calls[0]?.[0] as CardElement;
+    expect(cardButtons(posted).map((b) => b.visibleTo)).toEqual([
+      [ALICE.id],
+      [ALICE.id],
+    ]);
+
+    // Mutate caller array after start — snapshot still governs authorization.
+    approvers.splice(0, approvers.length, MALLORY.id);
+    const malloryNonce = await mintReceipt({ user: MALLORY });
+    expect(
+      await sendForged(
+        run,
+        callbackBody({ user: MALLORY, receipt: malloryNonce })
+      )
+    ).toEqual(REARMED_ONCE);
+
+    await click(APPROVE_ACTION_ID, ALICE);
+    await expect(run.pending).resolves.toEqual({
+      approved: true,
+      timedOut: false,
+      user: ALICE,
+    });
+  });
+
+  it("applies approvers visibleTo to disabled decision buttons, empty visibleTo[], nested sections, and clones explicit arrays", async () => {
+    const shared = [ALICE.id];
+    const card = buildApprovalCard(
+      {
+        card: Card({
+          title: "Edge cases",
+          children: [
+            Section([
+              Actions([
+                Button({
+                  id: APPROVE_ACTION_ID,
+                  label: "Approve",
+                  disabled: true,
+                }),
+                Button({
+                  id: DENY_ACTION_ID,
+                  label: "Deny",
+                  visibleTo: [],
+                }),
+              ]),
+            ]),
+            Actions([
+              Button({
+                id: APPROVE_ACTION_ID,
+                label: "Override",
+                visibleTo: shared,
+              }),
+            ]),
+          ],
+        }),
+        approvers: ["U_ALICE", "U_BOB", ""],
+      },
+      "https://example.com/webhook/t"
+    );
+
+    // Mutate caller's explicit visibleTo array after building — card must keep snapshot.
+    shared[0] = MALLORY.id;
+
+    const section = card.children[0];
+    if (section?.type !== "section") {
+      throw new Error("Expected nested section");
+    }
+    const sectionActions = section.children[0];
+    if (sectionActions?.type !== "actions") {
+      throw new Error("Expected actions inside section");
+    }
+    const disabledApprove = sectionActions.children[0] as ButtonElement;
+    const emptyVisibleDeny = sectionActions.children[1] as ButtonElement;
+    expect(disabledApprove.callbackUrl).toBeUndefined();
+    expect(disabledApprove.visibleTo).toEqual(["U_ALICE", "U_BOB"]);
+    expect(emptyVisibleDeny.callbackUrl).toBe("https://example.com/webhook/t");
+    expect(emptyVisibleDeny.visibleTo).toEqual(["U_ALICE", "U_BOB"]);
+
+    const overrideActions = card.children[1];
+    if (overrideActions?.type !== "actions") {
+      throw new Error("Expected second actions row");
+    }
+    const overrideButton = overrideActions.children[0] as ButtonElement;
+    expect(overrideButton.visibleTo).toEqual([ALICE.id]);
+
+    // End-to-end re-arm preserves cloned explicit visibleTo even after caller mutates shared array.
+    const sharedForRun = [ALICE.id];
+    const run = startApproval({
+      card: Card({
+        title: "Re-arm cloned",
+        children: [
+          Actions([
+            Button({
+              id: APPROVE_ACTION_ID,
+              label: "Ship",
+              visibleTo: sharedForRun,
+            }),
+          ]),
+        ],
+      }),
+      approvers: sharedForRun,
+    });
+    await vi.waitFor(() => expect(run.post).toHaveBeenCalledOnce());
+    sharedForRun[0] = MALLORY.id;
+
+    const malloryNonce = await mintReceipt({ user: MALLORY });
+    expect(
+      await sendForged(
+        run,
+        callbackBody({ user: MALLORY, receipt: malloryNonce })
+      )
+    ).toEqual(REARMED_ONCE);
+    const rearmedCard = run.editMessage.mock.calls[0]?.[2] as CardElement;
+    expect(cardButtons(rearmedCard)[0]?.visibleTo).toEqual([ALICE.id]);
+
+    await click(APPROVE_ACTION_ID, ALICE);
+    await expect(run.pending).resolves.toEqual({
+      approved: true,
+      timedOut: false,
+      user: ALICE,
+    });
+  });
+
+  it("preserves getter-backed class options when approvers is provided", async () => {
+    class GetterCustomOptions implements CustomRequestApprovalOptions {
+      approvers = [ALICE.id];
+      get card(): CardElement {
+        return Card({
+          title: "Production Deployment v2",
+          children: [Text("Canary passed")],
+        });
+      }
+    }
+
+    const run = startApproval(new GetterCustomOptions());
+    await vi.waitFor(() => expect(run.post).toHaveBeenCalledOnce());
+
+    const posted = run.post.mock.calls[0]?.[0] as CardElement;
+    expect(posted.title).toBe("Production Deployment v2");
+    expect(cardTexts(posted)).toEqual(["Canary passed"]);
+    expect(cardButtons(posted).map((b) => b.visibleTo)).toEqual([
+      [ALICE.id],
+      [ALICE.id],
+    ]);
+
+    await click(APPROVE_ACTION_ID, ALICE);
+    await expect(run.pending).resolves.toEqual({
+      approved: true,
+      timedOut: false,
+      user: ALICE,
+    });
+  });
+
+  it("enforces all 11+ approvers server-side while omitting visibleTo above Slack's 10-user cap", async () => {
+    const approvers = [
+      ...Array.from({ length: 10 }, (_, i) => `U_${i + 1}`),
+      ALICE.id,
+    ];
+    const run = startApproval({ title: "Large team deploy?", approvers });
+    await vi.waitFor(() => expect(run.post).toHaveBeenCalledOnce());
+
+    const posted = run.post.mock.calls[0]?.[0] as CardElement;
+    expect(cardButtons(posted).map((b) => b.visibleTo)).toEqual([
+      undefined,
+      undefined,
+    ]);
+
+    const malloryNonce = await mintReceipt({ user: MALLORY });
+    expect(
+      await sendForged(
+        run,
+        callbackBody({ user: MALLORY, receipt: malloryNonce })
+      )
+    ).toEqual(REARMED_ONCE);
+
+    await click(APPROVE_ACTION_ID, ALICE);
+    await expect(run.pending).resolves.toEqual({
+      approved: true,
       timedOut: false,
       user: ALICE,
     });

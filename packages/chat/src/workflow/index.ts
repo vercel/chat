@@ -42,6 +42,7 @@ import {
   APPROVE_ACTION_ID,
   type ApprovalCardOptions,
   buildApprovalCard,
+  buildApprovalCardWithApprovers,
   buildResolvedCard,
   type CustomApprovalCardOptions,
   DENY_ACTION_ID,
@@ -50,11 +51,14 @@ import {
 
 export {
   type AnyApprovalCardOptions,
+  type AnyBuildApprovalCardOptions,
   APPROVE_ACTION_ID,
   type ApprovalCardOptions,
+  type BuildApprovalCardOptions,
   buildApprovalCard,
   buildResolvedCard,
   type CustomApprovalCardOptions,
+  type CustomBuildApprovalCardOptions,
   DENY_ACTION_ID,
 } from "./approval-card";
 
@@ -66,8 +70,10 @@ export type ApprovalTimeout =
 /** Standard approval options for `requestApproval`. */
 export interface RequestApprovalOptions extends ApprovalCardOptions {
   /**
-   * User IDs allowed to decide. Clicks from anyone else post a notice to
-   * the thread and the workflow keeps waiting. Omit to accept any user.
+   * User IDs allowed to decide. Omit to accept any user. Sets `visibleTo` on
+   * the Approve and Deny buttons when there are 1 to 10 unique approvers so
+   * Slack hides them from other users; `requestApproval` still enforces the
+   * full list server-side and posts a notice if anyone else clicks.
    */
   approvers?: string[];
   /**
@@ -82,8 +88,11 @@ export interface RequestApprovalOptions extends ApprovalCardOptions {
 export interface CustomRequestApprovalOptions
   extends CustomApprovalCardOptions {
   /**
-   * User IDs allowed to decide. Clicks from anyone else post a notice to
-   * the thread and the workflow keeps waiting. Omit to accept any user.
+   * User IDs allowed to decide. Omit to accept any user. Sets `visibleTo` on
+   * auto-appended or wired Approve and Deny buttons (unless a custom button
+   * already sets `visibleTo`) when there are 1 to 10 unique approvers so Slack
+   * hides them from other users; `requestApproval` still enforces the full list
+   * server-side and posts a notice if anyone else clicks.
    */
   approvers?: string[];
   /**
@@ -268,9 +277,21 @@ export async function requestApproval(
     buildApprovalCard(options, "");
   }
 
+  // Snapshot approvers once so button visibility and click authorization
+  // cannot diverge if the caller mutates its array while the workflow waits.
+  // An explicit empty array stays empty (fail-closed) to preserve replay
+  // compatibility with in-flight workflows.
+  const approvers = options.approvers
+    ? [...new Set(options.approvers)]
+    : undefined;
+
   using webhook = createWebhook();
 
-  const pendingCard = buildApprovalCard(options, webhook.url);
+  const pendingCard = buildApprovalCardWithApprovers(
+    options,
+    webhook.url,
+    approvers
+  );
   const messageId = await postApprovalCard(thread, pendingCard);
 
   const timeoutPromise = startTimeout(options.timeout);
@@ -313,7 +334,7 @@ export async function requestApproval(
       continue;
     }
 
-    if (options.approvers && !options.approvers.includes(decision.user.id)) {
+    if (approvers && !approvers.includes(decision.user.id)) {
       const label = getApprovalCardLabel(options);
       const notice = label
         ? `${describeUser(decision.user)} isn't authorized to decide "${label}".`

@@ -86,7 +86,7 @@ export interface ButtonElement {
   type: "button";
   /** Optional payload value sent with action callback */
   value?: string;
-  /** User IDs that can see the button. Supported by Slack and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
+  /** User IDs that can see the button. Supported by Slack (up to 10 unique IDs; throws `ValidationError` above that) and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
   visibleTo?: string[];
 }
 
@@ -103,7 +103,7 @@ export interface LinkButtonElement {
   type: "link-button";
   /** URL to open when clicked */
   url: string;
-  /** User IDs that can see the button. Supported by Slack and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
+  /** User IDs that can see the button. Supported by Slack (up to 10 unique IDs; throws `ValidationError` above that) and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
   visibleTo?: string[];
 }
 
@@ -464,7 +464,7 @@ export interface ButtonOptions {
   tooltip?: string;
   /** Optional payload value sent with action callback */
   value?: string;
-  /** User IDs that can see the button. Supported by Slack and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
+  /** User IDs that can see the button. Supported by Slack (up to 10 unique IDs; throws `ValidationError` above that) and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
   visibleTo?: string[];
 }
 
@@ -504,7 +504,7 @@ export interface LinkButtonOptions {
   tooltip?: string;
   /** URL to open when clicked */
   url: string;
-  /** User IDs that can see the button. Supported by Slack and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
+  /** User IDs that can see the button. Supported by Slack (up to 10 unique IDs; throws `ValidationError` above that) and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
   visibleTo?: string[];
 }
 

@@ -12,6 +12,10 @@ import { type ChatElement, isJSX, toCardElement } from "../jsx-runtime";
 
 export const APPROVE_ACTION_ID = "approve";
 export const DENY_ACTION_ID = "deny";
+// Slack enforces a 10-item cap on `visible_to_user_ids`; omit the display hint
+// above that so approvals with >10 approvers still post while server-side
+// `approvers` enforcement applies to the full list.
+const MAX_APPROVAL_VISIBLE_TO_USERS = 10;
 
 /** Options describing the approval card posted by `requestApproval`. */
 export interface ApprovalCardOptions {
@@ -27,6 +31,17 @@ export interface ApprovalCardOptions {
   subtitle?: string;
   /** Card title, e.g. "Deploy v1.2.3?" */
   title: string;
+}
+
+/** Options for `buildApprovalCard` with standard card fields and optional button visibility. */
+export interface BuildApprovalCardOptions extends ApprovalCardOptions {
+  /**
+   * User IDs allowed to decide. In `buildApprovalCard()`, sets `visibleTo` on
+   * the Approve and Deny buttons when 1 to 10 unique IDs are given so platforms
+   * like Slack hide them from other users. This only affects visibility; your
+   * webhook receiver (or `requestApproval()`) must still verify the user.
+   */
+  approvers?: string[];
 }
 
 /**
@@ -54,15 +69,46 @@ export interface CustomApprovalCardOptions {
   title?: string;
 }
 
-/** Standard or custom card options accepted by the approval card builders. */
+/** Options for `buildApprovalCard` with a custom card and optional button visibility. */
+export interface CustomBuildApprovalCardOptions
+  extends CustomApprovalCardOptions {
+  /**
+   * User IDs allowed to decide. In `buildApprovalCard()`, sets `visibleTo` on
+   * auto-appended or wired Approve and Deny buttons (unless a custom button
+   * already sets `visibleTo`) when 1 to 10 unique IDs are given. This only
+   * affects visibility; your webhook receiver (or `requestApproval()`) must
+   * still verify the user.
+   */
+  approvers?: string[];
+}
+
+/** Standard or custom card options accepted by `buildResolvedCard`. */
 export type AnyApprovalCardOptions =
   | ApprovalCardOptions
   | CustomApprovalCardOptions;
 
+/** Standard or custom card options accepted by `buildApprovalCard`. */
+export type AnyBuildApprovalCardOptions =
+  | BuildApprovalCardOptions
+  | CustomBuildApprovalCardOptions;
+
 function isCustomCardOptions(
-  options: AnyApprovalCardOptions
+  options: AnyBuildApprovalCardOptions
 ): options is CustomApprovalCardOptions {
   return "card" in options && options.card !== undefined;
+}
+
+function resolveApprovalVisibleTo(
+  approvers: string[] | undefined
+): string[] | undefined {
+  if (!approvers?.length) {
+    return undefined;
+  }
+  const unique = [...new Set(approvers.filter((id) => id.trim().length > 0))];
+  if (unique.length === 0 || unique.length > MAX_APPROVAL_VISIBLE_TO_USERS) {
+    return undefined;
+  }
+  return unique;
 }
 
 function normalizeApprovalCard(card: unknown): CardElement {
@@ -92,7 +138,8 @@ interface WireResult {
 
 function wireApprovalButtons(
   children: CardChild[],
-  webhookUrl: string
+  webhookUrl: string,
+  visibleTo: string[] | undefined
 ): WireResult {
   let foundApprovalButtons = 0;
   let enabledApprovalButtons = 0;
@@ -115,17 +162,27 @@ function wireApprovalButtons(
           }
           seenDecisionIds.add(el.id);
           foundApprovalButtons++;
+          let nextVisibleTo: string[] | undefined;
+          if (el.visibleTo?.length) {
+            nextVisibleTo = [...el.visibleTo];
+          } else if (visibleTo) {
+            nextVisibleTo = [...visibleTo];
+          }
+          const withVisibility =
+            nextVisibleTo !== undefined
+              ? { ...el, visibleTo: nextVisibleTo }
+              : el;
           if (!el.disabled) {
             enabledApprovalButtons++;
-            return { ...el, callbackUrl: webhookUrl };
+            return { ...withVisibility, callbackUrl: webhookUrl };
           }
-          return el;
+          return withVisibility;
         }
         return el;
       });
       nextChildren.push({ type: "actions", children: nextActionChildren });
     } else if (child.type === "section") {
-      const nested = wireApprovalButtons(child.children, webhookUrl);
+      const nested = wireApprovalButtons(child.children, webhookUrl, visibleTo);
       foundApprovalButtons += nested.foundApprovalButtons;
       enabledApprovalButtons += nested.enabledApprovalButtons;
       nextChildren.push({ ...child, children: nested.children });
@@ -175,7 +232,8 @@ function stripInteractiveChildren(children: CardChild[]): CardChild[] {
 
 function defaultApprovalButtons(
   options: Pick<ApprovalCardOptions, "approveLabel" | "denyLabel">,
-  webhookUrl: string
+  webhookUrl: string,
+  visibleTo: string[] | undefined
 ): ActionsElement["children"] {
   return [
     Button({
@@ -183,21 +241,24 @@ function defaultApprovalButtons(
       label: options.approveLabel ?? "Approve",
       style: "primary",
       callbackUrl: webhookUrl,
+      ...(visibleTo ? { visibleTo: [...visibleTo] } : {}),
     }),
     Button({
       id: DENY_ACTION_ID,
       label: options.denyLabel ?? "Deny",
       style: "danger",
       callbackUrl: webhookUrl,
+      ...(visibleTo ? { visibleTo: [...visibleTo] } : {}),
     }),
   ];
 }
 
 function defaultApprovalActions(
   options: Pick<ApprovalCardOptions, "approveLabel" | "denyLabel">,
-  webhookUrl: string
+  webhookUrl: string,
+  visibleTo: string[] | undefined
 ): ActionsElement {
-  return Actions(defaultApprovalButtons(options, webhookUrl));
+  return Actions(defaultApprovalButtons(options, webhookUrl, visibleTo));
 }
 
 /**
@@ -209,9 +270,10 @@ function defaultApprovalActions(
 function appendDefaultApprovalActions(
   children: CardChild[],
   options: Pick<ApprovalCardOptions, "approveLabel" | "denyLabel">,
-  webhookUrl: string
+  webhookUrl: string,
+  visibleTo: string[] | undefined
 ): CardChild[] {
-  const buttons = defaultApprovalButtons(options, webhookUrl);
+  const buttons = defaultApprovalButtons(options, webhookUrl, visibleTo);
   const last = children.at(-1);
   if (
     last?.type === "actions" &&
@@ -266,16 +328,20 @@ export function getApprovalCardLabel(
 }
 
 /**
- * Build the pending approval card: body content (or custom `CardElement`) plus
- * Approve/Deny buttons that POST the click to `webhookUrl`.
+ * Internal helper used by `requestApproval()` so a snapshotted `approvers`
+ * array can be passed without spreading `options` (which would drop inherited
+ * getters on class instances).
  */
-export function buildApprovalCard(
-  options: AnyApprovalCardOptions,
-  webhookUrl: string
+export function buildApprovalCardWithApprovers(
+  options: AnyBuildApprovalCardOptions,
+  webhookUrl: string,
+  approvers: string[] | undefined
 ): CardElement {
+  const visibleTo = resolveApprovalVisibleTo(approvers);
+
   if (isCustomCardOptions(options)) {
     const card = normalizeApprovalCard(options.card);
-    const wired = wireApprovalButtons(card.children, webhookUrl);
+    const wired = wireApprovalButtons(card.children, webhookUrl, visibleTo);
     if (wired.foundApprovalButtons > 0 && wired.enabledApprovalButtons === 0) {
       throw new Error(
         "Custom approval card must include at least one enabled approve or deny button"
@@ -284,7 +350,12 @@ export function buildApprovalCard(
     const children =
       wired.foundApprovalButtons > 0
         ? wired.children
-        : appendDefaultApprovalActions(wired.children, options, webhookUrl);
+        : appendDefaultApprovalActions(
+            wired.children,
+            options,
+            webhookUrl,
+            visibleTo
+          );
     return {
       ...card,
       children,
@@ -296,9 +367,24 @@ export function buildApprovalCard(
     subtitle: options.subtitle,
     children: [
       ...buildBody(options),
-      defaultApprovalActions(options, webhookUrl),
+      defaultApprovalActions(options, webhookUrl, visibleTo),
     ],
   });
+}
+
+/**
+ * Build the pending approval card: body content (or custom `CardElement`) plus
+ * Approve/Deny buttons that POST the click to `webhookUrl`. When 1 to 10
+ * unique `approvers` are provided, sets `visibleTo` on the Approve and Deny
+ * buttons (preserving any explicit non-empty `visibleTo` on custom buttons) so
+ * platforms that support button visibility (such as Slack via
+ * `visible_to_user_ids`) hide them from other users.
+ */
+export function buildApprovalCard(
+  options: AnyBuildApprovalCardOptions,
+  webhookUrl: string
+): CardElement {
+  return buildApprovalCardWithApprovers(options, webhookUrl, options.approvers);
 }
 
 /**

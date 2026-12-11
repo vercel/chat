@@ -6,6 +6,8 @@ export const LIMITS = {
   buttonText: 75,
   buttonUrl: 3000,
   buttonValue: 2000,
+  // Undocumented: Slack's blocks.validate rejects visible_to_user_ids with >10 items
+  buttonVisibleToUserIds: 10,
   chartDataPoints: 20,
   chartLabel: 20,
   // Undocumented: Slack rejects messages with >2 data_visualization blocks
