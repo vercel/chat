@@ -6,9 +6,28 @@ import {
   type UIMessage,
   type UIMessageChunk,
 } from "ai";
-import { Chat, type Message, parseMarkdown, type StreamChunk } from "chat";
+import {
+  Actions,
+  Button,
+  Card,
+  CardText,
+  Chart,
+  Chat,
+  LinkButton,
+  type Message,
+  NotImplementedError,
+  parseMarkdown,
+  Section,
+  Select,
+  SelectOption,
+  type SentMessage,
+  type StreamChunk,
+  Table,
+  TextInput,
+} from "chat";
 import { describe, expect, it, vi } from "vitest";
 import { webRequestContext } from "./als";
+import { sendWebAction } from "./client-action";
 import { createWebAdapter, WebAdapter } from "./index";
 import {
   createSseResponse,
@@ -17,8 +36,10 @@ import {
 } from "./protocol";
 import type { WebMessage, WebUser } from "./types";
 import type { WebUIMessage } from "./ui-message";
+import { useChat as useVueChat } from "./vue";
 
 const TEST_USER: WebUser = { id: "u-test", name: "Test User" };
+const CALLBACK_TOKEN_PATTERN = /^__cb:/;
 
 function makeUserMessage(text: string, id = "msg-1"): WebMessage {
   return {
@@ -125,7 +146,11 @@ function renderedParts(message: WebUIMessage): unknown[] {
     if (part.type === "text" || part.type === "reasoning") {
       return [{ type: part.type, text: part.text }];
     }
-    if (part.type === "data-task" || part.type === "data-plan") {
+    if (
+      part.type === "data-card" ||
+      part.type === "data-task" ||
+      part.type === "data-plan"
+    ) {
       return [{ type: part.type, id: part.id, data: part.data }];
     }
     return part.type === "step-start" ? [] : [part];
@@ -145,10 +170,12 @@ async function streamDirectly(
     {
       write: (event) => events.push(event),
       signal: new AbortController().signal,
+      threadId: `web:${TEST_USER.id}:conv-direct`,
       userId: TEST_USER.id,
       conversationId: "conv-direct",
       messageId: "assistant-1",
       dataParts: new Set(),
+      closed: false,
     },
     () => adapter.stream("web:u-test:conv-direct", gen())
   );
@@ -1603,5 +1630,1727 @@ describe("WebAdapter.parseMessage — inbound markdown parsing", () => {
     expect(message.text).toBe(text);
     expect(message.formatted).toEqual(unparsed(text));
     expect(() => JSON.stringify(message.formatted)).not.toThrow();
+  });
+});
+
+describe("WebAdapter — data-card", () => {
+  it("streams a posted CardElement as a data-card part that AI SDK assembles", async () => {
+    const { chat } = buildChat({});
+    const card = Card({
+      title: "Deploy v1.2.3?",
+      subtitle: "Production release",
+      children: [
+        CardText("Ready to ship."),
+        Table({
+          headers: ["Service", "Status"],
+          rows: [["api", "healthy"]],
+        }),
+        Chart({
+          title: "Errors",
+          chart: {
+            type: "pie",
+            segments: [
+              { label: "2xx", value: 98 },
+              { label: "5xx", value: 2 },
+            ],
+          },
+        }),
+        TextInput({ id: "notes", label: "Notes", optional: true }),
+        Actions([
+          Select({
+            id: "region",
+            label: "Region",
+            options: [SelectOption({ label: "US East", value: "iad1" })],
+          }),
+          Button({ id: "approve", label: "Approve", style: "primary" }),
+          LinkButton({ label: "Diff", url: "https://example.com/diff" }),
+        ]),
+      ],
+    });
+
+    let sentId = "";
+    chat.onDirectMessage(async (thread) => {
+      const sent = await thread.post(card);
+      sentId = sent.id;
+    });
+
+    const message = await sendWithAiSdkClient(chat);
+    expect(sentId).toEqual(expect.any(String));
+    expect(renderedParts(message)).toEqual([
+      { type: "data-card", id: sentId, data: card },
+    ]);
+  });
+
+  it("streams { card, fallbackText } as data-card and caches fallbackText in history", async () => {
+    const { chat } = buildChat({});
+    const card = Card({
+      title: "Order #42",
+      children: [CardText("Total: $50")],
+    });
+    const historyTexts: string[] = [];
+
+    chat.onDirectMessage(async (thread, message) => {
+      if (message.text === "first") {
+        await thread.post({ card, fallbackText: "Order #42 fallback" });
+        return;
+      }
+      for await (const prior of thread.messages) {
+        historyTexts.push(prior.text);
+      }
+      await thread.post("checked");
+    });
+
+    const first = await chat.webhooks.web(
+      makeWebRequest({
+        id: "conv-card-history",
+        messages: [makeUserMessage("first", "m1")],
+      })
+    );
+    const firstEvents = (await readSseEvents(first)) as Array<{
+      type: string;
+      data?: unknown;
+    }>;
+    expect(firstEvents.find((e) => e.type === "data-card")?.data).toEqual(card);
+
+    const second = await chat.webhooks.web(
+      makeWebRequest({
+        id: "conv-card-history",
+        messages: [makeUserMessage("second", "m2")],
+      })
+    );
+    await readSseEvents(second);
+    expect(historyTexts).toContain("Order #42 fallback");
+  });
+
+  it("streams text followed by a card into one assistant UIMessage in order", async () => {
+    const { chat } = buildChat({});
+    const card = Card({ title: "Summary", children: [CardText("All clear.")] });
+    let cardId = "";
+
+    chat.onDirectMessage(async (thread) => {
+      async function* gen() {
+        yield "Here is ";
+        yield "your report:";
+      }
+      await thread.post(gen());
+      const sent = await thread.post(card);
+      cardId = sent.id;
+    });
+
+    const message = await sendWithAiSdkClient(chat);
+    expect(renderedParts(message)).toEqual([
+      { type: "text", text: "Here is your report:" },
+      { type: "data-card", id: cardId, data: card },
+    ]);
+  });
+
+  it("filters visibleTo buttons for the resolved user and strips server-only fields", async () => {
+    const { chat, adapter } = buildChat({});
+    const card = Card({
+      title: "Restricted",
+      children: [
+        Actions([
+          Button({
+            id: "allowed",
+            label: "Allowed",
+            visibleTo: [TEST_USER.id, "u-other"],
+          }),
+          Button({
+            id: "hidden",
+            label: "Hidden",
+            visibleTo: ["u-admin"],
+          }),
+          LinkButton({
+            label: "Admin link",
+            url: "https://example.com/admin",
+            visibleTo: ["u-admin"],
+          }),
+          LinkButton({
+            label: "User link",
+            url: "https://example.com/user",
+            visibleTo: [TEST_USER.id],
+          }),
+        ]),
+        Section([
+          Actions([
+            Button({
+              id: "admin-only",
+              label: "Admin Only",
+              visibleTo: ["u-admin"],
+            }),
+          ]),
+        ]),
+      ],
+    });
+
+    chat.onDirectMessage(async (thread) => {
+      await thread.post(card);
+    });
+
+    const message = await sendWithAiSdkClient(chat);
+    const parts = renderedParts(message) as Array<{
+      type: string;
+      data: typeof card;
+    }>;
+    expect(parts).toHaveLength(1);
+    const rendered = parts[0].data;
+    expect(rendered.children).toEqual([
+      Actions([
+        Button({ id: "allowed", label: "Allowed" }),
+        LinkButton({ label: "User link", url: "https://example.com/user" }),
+      ]),
+      Section([]),
+    ]);
+
+    // Defensively strips raw callbackUrl even when adapter.postMessage is called directly.
+    const events: WebStreamEvent[] = [];
+    await webRequestContext.run(
+      {
+        write: (event) => events.push(event),
+        signal: new AbortController().signal,
+        threadId: "web:u-test:conv-direct",
+        userId: TEST_USER.id,
+        conversationId: "conv-direct",
+        messageId: "assistant-1",
+        dataParts: new Set(),
+        closed: false,
+      },
+      () =>
+        adapter.postMessage(
+          "web:u-test:conv-direct",
+          Card({
+            children: [
+              Actions([
+                Button({
+                  id: "go",
+                  label: "Go",
+                  callbackUrl: "https://secret.internal/hook",
+                }),
+              ]),
+            ],
+          })
+        )
+    );
+    expect(JSON.stringify(events)).not.toContain("secret.internal");
+  });
+
+  it("replaces a data-card in place when sent.edit(card) runs inside the same request", async () => {
+    const { chat } = buildChat({});
+    const pending = Card({
+      title: "Working",
+      children: [CardText("Running checks...")],
+    });
+    const done = Card({
+      title: "Working",
+      children: [CardText("Checks passed.")],
+    });
+    let cardId = "";
+
+    chat.onDirectMessage(async (thread) => {
+      const sent = await thread.post(pending);
+      cardId = sent.id;
+      await sent.edit(done);
+    });
+
+    const message = await sendWithAiSdkClient(chat);
+    expect(renderedParts(message)).toEqual([
+      { type: "data-card", id: cardId, data: done },
+    ]);
+  });
+
+  it("throws from editMessage when called outside an active request or after closure", async () => {
+    const { adapter, chat } = buildChat({});
+    await expect(
+      adapter.editMessage("web:u-test:conv-1", "msg-1", Card({ title: "x" }))
+    ).rejects.toThrow("outside of an active request");
+
+    let savedSent: SentMessage | undefined;
+    let lateEditResult: Promise<unknown> | undefined;
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+
+    chat.onDirectMessage(async (thread) => {
+      savedSent = await thread.post(Card({ title: "Initial" }));
+      // Schedule a detached edit that inherits the handler's ALS context
+      // but runs after the HTTP response finishes.
+      lateEditResult = gate.then(() =>
+        savedSent?.edit(Card({ title: "Too late" }))
+      );
+    });
+
+    const response = await chat.webhooks.web(
+      makeWebRequest({
+        id: "conv-closed",
+        messages: [makeUserMessage("go")],
+      })
+    );
+    await readSseEvents(response);
+    releaseGate();
+    await expect(lateEditResult).rejects.toThrow(
+      "outside of an active request"
+    );
+  });
+
+  it("throws NotImplementedError from editMessage for non-card content", async () => {
+    const { chat } = buildChat({});
+    let editError: unknown;
+    chat.onDirectMessage(async (thread) => {
+      const sent = await thread.post("Working...");
+      try {
+        await sent.edit("Done.");
+      } catch (err) {
+        editError = err;
+      }
+    });
+
+    const response = await chat.webhooks.web(
+      makeWebRequest({
+        id: "conv-text-edit",
+        messages: [makeUserMessage("go")],
+      })
+    );
+    await readSseEvents(response);
+    expect(editError).toBeInstanceOf(NotImplementedError);
+  });
+
+  it("rejects cross-thread postMessage and editMessage calls", async () => {
+    const { chat } = buildChat({});
+    const errors: unknown[] = [];
+
+    chat.onDirectMessage(async (thread) => {
+      try {
+        await thread.adapter.postMessage("web:u-test:other-conv", "leak");
+      } catch (err) {
+        errors.push(err);
+      }
+      try {
+        await thread.adapter.editMessage(
+          "web:u-test:other-conv",
+          "card-1",
+          Card({ title: "Leaked" })
+        );
+      } catch (err) {
+        errors.push(err);
+      }
+    });
+
+    const response = await chat.webhooks.web(
+      makeWebRequest({
+        id: "conv-origin",
+        messages: [makeUserMessage("go")],
+      })
+    );
+    await readSseEvents(response);
+    expect(errors).toHaveLength(2);
+    for (const err of errors) {
+      expect((err as Error).message).toContain("cannot write to thread");
+    }
+  });
+
+  it("closes an open stream text part before writing a card mid-stream", async () => {
+    const { chat } = buildChat({});
+    const card = Card({ title: "Mid-stream", children: [CardText("Card")] });
+    let cardId = "";
+
+    chat.onDirectMessage(async (thread) => {
+      async function* gen() {
+        yield "before ";
+        const sent = await thread.post(card);
+        cardId = sent.id;
+        yield "after";
+      }
+      await thread.post(gen());
+    });
+
+    const message = await sendWithAiSdkClient(chat);
+    expect(renderedParts(message)).toEqual([
+      { type: "text", text: "before " },
+      { type: "data-card", id: cardId, data: card },
+      { type: "text", text: "after" },
+    ]);
+  });
+
+  it("emits CUSTOM card events with id and card under the ag-ui protocol", async () => {
+    const adapter = createWebAdapter({
+      userName: "testbot",
+      getUser: () => TEST_USER,
+      protocol: "ag-ui",
+    });
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { web: adapter },
+      state: createMemoryState(),
+    });
+    const card = Card({ title: "Status", children: [CardText("Green")] });
+    const updated = Card({ title: "Status", children: [CardText("Done")] });
+    let cardId = "";
+
+    chat.onDirectMessage(async (thread) => {
+      const sent = await thread.post(card);
+      cardId = sent.id;
+      await sent.edit(updated);
+    });
+
+    const response = await chat.webhooks.web(
+      makeWebRequest({
+        threadId: "conv-ag-card",
+        runId: "run-1",
+        messages: [{ id: "u1", role: "user", content: "status" }],
+      })
+    );
+    expect(response.status).toBe(200);
+    const events = (await readSseEvents(response)) as Array<{
+      type: string;
+      name?: string;
+      value?: unknown;
+    }>;
+    expect(events.filter((e) => e.type === "CUSTOM")).toEqual([
+      { type: "CUSTOM", name: "card", value: { id: cardId, card } },
+      { type: "CUSTOM", name: "card", value: { id: cardId, card: updated } },
+    ]);
+  });
+});
+
+describe("WebAdapter — card actions", () => {
+  async function postCard(
+    chat: {
+      onDirectMessage: (
+        handler: (thread: {
+          post: (msg: unknown) => Promise<{ id: string }>;
+        }) => Promise<void>
+      ) => void;
+      webhooks: { web: (request: Request) => Promise<Response> };
+    },
+    conversationId: string,
+    card: ReturnType<typeof Card>,
+    protocol: "ai-sdk" | "ag-ui" = "ai-sdk"
+  ): Promise<string> {
+    let postedId = "";
+    chat.onDirectMessage(async (thread) => {
+      const sent = await thread.post(card);
+      postedId = sent.id;
+    });
+    const body =
+      protocol === "ag-ui"
+        ? {
+            threadId: conversationId,
+            runId: "run-post",
+            messages: [{ id: "u-post", role: "user", content: "show card" }],
+          }
+        : {
+            id: conversationId,
+            messages: [makeUserMessage("show card", "u-post")],
+          };
+    const res = await chat.webhooks.web(makeWebRequest(body));
+    if (res.status !== 200) {
+      throw new Error(`Expected 200 posting card, got ${res.status}`);
+    }
+    await readSseEvents(res);
+    return postedId;
+  }
+
+  it("dispatches verified inbound action requests to onAction and streams edits and replies", async () => {
+    const { chat } = buildChat({});
+    const seen: Array<{
+      actionId: string;
+      messageId: string;
+      threadId: string;
+      userId: string;
+      value?: string;
+      values?: Record<string, string>;
+    }> = [];
+    const pendingCard = Card({
+      title: "Deploy v1.2.3?",
+      children: [
+        TextInput({ id: "notes", label: "Notes", optional: true }),
+        Actions([
+          Select({
+            id: "region",
+            label: "Region",
+            options: [SelectOption({ label: "US East", value: "iad1" })],
+          }),
+          Button({
+            id: "approve",
+            label: "Approve",
+            value: "v1.2.3",
+            style: "primary",
+          }),
+        ]),
+      ],
+    });
+    const resolvedCard = Card({
+      title: "Deploy v1.2.3?",
+      children: [CardText("Approved by Test User.")],
+    });
+    const cardId = await postCard(chat, "conv-act", pendingCard);
+
+    chat.onAction("approve", async (event) => {
+      seen.push({
+        actionId: event.actionId,
+        messageId: event.messageId,
+        threadId: event.threadId,
+        userId: event.user.userId,
+        value: event.value,
+        values: event.values,
+      });
+      await event.adapter.editMessage(
+        event.threadId,
+        event.messageId,
+        resolvedCard
+      );
+      await event.thread?.post("Deploying v1.2.3...");
+    });
+
+    const response = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "conv-act",
+        messageId: cardId,
+        actionId: "approve",
+        value: "v1.2.3",
+        values: { region: "iad1", notes: "ship it" },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-vercel-ai-ui-message-stream")).toBe("v1");
+
+    const events = (await readSseEvents(response)) as Array<{
+      type: string;
+      id?: string;
+      data?: unknown;
+      delta?: string;
+    }>;
+    expect(seen).toEqual([
+      {
+        actionId: "approve",
+        messageId: cardId,
+        threadId: "web:u-test:conv-act",
+        userId: "u-test",
+        value: "v1.2.3",
+        values: { region: "iad1", notes: "ship it" },
+      },
+    ]);
+    expect(events.find((e) => e.type === "data-card")).toEqual({
+      type: "data-card",
+      id: cardId,
+      data: resolvedCard,
+    });
+    expect(
+      events
+        .filter((e) => e.type === "text-delta")
+        .map((e) => e.delta)
+        .join("")
+    ).toBe("Deploying v1.2.3...");
+
+    // Replaying the click after the card was edited to have no buttons is rejected.
+    const replay = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "conv-act",
+        messageId: cardId,
+        actionId: "approve",
+        value: "v1.2.3",
+      })
+    );
+    expect(replay.status).toBe(403);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("rejects forged, unknown, disabled, visibleTo-hidden, and unexpected-input card actions with 403", async () => {
+    const { chat } = buildChat({});
+    const handler = vi.fn();
+    chat.onAction(handler);
+
+    const card = Card({
+      title: "Controls",
+      children: [
+        TextInput({ id: "notes", label: "Notes", optional: true }),
+        Actions([
+          Button({ id: "refund", label: "Refund", value: "order-1" }),
+          Button({ id: "disabled-btn", label: "Disabled", disabled: true }),
+          Button({
+            id: "admin-only",
+            label: "Admin",
+            visibleTo: ["u-admin"],
+          }),
+          Select({
+            id: "tier",
+            label: "Tier",
+            options: [SelectOption({ label: "Pro", value: "pro" })],
+          }),
+        ]),
+      ],
+    });
+    const cardId = await postCard(chat, "conv-sec", card);
+
+    const forbiddenCases: [string, Record<string, unknown>][] = [
+      [
+        "never-posted card",
+        {
+          type: "action",
+          conversationId: "never-existed",
+          messageId: "nope",
+          actionId: "refund",
+          value: "order-999",
+        },
+      ],
+      [
+        "forged button value",
+        {
+          type: "action",
+          conversationId: "conv-sec",
+          messageId: cardId,
+          actionId: "refund",
+          value: "order-999",
+        },
+      ],
+      [
+        "disabled button",
+        {
+          type: "action",
+          conversationId: "conv-sec",
+          messageId: cardId,
+          actionId: "disabled-btn",
+        },
+      ],
+      [
+        "visibleTo-filtered button",
+        {
+          type: "action",
+          conversationId: "conv-sec",
+          messageId: cardId,
+          actionId: "admin-only",
+        },
+      ],
+      [
+        "invalid select option value",
+        {
+          type: "action",
+          conversationId: "conv-sec",
+          messageId: cardId,
+          actionId: "tier",
+          value: "enterprise",
+        },
+      ],
+      [
+        "unexpected input key in values",
+        {
+          type: "action",
+          conversationId: "conv-sec",
+          messageId: cardId,
+          actionId: "refund",
+          value: "order-1",
+          values: { adminOverride: "true" },
+        },
+      ],
+      [
+        "invalid select option in values",
+        {
+          type: "action",
+          conversationId: "conv-sec",
+          messageId: cardId,
+          actionId: "refund",
+          value: "order-1",
+          values: { tier: "enterprise" },
+        },
+      ],
+    ];
+
+    for (const [_label, body] of forbiddenCases) {
+      const res = await chat.webhooks.web(makeWebRequest(body));
+      expect(res.status).toBe(403);
+    }
+    expect(handler).not.toHaveBeenCalled();
+
+    // Valid select change and valid select option in values are allowed.
+    const validSelect = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "conv-sec",
+        messageId: cardId,
+        actionId: "tier",
+        value: "pro",
+      })
+    );
+    expect(validSelect.status).toBe(200);
+    await readSseEvents(validSelect);
+
+    const validValues = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "conv-sec",
+        messageId: cardId,
+        actionId: "refund",
+        value: "order-1",
+        values: { tier: "pro", notes: "ok" },
+      })
+    );
+    expect(validValues.status).toBe(200);
+    await readSseEvents(validValues);
+    expect(handler).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects action requests without MIME essence application/json with 415", async () => {
+    const { chat } = buildChat({});
+    const cardId = await postCard(
+      chat,
+      "conv-ct",
+      Card({
+        title: "Check",
+        children: [Actions([Button({ id: "go", label: "Go" })])],
+      })
+    );
+    const handler = vi.fn();
+    chat.onAction(handler);
+
+    for (const badContentType of [
+      "text/plain",
+      "text/plain; x=application/json",
+    ]) {
+      const res = await chat.webhooks.web(
+        new Request("https://example.com/api/chat", {
+          method: "POST",
+          headers: { "content-type": badContentType },
+          body: JSON.stringify({
+            type: "action",
+            conversationId: "conv-ct",
+            messageId: cardId,
+            actionId: "go",
+          }),
+        })
+      );
+      expect(res.status).toBe(415);
+    }
+    expect(handler).not.toHaveBeenCalled();
+
+    // application/json with parameters is accepted.
+    const okRes = await chat.webhooks.web(
+      new Request("https://example.com/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json; charset=utf-8" },
+        body: JSON.stringify({
+          type: "action",
+          conversationId: "conv-ct",
+          messageId: cardId,
+          actionId: "go",
+        }),
+      })
+    );
+    expect(okRes.status).toBe(200);
+    await readSseEvents(okRes);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not emit getUser().name in debug logs when dispatching web actions", async () => {
+    const logs: unknown[] = [];
+    const spyLogger = {
+      child: () => spyLogger,
+      debug: (...args: unknown[]) => logs.push(args),
+      info: (...args: unknown[]) => logs.push(args),
+      warn: (...args: unknown[]) => logs.push(args),
+      error: (...args: unknown[]) => logs.push(args),
+    };
+    const secretName = "Alice Private Display Name";
+    const adapter = createWebAdapter({
+      userName: "testbot",
+      getUser: () => ({ id: "u-pii-test", name: secretName }),
+      logger: spyLogger,
+    });
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { web: adapter },
+      state: createMemoryState(),
+      logger: spyLogger,
+    });
+
+    const cardId = await postCard(
+      chat,
+      "conv-pii",
+      Card({
+        title: "Confirm",
+        children: [Actions([Button({ id: "go", label: "Go" })])],
+      })
+    );
+    let seenFullName = "";
+    chat.onAction("go", (event) => {
+      seenFullName = event.user.fullName;
+    });
+
+    const res = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "conv-pii",
+        messageId: cardId,
+        actionId: "go",
+      })
+    );
+    expect(res.status).toBe(200);
+    await readSseEvents(res);
+
+    expect(seenFullName).toBe(secretName);
+    expect(JSON.stringify(logs)).not.toContain(secretName);
+  });
+
+  it("scopes stored card controls by userId even when a custom threadIdFor shares a thread", async () => {
+    let currentUser: WebUser = { id: "u-admin", name: "Admin" };
+    const adapter = createWebAdapter({
+      userName: "testbot",
+      getUser: () => currentUser,
+      threadIdFor: ({ conversationId }) => `web:shared:${conversationId}`,
+    });
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { web: adapter },
+      state: createMemoryState(),
+    });
+    const handler = vi.fn();
+    chat.onAction("approve", handler);
+
+    const cardId = await postCard(
+      chat,
+      "room-1",
+      Card({
+        title: "Admin action",
+        children: [
+          Actions([
+            Button({
+              id: "approve",
+              label: "Approve",
+              visibleTo: ["u-admin"],
+            }),
+          ]),
+        ],
+      })
+    );
+
+    // Another user sharing the same derived thread cannot trigger u-admin's button.
+    currentUser = { id: "u-guest", name: "Guest" };
+    const guestRes = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "room-1",
+        messageId: cardId,
+        actionId: "approve",
+      })
+    );
+    expect(guestRes.status).toBe(403);
+    expect(handler).not.toHaveBeenCalled();
+
+    // The issuing user can still trigger it.
+    currentUser = { id: "u-admin", name: "Admin" };
+    const adminRes = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "room-1",
+        messageId: cardId,
+        actionId: "approve",
+      })
+    );
+    expect(adminRes.status).toBe(200);
+    await readSseEvents(adminRes);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("tokenizes button callbackUrl and posts to the callback without exposing the URL to the browser", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("ok", { status: 200 }));
+    try {
+      let currentUser: WebUser = TEST_USER;
+      const adapter = createWebAdapter({
+        userName: "testbot",
+        getUser: () => currentUser,
+      });
+      const chat = new Chat({
+        userName: "testbot",
+        adapters: { web: adapter },
+        state: createMemoryState(),
+      });
+
+      chat.onDirectMessage(async (thread) => {
+        await thread.post(
+          Card({
+            title: "Approve?",
+            children: [
+              TextInput({ id: "notes", label: "Notes", optional: true }),
+              Actions([
+                Button({
+                  id: "approve",
+                  label: "Approve",
+                  value: "orig-val",
+                  callbackUrl: "https://workflow.internal/hook/abc",
+                }),
+              ]),
+            ],
+          })
+        );
+      });
+
+      const postRes = await chat.webhooks.web(
+        makeWebRequest({
+          id: "conv-cb",
+          messages: [makeUserMessage("deploy")],
+        })
+      );
+      const postEvents = (await readSseEvents(postRes)) as Array<{
+        type: string;
+        id?: string;
+        data?: ReturnType<typeof Card>;
+      }>;
+      const cardEvent = postEvents.find((e) => e.type === "data-card");
+      expect(cardEvent).toBeDefined();
+      expect(JSON.stringify(cardEvent)).not.toContain("workflow.internal");
+
+      const actions = cardEvent?.data?.children.find(
+        (child) => child.type === "actions"
+      );
+      const button =
+        actions?.type === "actions" ? actions.children[0] : undefined;
+      const tokenValue = button?.type === "button" ? button.value : undefined;
+      expect(tokenValue).toMatch(CALLBACK_TOKEN_PATTERN);
+
+      // A different user cannot redeem the token even with the same conversationId.
+      currentUser = { id: "u-attacker", name: "Attacker" };
+      const stolenRes = await chat.webhooks.web(
+        makeWebRequest({
+          type: "action",
+          conversationId: "conv-cb",
+          messageId: cardEvent?.id,
+          actionId: "approve",
+          value: tokenValue,
+        })
+      );
+      expect(stolenRes.status).toBe(403);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // The original user redeems the token and triggers the server-side callback POST.
+      currentUser = TEST_USER;
+      const clickRes = await chat.webhooks.web(
+        makeWebRequest({
+          type: "action",
+          conversationId: "conv-cb",
+          messageId: cardEvent?.id,
+          actionId: "approve",
+          value: tokenValue,
+          values: { notes: "lgtm" },
+        })
+      );
+      expect(clickRes.status).toBe(200);
+      await readSseEvents(clickRes);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0] as [
+        string,
+        RequestInit,
+      ];
+      expect(calledUrl).toBe("https://workflow.internal/hook/abc");
+      const callbackBody = JSON.parse(calledInit.body as string) as Record<
+        string,
+        unknown
+      >;
+      expect(callbackBody).toMatchObject({
+        type: "action",
+        actionId: "approve",
+        value: "orig-val",
+        values: { notes: "lgtm" },
+        user: { id: "u-test", name: "Test User" },
+        threadId: "web:u-test:conv-cb",
+        messageId: cardEvent?.id,
+        receipt: expect.any(String),
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("returns 401 when getUser returns null for an action request", async () => {
+    const { chat } = buildChat({ getUser: () => null });
+    const handler = vi.fn();
+    chat.onAction(handler);
+
+    const response = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "conv-1",
+        messageId: "card-1",
+        actionId: "approve",
+      })
+    );
+    expect(response.status).toBe(401);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    [
+      "missing conversationId",
+      { type: "action", messageId: "m1", actionId: "a1" },
+    ],
+    [
+      "colon in conversationId",
+      {
+        type: "action",
+        conversationId: "bad:id",
+        messageId: "m1",
+        actionId: "a1",
+      },
+    ],
+    [
+      "missing messageId",
+      { type: "action", conversationId: "c1", actionId: "a1" },
+    ],
+    [
+      "missing actionId",
+      { type: "action", conversationId: "c1", messageId: "m1" },
+    ],
+    [
+      "non-string value",
+      {
+        type: "action",
+        conversationId: "c1",
+        messageId: "m1",
+        actionId: "a1",
+        value: 42,
+      },
+    ],
+    [
+      "non-object values",
+      {
+        type: "action",
+        conversationId: "c1",
+        messageId: "m1",
+        actionId: "a1",
+        values: ["bad"],
+      },
+    ],
+    [
+      "non-string entry in values",
+      {
+        type: "action",
+        conversationId: "c1",
+        messageId: "m1",
+        actionId: "a1",
+        values: { count: 3 },
+      },
+    ],
+    [
+      "non-string runId",
+      {
+        type: "action",
+        conversationId: "c1",
+        messageId: "m1",
+        actionId: "a1",
+        runId: 99,
+      },
+    ],
+  ])("returns 400 for an action request with %s", async (_label, body) => {
+    const { chat } = buildChat({});
+    const handler = vi.fn();
+    chat.onAction(handler);
+
+    const response = await chat.webhooks.web(makeWebRequest(body));
+    expect(response.status).toBe(400);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("strips prototype-pollution keys from action values", async () => {
+    const { chat } = buildChat({});
+    const cardId = await postCard(
+      chat,
+      "c1",
+      Card({
+        title: "Form",
+        children: [
+          TextInput({ id: "ok", label: "Ok", optional: true }),
+          Actions([Button({ id: "save", label: "Save" })]),
+        ],
+      })
+    );
+    let receivedValues: Record<string, string> | undefined;
+    chat.onAction("save", (event) => {
+      receivedValues = event.values;
+    });
+
+    const rawBody = `{"type":"action","conversationId":"c1","messageId":"${cardId}","actionId":"save","values":{"__proto__":"bad","constructor":"bad","ok":"good"}}`;
+    const response = await chat.webhooks.web(
+      new Request("https://example.com/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: rawBody,
+      })
+    );
+    expect(response.status).toBe(200);
+    await readSseEvents(response);
+    expect(receivedValues).toEqual({ ok: "good" });
+    expect(Object.hasOwn(receivedValues ?? {}, "__proto__")).toBe(false);
+    expect(Object.hasOwn(receivedValues ?? {}, "constructor")).toBe(false);
+  });
+
+  it("propagates action handler errors on both ai-sdk and ag-ui protocols", async () => {
+    const { chat: aiChat } = buildChat({});
+    const aiCardId = await postCard(
+      aiChat,
+      "c1",
+      Card({
+        title: "Boom",
+        children: [Actions([Button({ id: "boom", label: "Boom" })])],
+      })
+    );
+    aiChat.onAction("boom", () => {
+      throw new Error("action failed");
+    });
+
+    const aiRes = await aiChat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "c1",
+        messageId: aiCardId,
+        actionId: "boom",
+      })
+    );
+    expect(aiRes.status).toBe(200);
+    const aiEvents = (await readSseEvents(aiRes)) as Array<{
+      type: string;
+      errorText?: string;
+    }>;
+    expect(aiEvents.find((e) => e.type === "error")?.errorText).toBe(
+      "action failed"
+    );
+
+    const agAdapter = createWebAdapter({
+      userName: "testbot",
+      getUser: () => TEST_USER,
+      protocol: "ag-ui",
+    });
+    const agChat = new Chat({
+      userName: "testbot",
+      adapters: { web: agAdapter },
+      state: createMemoryState(),
+    });
+    const agCardId = await postCard(
+      agChat,
+      "c1",
+      Card({
+        title: "Boom",
+        children: [Actions([Button({ id: "boom", label: "Boom" })])],
+      }),
+      "ag-ui"
+    );
+    agChat.onAction("boom", () => {
+      throw new Error("ag-ui action failed");
+    });
+
+    const agRes = await agChat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "c1",
+        messageId: agCardId,
+        actionId: "boom",
+        runId: "run-err",
+      })
+    );
+    const agEvents = (await readSseEvents(agRes)) as Array<{
+      type: string;
+      message?: string;
+    }>;
+    expect(agEvents.find((e) => e.type === "RUN_ERROR")?.message).toBe(
+      "ag-ui action failed"
+    );
+  });
+
+  it("dispatches action requests over the ag-ui protocol", async () => {
+    const adapter = createWebAdapter({
+      userName: "testbot",
+      getUser: () => TEST_USER,
+      protocol: "ag-ui",
+    });
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { web: adapter },
+      state: createMemoryState(),
+    });
+    const cardId = await postCard(
+      chat,
+      "conv-ag-act",
+      Card({
+        title: "Draft",
+        children: [Actions([Button({ id: "save", label: "Save" })])],
+      }),
+      "ag-ui"
+    );
+    const updatedCard = Card({ title: "Done", children: [CardText("Saved")] });
+
+    chat.onAction("save", async (event) => {
+      await event.adapter.editMessage(
+        event.threadId,
+        event.messageId,
+        updatedCard
+      );
+      await event.thread?.post("Saved!");
+    });
+
+    const response = await chat.webhooks.web(
+      makeWebRequest({
+        type: "action",
+        conversationId: "conv-ag-act",
+        messageId: cardId,
+        actionId: "save",
+        runId: "run-9",
+      })
+    );
+    expect(response.status).toBe(200);
+    const events = (await readSseEvents(response)) as Array<{
+      type: string;
+      name?: string;
+      value?: unknown;
+      delta?: string;
+    }>;
+    expect(events[0]).toEqual({
+      type: "RUN_STARTED",
+      threadId: "conv-ag-act",
+      runId: "run-9",
+    });
+    expect(events.find((e) => e.type === "CUSTOM")).toEqual({
+      type: "CUSTOM",
+      name: "card",
+      value: { id: cardId, card: updatedCard },
+    });
+    expect(
+      events
+        .filter((e) => e.type === "TEXT_MESSAGE_CONTENT")
+        .map((e) => e.delta)
+        .join("")
+    ).toBe("Saved!");
+    expect(events.at(-1)).toEqual({
+      type: "RUN_FINISHED",
+      threadId: "conv-ag-act",
+      runId: "run-9",
+    });
+  });
+});
+
+describe("sendWebAction — client helper", () => {
+  it("replaces an existing data-card in place without adding a new message", async () => {
+    const { chat } = buildChat({});
+    const initialCard = Card({
+      title: "Approve deploy?",
+      children: [
+        Actions([
+          Button({ id: "approve", label: "Approve", style: "primary" }),
+        ]),
+      ],
+    });
+    const resolvedCard = Card({
+      title: "Approve deploy?",
+      children: [CardText("Approved.")],
+    });
+
+    chat.onDirectMessage(async (thread) => {
+      await thread.post(initialCard);
+    });
+    chat.onAction("approve", async (event) => {
+      await event.adapter.editMessage(
+        event.threadId,
+        event.messageId,
+        resolvedCard
+      );
+    });
+
+    const assistantMsg = await sendWithAiSdkClient(chat);
+    const cardPart = assistantMsg.parts.find((p) => p.type === "data-card");
+    expect(cardPart?.type).toBe("data-card");
+    const cardId = cardPart?.type === "data-card" ? cardPart.id : undefined;
+    expect(cardId).toEqual(expect.any(String));
+
+    let messages: WebUIMessage[] = [assistantMsg];
+    await sendWebAction<WebUIMessage>({
+      api: "https://example.com/api/chat",
+      conversationId: "conv-client",
+      action: { actionId: "approve", messageId: cardId as string },
+      options: {
+        fetch: (input, init) => chat.webhooks.web(new Request(input, init)),
+      },
+      updateMessages: (updater) => {
+        messages = updater(messages);
+      },
+    });
+
+    expect(messages).toHaveLength(1);
+    expect(renderedParts(messages[0])).toEqual([
+      { type: "data-card", id: cardId, data: resolvedCard },
+    ]);
+  });
+
+  it("applies both an in-place card edit and a streamed follow-up reply", async () => {
+    const { chat } = buildChat({});
+    const initialCard = Card({
+      title: "Run check?",
+      children: [Actions([Button({ id: "run", label: "Run" })])],
+    });
+    const updatedCard = Card({
+      title: "Run check?",
+      children: [CardText("Running...")],
+    });
+    const resultCard = Card({
+      title: "Result",
+      children: [CardText("All passed.")],
+    });
+
+    chat.onDirectMessage(async (thread) => {
+      await thread.post(initialCard);
+    });
+    chat.onAction("run", async (event) => {
+      await event.adapter.editMessage(
+        event.threadId,
+        event.messageId,
+        updatedCard
+      );
+      async function* gen(): AsyncGenerator<string | StreamChunk> {
+        yield { type: "plan_update", title: "Verify" };
+        yield { type: "reasoning", text: "Checking..." };
+        yield {
+          type: "task_update",
+          id: "t1",
+          title: "Tests",
+          status: "in_progress",
+        };
+        yield "Done ";
+        yield {
+          type: "task_update",
+          id: "t1",
+          title: "Tests",
+          status: "complete",
+        };
+        yield "now.";
+      }
+      await event.thread?.post(gen());
+      await event.thread?.post(resultCard);
+    });
+
+    const assistantMsg = await sendWithAiSdkClient(chat);
+    const cardPart = assistantMsg.parts.find((p) => p.type === "data-card");
+    const cardId =
+      cardPart?.type === "data-card" ? (cardPart.id as string) : "";
+
+    let messages: WebUIMessage[] = [assistantMsg];
+    await sendWebAction<WebUIMessage>({
+      api: "https://example.com/api/chat",
+      conversationId: "conv-client",
+      action: { actionId: "run", messageId: cardId },
+      options: {
+        fetch: (input, init) => chat.webhooks.web(new Request(input, init)),
+      },
+      updateMessages: (updater) => {
+        messages = updater(messages);
+      },
+    });
+
+    expect(messages).toHaveLength(2);
+    expect(renderedParts(messages[0])).toEqual([
+      { type: "data-card", id: cardId, data: updatedCard },
+    ]);
+    expect(renderedParts(messages[1])).toEqual([
+      {
+        type: "data-plan",
+        id: messages[1].id,
+        data: { title: "Verify" },
+      },
+      { type: "reasoning", text: "Checking..." },
+      {
+        type: "data-task",
+        id: "t1",
+        data: { id: "t1", title: "Tests", status: "complete" },
+      },
+      { type: "text", text: "Done now." },
+      { type: "data-card", id: expect.any(String), data: resultCard },
+    ]);
+  });
+
+  it("keeps reused data-task ids scoped to the new action reply instead of overwriting history", async () => {
+    const { chat } = buildChat({});
+    const card = Card({
+      title: "Run again?",
+      children: [Actions([Button({ id: "rerun", label: "Rerun" })])],
+    });
+
+    chat.onDirectMessage(async (thread) => {
+      async function* gen(): AsyncGenerator<string | StreamChunk> {
+        yield {
+          type: "task_update",
+          id: "t1",
+          title: "Initial search",
+          status: "complete",
+        };
+      }
+      await thread.post(gen());
+      await thread.post(card);
+    });
+
+    chat.onAction("rerun", async (event) => {
+      async function* gen(): AsyncGenerator<string | StreamChunk> {
+        yield {
+          type: "task_update",
+          id: "t1",
+          title: "Follow-up search",
+          status: "in_progress",
+        };
+      }
+      await event.thread?.post(gen());
+    });
+
+    const assistantMsg = await sendWithAiSdkClient(chat);
+    const cardPart = assistantMsg.parts.find((p) => p.type === "data-card");
+    const cardId =
+      cardPart?.type === "data-card" ? (cardPart.id as string) : "";
+
+    let messages: WebUIMessage[] = [assistantMsg];
+    await sendWebAction<WebUIMessage>({
+      api: "https://example.com/api/chat",
+      conversationId: "conv-client",
+      action: { actionId: "rerun", messageId: cardId },
+      options: {
+        fetch: (input, init) => chat.webhooks.web(new Request(input, init)),
+      },
+      updateMessages: (updater) => {
+        messages = updater(messages);
+      },
+    });
+
+    expect(messages).toHaveLength(2);
+    expect(renderedParts(messages[0])).toEqual([
+      {
+        type: "data-task",
+        id: "t1",
+        data: { id: "t1", title: "Initial search", status: "complete" },
+      },
+      { type: "data-card", id: cardId, data: card },
+    ]);
+    expect(renderedParts(messages[1])).toEqual([
+      {
+        type: "data-task",
+        id: "t1",
+        data: { id: "t1", title: "Follow-up search", status: "in_progress" },
+      },
+    ]);
+  });
+
+  it("routes interleaved text streams by wire id and handles fragmented CRLF framing", async () => {
+    const encoder = new TextEncoder();
+    const chunks = [
+      'data: {"type":"start","messageId":"reply-1"}\r',
+      '\n\r\ndata: {"type":"text-start","id":"a"}\r\n\r\n',
+      'data: {"type":"text-start","id":"b"}\r\n\r\n',
+      'data: {"type":"text-delta","id":"a","delta":"A1"}\r\n\r\n',
+      'data: {"type":"text-delta","id":"b","delta":"B1"}\r\n\r\n',
+      'data: {"type":"text-delta","id":"a","delta":"A2"}\r\n\r\n',
+      'data: {"type":"text-delta","id":"b","delta":"B2"}\r\n\r\n',
+      'data: {"type":"text-end","id":"a"}\r\n\r\n',
+      'data: {"type":"text-end","id":"b"}\r\n\r\n',
+      "data: [DONE]\r",
+      "\n\r\n",
+    ];
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const piece of chunks) {
+          controller.enqueue(encoder.encode(piece));
+        }
+        controller.close();
+      },
+    });
+
+    let messages: WebUIMessage[] = [];
+    await sendWebAction<WebUIMessage>({
+      api: "https://example.com/api/chat",
+      conversationId: "conv-1",
+      action: { actionId: "go", messageId: "card-1" },
+      options: {
+        fetch: () =>
+          Promise.resolve(
+            new Response(body, {
+              headers: { "content-type": "text/event-stream" },
+            })
+          ),
+      },
+      updateMessages: (updater) => {
+        messages = updater(messages);
+      },
+    });
+
+    expect(messages).toHaveLength(1);
+    expect(renderedParts(messages[0])).toEqual([
+      { type: "text", text: "A1A2" },
+      { type: "text", text: "B1B2" },
+    ]);
+  });
+
+  it("finalizes streaming parts on error, respects isActive, and rejects non-SSE 200 responses", async () => {
+    // Non-SSE 200 (e.g. HTML login redirect) must reject.
+    await expect(
+      sendWebAction<WebUIMessage>({
+        api: "https://example.com/api/chat",
+        conversationId: "conv-1",
+        action: { actionId: "go", messageId: "card-1" },
+        options: {
+          fetch: () =>
+            Promise.resolve(
+              new Response("<html>login</html>", {
+                status: 200,
+                headers: { "content-type": "text/html" },
+              })
+            ),
+        },
+        updateMessages: () => {},
+      })
+    ).rejects.toThrow("Expected text/event-stream");
+
+    // Mid-stream JSON parse error cancels body and marks open parts done.
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    const brokenStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'data: {"type":"start","messageId":"r1"}\n\n' +
+              'data: {"type":"text-start","id":"t1"}\n\n' +
+              'data: {"type":"text-delta","id":"t1","delta":"partial"}\n\n' +
+              "data: {not-json\n\n"
+          )
+        );
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    let messages: WebUIMessage[] = [];
+    await expect(
+      sendWebAction<WebUIMessage>({
+        api: "https://example.com/api/chat",
+        conversationId: "conv-1",
+        action: { actionId: "go", messageId: "card-1" },
+        options: {
+          fetch: () =>
+            Promise.resolve(
+              new Response(brokenStream, {
+                headers: { "content-type": "text/event-stream" },
+              })
+            ),
+        },
+        updateMessages: (updater) => {
+          messages = updater(messages);
+        },
+      })
+    ).rejects.toThrow();
+    expect(cancelled).toBe(true);
+    expect(messages[0]?.parts[0]).toEqual({
+      type: "text",
+      text: "partial",
+      state: "done",
+    });
+
+    // isActive returning false drops updates (prevents stale thread bleed).
+    let active = true;
+    const staleMessages: WebUIMessage[] = [];
+    await sendWebAction<WebUIMessage>({
+      api: "https://example.com/api/chat",
+      conversationId: "conv-1",
+      action: { actionId: "go", messageId: "card-1" },
+      isActive: () => active,
+      options: {
+        fetch: () => {
+          active = false;
+          return Promise.resolve(
+            new Response(
+              'data: {"type":"start","messageId":"r2"}\n\n' +
+                'data: {"type":"text-start","id":"t1"}\n\n' +
+                'data: {"type":"text-delta","id":"t1","delta":"stale"}\n\n' +
+                'data: {"type":"text-end","id":"t1"}\n\n',
+              { headers: { "content-type": "text/event-stream" } }
+            )
+          );
+        },
+      },
+      updateMessages: (updater) => {
+        staleMessages.splice(
+          0,
+          staleMessages.length,
+          ...updater(staleMessages)
+        );
+      },
+    });
+    expect(staleMessages).toEqual([]);
+  });
+
+  it("serializes sendAction and sendMessage on framework useChat wrappers", async () => {
+    let releaseAction!: () => void;
+    const actionGate = new Promise<void>((resolve) => {
+      releaseAction = resolve;
+    });
+    const encoder = new TextEncoder();
+    const pendingStream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(
+          encoder.encode('data: {"type":"start","messageId":"a1"}\n\n')
+        );
+        await actionGate;
+        controller.enqueue(
+          encoder.encode(
+            'data: {"type":"text-start","id":"t1"}\n\n' +
+              'data: {"type":"text-delta","id":"t1","delta":"ok"}\n\n' +
+              'data: {"type":"text-end","id":"t1"}\n\n' +
+              'data: {"type":"finish"}\n\n'
+          )
+        );
+        controller.close();
+      },
+    });
+
+    const chat = useVueChat<WebUIMessage>({
+      api: "https://example.com/api/chat",
+      threadId: "conv-serial",
+    });
+    expect(chat.isActionPending).toBe(false);
+
+    const actionPromise = chat.sendAction(
+      { actionId: "go", messageId: "card-1" },
+      {
+        fetch: () =>
+          Promise.resolve(
+            new Response(pendingStream, {
+              headers: { "content-type": "text/event-stream" },
+            })
+          ),
+      }
+    );
+    expect(chat.isActionPending).toBe(true);
+
+    // Concurrent sendAction, sendMessage, and regenerate are rejected while the action is in flight.
+    await expect(
+      chat.sendAction({ actionId: "go", messageId: "card-1" })
+    ).rejects.toThrow("already in progress");
+    await expect(chat.sendMessage({ text: "hi" })).rejects.toThrow(
+      "card action is in progress"
+    );
+    await expect(chat.regenerate()).rejects.toThrow(
+      "card action is in progress"
+    );
+
+    releaseAction();
+    await actionPromise;
+    expect(chat.isActionPending).toBe(false);
+    expect(chat.messages).toHaveLength(1);
+    expect(renderedParts(chat.messages[0])).toEqual([
+      { type: "text", text: "ok" },
+    ]);
+  });
+
+  it("rewinds across action-appended assistant messages when calling regenerate()", async () => {
+    const { chat: bot } = buildChat({});
+    let turn = 0;
+    bot.onDirectMessage(async (thread) => {
+      turn++;
+      await thread.post(
+        Card({
+          title: `Card v${turn}`,
+          children: [Actions([Button({ id: "go", label: "Go" })])],
+        })
+      );
+    });
+    bot.onAction("go", async (event) => {
+      await event.thread?.post("Action reply");
+    });
+
+    const chat = useVueChat<WebUIMessage>({
+      api: "https://example.com/api/chat",
+      threadId: "conv-regen",
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) =>
+        bot.webhooks.web(new Request(input, init))
+      );
+    try {
+      await chat.sendMessage({ text: "hello" });
+      expect(chat.messages).toHaveLength(2);
+      const cardPart = chat.messages[1]?.parts.find(
+        (p) => p.type === "data-card"
+      );
+      const cardId =
+        cardPart?.type === "data-card" ? (cardPart.id as string) : "";
+
+      await chat.sendAction({ actionId: "go", messageId: cardId });
+      // History is now [user, assistant(card), assistant(action reply)].
+      expect(chat.messages.map((m) => m.role)).toEqual([
+        "user",
+        "assistant",
+        "assistant",
+      ]);
+
+      // Calling regenerate() rewinds past both assistant messages so the server
+      // receives a history ending in the user message (HTTP 200, not 400).
+      await chat.regenerate();
+      expect(chat.error).toBeUndefined();
+      expect(chat.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+      const regeneratedCard = chat.messages[1]?.parts.find(
+        (p) => p.type === "data-card"
+      );
+      expect(
+        regeneratedCard?.type === "data-card" ? regeneratedCard.data.title : ""
+      ).toBe("Card v2");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("rejects on HTTP errors and SSE error chunks", async () => {
+    const { chat: unauthChat } = buildChat({ getUser: () => null });
+    let messages: WebUIMessage[] = [];
+    await expect(
+      sendWebAction<WebUIMessage>({
+        api: "https://example.com/api/chat",
+        conversationId: "conv-1",
+        action: { actionId: "go", messageId: "card-1" },
+        options: {
+          fetch: (input, init) =>
+            unauthChat.webhooks.web(new Request(input, init)),
+        },
+        updateMessages: (updater) => {
+          messages = updater(messages);
+        },
+      })
+    ).rejects.toThrow("Unauthorized");
+
+    const { chat: errChat } = buildChat({});
+    let postedCardId = "";
+    errChat.onDirectMessage(async (thread) => {
+      const sent = await thread.post(
+        Card({
+          title: "Fail",
+          children: [Actions([Button({ id: "fail", label: "Fail" })])],
+        })
+      );
+      postedCardId = sent.id;
+    });
+    const postRes = await errChat.webhooks.web(
+      makeWebRequest({ id: "conv-1", messages: [makeUserMessage("show")] })
+    );
+    await readSseEvents(postRes);
+
+    errChat.onAction("fail", () => {
+      throw new Error("boom");
+    });
+    await expect(
+      sendWebAction<WebUIMessage>({
+        api: "https://example.com/api/chat",
+        conversationId: "conv-1",
+        action: { actionId: "fail", messageId: postedCardId },
+        options: {
+          fetch: (input, init) =>
+            errChat.webhooks.web(new Request(input, init)),
+        },
+        updateMessages: (updater) => {
+          messages = updater(messages);
+        },
+      })
+    ).rejects.toThrow("boom");
   });
 });

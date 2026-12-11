@@ -137,7 +137,7 @@ Optional `tooltip` is hover text for the button. Teams renders it; other adapter
 <Button id="approve" tooltip="Approve the request">Approve</Button>
 ```
 
-Optional `visibleTo` lists the user IDs that can see the button. Slack renders it with `visible_to_user_ids`, and everyone else in the conversation won't see the button. Other adapters ignore it and show the button to everyone:
+Optional `visibleTo` lists the user IDs that can see the button. Slack renders it with `visible_to_user_ids`, and the Web adapter filters buttons out of `data-card` payloads for users not in the list (and rejects actions for filtered buttons). Other adapters ignore it and show the button to everyone:
 
 ```tsx title="lib/bot.tsx"
 <Button id="approve" style="primary" visibleTo={[event.user.userId]}>
@@ -305,7 +305,7 @@ On Slack, tables render as paginated, sortable [data tables](https://docs.slack.
 
 ### Chart
 
-Data visualization with pie, bar, area, and line charts. Renders as a native [data visualization](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block) on Slack; other platforms fall back to the chart's data rendered as a text table.
+Data visualization with pie, bar, area, and line charts. Renders as a native [data visualization](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block) on Slack, streams raw chart data inside `data-card` on Web, and falls back to a text table on other platforms.
 
 ```tsx title="lib/bot.tsx" lineNumbers
 <Chart
