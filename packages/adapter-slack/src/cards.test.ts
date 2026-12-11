@@ -254,7 +254,7 @@ describe("cardToBlockKit", () => {
     expect(elements[3]).not.toHaveProperty("visible_to_user_ids");
   });
 
-  it("deduplicates visibleTo and omits visible_to_user_ids above Slack's 10-user limit", () => {
+  it("deduplicates visibleTo and throws ValidationError above Slack's 10-user limit", () => {
     const tenUsers = Array.from({ length: 10 }, (_, i) => `U${i + 1}`);
     const elevenWithDup = [...tenUsers, "U1"];
     const elevenUnique = [...tenUsers, "U11"];
@@ -264,12 +264,6 @@ describe("cardToBlockKit", () => {
         Actions([
           Button({ id: "ten", label: "Ten", visibleTo: tenUsers }),
           Button({ id: "deduped", label: "Deduped", visibleTo: elevenWithDup }),
-          Button({ id: "eleven", label: "Eleven", visibleTo: elevenUnique }),
-          LinkButton({
-            url: "https://example.com",
-            label: "Eleven Link",
-            visibleTo: elevenUnique,
-          }),
         ]),
       ],
     });
@@ -280,8 +274,38 @@ describe("cardToBlockKit", () => {
 
     expect(elements[0].visible_to_user_ids).toEqual(tenUsers);
     expect(elements[1].visible_to_user_ids).toEqual(tenUsers);
-    expect(elements[2]).not.toHaveProperty("visible_to_user_ids");
-    expect(elements[3]).not.toHaveProperty("visible_to_user_ids");
+
+    expect(() =>
+      cardToBlockKit(
+        Card({
+          children: [
+            Actions([
+              Button({
+                id: "eleven",
+                label: "Eleven",
+                visibleTo: elevenUnique,
+              }),
+            ]),
+          ],
+        })
+      )
+    ).toThrow("at most 10 unique user IDs");
+
+    expect(() =>
+      cardToBlockKit(
+        Card({
+          children: [
+            Actions([
+              LinkButton({
+                url: "https://example.com",
+                label: "Eleven Link",
+                visibleTo: elevenUnique,
+              }),
+            ]),
+          ],
+        })
+      )
+    ).toThrow("at most 10 unique user IDs");
   });
 
   it("converts fields", () => {

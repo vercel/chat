@@ -253,11 +253,12 @@ function resolveVisibleToUserIds(
     return undefined;
   }
   const unique = [...new Set(visibleTo)];
-  // Slack rejects buttons with more than 10 visible_to_user_ids. Omit the
-  // visibility hint instead of truncating (which would hide the button from
-  // later authorized users) or failing the post with invalid_blocks.
+  // Slack rejects buttons with more than 10 visible_to_user_ids. Throw
+  // instead of silently broadening visibility or dropping recipients.
   if (unique.length > LIMITS.buttonVisibleToUserIds) {
-    return undefined;
+    throw new SlackBlockError(
+      `Slack supports at most ${LIMITS.buttonVisibleToUserIds} unique user IDs in button visibleTo (got ${unique.length})`
+    );
   }
   return unique;
 }

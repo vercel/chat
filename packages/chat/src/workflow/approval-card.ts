@@ -9,6 +9,10 @@ import {
 
 export const APPROVE_ACTION_ID = "approve";
 export const DENY_ACTION_ID = "deny";
+// Slack enforces a 10-item cap on `visible_to_user_ids`; omit the display hint
+// above that so approvals with >10 approvers still post while server-side
+// `approvers` enforcement applies to the full list.
+const MAX_APPROVAL_VISIBLE_TO_USERS = 10;
 
 /** Options describing the approval card posted by `requestApproval`. */
 export interface ApprovalCardOptions {
@@ -64,9 +68,13 @@ export function buildApprovalCard(
   options: BuildApprovalCardOptions,
   webhookUrl: string
 ): CardElement {
-  const approvers = options.approvers?.length
+  const uniqueApprovers = options.approvers?.length
     ? [...new Set(options.approvers)]
     : undefined;
+  const visibleTo =
+    uniqueApprovers && uniqueApprovers.length <= MAX_APPROVAL_VISIBLE_TO_USERS
+      ? uniqueApprovers
+      : undefined;
   return Card({
     title: options.title,
     subtitle: options.subtitle,
@@ -78,14 +86,14 @@ export function buildApprovalCard(
           label: options.approveLabel ?? "Approve",
           style: "primary",
           callbackUrl: webhookUrl,
-          ...(approvers ? { visibleTo: [...approvers] } : {}),
+          ...(visibleTo ? { visibleTo: [...visibleTo] } : {}),
         }),
         Button({
           id: DENY_ACTION_ID,
           label: options.denyLabel ?? "Deny",
           style: "danger",
           callbackUrl: webhookUrl,
-          ...(approvers ? { visibleTo: [...approvers] } : {}),
+          ...(visibleTo ? { visibleTo: [...visibleTo] } : {}),
         }),
       ]),
     ],

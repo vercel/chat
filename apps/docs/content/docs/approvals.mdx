@@ -64,7 +64,7 @@ chat.registerSingleton();
 | `fields` | `Record<string, string>` | Key/value pairs rendered as a bold-label list |
 | `approveLabel` / `denyLabel` | `string` | Button labels. Default: "Approve" / "Deny" |
 | `timeout` | `` number \| `${number}${"ms"\|"s"\|"m"\|"h"\|"d"}` `` | Give up after this long. Omit to wait indefinitely |
-| `approvers` | `string[]` | Non-empty list of user IDs allowed to decide. Sets `visibleTo` on the Approve and Deny buttons (hidden from others on Slack, up to Slack's 10-user limit) and rejects clicks from anyone else |
+| `approvers` | `string[]` | User IDs allowed to decide. Sets `visibleTo` on the Approve and Deny buttons when 1 to 10 unique IDs are given (hidden from others on Slack) and rejects clicks from anyone else (an empty array authorizes no one) |
 
 ## Result
 
@@ -82,7 +82,7 @@ Anyone who can see the card can decide the approval. When someone clicks, Chat S
 
 The `Chat` instance that handles the click and the one that runs the workflow must use the same state adapter, such as Redis or Postgres, so the workflow can find the receipt. The memory state adapter works only when both run in the same process. The thread you pass must also come from Chat SDK, such as the one a handler receives or one from `bot.thread()` or `bot.openDM()`. `requestApproval` throws when given a custom `Thread` implementation.
 
-If only certain people should decide, pass a non-empty `approvers` list with their user IDs. `requestApproval` sets `visibleTo` on the Approve and Deny buttons from `approvers`, so Slack hides them from other users via `visible_to_user_ids` when there are 10 or fewer unique approvers (above Slack's 10-user limit, Slack renders the buttons to everyone while `requestApproval` still enforces the full allowlist server-side). When anyone outside `approvers` clicks (for example on platforms that ignore `visibleTo`, or when more than 10 approvers are listed on Slack), the bot posts a notice in the thread, refreshes the card's buttons so an approver can still decide, and keeps the workflow waiting:
+If only certain people should decide, pass `approvers` with their user IDs. `requestApproval` sets `visibleTo` on the Approve and Deny buttons when there are 1 to 10 unique approvers, so Slack hides them from other users via `visible_to_user_ids` (above Slack's 10-user limit, `visibleTo` is omitted so the card still posts while `requestApproval` enforces the full allowlist server-side; an empty `approvers: []` array authorizes no one). When anyone outside `approvers` clicks (for example on platforms that ignore `visibleTo`, or when more than 10 approvers are listed on Slack), the bot posts a notice in the thread, refreshes the card's buttons so an approver can still decide, and keeps the workflow waiting:
 
 ```typescript
 await requestApproval(thread, {

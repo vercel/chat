@@ -380,6 +380,28 @@ describe("buildApprovalCard", () => {
       undefined,
       undefined,
     ]);
+
+    const tenApprovers = Array.from({ length: 10 }, (_, i) => `U_${i + 1}`);
+    const atLimit = buildApprovalCard(
+      { title: "Deploy?", approvers: [...tenApprovers, "U_1"] },
+      "https://example.com/webhook/t"
+    );
+    expect(cardButtons(atLimit).map((b) => b.visibleTo)).toEqual([
+      tenApprovers,
+      tenApprovers,
+    ]);
+
+    // Above Slack's 10-user cap, omit visibleTo so the card still posts while
+    // requestApproval enforces the full approvers list server-side.
+    const elevenApprovers = [...tenApprovers, "U_11"];
+    const overLimit = buildApprovalCard(
+      { title: "Deploy?", approvers: elevenApprovers },
+      "https://example.com/webhook/t"
+    );
+    expect(cardButtons(overLimit).map((b) => b.visibleTo)).toEqual([
+      undefined,
+      undefined,
+    ]);
   });
 });
 
@@ -690,14 +712,25 @@ describe("requestApproval", () => {
     expect(nextCalls).toBe(0);
   });
 
-  it("rejects an explicit empty approvers list before posting or creating a webhook", async () => {
-    const { thread, post, editMessage } = createFakeThread();
-    await expect(
-      requestApproval(thread, { title: "Deploy?", approvers: [] })
-    ).rejects.toThrow("requires `approvers` to be non-empty");
-    expect(post).not.toHaveBeenCalled();
-    expect(editMessage).not.toHaveBeenCalled();
-    expect(disposed).toBe(false);
+  it("keeps an explicit empty approvers list fail-closed without breaking replay", async () => {
+    const run = startApproval({
+      title: "Deploy?",
+      approvers: [],
+      timeout: "1h",
+    });
+    await vi.waitFor(() => expect(run.post).toHaveBeenCalledOnce());
+
+    const aliceNonce = await mintReceipt({ user: ALICE });
+    expect(
+      await sendForged(run, callbackBody({ user: ALICE, receipt: aliceNonce }))
+    ).toEqual(REARMED_ONCE);
+
+    await vi.waitFor(() => expect(sleepResolvers.length).toBeGreaterThan(0));
+    elapseTimeout();
+    await expect(run.pending).resolves.toEqual({
+      approved: false,
+      timedOut: true,
+    });
   });
 
   it("snapshots approvers at request start so later caller mutation cannot change authorization", async () => {

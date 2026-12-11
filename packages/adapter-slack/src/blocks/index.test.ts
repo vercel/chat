@@ -155,7 +155,7 @@ describe("Slack Block Kit primitives", () => {
     expect(elements[3]).not.toHaveProperty("visible_to_user_ids");
   });
 
-  it("deduplicates visibleTo and omits visible_to_user_ids above Slack's 10-user limit", () => {
+  it("deduplicates visibleTo and throws SlackBlockError above Slack's 10-user limit", () => {
     const tenUsers = Array.from({ length: 10 }, (_, i) => `U${i + 1}`);
     const elevenWithDup = [...tenUsers, "U1"];
     const elevenUnique = [...tenUsers, "U11"];
@@ -176,18 +176,6 @@ describe("Slack Block Kit primitives", () => {
               type: "button",
               visibleTo: elevenWithDup,
             },
-            {
-              id: "eleven-btn",
-              label: "Eleven",
-              type: "button",
-              visibleTo: elevenUnique,
-            },
-            {
-              label: "Eleven Link",
-              type: "link-button",
-              url: "https://example.com",
-              visibleTo: elevenUnique,
-            },
           ],
           type: "actions",
         },
@@ -199,8 +187,42 @@ describe("Slack Block Kit primitives", () => {
     ).elements;
     expect(elements[0].visible_to_user_ids).toEqual(tenUsers);
     expect(elements[1].visible_to_user_ids).toEqual(tenUsers);
-    expect(elements[2]).not.toHaveProperty("visible_to_user_ids");
-    expect(elements[3]).not.toHaveProperty("visible_to_user_ids");
+
+    expect(() =>
+      cardToSlackBlocks(
+        card([
+          {
+            children: [
+              {
+                id: "eleven-btn",
+                label: "Eleven",
+                type: "button",
+                visibleTo: elevenUnique,
+              },
+            ],
+            type: "actions",
+          },
+        ])
+      )
+    ).toThrow("at most 10 unique user IDs");
+
+    expect(() =>
+      cardToSlackBlocks(
+        card([
+          {
+            children: [
+              {
+                label: "Eleven Link",
+                type: "link-button",
+                url: "https://example.com",
+                visibleTo: elevenUnique,
+              },
+            ],
+            type: "actions",
+          },
+        ])
+      )
+    ).toThrow("at most 10 unique user IDs");
   });
 
   it("converts actions", () => {

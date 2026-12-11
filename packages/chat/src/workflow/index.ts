@@ -62,11 +62,10 @@ export type ApprovalTimeout =
 
 export interface RequestApprovalOptions extends ApprovalCardOptions {
   /**
-   * User IDs allowed to decide. Must be non-empty when provided; omit to
-   * accept any user. Sets `visibleTo` on the Approve and Deny buttons so
-   * Slack hides them from other users (up to Slack's 10-user limit), while
-   * `requestApproval` still enforces the list server-side and posts a notice
-   * if anyone else clicks.
+   * User IDs allowed to decide. Omit to accept any user. Sets `visibleTo` on
+   * the Approve and Deny buttons when there are 1 to 10 unique approvers so
+   * Slack hides them from other users; `requestApproval` still enforces the
+   * full list server-side and posts a notice if anyone else clicks.
    */
   approvers?: string[];
   /**
@@ -234,14 +233,11 @@ export async function requestApproval(
   if (!hasStateAdapter(thread)) {
     throw new Error(UNSUPPORTED_THREAD_MESSAGE);
   }
-  if (options.approvers !== undefined && options.approvers.length === 0) {
-    throw new Error(
-      "requestApproval() requires `approvers` to be non-empty when provided; omit `approvers` to allow any user"
-    );
-  }
 
   // Snapshot approvers once so button visibility and click authorization
   // cannot diverge if the caller mutates its array while the workflow waits.
+  // An explicit empty array stays empty (fail-closed) to preserve replay
+  // compatibility with in-flight workflows.
   const approvers = options.approvers
     ? [...new Set(options.approvers)]
     : undefined;

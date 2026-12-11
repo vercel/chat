@@ -9,6 +9,7 @@ import {
   createEmojiConverter,
   mapButtonStyle,
   cardToFallbackText as sharedCardToFallbackText,
+  ValidationError,
 } from "@chat-adapter/shared";
 import type {
   ActionsElement,
@@ -293,7 +294,10 @@ function resolveVisibleToUserIds(
   }
   const unique = [...new Set(visibleTo)];
   if (unique.length > MAX_VISIBLE_TO_USER_IDS) {
-    return undefined;
+    throw new ValidationError(
+      "slack",
+      `Slack supports at most ${MAX_VISIBLE_TO_USER_IDS} unique user IDs in button visibleTo (got ${unique.length})`
+    );
   }
   return unique;
 }
