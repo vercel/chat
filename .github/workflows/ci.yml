@@ -196,7 +196,23 @@ jobs:
             echo "No packages selected for $SHARD" >&2
             exit 1
           fi
+          # Each dependency's own shard checks the published types. Integration
+          # tests run against the same JavaScript without rebuilding declarations.
+          if [[ "$SHARD" == integration ]]; then
+            export CHAT_INTEGRATION_JS_ONLY=1
+          fi
           pnpm turbo run build test "${filters[@]}" --output-logs=new-only
+
+      - name: Verify the integration shard built without declarations
+        if: matrix.shard == 'integration'
+        shell: bash
+        run: |
+          shopt -s globstar nullglob
+          declarations=(packages/*/dist/**/*.d.ts)
+          if (( ${#declarations[@]} )); then
+            printf 'Unexpected integration declaration: %s\n' "${declarations[@]}" >&2
+            exit 1
+          fi
 
   # Stable required check across Node versions and package shards.
   build-and-test:

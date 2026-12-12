@@ -9,7 +9,7 @@ export default defineConfig({
     webhook: "src/webhook/index.ts",
   },
   format: ["esm"],
-  dts: true,
+  dts: process.env.CHAT_INTEGRATION_JS_ONLY !== "1",
   clean: true,
   sourcemap: false,
   external: ["@slack/web-api", "@slack/socket-mode"],
