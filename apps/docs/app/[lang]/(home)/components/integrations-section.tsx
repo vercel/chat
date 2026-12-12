@@ -1,5 +1,3 @@
-import type { ReactNode } from "react";
-import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { CardSnippet } from "./card-snippet";
 import { sectionHeading } from "./styles";
@@ -8,7 +6,7 @@ interface Integration {
   description: string;
   href: string;
   pkg: string;
-  title: ReactNode;
+  title: string;
 }
 
 const integrations: Integration[] = [
@@ -33,11 +31,7 @@ const integrations: Integration[] = [
     href: "https://vercel.com/sandbox",
   },
   {
-    title: (
-      <span className="flex items-center gap-2">
-        Workflows <Badge>NEW</Badge>
-      </span>
-    ),
+    title: "Workflows",
     description:
       "Build durable chat agents that suspend, resume, and survive function timeouts.",
     pkg: "npm i workflow",
