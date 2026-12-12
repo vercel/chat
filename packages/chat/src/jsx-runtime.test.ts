@@ -133,23 +133,26 @@ describe("toCardElement", () => {
       id: "btn1",
       label: "Click Me",
       style: "primary",
+      value: "custom-value",
     });
     const actions = jsxs(Actions, { children: [button] });
     const cardElement = jsxs(Card, { children: [actions] });
     const card = toCardElement(cardElement);
 
-    expect(card?.children).toHaveLength(1);
-    const actionsEl = card?.children[0];
-    expect(actionsEl?.type).toBe("actions");
-    if (actionsEl?.type === "actions") {
-      expect(actionsEl.children).toHaveLength(1);
-      const btn = actionsEl.children[0];
-      if (btn.type === "button") {
-        expect(btn.id).toBe("btn1");
-        expect(btn.label).toBe("Click Me");
-        expect(btn.style).toBe("primary");
-      }
-    }
+    expect(card?.children).toMatchObject([
+      {
+        type: "actions",
+        children: [
+          {
+            type: "button",
+            id: "btn1",
+            label: "Click Me",
+            style: "primary",
+            value: "custom-value",
+          },
+        ],
+      },
+    ]);
   });
 
   it("converts Button with children as label", () => {
@@ -158,12 +161,10 @@ describe("toCardElement", () => {
     const cardElement = jsxs(Card, { children: [actions] });
     const card = toCardElement(cardElement);
 
-    if (card?.children[0]?.type === "actions") {
-      const btn = card.children[0].children[0];
-      if (btn.type === "button") {
-        expect(btn.label).toBe("Label from children");
-      }
-    }
+    expect(card?.children[0]).toMatchObject({
+      type: "actions",
+      children: [{ type: "button", label: "Label from children" }],
+    });
   });
 
   it("converts LinkButton elements", () => {
@@ -199,9 +200,10 @@ describe("toCardElement", () => {
     const cardElement = jsxs(Card, { children: [actions] });
     const card = toCardElement(cardElement);
 
-    if (card?.children[0]?.type === "actions") {
-      expect(card.children[0].children[0].label).toBe("Label from children");
-    }
+    expect(card?.children[0]).toMatchObject({
+      type: "actions",
+      children: [{ type: "link-button", label: "Label from children" }],
+    });
   });
 
   it("converts tooltip on Button and LinkButton", () => {
@@ -298,9 +300,10 @@ describe("toCardElement", () => {
     const cardElement = jsxs(Card, { children: [link] });
     const card = toCardElement(cardElement);
 
-    if (card?.children[0]?.type === "link") {
-      expect(card.children[0].label).toBe("Label from children");
-    }
+    expect(card?.children[0]).toMatchObject({
+      type: "link",
+      label: "Label from children",
+    });
   });
 
   it("converts Section elements", () => {
@@ -543,9 +546,7 @@ describe("edge cases", () => {
     const card = jsxs(Card, { children: [text] });
     const result = toCardElement(card);
 
-    if (result?.children[0]?.type === "text") {
-      expect(result.children[0].content).toBe("42");
-    }
+    expect(result?.children[0]).toMatchObject({ type: "text", content: "42" });
   });
 
   it("handles deeply nested Sections", () => {
@@ -558,24 +559,6 @@ describe("edge cases", () => {
     expect(result?.children[0].type).toBe("section");
     if (result?.children[0].type === "section") {
       expect(result.children[0].children[0].type).toBe("section");
-    }
-  });
-
-  it("handles Button with value prop", () => {
-    const button = jsx(Button, {
-      id: "btn",
-      label: "Click",
-      value: "custom-value",
-    });
-    const actions = jsxs(Actions, { children: [button] });
-    const card = jsxs(Card, { children: [actions] });
-    const result = toCardElement(card);
-
-    if (result?.children[0].type === "actions") {
-      const btn = result.children[0].children[0];
-      if (btn.type === "button") {
-        expect(btn.value).toBe("custom-value");
-      }
     }
   });
 

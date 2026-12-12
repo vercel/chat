@@ -132,9 +132,10 @@ describe("chat-sdk JSX runtime with actual JSX syntax", () => {
       );
       const result = toCardElement(element);
 
-      if (result?.children[0].type === "actions") {
-        expect(result.children[0].children[0].value).toBe("item-123");
-      }
+      expect(result?.children[0]).toMatchObject({
+        type: "actions",
+        children: [{ type: "button", value: "item-123" }],
+      });
     });
 
     it("creates LinkButton", () => {

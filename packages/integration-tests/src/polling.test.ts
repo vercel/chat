@@ -5,7 +5,14 @@ import {
   type TelegramUpdate,
 } from "@chat-adapter/telegram";
 import { Chat, ConsoleLogger, type Thread } from "chat";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Allow for the one-second retry delay plus the poller's wake-up interval.
+const retryWindowMs = 1100;
+// Albums need a second to settle, plus lock retries. New arrivals also
+// spend a second in the collection poll before the handler can run.
+const albumSettleMs = 1500;
+const albumDeliveryMs = 1000 + albumSettleMs;
 
 function deferred() {
   let resolve = () => {};
@@ -133,6 +140,8 @@ function fixture(
     async start(limit = 100, retryDelayMs = 10) {
       await bot.initialize();
       await adapter.startPolling({ limit, retryDelayMs, timeout: 1 });
+      // Let the poller process immediately available updates without advancing time.
+      await vi.advanceTimersByTimeAsync(0);
     },
     async stop() {
       await adapter.stopPolling();
@@ -141,7 +150,14 @@ function fixture(
   };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("Telegram polling admission", () => {
   const ordinary = message(1);
@@ -212,23 +228,16 @@ describe("Telegram polling admission", () => {
     test.bot.onReaction(fail);
     try {
       await test.start(100, 0);
-      await vi.waitFor(() => expect(test.polls.at(-1)?.offset).toBe(104), {
-        timeout: 3000,
-      });
-      await vi.waitFor(() => expect(received).toContain("telegram:3"), {
-        timeout: 5000,
-      });
+      expect(test.polls.at(-1)?.offset).toBe(104);
+      expect(fail).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
+      expect(fail).toHaveBeenCalledTimes(2);
+      expect(received).toContain("telegram:3");
       expect(received.filter((id) => id === "telegram:2")).toHaveLength(100);
-      // The album handler runs before the loop saves the checkpoint that drops
-      // it from pending, so wait for the save instead of reading right away.
-      await vi.waitFor(
-        async () =>
-          expect(await test.state.get(checkpoint)).toMatchObject({
-            offset: 104,
-            pending: [{ update }],
-          }),
-        { timeout: 5000 }
-      );
+      expect(await test.state.get(checkpoint)).toMatchObject({
+        offset: 104,
+        pending: [{ update }],
+      });
     } finally {
       await test.stop();
     }
@@ -258,13 +267,18 @@ describe("Telegram polling admission", () => {
     test.bot.onNewMention(handler);
     try {
       await test.start();
-      await vi.waitFor(() => expect(test.polls.length).toBeGreaterThan(1));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(test.polls.length).toBeGreaterThan(1);
       expect(test.polls.every((poll) => poll.offset === undefined)).toBe(true);
       expect(
         handler.mock.calls.filter(([thread]) => thread.id === "telegram:2")
       ).toHaveLength(1);
       failing = false;
-      await vi.waitFor(() => expect(test.polls.at(-1)?.offset).toBe(3));
+      await vi.advanceTimersByTimeAsync(20);
+      expect(test.polls.at(-1)?.offset).toBe(3);
+      expect(
+        handler.mock.calls.filter(([thread]) => thread.id === "telegram:2")
+      ).toHaveLength(1);
       expect(await test.state.get(checkpoint)).toMatchObject({
         offset: 3,
         pending: [{ update: ordinary }],
@@ -295,18 +309,22 @@ describe("Telegram polling admission", () => {
     test.bot.onReaction(handler);
     try {
       await test.start();
-      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2), {
-        timeout: 3000,
+      expect(test.polls.at(-1)?.offset).toBe(2);
+      expect(await test.state.get(checkpoint)).toMatchObject({
+        offset: 2,
+        pending: [{ update, attempts: 1, retryAt: Date.now() + 1000 }],
       });
-      expect(test.polls.some((poll) => poll.offset === 2)).toBe(true);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(handler).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(retryWindowMs - 999);
+      expect(handler).toHaveBeenCalledTimes(2);
       expect(await test.state.get(checkpoint)).toMatchObject({
         offset: 2,
         pending: [{ update }],
       });
       gate.resolve();
-      await vi.waitFor(async () =>
-        expect(await test.state.get(checkpoint)).toBeNull()
-      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await test.state.get(checkpoint)).toBeNull();
       expect(handler).toHaveBeenCalledTimes(2);
     } finally {
       gate.resolve();
@@ -323,14 +341,14 @@ describe("Telegram polling admission", () => {
     test.bot.onAction(pending);
     try {
       await test.start();
-      await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(1));
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(pending).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(retryWindowMs);
+      expect(failed).toHaveBeenCalledOnce();
       expect(test.polls).toHaveLength(1);
       gate.resolve();
-      await vi.waitFor(() => expect(test.polls.at(-1)?.offset).toBe(3));
-      await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(2), {
-        timeout: 3000,
-      });
+      await vi.advanceTimersByTimeAsync(retryWindowMs);
+      expect(test.polls.at(-1)?.offset).toBe(3);
+      expect(failed).toHaveBeenCalledTimes(2);
       expect(pending).toHaveBeenCalledTimes(1);
     } finally {
       gate.resolve();
@@ -353,7 +371,7 @@ describe("Telegram polling admission", () => {
     let saved: unknown;
     try {
       await first.start();
-      await vi.waitFor(() => expect(first.polls.at(-1)?.offset).toBe(2));
+      expect(first.polls.at(-1)?.offset).toBe(2);
       saved = await first.state.get(checkpoint);
       expect(saved).toMatchObject({ offset: 2, pending: [{ update }] });
     } finally {
@@ -371,10 +389,11 @@ describe("Telegram polling admission", () => {
     second.bot.onReaction(handler);
     try {
       await second.start();
-      await vi.waitFor(
-        async () => expect(await state.get(checkpoint)).toBeNull(),
-        { timeout: 3000 }
-      );
+      await vi.advanceTimersByTimeAsync(999);
+      expect(handler).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(retryWindowMs - 999);
+      expect(await state.get(checkpoint)).toBeNull();
+      expect(second.polls.length).toBeGreaterThan(0);
       expect(handler).toHaveBeenCalledOnce();
       expect(second.polls.every((poll) => poll.offset === 2)).toBe(true);
     } finally {
@@ -399,11 +418,13 @@ describe("Telegram polling admission", () => {
     });
     try {
       await test.start();
-      await vi.waitFor(() => expect(writing).toBe(true));
+      expect(writing).toBe(true);
+      await vi.advanceTimersByTimeAsync(retryWindowMs);
       expect(test.polls).toHaveLength(1);
       expect(await test.state.get(checkpoint)).toBeNull();
       gate.resolve();
-      await vi.waitFor(() => expect(test.polls.at(-1)?.offset).toBe(2));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(test.polls.at(-1)?.offset).toBe(2);
       expect(await test.state.get(checkpoint)).toMatchObject({
         offset: 2,
         pending: [{ update: ordinary }],
@@ -415,11 +436,11 @@ describe("Telegram polling admission", () => {
   });
 
   it.each([
-    ordinary,
-    command,
-    action,
-    reaction,
-  ])("preserves default webhook error handling for $update_id", async (update) => {
+    ["message", ordinary],
+    ["command", command],
+    ["action", action],
+    ["reaction", reaction],
+  ] as const)("preserves default webhook error handling for %s", async (_name, update) => {
     const test = fixture([]);
     const handler = vi.fn().mockRejectedValue(new Error("Admission failed"));
     test.bot.onNewMention(handler);
@@ -439,6 +460,7 @@ describe("Telegram polling admission", () => {
       expect(response.status).toBe(200);
       const results = await Promise.allSettled(tasks);
       expect(handler).toHaveBeenCalledOnce();
+      expect(results.length).toBeGreaterThan(0);
       expect(results.every((result) => result.status === "fulfilled")).toBe(
         true
       );
@@ -449,39 +471,29 @@ describe("Telegram polling admission", () => {
   });
 
   it("retries every member of a failed album", async () => {
-    const updates = [1, 2].map((id) => ({
-      update_id: id,
-      message: {
-        ...ordinary.message,
-        message_id: id,
-        media_group_id: "album",
-        photo: [
-          {
-            file_id: String(id),
-            file_unique_id: String(id),
-            width: 10,
-            height: 10,
-          },
-        ],
-      },
-    }));
-    const test = fixture(updates);
+    const test = fixture(album());
     const handler = vi
       .fn()
       .mockRejectedValueOnce(new Error("Admission failed"));
     test.bot.onNewMention(handler);
     try {
       await test.start();
-      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2), {
-        timeout: 5000,
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
+      expect(handler).toHaveBeenCalledOnce();
+      expect(await test.state.get(checkpoint)).toMatchObject({
+        offset: 3,
+        pending: album().map((update) => ({ update, attempts: 1 })),
       });
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
+      expect(handler).toHaveBeenCalledTimes(2);
       expect(test.polls.at(-1)?.offset).toBe(3);
       for (const [, received] of handler.mock.calls) {
-        expect(received.attachments).toHaveLength(2);
+        expect(received.attachments).toMatchObject([
+          { fetchMetadata: { fileId: "1" } },
+          { fetchMetadata: { fileId: "2" } },
+        ]);
       }
-      await vi.waitFor(async () =>
-        expect(await test.state.get(checkpoint)).toBeNull()
-      );
+      expect(await test.state.get(checkpoint)).toBeNull();
     } finally {
       await test.stop();
     }
@@ -530,16 +542,14 @@ describe("Telegram polling admission", () => {
     test.bot.onNewMention(handler);
     try {
       await test.start(1, 0);
-      await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce(), {
-        timeout: 5000,
-      });
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
+      expect(handler).toHaveBeenCalledOnce();
       test.deliver({
         ...message(3),
         message: { ...message(3).message, chat: { id: 2, type: "private" } },
       });
-      await vi.waitFor(() => expect(test.polls.at(-1)?.offset).toBe(4), {
-        timeout: 3000,
-      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(test.polls.at(-1)?.offset).toBe(4);
       expect(
         handler.mock.calls.some(([thread]) => thread.id === "telegram:2")
       ).toBe(true);
@@ -596,10 +606,15 @@ describe("Telegram polling admission", () => {
     test.bot.onNewMention(handler);
     try {
       await test.start();
-      await vi.waitFor(() => expect(test.polls.at(-1)?.offset).toBe(4));
+      expect(test.polls.at(-1)?.offset).toBe(4);
+      await vi.advanceTimersByTimeAsync(59_999);
       expect(handler).toHaveBeenCalledOnce();
       expect(handler.mock.calls[0][0].id).toBe("telegram:2");
       expect(await state.get(checkpoint)).toEqual({ offset: 4, pending });
+      await vi.advanceTimersByTimeAsync(albumSettleMs);
+      expect(handler).toHaveBeenCalledTimes(2);
+      expect(handler.mock.calls[1][0].id).toBe("telegram:1");
+      expect(await state.get(checkpoint)).toBeNull();
     } finally {
       await test.stop();
     }
@@ -634,23 +649,17 @@ describe("Telegram polling admission", () => {
       }
     });
     try {
-      await test.start();
-      await vi.waitFor(() => expect(order).toEqual(["telegram:1"]), {
-        timeout: 3000,
-      });
+      // Keep the first album's retry outside the delivery window for the second.
+      await test.start(100, 5000);
+      await vi.advanceTimersByTimeAsync(albumSettleMs);
+      expect(order).toEqual(["telegram:1"]);
       test.deliver({
         ...message(5),
         message: { ...message(5).message, chat: { id: 3, type: "private" } },
       });
       gate.resolve();
-      await vi.waitFor(() => expect(order).toContain("telegram:2"), {
-        timeout: 3000,
-      });
-      expect(order.slice(0, 3)).toEqual([
-        "telegram:1",
-        "telegram:3",
-        "telegram:2",
-      ]);
+      await vi.advanceTimersByTimeAsync(albumSettleMs);
+      expect(order).toEqual(["telegram:1", "telegram:3", "telegram:2"]);
     } finally {
       gate.resolve();
       await test.stop();
@@ -680,23 +689,15 @@ describe("Telegram polling admission", () => {
     });
     try {
       await test.start(100, 0);
-      await vi.waitFor(
-        async () => {
-          const saved = await state.get<{
-            pending: { attempts: number; retryAt: number }[];
-          }>(checkpoint);
-          expect(
-            saved?.pending.every((entry) => entry.attempts === attempts + 1)
-          ).toBe(true);
-          expect(saved?.pending[0].retryAt).toBeGreaterThanOrEqual(
-            failedAt + delay
-          );
-          expect(saved?.pending[0].retryAt).toBeLessThanOrEqual(
-            Date.now() + delay
-          );
-        },
-        { timeout: 3000 }
-      );
+      await vi.advanceTimersByTimeAsync(albumSettleMs);
+      expect(failedAt).toBeGreaterThan(0);
+      expect(await state.get(checkpoint)).toMatchObject({
+        pending: album().map((update) => ({
+          update,
+          attempts: attempts + 1,
+          retryAt: failedAt + delay,
+        })),
+      });
       expect(test.polls.length).toBeGreaterThan(0);
     } finally {
       await test.stop();
@@ -709,21 +710,16 @@ describe("Telegram polling admission", () => {
     test.bot.onNewMention(handler);
     try {
       await test.start(1);
-      await vi.waitFor(async () => {
-        expect(test.polls.at(-1)?.offset).toBe(3);
-        expect(await test.state.get(checkpoint)).toMatchObject({
-          offset: 3,
-          pending: [{ update: { update_id: 1 } }, { update: { update_id: 2 } }],
-        });
+      expect(test.polls.at(-1)?.offset).toBe(3);
+      expect(await test.state.get(checkpoint)).toMatchObject({
+        offset: 3,
+        pending: [{ update: { update_id: 1 } }, { update: { update_id: 2 } }],
       });
       expect(handler).not.toHaveBeenCalled();
-      await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce(), {
-        timeout: 5000,
-      });
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
+      expect(handler).toHaveBeenCalledOnce();
       expect(handler.mock.calls[0]?.[1].attachments).toHaveLength(2);
-      await vi.waitFor(async () =>
-        expect(await test.state.get(checkpoint)).toBeNull()
-      );
+      expect(await test.state.get(checkpoint)).toBeNull();
     } finally {
       await test.stop();
     }
@@ -743,13 +739,13 @@ describe("Telegram polling admission", () => {
     test.bot.onNewMention(handler);
     try {
       await test.start(1);
-      await vi.waitFor(() => expect(test.polls.length).toBeGreaterThan(1));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(test.polls.length).toBeGreaterThan(1);
       expect(test.polls.every((poll) => poll.offset === undefined)).toBe(true);
       expect(handler).not.toHaveBeenCalled();
       failing = false;
-      await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce(), {
-        timeout: 5000,
-      });
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
+      expect(handler).toHaveBeenCalledOnce();
       expect(handler.mock.calls[0]?.[1].attachments).toHaveLength(2);
     } finally {
       failing = false;
@@ -762,9 +758,10 @@ describe("Telegram polling admission", () => {
     let saved: unknown;
     try {
       await first.start(1);
-      await vi.waitFor(async () => {
-        saved = await first.state.get(checkpoint);
-        expect(saved).toMatchObject({ offset: 3, pending: [{}, {}] });
+      saved = await first.state.get(checkpoint);
+      expect(saved).toMatchObject({
+        offset: 3,
+        pending: album().map((update) => ({ update })),
       });
     } finally {
       await first.stop();
@@ -781,13 +778,11 @@ describe("Telegram polling admission", () => {
     second.bot.onNewMention(handler);
     try {
       await second.start(1);
-      await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce(), {
-        timeout: 5000,
-      });
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
+      expect(handler).toHaveBeenCalledOnce();
       expect(handler.mock.calls[0]?.[1].attachments).toHaveLength(2);
-      await vi.waitFor(async () =>
-        expect(await state.get(checkpoint)).toBeNull()
-      );
+      expect(await state.get(checkpoint)).toBeNull();
+      expect(second.polls.length).toBeGreaterThan(0);
       expect(second.polls.every((poll) => poll.offset === 3)).toBe(true);
     } finally {
       await second.stop();
@@ -812,15 +807,12 @@ describe("Telegram polling admission", () => {
     test.bot.onNewMention(handler);
     try {
       await test.start(100);
-      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(34), {
-        timeout: 8000,
-      });
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
+      expect(handler).toHaveBeenCalledTimes(34);
       for (const [, received] of handler.mock.calls) {
         expect(received.attachments).toHaveLength(3);
       }
-      await vi.waitFor(async () =>
-        expect(await test.state.get(checkpoint)).toBeNull()
-      );
+      expect(await test.state.get(checkpoint)).toBeNull();
     } finally {
       await test.stop();
     }
@@ -833,12 +825,12 @@ describe("Telegram polling admission", () => {
     test.bot.onNewMention(handler);
     try {
       await test.start(1);
-      await vi.waitFor(() => expect(test.polls.at(-1)?.offset).toBe(2));
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(test.polls.at(-1)?.offset).toBe(2);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(handler).not.toHaveBeenCalled();
       test.deliver(parts[1]);
-      await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce(), {
-        timeout: 5000,
-      });
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
+      expect(handler).toHaveBeenCalledOnce();
       expect(handler.mock.calls[0]?.[1].attachments).toHaveLength(2);
     } finally {
       await test.stop();
@@ -850,7 +842,10 @@ describe("Telegram polling admission", () => {
     await state.connect();
     const saved = {
       offset: 3,
-      pending: album().map((update) => ({ update, receivedAt: 0 })),
+      pending: album().map((update) => ({
+        update,
+        receivedAt: Date.now() - 60_000,
+      })),
     };
     await state.set(checkpoint, saved);
     const test = fixture([], state, 1000);
@@ -858,7 +853,8 @@ describe("Telegram polling admission", () => {
     test.bot.onNewMention(handler);
     try {
       await test.start();
-      await vi.waitFor(() => expect(test.polls).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
+      expect(test.polls).toHaveLength(1);
       expect(handler).not.toHaveBeenCalled();
       expect(await state.get(checkpoint)).toEqual(saved);
       expect(test.polls[0].offset).toBeUndefined();
@@ -874,7 +870,8 @@ describe("Telegram polling admission", () => {
     test.bot.onNewMention(handler);
     try {
       await test.start(1);
-      await vi.waitFor(() => expect(test.polls.at(-1)?.offset).toBe(3));
+      expect(test.polls.at(-1)?.offset).toBe(3);
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
       expect(handler).not.toHaveBeenCalled();
       expect(save.mock.calls.some(([key]) => key === checkpoint)).toBe(false);
     } finally {
@@ -885,9 +882,9 @@ describe("Telegram polling admission", () => {
   it("keeps pending albums through cleanup failures without repeating successful handlers", async () => {
     const test = fixture(album());
     const remove = test.state.delete.bind(test.state);
-    let failures = 0;
+    let cleanupAttempts = 0;
     vi.spyOn(test.state, "delete").mockImplementation(async (key) => {
-      if (key === checkpoint && failures++ === 0) {
+      if (key === checkpoint && cleanupAttempts++ === 0) {
         throw new Error("Cleanup failed");
       }
       await remove(key);
@@ -896,12 +893,9 @@ describe("Telegram polling admission", () => {
     test.bot.onNewMention(handler);
     try {
       await test.start(1);
-      await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce(), {
-        timeout: 5000,
-      });
-      await vi.waitFor(async () =>
-        expect(await test.state.get(checkpoint)).toBeNull()
-      );
+      await vi.advanceTimersByTimeAsync(albumDeliveryMs);
+      expect(cleanupAttempts).toBe(2);
+      expect(await test.state.get(checkpoint)).toBeNull();
       expect(handler).toHaveBeenCalledOnce();
     } finally {
       await test.stop();
@@ -916,11 +910,11 @@ describe("Telegram polling admission", () => {
     let stopped = false;
     try {
       await test.start();
-      await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
+      expect(handler).toHaveBeenCalledOnce();
       const stopping = test.bot.shutdown().then(() => {
         stopped = true;
       });
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await vi.advanceTimersByTimeAsync(retryWindowMs);
       expect(stopped).toBe(false);
       expect(test.polls).toHaveLength(1);
       gate.resolve();

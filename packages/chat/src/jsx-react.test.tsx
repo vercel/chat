@@ -119,9 +119,10 @@ describe("fromReactElement - React JSX mode", () => {
       });
 
       const result = fromReactElement(reactCard);
-      if (result?.type === "card") {
-        expect(result.imageUrl).toBe("https://example.com/image.png");
-      }
+      expect(result).toMatchObject({
+        type: "card",
+        imageUrl: "https://example.com/image.png",
+      });
     });
 
     it("converts Card with width", () => {
@@ -205,12 +206,15 @@ describe("fromReactElement - React JSX mode", () => {
       });
 
       const result = fromReactElement(reactCard);
-      if (result?.type === "card" && result.children[0]?.type === "actions") {
-        const btn = result.children[0].children[0];
-        if (btn.type === "button") {
-          expect(btn.value).toBe("item-123");
-        }
-      }
+      expect(result).toMatchObject({
+        type: "card",
+        children: [
+          {
+            type: "actions",
+            children: [{ type: "button", value: "item-123" }],
+          },
+        ],
+      });
     });
 
     it("converts Button with tooltip", () => {

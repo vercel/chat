@@ -10248,18 +10248,27 @@ const SPLIT_TABLE_HEADER_LINE = /^Name\s+\|\s+Value\s*$/;
 // coverage instrumentation.
 describe("longMessages: split", { timeout: 20_000 }, () => {
   const converter = new TelegramFormatConverter();
+  // Pad a few distinct blocks to cross the real limits without parsing
+  // hundreds of headings, list items and paragraphs for every send.
   const ISSUE_MARKDOWN = Array.from(
-    { length: 200 },
+    { length: 18 },
     (_, index) =>
-      `## Section ${index + 1}\n\n- Result with punctuation: value_${index}.`
+      `## Section ${index + 1}\n\n- Result with punctuation: ${"x".repeat(460)} value_${index}.`
   ).join("\n\n");
   // About 12k characters of plain words, so three regular messages.
   const WORDS = Array.from({ length: 2000 }, (_, index) => `w${index}`);
-  // About 60k characters, so two rich messages.
-  const PARAGRAPHS = Array.from(
-    { length: 1200 },
-    (_, index) => `Paragraph ${index} with some filler text to pad it out.`
-  );
+
+  function richParagraphs(count: number): string[] {
+    const paragraphs = Array.from({ length: count }, (_, index) =>
+      `Paragraph ${index} with filler. `.padEnd(2046, "x")
+    );
+    // With blank lines and a final newline, 16 paragraphs render to 32,767
+    // characters. The emoji fills the last code point but takes two UTF-16 units.
+    paragraphs[0] += "😀";
+    return paragraphs;
+  }
+
+  const PARAGRAPHS = richParagraphs(24);
 
   interface SentCall {
     body: {
@@ -10450,6 +10459,9 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
         TELEGRAM_RICH_MESSAGE_LIMIT
       );
     }
+    expect(Array.from(parts[0] ?? "")).toHaveLength(
+      TELEGRAM_RICH_MESSAGE_LIMIT
+    );
     // Every paragraph arrives once, in order, with nothing truncated.
     expect(parts.flatMap((part) => part.trim().split("\n\n"))).toEqual(
       PARAGRAPHS
@@ -10460,7 +10472,7 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
     mockTelegram({ rich: true });
     const { adapter } = await createSplitAdapter();
     // Extra blank lines make the source longer than it renders.
-    const markdown = PARAGRAPHS.slice(0, 600).join("\n\n\n\n\n\n\n\n\n\n");
+    const markdown = PARAGRAPHS.slice(0, 16).join("\n\n\n");
     const reserialized = stringifyMarkdown(parseMarkdown(markdown));
     expect(Array.from(markdown).length).toBeGreaterThan(
       TELEGRAM_RICH_MESSAGE_LIMIT
@@ -10479,10 +10491,7 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
     mockTelegram({ rich: true });
     const { adapter } = await createSplitAdapter();
     // Re-rendering escapes every underscore, which makes it longer.
-    const markdown = Array.from(
-      { length: 3000 },
-      (_, index) => `id_${index}_x`
-    ).join(" ");
+    const markdown = "id_0_x".padEnd(TELEGRAM_RICH_MESSAGE_LIMIT - 1, "x");
     expect(Array.from(markdown).length).toBeLessThanOrEqual(
       TELEGRAM_RICH_MESSAGE_LIMIT
     );
@@ -10738,8 +10747,8 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
     mockTelegram();
     const { adapter } = await createSplitAdapter();
     const rows = Array.from(
-      { length: 400 },
-      (_, index) => `| row ${index} | value ${index} |`
+      { length: 80 },
+      (_, index) => `| row ${index} | value ${index} ${"x".repeat(100)} |`
     );
 
     await adapter.postMessage("telegram:123", {
@@ -10758,7 +10767,7 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
       bodyLines.push(...lines.slice(3, -1));
     }
     expect(bodyLines.map((line) => line.split("|")[0]?.trim())).toEqual(
-      Array.from({ length: 400 }, (_, index) => `row ${index}`)
+      rows.map((_, index) => `row ${index}`)
     );
   });
 
@@ -10809,11 +10818,7 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
             : undefined,
       });
       const { adapter, sleep } = await createSplitAdapter();
-      // About 90k characters, so three rich messages.
-      const paragraphs = Array.from(
-        { length: 1800 },
-        (_, index) => `Paragraph ${index} with some filler text to pad it out.`
-      );
+      const paragraphs = richParagraphs(36);
 
       await adapter.postMessage("telegram:123", {
         markdown: paragraphs.join("\n\n"),
