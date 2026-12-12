@@ -84,6 +84,7 @@ import type {
   UninstalledEvent,
   UninstalledHandler,
   UserInfo,
+  UserLookupOptions,
   WebhookOptions,
 } from "./types";
 import { ChatError, ConsoleLogger, LockError } from "./types";
@@ -125,6 +126,33 @@ const DISCORD_SNOWFLAKE_REGEX = /^\d{17,19}$/;
 const LINEAR_UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NUMERIC_REGEX = /^\d+$/;
+
+/**
+ * Registered-adapter keys whose built-in user ID format matches `userId`.
+ * Numeric IDs are shared by Discord (17-19 digit snowflakes), Telegram
+ * (positive integer up to 52 bits), and GitHub (numeric account_id).
+ */
+function builtInAdapterKeysForUserId(userId: string): string[] {
+  if (userId.startsWith("users/")) {
+    return ["gchat"];
+  }
+  if (userId.startsWith("29:")) {
+    return ["teams"];
+  }
+  if (LINEAR_UUID_REGEX.test(userId)) {
+    return ["linear"];
+  }
+  // Uppercase only, so it won't collide with GitHub logins like "user123"
+  if (SLACK_USER_ID_REGEX.test(userId)) {
+    return ["slack"];
+  }
+  if (NUMERIC_REGEX.test(userId)) {
+    return DISCORD_SNOWFLAKE_REGEX.test(userId)
+      ? ["discord", "telegram", "github"]
+      : ["telegram", "github"];
+  }
+  return [];
+}
 /**
  * TTL for message deduplication entries. Must outlive the longest platform
  * redelivery window so a retried event still hits the dedupe entry from its
@@ -2290,7 +2318,11 @@ export class Chat<
    * - Google Chat: `users/...` (e.g., "users/100000000000000000001")
    * - Discord: numeric snowflake (e.g., "1033044521375764530")
    *
+   * Adapters can claim other formats with `ownsUserId()`. Pass
+   * `{ adapter }` to skip inference, e.g. when two adapters share a format.
+   *
    * @param user - Platform-specific user ID string, or an Author object
+   * @param options - `adapter`: name of the adapter to open the DM on
    * @returns A Thread that can be used to post messages
    *
    * @example
@@ -2301,14 +2333,19 @@ export class Chat<
    *
    * // Using Author object from a message
    * chat.onSubscribedMessage(async (thread, message) => {
-   *   const dmThread = await chat.openDM(message.author);
+   *   const dmThread = await chat.openDM(message.author, {
+   *     adapter: thread.adapter.name,
+   *   });
    *   await dmThread.post("Hello via DM!");
    * });
    * ```
    */
-  async openDM(user: string | Author): Promise<Thread<TState>> {
+  async openDM(
+    user: string | Author,
+    options?: UserLookupOptions<keyof TAdapters & string>
+  ): Promise<Thread<TState>> {
     const userId = typeof user === "string" ? user : user.userId;
-    const adapter = this.inferAdapterFromUserId(userId);
+    const adapter = this.resolveUserAdapter(userId, options, "openDM");
     if (!adapter.openDM) {
       throw new ChatError(
         `Adapter "${adapter.name}" does not support openDM`,
@@ -2323,11 +2360,13 @@ export class Chat<
   /**
    * Look up user information by user ID.
    *
-   * The adapter is automatically inferred from the user ID format.
+   * The adapter is automatically inferred from the user ID format, or
+   * named with `{ adapter }`.
    * Returns user details including email (where available — requires
    * appropriate scopes on some platforms, e.g. `users:read.email` on Slack).
    *
    * @param user - Platform-specific user ID string, or an Author object
+   * @param options - `adapter`: name of the adapter to look the user up on
    * @returns User info, or null if user not found
    *
    * @example
@@ -2336,9 +2375,12 @@ export class Chat<
    * console.log(user?.email); // "alice@company.com"
    * ```
    */
-  async getUser(user: string | Author): Promise<UserInfo | null> {
+  async getUser(
+    user: string | Author,
+    options?: UserLookupOptions<keyof TAdapters & string>
+  ): Promise<UserInfo | null> {
     const userId = typeof user === "string" ? user : user.userId;
-    const adapter = this.inferAdapterFromUserId(userId);
+    const adapter = this.resolveUserAdapter(userId, options, "getUser");
     if (!adapter.getUser) {
       throw new ChatError(
         `Adapter "${adapter.name}" does not support getUser`,
@@ -2439,78 +2481,72 @@ export class Chat<
   }
 
   /**
-   * Infer which adapter to use based on the userId format.
+   * Pick the adapter for a user ID: the one named in `options.adapter`,
+   * else the one inferred from the ID.
    */
-  private inferAdapterFromUserId(userId: string): Adapter {
-    // Unique-prefix formats — no collision possible across adapters
-
-    // Google Chat: "users/123456789"
-    if (userId.startsWith("users/")) {
-      const adapter = this.adapters.get("gchat");
-      if (adapter) {
-        return adapter;
-      }
+  private resolveUserAdapter(
+    userId: string,
+    options: UserLookupOptions | undefined,
+    method: "openDM" | "getUser"
+  ): Adapter {
+    const name = options?.adapter;
+    if (name === undefined) {
+      return this.inferAdapterFromUserId(userId, method);
     }
 
-    // Teams: "29:base64string..."
-    if (userId.startsWith("29:")) {
-      const adapter = this.adapters.get("teams");
-      if (adapter) {
-        return adapter;
-      }
+    const byKey = this.adapters.get(name);
+    if (byKey) {
+      return byKey;
     }
 
-    // Linear: UUID v4 (e.g., "8f1f3c7e-d4e1-4f9a-bf2b-1c3d4e5f6a7b")
-    if (LINEAR_UUID_REGEX.test(userId)) {
-      const adapter = this.adapters.get("linear");
-      if (adapter) {
-        return adapter;
-      }
+    // Fall back to `adapter.name` (e.g. `thread.adapter.name`), but only
+    // when it points at a single registered adapter
+    const byName = [...this.adapters].filter(([, a]) => a.name === name);
+    const [match] = byName;
+    if (match && byName.length === 1) {
+      return match[1];
     }
-
-    // Slack: "U..." or "W..." (uppercase, alphanumeric, 7+ chars total)
-    // — never lowercase, so won't collide with GitHub logins like "user123"
-    if (SLACK_USER_ID_REGEX.test(userId)) {
-      const adapter = this.adapters.get("slack");
-      if (adapter) {
-        return adapter;
-      }
+    if (match) {
+      throw new ChatError(
+        `Adapter name "${name}" matches more than one registered adapter: ${byName.map(([key]) => key).join(", ")}. Pass the registered key instead, e.g. \`{ adapter: "${match[0]}" }\`.`,
+        "AMBIGUOUS_ADAPTER"
+      );
     }
+    throw new ChatError(`Adapter "${name}" not found`, "ADAPTER_NOT_FOUND");
+  }
 
-    // Numeric IDs are shared by Discord (17-19 digit snowflakes), Telegram
-    // (positive integer up to 52 bits), and GitHub (numeric account_id).
-    // Disambiguate by which adapters the caller actually registered.
-    if (NUMERIC_REGEX.test(userId)) {
-      const candidates: string[] = [];
-      if (
-        DISCORD_SNOWFLAKE_REGEX.test(userId) &&
-        this.adapters.has("discord")
-      ) {
-        candidates.push("discord");
-      }
-      if (this.adapters.has("telegram")) {
-        candidates.push("telegram");
-      }
-      if (this.adapters.has("github")) {
-        candidates.push("github");
-      }
+  /**
+   * Infer which adapter to use based on the userId format.
+   *
+   * An adapter that implements `ownsUserId()` decides for itself; the others
+   * are matched by the built-in formats. Every registered adapter that
+   * matches is a candidate, so a claim never silently wins over a built-in
+   * format (or the reverse): more than one candidate is ambiguous.
+   */
+  private inferAdapterFromUserId(
+    userId: string,
+    method: "openDM" | "getUser"
+  ): Adapter {
+    const builtInKeys = builtInAdapterKeysForUserId(userId);
+    const matches = [...this.adapters].filter(([key, adapter]) =>
+      adapter.ownsUserId
+        ? adapter.ownsUserId(userId)
+        : builtInKeys.includes(key)
+    );
 
-      if (candidates.length === 1) {
-        const adapter = this.adapters.get(candidates[0] as string);
-        if (adapter) {
-          return adapter;
-        }
-      }
-      if (candidates.length > 1) {
-        throw new ChatError(
-          `Numeric userId "${userId}" is ambiguous between adapters: ${candidates.join(", ")}. Call the platform's adapter directly (e.g. \`adapter.getUser(userId)\`).`,
-          "AMBIGUOUS_USER_ID"
-        );
-      }
+    const [match] = matches;
+    if (match && matches.length === 1) {
+      return match[1];
+    }
+    if (match) {
+      throw new ChatError(
+        `userId "${userId}" is ambiguous between adapters: ${matches.map(([key]) => key).join(", ")}. Pass the adapter name, e.g. \`chat.${method}(userId, { adapter: "${match[0]}" })\`.`,
+        "AMBIGUOUS_USER_ID"
+      );
     }
 
     throw new ChatError(
-      `Cannot infer adapter from userId "${userId}". Expected: Slack ("U..."), Teams ("29:..."), Google Chat ("users/..."), Linear (UUID), or Discord/Telegram/GitHub (numeric).`,
+      `Cannot infer adapter from userId "${userId}". Expected: Slack ("U..."), Teams ("29:..."), Google Chat ("users/..."), Linear (UUID), Discord/Telegram/GitHub (numeric), or a format an adapter claims with ownsUserId(). Pass the adapter name to skip inference, e.g. \`chat.${method}(userId, { adapter: "slack" })\`.`,
       "UNKNOWN_USER_ID_FORMAT"
     );
   }

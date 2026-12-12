@@ -39,6 +39,14 @@ bot.onSubscribedMessage(async (thread, message) => {
 });
 ```
 
+The adapter is still inferred from `author.userId`. To open the DM on the platform the message came from, whatever the ID format, pass the adapter name:
+
+```typescript title="lib/bot.ts"
+const dmThread = await bot.openDM(message.author, {
+  adapter: thread.adapter.name,
+});
+```
+
 ### From a user ID
 
 Pass a user ID string directly. The adapter is inferred from the ID format:
@@ -52,15 +60,17 @@ const dmThread = await bot.openDM("U1234567890"); // Slack
 | `U...` / `W...` | Slack |
 | `29:...` | Teams |
 | `users/...` | Google Chat |
+| `+` and digits (E.164), `whatsapp:+...`, or `rcs:+...` | Twilio |
 | Numeric ID | Discord or Telegram |
 
+Adapters can claim their own formats by implementing `ownsUserId(userId)`, as Twilio does. An adapter that implements it isn't matched by the other formats in the table.
+
 <Callout type="info">
-  Numeric IDs can be ambiguous when multiple numeric-ID adapters are registered. For platforms whose user IDs are not globally distinguishable, call the adapter directly and wrap the returned thread ID with `bot.thread()`.
+  An ID is ambiguous when it matches more than one registered adapter, for example a numeric ID with several numeric-ID adapters registered, or an adapter that claims numeric IDs alongside Telegram. Then `openDM` throws `AMBIGUOUS_USER_ID`. Pass the adapter name to pick one.
 </Callout>
 
 ```typescript title="lib/bot.ts"
-const threadId = await bot.getAdapter("whatsapp").openDM("15551234567");
-const dmThread = bot.thread(threadId);
+const dmThread = await bot.openDM("15551234567", { adapter: "whatsapp" });
 ```
 
 ## Check if a thread is a DM
