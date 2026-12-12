@@ -25,6 +25,12 @@ The generated app uses the [Memory state adapter](/adapters/official/memory) for
 
 ## Quick start
 
+<Callout type="info">
+The adapter auto-detects `RESEND_API_KEY` and `RESEND_WEBHOOK_SECRET` from the environment.
+
+For managed credentials and webhook verification, see [Vercel Connect](#vercel-connect).
+</Callout>
+
 ```typescript title="lib/bot.ts" lineNumbers
 import { Chat } from "chat";
 import { createMemoryState } from "@chat-adapter/state-memory";
@@ -33,8 +39,6 @@ import { createResendAdapter } from "@resend/chat-sdk-adapter";
 const resend = createResendAdapter({
   fromAddress: "bot@yourdomain.com",
   fromName: "My Bot", // optional
-  // apiKey: "re_...",            // or set RESEND_API_KEY
-  // webhookSecret: "whsec_...",  // or set RESEND_WEBHOOK_SECRET
 });
 
 const chat = new Chat({
@@ -55,7 +59,46 @@ chat.onSubscribedMessage(async (thread, message) => {
 });
 ```
 
-Forward Resend webhooks to your server's webhook endpoint. The adapter verifies signatures and routes events into the Chat SDK handler pipeline. See the [`examples/basic`](https://github.com/resend/resend-chat-sdk/tree/main/examples/basic) folder in the adapter repo for a full working server.
+See [`examples/basic`](https://github.com/resend/resend-chat-sdk/tree/main/examples/basic) in the adapter repo for a full working server.
+
+## Authentication
+
+### Vercel Connect
+
+Use [Vercel Connect](/docs/vercel-connect) to resolve the Resend API key at runtime and verify forwarded webhooks with Vercel OIDC. Install `@vercel/connect` and use `@resend/chat-sdk-adapter` 0.6.0 or later:
+
+```bash
+pnpm add @vercel/connect
+```
+
+In the [quick start](#quick-start), spread `connectResendAdapter()` into `createResendAdapter()` alongside your sender address:
+
+```typescript title="lib/bot.ts" lineNumbers
+import { createResendAdapter } from "@resend/chat-sdk-adapter";
+import { connectResendAdapter } from "@vercel/connect/chat";
+
+const resend = createResendAdapter({
+  ...connectResendAdapter("resend/acme-resend"),
+  fromAddress: "bot@yourdomain.com",
+});
+```
+
+Replace `resend/acme-resend` with your connector UID. The helper supplies an `apiKey` resolver and a `webhookVerifier`, so you don't need `RESEND_API_KEY` or `RESEND_WEBHOOK_SECRET` in your deployment. Connect verifies Resend's Svix signature before forwarding each webhook. The adapter verifies the Vercel OIDC token that Connect attaches.
+
+Create the connector and attach it to your project with the [Vercel CLI](https://vercel.com/docs/cli/connect). `--trigger-path` registers the Resend webhook route as the trigger destination, and `vercel env pull` downloads a development OIDC token for local runs:
+
+```bash
+vercel link
+vercel connect create resend --name acme-resend --triggers
+vercel connect attach resend/acme-resend --triggers --trigger-path /api/webhooks/resend
+vercel env pull
+```
+
+By default, Connect forwards webhooks to your production deployment. See [Vercel Connect](/docs/vercel-connect#set-up-a-connector) for the full setup.
+
+### Resend API key and webhook secret
+
+To receive webhooks directly from Resend, point the `email.received` webhook at your app's `/api/webhooks/resend` route. Set `RESEND_API_KEY` and `RESEND_WEBHOOK_SECRET`, or pass `apiKey` and `webhookSecret` to `createResendAdapter()`.
 
 ## Configuration
 
@@ -63,21 +106,27 @@ Forward Resend webhooks to your server's webhook endpoint. The adapter verifies 
   type={{
     fromAddress: {
       type: "string",
-      description: "Sender email address. Required.",
+      required: true,
+      description: "Sender email address.",
     },
     fromName: {
       type: "string",
       description: "Display name used in the From header.",
     },
     apiKey: {
-      type: "string",
+      type: "string | (() => string | Promise<string>)",
       description:
-        "Resend API key. Auto-detected from `RESEND_API_KEY` when omitted.",
+        "Resend API key or resolver called before each API request. Defaults to `RESEND_API_KEY`.",
     },
     webhookSecret: {
       type: "string",
       description:
-        "Webhook signing secret. Auto-detected from `RESEND_WEBHOOK_SECRET` when omitted.",
+        "Webhook signing secret. Defaults to `RESEND_WEBHOOK_SECRET`.",
+    },
+    webhookVerifier: {
+      type: "(request: Request, body: string) => unknown | Promise<unknown>",
+      description:
+        "Custom verifier that replaces the Svix signature check. Takes precedence over `webhookSecret` and `RESEND_WEBHOOK_SECRET`.",
     },
   }}
 />
@@ -86,8 +135,8 @@ Forward Resend webhooks to your server's webhook endpoint. The adapter verifies 
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `RESEND_API_KEY` | Yes, unless `apiKey` is passed | Resend API key. Overridden by `config.apiKey`. |
-| `RESEND_WEBHOOK_SECRET` | For webhooks | Webhook signing secret. Overridden by `config.webhookSecret`. |
+| `RESEND_API_KEY` | Yes, unless you pass `apiKey` or use Vercel Connect | Resend API key. |
+| `RESEND_WEBHOOK_SECRET` | For webhooks, unless you pass `webhookSecret`, supply a `webhookVerifier`, or use Vercel Connect | Webhook signing secret. |
 | `FROM_ADDRESS` | No | Used by example apps only. The adapter takes the sender from `fromAddress`. |
 
 ## Email threading
