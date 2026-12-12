@@ -35,6 +35,7 @@
     "chat": "workspace:*"
   },
   "devDependencies": {
+    "@chat-adapter/tests": "workspace:*",
     "@types/node": "^25.3.2",
     "@xdevplatform/chat-xdk": "^0.4.3",
     "@xdevplatform/xdk": "^0.6.6",

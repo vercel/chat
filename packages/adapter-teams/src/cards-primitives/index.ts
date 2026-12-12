@@ -1,4 +1,5 @@
 import { convertTeamsEmojiPlaceholders } from "../format";
+import { MAX_SECTION_COLUMNS } from "../section-layout";
 import type {
   TeamsActionsElement,
   TeamsAdaptiveCard,
@@ -219,12 +220,41 @@ function convertSelect(
     isRequired: !(select.optional ?? false),
     label: select.label,
     ...(select.placeholder ? { placeholder: select.placeholder } : {}),
+    ...(select.initialOption === undefined
+      ? {}
+      : { value: select.initialOption }),
     style,
     type: "Input.ChoiceSet",
   };
 }
 
 function convertSection(section: TeamsSectionElement): ConvertedChild {
+  const columns = section.children.filter(
+    (child): child is TeamsSectionElement => child.type === "section"
+  );
+  if (
+    section.layout === "columns" &&
+    columns.length > 0 &&
+    columns.length <= MAX_SECTION_COLUMNS &&
+    columns.length === section.children.length
+  ) {
+    const columnItems = columns.map(convertColumnItems);
+    if (columnItems.every((items) => items.length > 0)) {
+      return {
+        actions: [],
+        body: [
+          {
+            type: "ColumnSet",
+            columns: columnItems.map((items) => ({
+              type: "Column",
+              width: "stretch",
+              items,
+            })),
+          },
+        ],
+      };
+    }
+  }
   const body: unknown[] = [];
   const actions: unknown[] = [];
   for (const child of section.children) {
@@ -288,6 +318,22 @@ function tableColumnCount(headers: string[], rows: string[][]): number {
     }
   }
   return count;
+}
+
+function convertColumnItems(section: TeamsSectionElement): unknown[] {
+  const items: unknown[] = [];
+  for (const child of section.children) {
+    if (child.type === "section") {
+      items.push(...convertColumnItems(child));
+      continue;
+    }
+    const converted = convertChild(child);
+    items.push(...converted.body);
+    if (converted.actions.length > 0) {
+      items.push({ type: "ActionSet", actions: converted.actions });
+    }
+  }
+  return items;
 }
 
 // Returns an array so "no columns means nothing to draw" needs no null check at

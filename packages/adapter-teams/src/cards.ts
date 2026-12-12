@@ -26,11 +26,14 @@ import type {
   VerticalAlignment,
 } from "@microsoft/teams.cards";
 import {
+  ActionSet,
   AdaptiveCard,
   Image as AdaptiveImage,
   Choice,
   ChoiceSetInput,
+  Column,
   ColumnDefinition,
+  ColumnSet,
   Container,
   Fact,
   FactSet,
@@ -63,6 +66,7 @@ import type {
   TextInputElement,
 } from "chat";
 import { cardChildToFallbackText } from "chat";
+import { MAX_SECTION_COLUMNS } from "./section-layout";
 import type { TeamsPostableMessage } from "./types";
 
 /**
@@ -498,6 +502,29 @@ function convertLinkButtonToAction(button: LinkButtonElement): OpenUrlAction {
 }
 
 function convertSectionToElements(element: SectionElement): ConvertResult {
+  const columns = element.children.filter(
+    (child): child is SectionElement => child.type === "section"
+  );
+  if (
+    element.layout === "columns" &&
+    columns.length > 0 &&
+    columns.length <= MAX_SECTION_COLUMNS &&
+    columns.length === element.children.length
+  ) {
+    const columnItems = columns.map(convertColumnItems);
+    if (columnItems.every((items) => items.length > 0)) {
+      return {
+        elements: [
+          new ColumnSet({
+            columns: columnItems.map((items) =>
+              new Column(...items).withWidth("stretch")
+            ),
+          }),
+        ],
+        actions: [],
+      };
+    }
+  }
   const elements: CardElementArray = [];
   const actions: ActionArray = [];
 
@@ -515,6 +542,22 @@ function convertSectionToElements(element: SectionElement): ConvertResult {
   }
 
   return { elements, actions };
+}
+
+function convertColumnItems(element: SectionElement): CardElementArray {
+  const items: CardElementArray = [];
+  for (const child of element.children) {
+    if (child.type === "section") {
+      items.push(...convertColumnItems(child));
+      continue;
+    }
+    const converted = convertChildToAdaptive(child);
+    items.push(...converted.elements);
+    if (converted.actions.length > 0) {
+      items.push(new ActionSet(...converted.actions));
+    }
+  }
+  return items;
 }
 
 const TABLE_HORIZONTAL_ALIGNMENT: Record<TableAlignment, HorizontalAlignment> =
