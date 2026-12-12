@@ -35,6 +35,8 @@ packages/adapter-telegram/
 │   ├── markdown.test.ts
 │   ├── split.ts             # Split long messages into parts that fit
 │   ├── split.test.ts
+│   ├── truncate.ts          # Plain-text truncation that doesn't split a URL
+│   ├── truncate.test.ts
 │   └── types.ts             # Bot API typings
 ├── sample-messages.md       # captured Telegram updates
 ├── package.json
@@ -163,6 +165,10 @@ escapes required) and `HTML`. `TelegramFormatConverter` (in
   arrive as separate `entities[].type: "custom_emoji"`; the converter
   embeds them inline with their fallback text.
 - Tables flatten to fixed-width code blocks (no native table support).
+- mdast → plain text: when Telegram rejects a MarkdownV2 body with
+  "can't parse entities", the adapter resends it with no `parse_mode`.
+  `astToTelegramPlainText` builds that text and writes links and images
+  as `label (url)`, because core `toPlainText` keeps only the label.
 
 `renderPostable` builds the text body for outbound messages. When the
 target chat type is `channel` and the bot is the channel owner, the

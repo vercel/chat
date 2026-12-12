@@ -4,10 +4,9 @@ import {
   parseMarkdown,
   type Root,
   stringifyMarkdown,
-  toPlainText,
 } from "chat";
 import { afterAll, describe, expect, it } from "vitest";
-import { TelegramFormatConverter } from "./markdown";
+import { astToTelegramPlainText, TelegramFormatConverter } from "./markdown";
 import { splitMarkdownAst, splitText } from "./split";
 
 const converter = new TelegramFormatConverter();
@@ -1027,7 +1026,8 @@ function fitsRegularProduction(limit: number): (root: Root) => boolean {
   return (root) =>
     convertEmojiPlaceholders(converter.fromAst(root), "gchat").length <=
       limit &&
-    convertEmojiPlaceholders(toPlainText(root), "gchat").length <= limit;
+    convertEmojiPlaceholders(astToTelegramPlainText(root), "gchat").length <=
+      limit;
 }
 
 function fitsRichProduction(limit: number): (root: Root) => boolean {
