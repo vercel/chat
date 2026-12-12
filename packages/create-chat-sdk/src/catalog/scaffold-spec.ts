@@ -43,51 +43,11 @@ export type ScaffoldPropertyValue =
   | { kind: "placeholder"; code: string; comment?: string };
 
 /**
- * An extra `.env.example` entry emitted for an adapter in Vercel Connect mode.
- */
-export interface ConnectEnvVar {
-  /** Comment describing the variable. */
-  description: string;
-  /** Environment variable name. */
-  key: string;
-}
-
-/**
- * Vercel Connect code-generation policy for a Connect-capable adapter.
- *
- * When the user opts into Connect (`--connect` or the interactive auth-mode
- * prompt), the generated bot spreads the matching helper from
- * `@vercel/connect/chat` into the adapter factory and reads the connector UID
- * from `connectorEnvVar`, replacing outbound provider credentials. Native
- * webhook verification variables can remain in `extraEnv`.
- */
-export interface AdapterConnectSpec {
-  /** Environment variable holding the Vercel Connect connector UID. */
-  connectorEnvVar: string;
-  /** Connector service prefix when it differs from the adapter slug. */
-  connectorService?: string;
-  /** Extra Connect-only `.env.example` entries (e.g. recommended bot ids). */
-  extraEnv?: readonly ConnectEnvVar[];
-  /** Helper exported from `@vercel/connect/chat`, e.g. `connectSlackAdapter`. */
-  helper: string;
-  /**
-   * How inbound webhooks reach the generated app. Defaults to Connect trigger
-   * forwarding; use `native` when Connect supplies outbound credentials only.
-   */
-  inbound?: "connect-triggers" | "native";
-  /** Adapter options emitted after the Connect helper spread. */
-  properties?: readonly ScaffoldProperty[];
-}
-
-/**
  * create-chat-sdk-only code generation policy for one adapter.
  */
 export interface CliScaffoldSpec {
-  /**
-   * Vercel Connect code-generation policy. Present only for adapters that
-   * support Connect (Slack, Discord, GitHub, Linear, Notion, Teams, Telegram).
-   */
-  connect?: AdapterConnectSpec;
+  /** Factory options to emit after spreading the Connect helper. */
+  connectProperties?: readonly ScaffoldProperty[];
   /**
    * Additional runtime dependencies to install beyond catalog package metadata.
    */
@@ -133,6 +93,16 @@ const placeholder = (code: string, comment = ""): ScaffoldPropertyValue => ({
   kind: "placeholder",
 });
 
+const resendProperties: readonly ScaffoldProperty[] = [
+  {
+    key: "fromAddress",
+    value: placeholder(
+      '"bot@example.com"',
+      "Replace with a verified sender address."
+    ),
+  },
+];
+
 /**
  * Exhaustive CLI scaffold policy keyed by the canonical adapter catalog slug.
  */
@@ -159,10 +129,6 @@ export const CLI_SCAFFOLD_SPEC = {
     },
   },
   discord: {
-    connect: {
-      connectorEnvVar: "DISCORD_CONNECTOR",
-      helper: "connectDiscordAdapter",
-    },
     invocation: { kind: "zero-arg" },
     serverExternalPackages: [
       "discord.js",
@@ -180,17 +146,6 @@ export const CLI_SCAFFOLD_SPEC = {
     invocation: { kind: "zero-arg" },
   },
   github: {
-    connect: {
-      connectorEnvVar: "GITHUB_CONNECTOR",
-      extraEnv: [
-        {
-          description:
-            "GitHub bot user ID - strongly recommended on serverless to prevent reply loops",
-          key: "GITHUB_BOT_USER_ID",
-        },
-      ],
-      helper: "connectGitHubAdapter",
-    },
     invocation: { kind: "zero-arg" },
   },
   gitlab: {
@@ -225,11 +180,7 @@ export const CLI_SCAFFOLD_SPEC = {
     invocation: { kind: "zero-arg" },
   },
   linear: {
-    connect: {
-      connectorEnvVar: "LINEAR_CONNECTOR",
-      helper: "connectLinearAdapter",
-      properties: [{ key: "mode", value: literal('"agent-sessions"') }],
-    },
+    connectProperties: [{ key: "mode", value: literal('"agent-sessions"') }],
     invocation: { kind: "zero-arg" },
   },
   linq: {
@@ -272,18 +223,6 @@ export const CLI_SCAFFOLD_SPEC = {
     invocation: { kind: "zero-arg" },
   },
   notion: {
-    connect: {
-      connectorEnvVar: "NOTION_CONNECTOR",
-      extraEnv: [
-        {
-          description:
-            "Webhook HMAC key from the Notion subscription verification handshake",
-          key: "NOTION_VERIFICATION_TOKEN",
-        },
-      ],
-      helper: "connectNotionAdapter",
-      inbound: "native",
-    },
     invocation: { kind: "zero-arg" },
   },
   novu: {
@@ -301,52 +240,22 @@ export const CLI_SCAFFOLD_SPEC = {
     stateHint: "production - node-redis driver",
   },
   resend: {
-    invocation: {
-      kind: "object",
-      properties: [
-        {
-          key: "fromAddress",
-          value: placeholder(
-            '"bot@example.com"',
-            "Replace with a verified sender address."
-          ),
-        },
-      ],
-    },
+    connectProperties: resendProperties,
+    invocation: { kind: "object", properties: resendProperties },
   },
   sendblue: {
     invocation: { kind: "zero-arg" },
   },
   slack: {
-    connect: {
-      connectorEnvVar: "SLACK_CONNECTOR",
-      helper: "connectSlackAdapter",
-    },
     invocation: { kind: "zero-arg" },
   },
   teams: {
-    connect: {
-      connectorEnvVar: "TEAMS_CONNECTOR",
-      connectorService: "microsoft-teams",
-      helper: "connectTeamsAdapter",
-    },
     invocation: {
       kind: "object",
       properties: [{ key: "appType", value: literal('"SingleTenant"') }],
     },
   },
   telegram: {
-    connect: {
-      connectorEnvVar: "TELEGRAM_CONNECTOR",
-      extraEnv: [
-        {
-          description: "Native Telegram webhook secret token",
-          key: "TELEGRAM_WEBHOOK_SECRET_TOKEN",
-        },
-      ],
-      helper: "connectTelegramAdapter",
-      inbound: "native",
-    },
     invocation: { kind: "zero-arg" },
   },
   twilio: {
@@ -419,13 +328,3 @@ export const getCliScaffoldSpec = (slug: string): CliScaffoldSpec => {
   }
   return CLI_SCAFFOLD_SPEC[slug];
 };
-
-/**
- * Vercel Connect policy for an adapter, or `undefined` when it has none.
- *
- * @param slug - Catalog adapter slug.
- * @returns The adapter's Connect spec, if it supports Vercel Connect.
- */
-export const getAdapterConnectSpec = (
-  slug: string
-): AdapterConnectSpec | undefined => getCliScaffoldSpec(slug).connect;

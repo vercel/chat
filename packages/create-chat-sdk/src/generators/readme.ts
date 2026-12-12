@@ -1,4 +1,3 @@
-import { getAdapterConnectSpec } from "../catalog/index.js";
 import type { ProjectConfig } from "../types.js";
 
 const hasAdapter = (config: ProjectConfig, slug: string): boolean =>
@@ -9,7 +8,7 @@ const connectSection = (config: ProjectConfig): string => {
     return "";
   }
   const connectAdapters = config.platformAdapters.flatMap((adapter) => {
-    const connect = getAdapterConnectSpec(adapter.slug);
+    const connect = adapter.vercelConnect;
     return connect ? [{ adapter, connect }] : [];
   });
   const [first] = connectAdapters;
@@ -81,10 +80,8 @@ const webhookSetupInstruction = (config: ProjectConfig): string => {
   const forwarded: string[] = [];
   const native: string[] = [];
   for (const adapter of config.platformAdapters) {
-    const connect = config.useConnect
-      ? getAdapterConnectSpec(adapter.slug)
-      : undefined;
-    if (connect && connect.inbound !== "native") {
+    const connect = config.useConnect ? adapter.vercelConnect : undefined;
+    if (connect?.inbound === "connect-triggers") {
       forwarded.push(adapter.name);
     } else {
       native.push(adapter.name);

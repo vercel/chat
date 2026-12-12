@@ -1,6 +1,6 @@
 ---
 title: Vercel Connect
-description: Authenticate Slack, Microsoft Teams, GitHub, Linear, Discord, Resend, Notion, and Telegram adapters with Vercel Connect. Resolve credentials at runtime and verify forwarded webhooks with OIDC where supported.
+description: Authenticate Chat SDK adapters with Vercel Connect. Resolve credentials at runtime and verify forwarded webhooks with OIDC where supported.
 type: overview
 related:
   - /docs/usage
@@ -20,16 +20,7 @@ The `@vercel/connect/chat` subpath ships a helper per platform that you spread i
 
 ## Adapter support
 
-| Adapter | Helper | Outbound field |
-|---------|--------|----------------|
-| [Slack](/adapters/official/slack) | `connectSlackAdapter` | `botToken` |
-| [Microsoft Teams](/adapters/official/teams) | `connectTeamsAdapter` | `appId`, `token` |
-| [GitHub](/adapters/official/github) | `connectGitHubAdapter` | `installationToken` |
-| [Linear](/adapters/official/linear) | `connectLinearAdapter` | `accessToken` |
-| [Discord](/adapters/official/discord) | `connectDiscordAdapter` | `botToken`, `applicationId` |
-| [Resend](/adapters/vendor-official/resend) | `connectResendAdapter` | `apiKey` |
-| [Notion](/adapters/official/notion) | `connectNotionAdapter` | `token` |
-| [Telegram](/adapters/official/telegram) | `connectTelegramAdapter` | `botToken` |
+<VercelConnectTable />
 
 Every helper wires outbound credentials. Helpers for trigger-capable providers also wire inbound traffic:
 
@@ -52,7 +43,7 @@ To start a new project with Connect already wired, pass `--connect` to [`create-
 
 <CreateChatSdk adapters="slack memory" connect />
 
-`create-chat-sdk` doesn't configure Connect for Resend. After you set up the connector, [configure the Resend adapter](#resend) in your bot.
+For [Resend](#resend), replace the generated `fromAddress` placeholder with your verified sender address.
 
 ## Set up a connector
 
@@ -64,7 +55,7 @@ Create a connector in the [Vercel dashboard](https://vercel.com/d?to=%2F%5Bteam%
 vercel link
 ```
 
-2. Create the connector and attach it to the linked project. For Slack, Microsoft Teams, GitHub, Linear, Discord, and Resend, enable trigger forwarding and register your Chat SDK webhook route (`/api/webhooks/{platform}`) as the trigger destination. Notion and Telegram webhooks go directly to your app, so create and attach those connectors without triggers and use native webhook verification or polling.
+2. Create the connector and attach it to the linked project. Check the [Inbound column](#adapter-support) for your adapter. For **Connect triggers**, enable trigger forwarding and register your Chat SDK webhook route (`/api/webhooks/{platform}`) as the trigger destination. For **Native**, omit triggers and use the provider's webhook verification or polling where supported.
 
 <CodeBlockTabs defaultValue="slack">
   <CodeBlockTabsList>
@@ -232,7 +223,7 @@ Ed25519 public-key check for trigger-forwarded interactions.
 
 ### Resend
 
-Use `@resend/chat-sdk-adapter` 0.6.0 or later and set `fromAddress` to your sender address:
+Use `@resend/chat-sdk-adapter` 0.6.0 or later and set `fromAddress` to a sender address on a domain you've verified in Resend:
 
 ```typescript title="lib/bot.ts" lineNumbers
 import { createResendAdapter } from "@resend/chat-sdk-adapter";

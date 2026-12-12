@@ -66,6 +66,7 @@ export type {
   CommunityAdapter,
   EnvGroup,
   EnvVar,
+  VercelConnectSpec,
 } from "./types";
 
 /**
@@ -223,7 +224,8 @@ export const getFeatureSupport = (
 };
 
 /**
- * Flatten every environment variable referenced by an adapter.
+ * Flatten the variables in the adapter's native `env` spec. For Vercel Connect,
+ * read `vercelConnect.connectorEnvVar` and `vercelConnect.extraEnv` instead.
  *
  * Variables are returned in declaration order and de-duplicated by canonical
  * key. Unknown slugs and community adapters return an empty array.
@@ -252,7 +254,7 @@ export const listEnvVars = (slug: string): readonly EnvVar[] => {
 };
 
 /**
- * Return only secret environment variables for an adapter.
+ * Return the secret variables in the adapter's native `env` spec.
  *
  * @param slug - Adapter slug to inspect.
  * @returns Secret variables declared by the adapter entry.

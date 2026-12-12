@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ADAPTER_NAMES, getAdapter, listEnvVars } from "@chat-adapter/catalog";
+import {
+  ADAPTER_NAMES,
+  getAdapter,
+  listEnvVars,
+  listPlatformAdapters,
+} from "@chat-adapter/catalog";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isCliCompatibleAdapter } from "../catalog/compatibility.js";
 import { createProgram } from "./program.js";
@@ -14,7 +19,11 @@ const projectName = (slug: string): string => `bot-${slug}`;
 const readProjectFile = (name: string, filePath: string): string =>
   fs.readFileSync(path.join(tmpDir, name, filePath), "utf-8");
 
-const runCli = async (name: string, adapters: readonly string[]) => {
+const runCli = async (
+  name: string,
+  adapters: readonly string[],
+  options: readonly string[] = []
+) => {
   process.exitCode = undefined;
   const program = createProgram();
   await program.parseAsync([
@@ -23,6 +32,7 @@ const runCli = async (name: string, adapters: readonly string[]) => {
     name,
     "--adapter",
     ...adapters,
+    ...options,
     "-yq",
     "--skip-install",
     "--no-git",
@@ -81,205 +91,76 @@ describe("CLI adapter matrix", () => {
 });
 
 describe("CLI Vercel Connect mode", () => {
-  it("scaffolds Slack with Vercel Connect when --connect is passed", async () => {
-    process.exitCode = undefined;
-    const program = createProgram();
-    await program.parseAsync([
-      "node",
-      "create-chat-sdk",
-      "connect-bot",
-      "--adapter",
-      "slack",
-      "memory",
-      "--connect",
-      "-yq",
-      "--skip-install",
-      "--no-git",
-    ]);
+  for (const adapter of listPlatformAdapters()) {
+    const connect = adapter.vercelConnect;
+    if (!(connect && isCliCompatibleAdapter(adapter.slug))) {
+      continue;
+    }
 
-    expect(process.exitCode).toBeUndefined();
+    it(`scaffolds ${adapter.slug} with its catalog Connect helper`, async () => {
+      const name = projectName(adapter.slug);
+      await runCli(name, [adapter.slug, "memory"], ["--connect"]);
+      expect(process.exitCode).toBeUndefined();
 
-    const botTs = readProjectFile("connect-bot", "src/lib/bot.ts");
-    expect(botTs).toContain(
-      'import { connectSlackAdapter } from "@vercel/connect/chat";'
+      const bot = readProjectFile(name, "src/lib/bot.ts");
+      expect(bot).toContain(
+        `import { ${connect.helper} } from "@vercel/connect/chat";`
+      );
+      expect(bot).toContain(
+        `${adapter.factoryExport}({\n      ...${connect.helper}(requireEnv("${connect.connectorEnvVar}")),`
+      );
+      const { dependencies } = JSON.parse(
+        readProjectFile(name, "package.json")
+      );
+      expect(dependencies["@vercel/connect"]).toBe("latest");
+      expect(dependencies[adapter.packageName]).toBe("latest");
+
+      const env = readProjectFile(name, ".env.example");
+      expect(env).toContain(`${connect.connectorEnvVar}=`);
+      expect(env).toContain(
+        `${connect.connectorService ?? adapter.slug}/your-connector`
+      );
+      for (const variable of connect.extraEnv ?? []) {
+        expect(env).toContain(`${variable.key}=`);
+      }
+      for (const variable of listEnvVars(adapter.slug)) {
+        if (!connect.extraEnv?.some((extra) => extra.key === variable.key)) {
+          expect(env).not.toContain(`\n${variable.key}=`);
+        }
+      }
+
+      const readme = readProjectFile(name, "README.md");
+      expect(readme).toContain(`/api/webhooks/${adapter.slug}`);
+      if (connect.inbound === "native") {
+        expect(readme).toContain(
+          `Configure native webhook subscriptions for ${adapter.name}`
+        );
+        expect(readme).not.toContain("Enable Connect trigger forwarding");
+      } else {
+        expect(readme).toContain(
+          `Enable Connect trigger forwarding for ${adapter.name}`
+        );
+      }
+    });
+  }
+
+  it("keeps the sender and native Google Chat setup alongside Resend Connect", async () => {
+    await runCli("mixed-bot", ["resend", "gchat", "memory"], ["--connect"]);
+    const bot = readProjectFile("mixed-bot", "src/lib/bot.ts");
+    expect(bot).toContain(
+      '...connectResendAdapter(requireEnv("RESEND_CONNECTOR")),'
     );
-    expect(botTs).toContain(
-      '...connectSlackAdapter(requireEnv("SLACK_CONNECTOR")),'
-    );
-
-    const packageJson = JSON.parse(
-      readProjectFile("connect-bot", "package.json")
-    ) as { dependencies?: Record<string, string> };
-    expect(packageJson.dependencies?.["@vercel/connect"]).toBe("latest");
-
-    const envExample = readProjectFile("connect-bot", ".env.example");
-    expect(envExample).toContain("SLACK_CONNECTOR=");
-    expect(envExample).not.toContain("SLACK_SIGNING_SECRET=");
-  });
-
-  it("scaffolds Discord with Vercel Connect when --connect is passed", async () => {
-    process.exitCode = undefined;
-    const program = createProgram();
-    await program.parseAsync([
-      "node",
-      "create-chat-sdk",
-      "connect-discord-bot",
-      "--adapter",
-      "discord",
-      "memory",
-      "--connect",
-      "-yq",
-      "--skip-install",
-      "--no-git",
-    ]);
-
-    expect(process.exitCode).toBeUndefined();
-
-    const botTs = readProjectFile("connect-discord-bot", "src/lib/bot.ts");
-    expect(botTs).toContain(
-      'import { connectDiscordAdapter } from "@vercel/connect/chat";'
-    );
-    expect(botTs).toContain(
-      '...connectDiscordAdapter(requireEnv("DISCORD_CONNECTOR")),'
-    );
-
-    const packageJson = JSON.parse(
-      readProjectFile("connect-discord-bot", "package.json")
-    ) as { dependencies?: Record<string, string> };
-    expect(packageJson.dependencies?.["@vercel/connect"]).toBe("latest");
-
-    const envExample = readProjectFile("connect-discord-bot", ".env.example");
-    expect(envExample).toContain("DISCORD_CONNECTOR=");
-    expect(envExample).toContain("CRON_SECRET=");
-    expect(envExample).not.toContain("DISCORD_BOT_TOKEN=");
-    expect(envExample).not.toContain("DISCORD_PUBLIC_KEY=");
-    expect(envExample).not.toContain("DISCORD_APPLICATION_ID=");
-  });
-
-  it("scaffolds Teams with Vercel Connect when --connect is passed", async () => {
-    process.exitCode = undefined;
-    await createProgram().parseAsync([
-      "node",
-      "create-chat-sdk",
-      "connect-teams-bot",
-      "--adapter",
-      "teams",
-      "memory",
-      "--connect",
-      "-yq",
-      "--skip-install",
-      "--no-git",
-    ]);
-    expect(process.exitCode).toBeUndefined();
-    const botTs = readProjectFile("connect-teams-bot", "src/lib/bot.ts");
-    expect(botTs).toContain(
-      'import { connectTeamsAdapter } from "@vercel/connect/chat";'
-    );
-    expect(botTs).toContain(
-      '...connectTeamsAdapter(requireEnv("TEAMS_CONNECTOR")),'
-    );
-    const packageJson = JSON.parse(
-      readProjectFile("connect-teams-bot", "package.json")
-    ) as { dependencies?: Record<string, string> };
-    expect(packageJson.dependencies?.["@vercel/connect"]).toBe("latest");
-    expect(packageJson.dependencies?.["@chat-adapter/teams"]).toBe("latest");
-    const envExample = readProjectFile("connect-teams-bot", ".env.example");
-    expect(envExample).toContain("TEAMS_CONNECTOR=");
-    expect(envExample).toContain("microsoft-teams/your-connector");
-    expect(envExample).not.toContain("TEAMS_APP_ID=");
-    expect(envExample).not.toContain("TEAMS_APP_PASSWORD=");
-    expect(envExample).not.toContain("TEAMS_APP_TENANT_ID=");
-    const readme = readProjectFile("connect-teams-bot", "README.md");
-    expect(readme).toContain(
-      "Enable Connect trigger forwarding for Microsoft Teams"
-    );
-    expect(readme).toContain("/api/webhooks/teams");
-  });
-
-  it("scaffolds Notion with Connect tokens and native webhooks", async () => {
-    process.exitCode = undefined;
-    const program = createProgram();
-    await program.parseAsync([
-      "node",
-      "create-chat-sdk",
-      "connect-notion-bot",
-      "--adapter",
-      "notion",
-      "memory",
-      "--connect",
-      "-yq",
-      "--skip-install",
-      "--no-git",
-    ]);
-
-    expect(process.exitCode).toBeUndefined();
-
-    const botTs = readProjectFile("connect-notion-bot", "src/lib/bot.ts");
-    expect(botTs).toContain(
-      'import { connectNotionAdapter } from "@vercel/connect/chat";'
-    );
-    expect(botTs).toContain(
-      '...connectNotionAdapter(requireEnv("NOTION_CONNECTOR")),'
-    );
-
-    const packageJson = JSON.parse(
-      readProjectFile("connect-notion-bot", "package.json")
-    ) as { dependencies?: Record<string, string> };
-    expect(packageJson.dependencies?.["@vercel/connect"]).toBe("latest");
-
-    const envExample = readProjectFile("connect-notion-bot", ".env.example");
-    expect(envExample).toContain("NOTION_CONNECTOR=");
-    expect(envExample).toContain("NOTION_VERIFICATION_TOKEN=");
-    expect(envExample).not.toContain("NOTION_TOKEN=");
-
-    const readme = readProjectFile("connect-notion-bot", "README.md");
-    expect(readme).toContain(
-      "Configure native webhook subscriptions for Notion"
-    );
-    expect(readme).not.toContain("Enable Connect trigger forwarding");
-  });
-
-  it("scaffolds Telegram with Connect tokens and native webhooks", async () => {
-    process.exitCode = undefined;
-    const program = createProgram();
-    await program.parseAsync([
-      "node",
-      "create-chat-sdk",
-      "connect-telegram-bot",
-      "--adapter",
-      "telegram",
-      "memory",
-      "--connect",
-      "-yq",
-      "--skip-install",
-      "--no-git",
-    ]);
-
-    expect(process.exitCode).toBeUndefined();
-
-    const botTs = readProjectFile("connect-telegram-bot", "src/lib/bot.ts");
-    expect(botTs).toContain(
-      'import { connectTelegramAdapter } from "@vercel/connect/chat";'
-    );
-    expect(botTs).toContain(
-      '...connectTelegramAdapter(requireEnv("TELEGRAM_CONNECTOR")),'
-    );
-
-    const packageJson = JSON.parse(
-      readProjectFile("connect-telegram-bot", "package.json")
-    ) as { dependencies?: Record<string, string> };
-    expect(packageJson.dependencies?.["@vercel/connect"]).toBe("latest");
-
-    const envExample = readProjectFile("connect-telegram-bot", ".env.example");
-    expect(envExample).toContain("TELEGRAM_CONNECTOR=");
-    expect(envExample).toContain("TELEGRAM_WEBHOOK_SECRET_TOKEN=");
-    expect(envExample).not.toContain("TELEGRAM_BOT_TOKEN=");
-
-    const readme = readProjectFile("connect-telegram-bot", "README.md");
-    expect(readme).toContain(
-      "Configure native webhook subscriptions for Telegram"
-    );
-    expect(readme).not.toContain("Enable Connect trigger forwarding");
+    expect(bot).toContain('fromAddress: "bot@example.com",');
+    expect(bot).toContain("Replace with a verified sender address.");
+    expect(bot).toContain("gchat: createGoogleChatAdapter(),");
+    const env = readProjectFile("mixed-bot", ".env.example");
+    expect(env).toContain("RESEND_CONNECTOR=");
+    expect(env).not.toContain("RESEND_API_KEY=");
+    expect(env).not.toContain("RESEND_WEBHOOK_SECRET=");
+    expect(env).toContain("GOOGLE_CHAT_CREDENTIALS=");
+    const readme = readProjectFile("mixed-bot", "README.md");
+    expect(readme).toContain("Enable Connect trigger forwarding for Resend");
+    expect(readme).toContain("For Google Chat, configure native webhook URLs");
   });
 });
 

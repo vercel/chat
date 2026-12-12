@@ -7,7 +7,7 @@ import {
   text,
 } from "@clack/prompts";
 import {
-  getAdapterConnectSpec,
+  connectAdapterNames,
   getCliScaffoldSpec,
   listCliPlatformAdapters,
   listCliStateAdapters,
@@ -138,15 +138,15 @@ export async function runPrompts(
     );
   }
 
-  const connectCapable = selection.platformAdapters.some((adapter) =>
-    Boolean(getAdapterConnectSpec(adapter.slug))
+  const connectCapable = selection.platformAdapters.some(
+    (adapter) => adapter.vercelConnect
   );
   let useConnect = false;
   if (inputs.connect) {
     useConnect = connectCapable;
     if (!(connectCapable || inputs.quiet)) {
       log.warning(
-        "Ignoring --connect: Vercel Connect supports only the Slack, Discord, GitHub, Linear, Notion, Teams, and Telegram adapters."
+        `Ignoring --connect: supported adapters are ${connectAdapterNames}.`
       );
     }
   } else if (!(inputs.yes || flaggedSelection) && connectCapable) {
@@ -159,7 +159,7 @@ export async function runPrompts(
           value: "secrets",
         },
         {
-          hint: "short-lived tokens from a Vercel Connect connector",
+          hint: "credentials from a Vercel Connect connector",
           label: "Vercel Connect",
           value: "connect",
         },

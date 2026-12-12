@@ -50,6 +50,11 @@ describe("createProgram", () => {
     program.outputHelp();
     expect(output).toContain("Available adapters:");
     expect(output).toContain("Examples:");
+    const connect = program.options.find(
+      (option) => option.long === "--connect"
+    );
+    expect(connect?.description).toContain("Resend");
+    expect(connect?.description).not.toContain("Google Chat");
   });
 
   it("passes parsed options to runCli", async () => {

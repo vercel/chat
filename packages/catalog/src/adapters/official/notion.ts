@@ -1,6 +1,11 @@
 import { env, secretEnv } from "../../env";
 import type { CatalogAdapter } from "../../types";
 
+const verificationToken = secretEnv(
+  "NOTION_VERIFICATION_TOKEN",
+  "Webhook HMAC key from the subscription verification handshake."
+);
+
 export const notion = {
   description:
     "Participate in Notion page and block comment discussions via webhooks and the Comments API.",
@@ -27,10 +32,7 @@ export const notion = {
     ],
     required: [
       secretEnv("NOTION_TOKEN", "Connection access token (Bearer token)."),
-      secretEnv(
-        "NOTION_VERIFICATION_TOKEN",
-        "Webhook HMAC key from the subscription verification handshake."
-      ),
+      verificationToken,
     ],
   },
   factoryExport: "createNotionAdapter",
@@ -78,4 +80,11 @@ export const notion = {
   readme: "https://github.com/vercel/chat/tree/main/packages/adapter-notion",
   slug: "notion",
   type: "platform",
+  vercelConnect: {
+    connectorEnvVar: "NOTION_CONNECTOR",
+    extraEnv: [verificationToken],
+    helper: "connectNotionAdapter",
+    inbound: "native",
+    outboundFields: ["token"],
+  },
 } as const satisfies CatalogAdapter;

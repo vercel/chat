@@ -85,4 +85,10 @@ export const slack = {
   readme: "https://github.com/vercel/chat/tree/main/packages/adapter-slack",
   slug: "slack",
   type: "platform",
+  vercelConnect: {
+    connectorEnvVar: "SLACK_CONNECTOR",
+    helper: "connectSlackAdapter",
+    inbound: "connect-triggers",
+    outboundFields: ["botToken"],
+  },
 } as const satisfies CatalogAdapter;

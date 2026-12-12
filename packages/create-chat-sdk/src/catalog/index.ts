@@ -1,9 +1,12 @@
-export { listCliPlatformAdapters, listCliStateAdapters } from "./display.js";
 export {
-  type AdapterConnectSpec,
+  connectAdapterNames,
+  listCliPlatformAdapters,
+  listCliStateAdapters,
+} from "./display.js";
+export {
   CONNECT_CHAT_IMPORT,
   CONNECT_PACKAGE,
-  getAdapterConnectSpec,
   getCliScaffoldSpec,
   type ScaffoldInvocation,
+  type ScaffoldProperty,
 } from "./scaffold-spec.js";
