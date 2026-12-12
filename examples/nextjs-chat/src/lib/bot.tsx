@@ -31,6 +31,7 @@ import { start } from "workflow/api";
 import { buttonWorkflow } from "../workflows/button";
 import { modalWorkflow } from "../workflows/modal";
 import { buildAdapters } from "./adapters";
+import { chatEvent, logGeneration, logger, observeStream } from "./logging";
 
 function getBaseUrl(): string {
   const fromEnv =
@@ -80,7 +81,7 @@ export const bot = new Chat<typeof adapters, ThreadState>({
   userName: process.env.BOT_USERNAME || "mybot",
   adapters,
   state,
-  logger: "debug",
+  logger,
 
   // Persist a per-user history across every adapter the user talks
   // through. Used below to backfill conversation context for platforms
@@ -155,6 +156,7 @@ async function maybeReplyNotionSubject(
 
 // Handle new @mentions of the bot
 bot.onNewMention(async (thread, message) => {
+  chatEvent("mention");
   await thread.subscribe();
 
   if (await maybeReplyNotionSubject(thread, message)) {
@@ -171,12 +173,13 @@ bot.onNewMention(async (thread, message) => {
     try {
       const history = await toAiMessages([message]);
       const result = await agent.stream({
+        onEnd: logGeneration(),
         prompt: history,
         abortSignal: thread.signal,
       });
-      await thread.post(result.fullStream);
+      await thread.post(observeStream(result.fullStream));
     } catch (err) {
-      console.error("Error in AI response:", err);
+      logger.error("Error in AI response");
       await thread.post(
         `${emoji.warning} Error in AI response: ${
           err instanceof Error ? err.message : "Unknown error"
@@ -254,6 +257,7 @@ bot.onNewMention(async (thread, message) => {
 
 // Post a welcome message when the bot is added to a channel
 bot.onMemberJoinedChannel(async (event) => {
+  chatEvent("member_joined");
   // Only post when the bot itself joins
   if (event.userId !== event.adapter.botUserId) {
     return;
@@ -268,6 +272,7 @@ bot.onMemberJoinedChannel(async (event) => {
 // Handle direct messages — AI conversation by default
 // This fires on every DM, regardless of subscription status
 bot.onDirectMessage(async (thread, message, channel) => {
+  chatEvent("dm");
   if (POSTCARD_TRIGGER_REGEX.test(message.text.trim())) {
     await thread.post(
       <Card title={`${emoji.sparkles} Test Menu`}>
@@ -309,10 +314,11 @@ bot.onDirectMessage(async (thread, message, channel) => {
 
   try {
     const result = await agent.stream({
+      onEnd: logGeneration(),
       prompt: history,
       abortSignal: thread.signal,
     });
-    await thread.post(result.fullStream);
+    await thread.post(observeStream(result.fullStream));
     // Persist the assistant reply so the next turn sees both sides.
     if (message.userKey) {
       await bot.history.user.append(
@@ -322,7 +328,7 @@ bot.onDirectMessage(async (thread, message, channel) => {
       );
     }
   } catch (err) {
-    console.error("Error in DM AI response:", err);
+    logger.error("Error in DM AI response");
     await channel.post(
       `${emoji.warning} Error: ${
         err instanceof Error ? err.message : "Unknown error"
@@ -332,6 +338,7 @@ bot.onDirectMessage(async (thread, message, channel) => {
 });
 
 bot.onAction("show_channel_help", async (event) => {
+  chatEvent("action.show_channel_help");
   if (!event.thread) {
     return;
   }
@@ -352,6 +359,7 @@ bot.onAction("show_channel_help", async (event) => {
 });
 
 bot.onAction("ephemeral", async (event) => {
+  chatEvent("action.ephemeral");
   if (!event.thread) {
     return;
   }
@@ -373,6 +381,7 @@ bot.onAction("ephemeral", async (event) => {
 });
 
 bot.onAction("ephemeral_modal", async (event) => {
+  chatEvent("action.ephemeral_modal");
   await event.openModal(
     <Modal
       callbackId="ephemeral_modal_form"
@@ -390,6 +399,7 @@ bot.onAction("ephemeral_modal", async (event) => {
 });
 
 bot.onModalSubmit("ephemeral_modal_form", async (event) => {
+  chatEvent("modal_submit.ephemeral_modal_form");
   await event.relatedMessage?.edit(
     <Card title={`${emoji.check} Submitted!`}>
       <Text>Your response: **{event.values.response}**</Text>
@@ -399,6 +409,7 @@ bot.onModalSubmit("ephemeral_modal_form", async (event) => {
 });
 
 bot.onAction("quick_action", async (event) => {
+  chatEvent("action.quick_action");
   if (!event.thread) {
     return;
   }
@@ -417,6 +428,7 @@ bot.onAction("quick_action", async (event) => {
 });
 
 bot.onAction("choose_plan", (event) => {
+  chatEvent("action.choose_plan");
   if (!event.thread) {
     return;
   }
@@ -450,6 +462,7 @@ bot.onAction("choose_plan", (event) => {
   );
 });
 bot.onAction("plan_selected", (event) => {
+  chatEvent("action.plan_selected");
   if (!event.thread) {
     return;
   }
@@ -461,6 +474,7 @@ bot.onAction("plan_selected", (event) => {
 });
 
 bot.onAction("preferences", (event) => {
+  chatEvent("action.preferences");
   if (!event.thread) {
     return;
   }
@@ -484,6 +498,7 @@ bot.onAction("preferences", (event) => {
 });
 
 bot.onAction("theme_selected", (event) => {
+  chatEvent("action.theme_selected");
   if (!event.thread) {
     return;
   }
@@ -491,6 +506,7 @@ bot.onAction("theme_selected", (event) => {
 });
 
 bot.onAction("notifications_selected", (event) => {
+  chatEvent("action.notifications_selected");
   if (!event.thread) {
     return;
   }
@@ -499,6 +515,7 @@ bot.onAction("notifications_selected", (event) => {
 
 // Handle card button actions
 bot.onAction("hello", async (event) => {
+  chatEvent("action.hello");
   if (!event.thread) {
     return;
   }
@@ -506,6 +523,7 @@ bot.onAction("hello", async (event) => {
 });
 
 bot.onAction("send-image", async (event) => {
+  chatEvent("action.send-image");
   if (!event.thread) {
     return;
   }
@@ -516,6 +534,7 @@ bot.onAction("send-image", async (event) => {
 });
 
 bot.onAction("info", async (event) => {
+  chatEvent("action.info");
   if (!event.thread) {
     return;
   }
@@ -538,6 +557,7 @@ bot.onAction("info", async (event) => {
 });
 
 bot.onAction("who-am-i", async (event) => {
+  chatEvent("action.who-am-i");
   if (!event.thread) {
     return;
   }
@@ -568,6 +588,7 @@ bot.onAction("who-am-i", async (event) => {
 });
 
 bot.onAction("goodbye", async (event) => {
+  chatEvent("action.goodbye");
   if (!event.thread) {
     return;
   }
@@ -577,6 +598,7 @@ bot.onAction("goodbye", async (event) => {
 });
 
 bot.onAction("workflow_button", async (event) => {
+  chatEvent("action.workflow_button");
   if (!event.thread) {
     return;
   }
@@ -584,6 +606,7 @@ bot.onAction("workflow_button", async (event) => {
 });
 
 bot.onAction("workflow_modal", async (event) => {
+  chatEvent("action.workflow_modal");
   if (!event.thread) {
     return;
   }
@@ -614,6 +637,7 @@ bot.onAction("workflow_modal", async (event) => {
 });
 
 bot.onAction("show-table", async (event) => {
+  chatEvent("action.show-table");
   if (!event.thread) {
     return;
   }
@@ -637,6 +661,7 @@ bot.onAction("show-table", async (event) => {
 });
 
 bot.onAction("show-charts", async (event) => {
+  chatEvent("action.show-charts");
   if (!event.thread) {
     return;
   }
@@ -721,6 +746,7 @@ const FeedbackModal = (
 
 // Open feedback modal
 bot.onAction("feedback", async (event) => {
+  chatEvent("action.feedback");
   await event.openModal(FeedbackModal);
 });
 
@@ -728,6 +754,7 @@ bot.onAction("feedback", async (event) => {
 // `feedbackButtons` adapter config in adapters.ts). In a real app you'd
 // persist this signal for evals; here we just acknowledge it.
 bot.onAction("ai_feedback", async (event) => {
+  chatEvent("action.ai_feedback");
   if (!event.thread) {
     return;
   }
@@ -740,6 +767,7 @@ bot.onAction("ai_feedback", async (event) => {
 });
 
 bot.onSlashCommand("/ping", async (event) => {
+  chatEvent("slash_command.ping");
   await event.channel.post(
     `Pong! Command invoked by ${event.user.fullName}${event.text ? `: ${event.text}` : ""}`
   );
@@ -747,6 +775,7 @@ bot.onSlashCommand("/ping", async (event) => {
 
 // Opens feedback modal via /feedback
 bot.onSlashCommand("/test-feedback", async (event) => {
+  chatEvent("slash_command.test-feedback");
   const result = await event.openModal(FeedbackModal);
   if (!result) {
     await event.channel.post(
@@ -763,6 +792,7 @@ bot.onSlashCommand("/test-feedback", async (event) => {
 // gating. In production you'd typically leave the default
 // (`requireApproval: true`) and present an approval card for write tools.
 bot.onAction("agent-demo", async (event) => {
+  chatEvent("action.agent-demo");
   const thread = event.thread;
   if (!thread) {
     return;
@@ -777,6 +807,7 @@ bot.onAction("agent-demo", async (event) => {
   await thread.startTyping("Running agent...");
   try {
     const result = await generateText({
+      onEnd: logGeneration(),
       model: "anthropic/claude-sonnet-5",
       tools,
       stopWhen: ({ steps }) => steps.length >= 6,
@@ -798,7 +829,7 @@ bot.onAction("agent-demo", async (event) => {
       );
     }
   } catch (err) {
-    console.error("agent-demo error:", err);
+    logger.error("agent-demo error");
     await thread.post(
       `${emoji.warning} Agent demo failed: ${
         err instanceof Error ? err.message : "Unknown error"
@@ -815,6 +846,7 @@ bot.onAction("agent-demo", async (event) => {
 // renders model tokens as they arrive while the underlying tool loop keeps
 // running in the background.
 bot.onSlashCommand("/agent", async (event) => {
+  chatEvent("slash_command.agent");
   const prompt = event.text.trim();
   if (!prompt) {
     await event.channel.post(
@@ -852,11 +884,11 @@ bot.onSlashCommand("/agent", async (event) => {
     `${emoji.sparkles} Agent thinking...`
   );
   try {
-    const result = await toolAgent.stream({ prompt });
-    await event.channel.post(result.fullStream);
+    const result = await toolAgent.stream({ onEnd: logGeneration(), prompt });
+    await event.channel.post(observeStream(result.fullStream));
     await placeholder.delete();
   } catch (err) {
-    console.error("/agent error:", err);
+    logger.error("/agent error");
     await placeholder.edit(
       `${emoji.warning} Agent failed: ${
         err instanceof Error ? err.message : "Unknown error"
@@ -867,6 +899,7 @@ bot.onSlashCommand("/agent", async (event) => {
 
 // Open bug report modal with privateMetadata carrying context from button value
 bot.onAction("report", async (event) => {
+  chatEvent("action.report");
   await event.openModal(
     <Modal
       callbackId="report_form"
@@ -901,7 +934,7 @@ bot.onAction("report", async (event) => {
 
 // Handle bug report modal — reads context from privateMetadata
 bot.onModalSubmit("report_form", async (event) => {
-  console.log("report_form privateMetadata:", event.privateMetadata);
+  chatEvent("modal_submit.report_form");
   const metadata = event.privateMetadata
     ? JSON.parse(event.privateMetadata)
     : {};
@@ -931,6 +964,7 @@ bot.onModalSubmit("report_form", async (event) => {
 
 // Handle modal submission
 bot.onModalSubmit("feedback_form", async (event) => {
+  chatEvent("modal_submit.feedback_form");
   const { message, category, email } = event.values;
 
   // Validate message
@@ -941,13 +975,6 @@ bot.onModalSubmit("feedback_form", async (event) => {
     };
   }
 
-  // Log the feedback
-  console.log("Received feedback:", {
-    message,
-    category,
-    email,
-    user: event.user.userName,
-  });
   await event.relatedMessage?.edit(`${emoji.check} **Feedback received!**`);
   const target = event.relatedChannel || event.relatedThread;
   await target?.postEphemeral(
@@ -966,12 +993,13 @@ bot.onModalSubmit("feedback_form", async (event) => {
 });
 
 // Handle modal close (cancel)
-bot.onModalClose("feedback_form", (event) => {
-  console.log(`${event.user.userName} cancelled the feedback form`);
+bot.onModalClose("feedback_form", () => {
+  chatEvent("modal_close.feedback_form");
 });
 
 // Demonstrate bot.history.user.list / count / delete
 bot.onAction("transcripts", async (event) => {
+  chatEvent("action.transcripts");
   if (!event.thread) {
     return;
   }
@@ -1013,6 +1041,7 @@ bot.onAction("transcripts", async (event) => {
 });
 
 bot.onAction("clear-transcripts", async (event) => {
+  chatEvent("action.clear-transcripts");
   if (!event.thread) {
     return;
   }
@@ -1028,6 +1057,7 @@ bot.onAction("clear-transcripts", async (event) => {
 
 // Demonstrate bot.history.thread.list / collect
 bot.onAction("thread-history", async (event) => {
+  chatEvent("action.thread-history");
   if (!event.thread) {
     return;
   }
@@ -1077,6 +1107,7 @@ bot.onAction("thread-history", async (event) => {
 // listThreadsWithMessages. Methods throw on adapters that lack the
 // underlying capability, so each call reports its own outcome.
 bot.onAction("channel-history", async (event) => {
+  chatEvent("action.channel-history");
   if (!event.thread) {
     return;
   }
@@ -1146,6 +1177,7 @@ bot.onAction("channel-history", async (event) => {
 });
 
 bot.onAction("messages", async (event) => {
+  chatEvent("action.messages");
   if (!event.thread) {
     return;
   }
@@ -1244,6 +1276,7 @@ bot.onAction("messages", async (event) => {
 
 // Demonstrate channel abstraction: read channel messages and post summary
 bot.onAction("channel-post", async (event) => {
+  chatEvent("action.channel-post");
   if (!event.thread) {
     return;
   }
@@ -1291,6 +1324,7 @@ bot.onAction("channel-post", async (event) => {
 // Demonstrate direct Slack WebClient access via adapter.client.
 // `conversations.info` requires the `channels:read` (or `groups:read`) scope.
 bot.onAction("channel-info", async (event) => {
+  chatEvent("action.channel-info");
   if (!event.thread) {
     return;
   }
@@ -1377,6 +1411,7 @@ bot.onAction("channel-info", async (event) => {
 // Pin the card containing this button via the Slack WebClient.
 // `pins.add` requires the `pins:write` scope.
 bot.onAction("pin-message", async (event) => {
+  chatEvent("action.pin-message");
   if (!event.thread) {
     return;
   }
@@ -1411,6 +1446,7 @@ const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Handle messages matching a pattern
 bot.onNewMessage(/help/i, async (thread, message) => {
+  chatEvent("message");
   const platforms = Object.keys(adapters).join(", ") || "none configured";
   await thread.post(
     <Card title={`${emoji.question} Help`}>
@@ -1429,6 +1465,7 @@ bot.onNewMessage(/help/i, async (thread, message) => {
 
 // Handle messages in subscribed threads
 bot.onSubscribedMessage(async (thread, message) => {
+  chatEvent("subscribed_message");
   // Notion demo: exact "SUBJECT" works without an @-mention once subscribed
   if (await maybeReplyNotionSubject(thread, message)) {
     return;
@@ -1494,10 +1531,11 @@ bot.onSubscribedMessage(async (thread, message) => {
     await thread.startTyping();
     try {
       const result = await agent.stream({
+        onEnd: logGeneration(),
         prompt: history,
         abortSignal: thread.signal,
       });
-      await thread.post(result.fullStream);
+      await thread.post(observeStream(result.fullStream));
       const responseText = await result.text;
       // Persist the assistant reply alongside the user message, so the next
       // turn can read both sides of the conversation from the history.
@@ -1509,7 +1547,7 @@ bot.onSubscribedMessage(async (thread, message) => {
         );
       }
     } catch (err) {
-      console.error("Error in AI response:", err);
+      logger.error("Error in AI response");
       await thread.post(
         `${emoji.warning} Error: ${
           err instanceof Error ? err.message : "Unknown error"
@@ -1576,6 +1614,7 @@ bot.onSubscribedMessage(async (thread, message) => {
 
 // Handle emoji reactions - respond with a matching emoji or message
 bot.onReaction(["thumbs_up", "heart", "fire", "rocket"], async (event) => {
+  chatEvent("reaction");
   // Only respond to added reactions, not removed ones
   if (!event.added) {
     return;

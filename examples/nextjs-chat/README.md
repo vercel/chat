@@ -48,6 +48,12 @@ The app runs at `http://localhost:3000`. Platform webhooks should point to `/api
 - **File uploads** — attachment detection and display
 - **Multi-platform** — same bot logic across all six platforms
 
+## Inspect chat logs
+
+The [evlog integration for Next.js](https://www.evlog.dev/integrate/frameworks/nextjs) writes structured events to the server console. You don't need a logging service. Open `/chat`, send `post-card`, and select **Say Hello**. Look for `dm` and `action.hello` in the `eventType` field.
+
+When an adapter calls `waitUntil`, match the request to the `chat.background` event by `deliveryId`. A `200` response confirms the webhook acknowledgment. Check the background event's `level` and `failedOperation` to see whether processing failed after the acknowledgment.
+
 ## Project structure
 
 ```

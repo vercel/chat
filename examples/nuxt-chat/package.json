@@ -18,7 +18,8 @@
     "@chat-adapter/web": "workspace:*",
     "ai": "^7.0.0",
     "chat": "workspace:*",
-    "h3": "2.0.1-rc.22",
+    "evlog": "^2.39.0",
+    "h3": "1.15.11",
     "nuxt": "~4.4.7",
     "vue": "^3.5.13"
   },

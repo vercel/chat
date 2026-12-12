@@ -1,7 +1,11 @@
+import { useLogger } from "evlog";
+import { toWebRequest } from "h3";
 import { bot } from "../lib/bot";
-import { toChatRequest } from "../lib/web-request";
+import { runChat } from "../lib/logging";
 
 export default defineEventHandler((event) => {
+  const requestLog = useLogger(event);
+  requestLog.set({ route: "chat" });
   const handler = bot.webhooks.web;
   if (!handler) {
     throw createError({
@@ -9,7 +13,10 @@ export default defineEventHandler((event) => {
       message: "Web adapter not configured",
     });
   }
-  return handler(toChatRequest(event), {
-    waitUntil: (task) => event.waitUntil(task),
-  });
+  return runChat(
+    requestLog,
+    "web",
+    (options) => handler(toWebRequest(event), options),
+    (task) => event.waitUntil(task)
+  );
 });
