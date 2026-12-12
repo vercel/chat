@@ -1,0 +1,113 @@
+---
+title: Build a generative UI agent with json-render
+navTitle: Generative UI
+description: Use Chat SDK, AI SDK, and json-render to stream a table or chart into a Slack thread when someone mentions your bot.
+type: guide
+prerequisites:
+  - /adapters/official/slack
+related:
+  - /docs/cards
+  - /docs/streaming
+  - /docs/handling-events
+---
+
+Build a Slack bot that can show the same deployment counts as a table or a bar chart, depending on what you ask for. You define a set of components called a *catalog*. The agent chooses a layout from that catalog and writes a JSON specification (spec) for a [card](/docs/cards).
+
+As the spec arrives, `@json-render/chat` turns it into a Chat SDK card, and the Slack adapter renders it as Block Kit.
+
+## 1. Set up your Slack bot
+
+Start with the [Slack quick start](/adapters/official/slack#quick-start), including the webhook route and [Slack app setup](/adapters/official/slack#platform-setup). Mention your bot in a channel and check that it replies with "Hello from Slack!" before you replace the handler.
+
+In your bot's project directory, install AI SDK, json-render, and Zod. This example uses `chat` 4.43 or later in the 4.x series and Zod 4.
+
+<PackageInstall package="ai @json-render/core @json-render/chat zod" />
+
+Set `AI_GATEWAY_API_KEY` to your [AI Gateway API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys) in the server environment. The [AI SDK routes requests through AI Gateway](https://vercel.com/docs/ai-gateway/sdks-and-apis/ai-sdk) when you pass a model ID as a string.
+
+## 2. Define the agent's catalog
+
+Create `lib/agent.ts` with a [ToolLoopAgent](https://ai-sdk.dev/docs/reference/ai-sdk-core/tool-loop-agent). The catalog gives the agent a root `Card` with three choices for its contents: `Text`, `Table`, and `Chart`. `catalog.prompt()` describes the components to the model and tells it to emit one JSON patch per line so the renderer can build the card incrementally.
+
+```typescript title="lib/agent.ts" lineNumbers
+import { schema, standardComponentDefinitions } from "@json-render/chat";
+import { defineCatalog } from "@json-render/core";
+import { ToolLoopAgent } from "ai";
+
+const { Card, Text, Table, Chart } = standardComponentDefinitions;
+export const components = { Card, Text, Table, Chart };
+const catalog = defineCatalog(schema, { components });
+
+export const agent = new ToolLoopAgent({
+  model: "anthropic/claude-sonnet-5.5",
+  instructions: catalog.prompt({
+    customRules: [
+      "Use only the user's data. If it's missing, ask for it in a Text element.",
+      "Use at most one table and two charts per card.",
+    ],
+  }),
+});
+```
+
+## 3. Stream the card into the thread
+
+Replace `lib/bot.ts` from the Slack quick start. Keep the webhook route unchanged. Pass the agent's `textStream` to `streamCard()` instead of `thread.post()`. Posting the text directly would show the JSON patches in Slack.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { CardSpecError, streamCard } from "@json-render/chat";
+import { Card, Chat } from "chat";
+import { agent, components } from "./agent";
+
+export const bot = new Chat({
+  userName: "mybot",
+  adapters: { slack: createSlackAdapter() },
+  state: createMemoryState(),
+});
+
+bot.onNewMention(async (thread, message) => {
+  const result = await agent.stream({
+    prompt: message.text,
+    abortSignal: thread.signal,
+  });
+
+  try {
+    await streamCard(thread, result.textStream, {
+      components,
+      limits: { tables: 1, charts: 2 },
+    });
+  } catch (error) {
+    if (!(error instanceof CardSpecError)) {
+      throw error;
+    }
+
+    const fallback = Card({
+      title: "I couldn't build that card. Try asking for a single table.",
+    });
+    if (error.postedMessage) {
+      await error.postedMessage.edit(fallback);
+    } else {
+      await thread.post(fallback);
+    }
+  }
+});
+```
+
+`streamCard()` posts the card as soon as it has visible content and edits that message as the model adds elements. Passing the same `components` to the renderer restricts it to the catalog you gave the model. The prompt asks the model to stay within Slack's limits. The `limits` option rejects a final card with more than one table or two charts.
+
+A partial card can appear before validation finishes. If the final spec fails validation, the handler replaces that card with the fallback or posts the fallback if nothing appeared. Inspect `error.issues` to find out which checks failed.
+
+## 4. Try two layouts
+
+Restart or redeploy your app so the webhook uses the new handler and API key. In Slack, mention your bot in a new message and ask:
+
+> Show a table of deploys by day: Monday 12, Tuesday 8, Wednesday 15.
+
+Check that the reply contains a table with all three counts. Mention the bot again in a new message:
+
+> Make a bar chart of deploys by day: Monday 12, Tuesday 8, Wednesday 15.
+
+You should see a chart in the thread, with Wednesday as the tallest bar. Include the numbers in both messages because this handler sends only the current message to the agent. Validation checks the card's structure, not whether the model copied the numbers correctly.
+
+If you need to validate the entire card before anyone sees it, pass a complete spec to [`toCard()`](https://json-render.dev/docs/api/chat#tocard) and post the returned card with `thread.post()`. See the [json-render Chat SDK reference](https://json-render.dev/docs/api/chat) for the available components and validation options.
