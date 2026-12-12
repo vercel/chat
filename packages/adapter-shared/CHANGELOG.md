@@ -1,5 +1,11 @@
 # @chat-adapter/shared
 
+## 4.49.0
+
+### Patch Changes
+
+- chat@4.49.0
+
 ## 4.48.0
 
 ### Patch Changes
