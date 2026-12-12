@@ -4,6 +4,7 @@ import {
   Actions,
   Button,
   Card,
+  type CardElement,
   CardLink,
   CardText,
   Divider,
@@ -27,7 +28,10 @@ import {
   cardToFallbackText,
   prepareTeamsMessage,
 } from "./cards";
-import { cardToAdaptiveCard as primitivesCardToAdaptiveCard } from "./cards-primitives";
+import {
+  cardToAdaptiveCard as primitivesCardToAdaptiveCard,
+  type TeamsCardElement,
+} from "./cards-primitives";
 import { modalToAdaptiveCard } from "./modals";
 
 describe("cardToAdaptiveCard", () => {
@@ -463,6 +467,398 @@ describe("cardToAdaptiveCard with select and radio_select in Actions", () => {
       type: "Action.Submit",
       title: "Submit",
     });
+  });
+});
+
+describe("cardToAdaptiveCard with Actions among body content", () => {
+  const radio = (id: string) =>
+    RadioSelect({
+      id,
+      label: "Status",
+      options: [
+        SelectOption({ label: "On track", value: "on" }),
+        SelectOption({ label: "At risk", value: "risk" }),
+      ],
+    });
+
+  // `withSeparator` builds the divider Container, and the library leaves
+  // `undefined` fields on its objects, so compare the serialized card.
+  const toJson = (value: unknown) => JSON.parse(JSON.stringify(value));
+  const bodyTypes = (card: { body: { type: string }[] }) =>
+    card.body.map((element) => element.type);
+
+  it("keeps trailing buttons in the card's action bar", () => {
+    const adaptive = cardToAdaptiveCard(
+      Card({
+        children: [
+          CardText("Deploy v2.4.1?"),
+          Actions([Button({ id: "approve", label: "Approve" })]),
+          Actions([Button({ id: "deny", label: "Deny" })]),
+        ],
+      })
+    );
+
+    expect(adaptive.body).toHaveLength(1);
+    expect(adaptive.actions).toHaveLength(2);
+    expect(adaptive.actions?.[0]).toMatchObject({
+      type: "Action.Submit",
+      data: { actionId: "approve" },
+    });
+  });
+
+  it("renders each Actions in place as an ActionSet once content follows a button", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            CardText("Goal 1", { style: "bold" }),
+            Actions([
+              Button({ id: "on", label: "On track", value: "g1" }),
+              Button({ id: "risk", label: "At risk", value: "g1" }),
+            ]),
+            Divider(),
+            CardText("Goal 2", { style: "bold" }),
+            Actions([Button({ id: "on", label: "On track", value: "g2" })]),
+          ],
+        })
+      )
+    );
+
+    expect(adaptive.actions).toBeUndefined();
+    expect(bodyTypes(adaptive)).toEqual([
+      "TextBlock",
+      "ActionSet",
+      "Container",
+      "TextBlock",
+      "ActionSet",
+    ]);
+    expect(adaptive.body[1].actions).toEqual([
+      expect.objectContaining({
+        type: "Action.Submit",
+        title: "On track",
+        data: { actionId: "on", value: "g1" },
+      }),
+      expect.objectContaining({
+        type: "Action.Submit",
+        title: "At risk",
+        data: { actionId: "risk", value: "g1" },
+      }),
+    ]);
+    // The last item's buttons render in place too, so every item looks the same.
+    expect(adaptive.body[4].actions).toEqual([
+      expect.objectContaining({ data: { actionId: "on", value: "g2" } }),
+    ]);
+  });
+
+  it("renders an ActionSet inside the section that holds it", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            Section([
+              CardText("Goal 1"),
+              Actions([Button({ id: "done", label: "Done" })]),
+            ]),
+            Section([CardText("Goal 2")]),
+          ],
+        })
+      )
+    );
+
+    expect(adaptive.actions).toBeUndefined();
+    expect(adaptive.body[0]).toMatchObject({
+      type: "Container",
+      items: [
+        { type: "TextBlock", text: "Goal 1" },
+        {
+          type: "ActionSet",
+          actions: [{ type: "Action.Submit", title: "Done" }],
+        },
+      ],
+    });
+  });
+
+  it("keeps a group's inputs in place, followed by its buttons", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            Actions([Button({ id: "save", label: "Save" }), radio("goal-1")]),
+            CardText("Next goal"),
+          ],
+        })
+      )
+    );
+
+    expect(adaptive.actions).toBeUndefined();
+    expect(bodyTypes(adaptive)).toEqual([
+      "Input.ChoiceSet",
+      "ActionSet",
+      "TextBlock",
+    ]);
+  });
+
+  it("treats an input after a button as content", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            Actions([Button({ id: "refresh", label: "Refresh" })]),
+            Actions([radio("goal-1")]),
+          ],
+        })
+      )
+    );
+
+    expect(bodyTypes(adaptive)).toEqual(["ActionSet", "Input.ChoiceSet"]);
+    // The auto-injected Submit goes to the action bar, below the input it sends.
+    expect(adaptive.actions).toEqual([
+      expect.objectContaining({ data: { actionId: "__auto_submit" } }),
+    ]);
+  });
+
+  it("ignores an empty section or a table with no columns after a button", () => {
+    const card: TeamsCardElement = {
+      children: [
+        {
+          children: [{ id: "ok", label: "OK", type: "button" }],
+          type: "actions",
+        },
+        { children: [], type: "section" },
+        { headers: [], rows: [], type: "table" },
+      ],
+      type: "card",
+    };
+
+    for (const adaptive of [
+      toJson(primitivesCardToAdaptiveCard(card)),
+      toJson(cardToAdaptiveCard(card as CardElement)),
+    ]) {
+      expect(adaptive.body).toHaveLength(0);
+      expect(adaptive.actions).toHaveLength(1);
+    }
+  });
+
+  it("drops a section left empty when its buttons move to the action bar", () => {
+    const card: TeamsCardElement = {
+      children: [
+        { content: "Deploy v2.4.1?", type: "text" },
+        {
+          children: [
+            {
+              children: [{ id: "ok", label: "OK", type: "button" }],
+              type: "actions",
+            },
+          ],
+          type: "section",
+        },
+      ],
+      type: "card",
+    };
+
+    for (const adaptive of [
+      toJson(primitivesCardToAdaptiveCard(card)),
+      toJson(cardToAdaptiveCard(card as CardElement)),
+    ]) {
+      expect(bodyTypes(adaptive)).toEqual(["TextBlock"]);
+      expect(adaptive.actions).toHaveLength(1);
+    }
+  });
+
+  it("renders a LinkButton-only group in place when content follows it", () => {
+    const card: TeamsCardElement = {
+      children: [
+        {
+          children: [
+            {
+              label: "Open",
+              type: "link-button",
+              url: "https://example.com/g1",
+            },
+          ],
+          type: "actions",
+        },
+        { content: "Details", type: "text" },
+      ],
+      type: "card",
+    };
+
+    for (const adaptive of [
+      toJson(primitivesCardToAdaptiveCard(card)),
+      toJson(cardToAdaptiveCard(card as CardElement)),
+    ]) {
+      expect(adaptive.actions).toBeUndefined();
+      expect(bodyTypes(adaptive)).toEqual(["ActionSet", "TextBlock"]);
+      expect(adaptive.body[0].actions).toEqual([
+        expect.objectContaining({
+          title: "Open",
+          type: "Action.OpenUrl",
+          url: "https://example.com/g1",
+        }),
+      ]);
+    }
+  });
+
+  it("keeps a dialog button's associatedInputs when it renders in place", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            Actions([
+              Button({ id: "why", label: "Explain", actionType: "modal" }),
+            ]),
+            CardText("Details"),
+          ],
+        })
+      )
+    );
+
+    expect(adaptive.body[0].actions[0]).toMatchObject({
+      associatedInputs: "none",
+      data: { actionId: "why", msteams: { type: "task/fetch" } },
+    });
+  });
+
+  it("adds one auto-injected Submit for several groups of inputs", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            CardText("Goal 1", { style: "bold" }),
+            Actions([radio("goal-1")]),
+            Divider(),
+            CardText("Goal 2", { style: "bold" }),
+            Actions([radio("goal-2")]),
+            Divider(),
+          ],
+        })
+      )
+    );
+
+    expect(bodyTypes(adaptive)).toEqual([
+      "TextBlock",
+      "Input.ChoiceSet",
+      "Container",
+      "TextBlock",
+      "Input.ChoiceSet",
+      "Container",
+    ]);
+    expect(adaptive.actions).toEqual([
+      expect.objectContaining({
+        type: "Action.Submit",
+        title: "Submit",
+        data: { actionId: "__auto_submit" },
+      }),
+    ]);
+  });
+
+  it("still adds the auto-injected Submit when another group has buttons", () => {
+    const adaptive = cardToAdaptiveCard(
+      Card({
+        children: [
+          Actions([radio("goal-1")]),
+          Actions([Button({ id: "skip", label: "Skip" })]),
+        ],
+      })
+    );
+
+    expect(
+      toJson(adaptive.actions).map((action: { data: unknown }) => action.data)
+    ).toEqual([{ actionId: "__auto_submit" }, { actionId: "skip" }]);
+  });
+
+  it("emits the same card as the cards subpath", () => {
+    const radioJson = (id: string) => ({
+      id,
+      label: "Status",
+      options: [{ label: "On track", value: "on" }],
+      type: "radio_select" as const,
+    });
+    const card: TeamsCardElement = {
+      children: [
+        { content: "Goal 1", style: "bold", type: "text" },
+        {
+          children: [
+            { id: "on", label: "On track", type: "button", value: "g1" },
+            {
+              label: "Open",
+              type: "link-button",
+              url: "https://example.com/g1",
+            },
+          ],
+          type: "actions",
+        },
+        { type: "divider" },
+        {
+          children: [{ children: [radioJson("goal-2")], type: "actions" }],
+          type: "section",
+        },
+        { children: [radioJson("goal-3")], type: "actions" },
+      ],
+      type: "card",
+    };
+
+    const primitives = toJson(primitivesCardToAdaptiveCard(card));
+    const full = toJson(cardToAdaptiveCard(card as CardElement));
+
+    // The library stamps its own defaults (spacing, isVisible, …) on every
+    // element, so match on the subpath's keys, then pin what the subpath emits
+    // for the elements this rule produces: `toMatchObject` alone would pass if
+    // the subpath dropped a key from both sides.
+    expect(full).toMatchObject(primitives);
+    expect(bodyTypes(primitives)).toEqual([
+      "TextBlock",
+      "ActionSet",
+      "Container",
+      "Container",
+      "Input.ChoiceSet",
+    ]);
+    expect(primitives.body[1]).toEqual({
+      actions: [
+        {
+          data: { actionId: "on", value: "g1" },
+          title: "On track",
+          type: "Action.Submit",
+        },
+        {
+          title: "Open",
+          type: "Action.OpenUrl",
+          url: "https://example.com/g1",
+        },
+      ],
+      type: "ActionSet",
+    });
+    expect(primitives.actions).toEqual([
+      {
+        data: { actionId: "__auto_submit" },
+        title: "Submit",
+        type: "Action.Submit",
+      },
+    ]);
+  });
+
+  it("counts only buttons and link buttons as buttons", () => {
+    const card = {
+      children: [
+        { children: [{ type: "unknown" }], type: "actions" },
+        { content: "Below", type: "text" },
+        {
+          children: [{ id: "ok", label: "OK", type: "button" }],
+          type: "actions",
+        },
+      ],
+      type: "card",
+    } as unknown as TeamsCardElement;
+
+    for (const adaptive of [
+      toJson(primitivesCardToAdaptiveCard(card)),
+      toJson(cardToAdaptiveCard(card as unknown as CardElement)),
+    ]) {
+      expect(adaptive.body).toHaveLength(1);
+      expect(adaptive.actions).toEqual([
+        expect.objectContaining({ data: { actionId: "ok" } }),
+      ]);
+    }
   });
 });
 

@@ -1,4 +1,5 @@
 import { convertTeamsEmojiPlaceholders } from "../format";
+import { hasContentAfterButtons, keepFirstAction } from "./action-placement";
 import type {
   TeamsActionsElement,
   TeamsAdaptiveCard,
@@ -25,6 +26,10 @@ export type * from "./types";
 export function cardToAdaptiveCard(card: TeamsCardElement): TeamsAdaptiveCard {
   const body: unknown[] = [];
   const actions: unknown[] = [];
+  const inline = hasContentAfterButtons(
+    card.children,
+    (leaf) => convertChild(leaf, false).body.length > 0
+  );
 
   if (card.title) {
     body.push(textBlock(card.title, { size: "Large", weight: "Bolder" }));
@@ -41,14 +46,15 @@ export function cardToAdaptiveCard(card: TeamsCardElement): TeamsAdaptiveCard {
   }
 
   for (const child of card.children) {
-    const converted = convertChild(child);
+    const converted = convertChild(child, inline);
     body.push(...converted.body);
     actions.push(...converted.actions);
   }
+  const barActions = keepFirstAction(actions, "__auto_submit");
 
   return {
     $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
-    ...(actions.length > 0 ? { actions } : {}),
+    ...(barActions.length > 0 ? { actions: barActions } : {}),
     body,
     ...(card.width === "full" ? { msteams: { width: "full" as const } } : {}),
     type: "AdaptiveCard",
@@ -66,11 +72,14 @@ export function cardToTeamsFallbackText(card: TeamsCardElement): string {
 }
 
 interface ConvertedChild {
+  /** Actions for the card's top-level action bar */
   actions: unknown[];
   body: unknown[];
 }
 
-function convertChild(child: TeamsCardChild): ConvertedChild {
+// With `inline`, each Actions renders in place as an ActionSet; same rule as
+// `convertChildToAdaptive` in the full adapter's cards.ts.
+function convertChild(child: TeamsCardChild, inline: boolean): ConvertedChild {
   switch (child.type) {
     case "text":
       return { actions: [], body: [convertText(child)] };
@@ -79,9 +88,9 @@ function convertChild(child: TeamsCardChild): ConvertedChild {
     case "divider":
       return { actions: [], body: [{ separator: true, type: "Container" }] };
     case "actions":
-      return convertActions(child);
+      return convertActions(child, inline);
     case "section":
-      return convertSection(child);
+      return convertSection(child, inline);
     case "fields":
       return { actions: [], body: [convertFields(child)] };
     case "link":
@@ -145,24 +154,30 @@ function convertTextInput(input: TeamsTextInputElement): unknown {
   };
 }
 
-function convertActions(element: TeamsActionsElement): ConvertedChild {
+function convertActions(
+  element: TeamsActionsElement,
+  inline: boolean
+): ConvertedChild {
   const body: unknown[] = [];
-  const actions: unknown[] = [];
+  const buttons: unknown[] = [];
   let hasSubmitAction = false;
+  let hasInputs = false;
 
   for (const child of element.children) {
     switch (child.type) {
       case "button":
         hasSubmitAction = true;
-        actions.push(convertButton(child));
+        buttons.push(convertButton(child));
         break;
       case "link-button":
-        actions.push(convertLinkButton(child));
+        buttons.push(convertLinkButton(child));
         break;
       case "select":
+        hasInputs = true;
         body.push(convertSelect(child, "compact"));
         break;
       case "radio_select":
+        hasInputs = true;
         body.push(convertSelect(child, "expanded"));
         break;
       default:
@@ -170,7 +185,15 @@ function convertActions(element: TeamsActionsElement): ConvertedChild {
     }
   }
 
-  if (body.length > 0 && !hasSubmitAction) {
+  const actions: unknown[] = [];
+  if (!inline) {
+    actions.push(...buttons);
+  } else if (buttons.length > 0) {
+    body.push({ actions: buttons, type: "ActionSet" });
+  }
+
+  // The card keeps only the first auto-injected Submit (`keepFirstAction`).
+  if (hasInputs && !hasSubmitAction) {
     actions.push({
       data: { actionId: "__auto_submit" },
       title: "Submit",
@@ -224,15 +247,21 @@ function convertSelect(
   };
 }
 
-function convertSection(section: TeamsSectionElement): ConvertedChild {
+function convertSection(
+  section: TeamsSectionElement,
+  inline: boolean
+): ConvertedChild {
   const body: unknown[] = [];
   const actions: unknown[] = [];
   for (const child of section.children) {
-    const converted = convertChild(child);
+    const converted = convertChild(child, inline);
     body.push(...converted.body);
     actions.push(...converted.actions);
   }
-  return { actions, body: [{ items: body, type: "Container" }] };
+  return {
+    actions,
+    body: body.length > 0 ? [{ items: body, type: "Container" }] : [],
+  };
 }
 
 function convertFields(fields: TeamsFieldsElement): unknown {

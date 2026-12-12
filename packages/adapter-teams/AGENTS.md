@@ -247,7 +247,14 @@ Adaptive Card v1.5 JSON. Notable mappings:
 - `<Field>` → `FactSet`.
 - `<Image>` → `Image` (data URLs and http(s) URLs both supported).
 - `<Actions>` / `<Button>` → `Action.Submit` (with `data` carrying the
-  callback metadata).
+  callback metadata). Buttons go to the card's top-level `actions` unless
+  body content follows a button somewhere in the card; then every
+  `<Actions>` renders in place as an `ActionSet`. Selects and radio groups
+  always render in the body. A card gets at most one auto-injected
+  `__auto_submit` button, in the top-level `actions`, because every
+  `Action.Submit` sends every input on the card. Both converters take these
+  rules from `cards-primitives/action-placement.ts` (`hasContentAfterButtons`,
+  `keepFirstAction`).
 - `<LinkButton>` → `Action.OpenUrl`.
 - `tooltip` on either button → the action `tooltip` (Adaptive Card 1.5+,
   which is why the emitted `version` is `1.5`).
