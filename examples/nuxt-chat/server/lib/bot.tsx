@@ -25,6 +25,7 @@ import {
   type TranscriptEntry,
 } from "chat";
 import { type AiMessage, createChatTools, toAiMessages } from "chat/ai";
+import { OpenTelemetry } from "chat/otel";
 import { buildAdapters } from "./adapters";
 import { chatEvent, logGeneration, logger, observeStream } from "./logging";
 
@@ -56,6 +57,8 @@ export const bot = new Chat<typeof adapters, ThreadState>({
   adapters,
   state,
   logger,
+  telemetry:
+    process.env.CHAT_OTEL_ENABLED === "1" ? new OpenTelemetry() : undefined,
   identity: () => TEST_USER_KEY,
   transcripts: {
     retention: "30d",

@@ -17,6 +17,7 @@ import {
 import { Message, type SerializedMessage, setMessageAdapter } from "./message";
 import { isPostableObject, postPostableObject } from "./postable-object";
 import { StreamingMarkdownRenderer } from "./streaming-markdown";
+import { type ChatTelemetry, traceOperation } from "./telemetry";
 import type { ThreadHistoryCache } from "./thread-history";
 import type {
   Adapter,
@@ -72,6 +73,7 @@ interface ThreadImplConfigWithAdapter {
   signal?: AbortSignal;
   stateAdapter: StateAdapter;
   streamingUpdateIntervalMs?: number;
+  telemetry?: ChatTelemetry;
   threadHistory?: ThreadHistoryCache;
 }
 
@@ -277,6 +279,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
   private _channel?: Channel<TState>;
   /** Thread history cache (set only for adapters with persistThreadHistory) */
   private readonly _threadHistory?: ThreadHistoryCache;
+  private readonly _telemetry?: ChatTelemetry;
   private readonly _logger?: Logger;
   private _typingStarted = false;
 
@@ -302,6 +305,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
       this._adapter = config.adapter;
       this._stateAdapterInstance = config.stateAdapter;
       this._threadHistory = config.threadHistory;
+      this._telemetry = config.telemetry;
     }
 
     if (config.initialMessage) {
@@ -404,6 +408,9 @@ export class ThreadImpl<TState = Record<string, unknown>>
     if (!this._channel) {
       const channelId = deriveChannelId(this.adapter, this.id);
       this._channel = new ChannelImpl<TState>({
+        telemetry:
+          this._telemetry ??
+          this._binding?.resolveOwner(this.adapter)?.telemetry,
         id: channelId,
         adapter: this.adapter,
         stateAdapter: this._stateAdapter,
@@ -560,6 +567,22 @@ export class ThreadImpl<TState = Record<string, unknown>>
       | ChatElement
   ): Promise<SentMessage>;
   async post(
+    message: string | PostableMessage | ChatElement
+  ): Promise<SentMessage | PostableObject> {
+    const telemetry =
+      this._telemetry ?? this._binding?.resolveOwner(this.adapter)?.telemetry;
+    if (!telemetry) {
+      return this.postMessage(message);
+    }
+    return traceOperation(
+      telemetry,
+      "chat.thread.post",
+      { "chat.platform": this.adapter.name },
+      () => this.postMessage(message)
+    );
+  }
+
+  private async postMessage(
     message: string | PostableMessage | ChatElement
   ): Promise<SentMessage | PostableObject> {
     if (isPostableObject(message)) {

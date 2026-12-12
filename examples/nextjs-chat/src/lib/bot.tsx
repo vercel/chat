@@ -27,6 +27,7 @@ import {
   toPromptEntries,
 } from "chat";
 import { type AiMessage, createChatTools, toAiMessages } from "chat/ai";
+import { OpenTelemetry } from "chat/otel";
 import { start } from "workflow/api";
 import { buttonWorkflow } from "../workflows/button";
 import { modalWorkflow } from "../workflows/modal";
@@ -82,6 +83,8 @@ export const bot = new Chat<typeof adapters, ThreadState>({
   adapters,
   state,
   logger,
+  telemetry:
+    process.env.CHAT_OTEL_ENABLED === "1" ? new OpenTelemetry() : undefined,
 
   // Persist a per-user history across every adapter the user talks
   // through. Used below to backfill conversation context for platforms

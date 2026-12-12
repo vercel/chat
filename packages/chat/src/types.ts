@@ -10,6 +10,7 @@ import type { Logger, LogLevel } from "./logger";
 import type { Message } from "./message";
 import type { ModalElement, SelectOptionElement } from "./modals";
 import type { PostableObject } from "./postable-object";
+import type { ChatTelemetry } from "./telemetry";
 import type { SerializedThread } from "./thread";
 
 // =============================================================================
@@ -160,6 +161,8 @@ export interface ChatConfig<
    * Defaults to 500ms. Lower values provide smoother updates but may hit rate limits.
    */
   streamingUpdateIntervalMs?: number;
+  /** Optional per-bot traces and metrics. Pass `new OpenTelemetry()` from `chat/otel` to use the app's providers. */
+  telemetry?: ChatTelemetry;
   /**
    * @deprecated Use {@link ChatConfig.history}.thread instead.
    *
