@@ -280,6 +280,24 @@ describe("Teams card primitives", () => {
     );
   });
 
+  it("renders a text color as the TextBlock color", () => {
+    const card = cardToAdaptiveCard({
+      children: [
+        { color: "warning", content: "At risk", type: "text" },
+        { content: "Plain", type: "text" },
+      ],
+      type: "card",
+    });
+
+    expect(card.body[0]).toEqual({
+      color: "Warning",
+      text: "At risk",
+      type: "TextBlock",
+      wrap: true,
+    });
+    expect(card.body[1]).not.toHaveProperty("color");
+  });
+
   it("renders fallback text for every child type", () => {
     const text = cardToTeamsFallbackText({
       children: [

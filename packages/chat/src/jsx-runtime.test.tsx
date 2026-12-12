@@ -79,6 +79,23 @@ describe("chat-sdk JSX runtime with actual JSX syntax", () => {
       }
     });
 
+    it("keeps Text color", () => {
+      const result = toCardElement(
+        <Card>
+          <Text color="attention" style="bold">
+            Off track
+          </Text>
+        </Card>
+      );
+
+      expect(result?.children[0]).toEqual({
+        type: "text",
+        content: "Off track",
+        style: "bold",
+        color: "attention",
+      });
+    });
+
     it("creates Card with Divider", () => {
       const element = (
         <Card title="With Divider">

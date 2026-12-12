@@ -244,6 +244,11 @@ Adaptive Card v1.5 JSON. Notable mappings:
 
 - `<Section>` → `Container`; `<Header>` → `TextBlock` with
   `size: large weight: bolder`.
+- `<CardText color>` → `TextBlock` `color`, capitalized the way
+  `@microsoft/teams.cards` types it (`good` → `Good`). One map in
+  `cards-primitives/text-color.ts` serves cards and modals on both subpaths
+  (the primitives through `textBlockStyle`), and `modals.ts` renders text
+  through `textToAdaptive` from `cards.ts`.
 - `<Field>` → `FactSet`.
 - `<Image>` → `Image` (data URLs and http(s) URLs both supported).
 - `<Actions>` / `<Button>` → `Action.Submit` (with `data` carrying the

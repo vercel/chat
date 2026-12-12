@@ -20,6 +20,7 @@ import {
   type TableOptions,
   TextInput,
   type TextInputOptions,
+  type TextOptions,
 } from "chat";
 import { describe, expect, it } from "vitest";
 import {
@@ -463,6 +464,102 @@ describe("cardToAdaptiveCard with select and radio_select in Actions", () => {
       type: "Action.Submit",
       title: "Submit",
     });
+  });
+});
+
+describe("cardToAdaptiveCard with text color", () => {
+  const renderText = (
+    content: string,
+    options?: TextOptions
+  ): Record<string, unknown> =>
+    JSON.parse(
+      JSON.stringify(
+        cardToAdaptiveCard(Card({ children: [CardText(content, options)] }))
+      )
+    ).body[0];
+
+  it.each([
+    ["default", "Default"],
+    ["accent", "Accent"],
+    ["good", "Good"],
+    ["warning", "Warning"],
+    ["attention", "Attention"],
+  ] as const)("renders %s as the TextBlock color %s", (color, expected) => {
+    expect(renderText("Status", { color })).toMatchObject({
+      type: "TextBlock",
+      text: "Status",
+      color: expected,
+    });
+  });
+
+  it("combines a color with a style", () => {
+    expect(
+      renderText("Off track", { color: "attention", style: "bold" })
+    ).toMatchObject({ weight: "Bolder", color: "Attention" });
+    expect(
+      renderText("Note", { color: "accent", style: "muted" })
+    ).toMatchObject({ isSubtle: true, color: "Accent" });
+  });
+
+  it("leaves color off a TextBlock without one", () => {
+    expect(renderText("Plain")).not.toHaveProperty("color");
+  });
+
+  it.each([
+    "red",
+    "__proto__",
+    "toString",
+    "constructor",
+  ])("drops an unknown color %s on both converters", (value) => {
+    const color = value as TextOptions["color"];
+    const primitives = primitivesCardToAdaptiveCard({
+      children: [{ color, content: "Status", type: "text" }],
+      type: "card",
+    }).body[0] as Record<string, unknown>;
+
+    expect(Object.keys(primitives)).not.toContain("color");
+    expect(Object.keys(renderText("Status", { color }))).not.toContain("color");
+  });
+
+  it.each([
+    "default",
+    "accent",
+    "good",
+    "warning",
+    "attention",
+  ] as const)("emits the same %s TextBlock as the cards subpath", (color) => {
+    const primitives = primitivesCardToAdaptiveCard({
+      children: [{ color, content: "Status", style: "bold", type: "text" }],
+      type: "card",
+    }).body[0] as Record<string, unknown>;
+    const sdk = renderText("Status", { color, style: "bold" });
+
+    // Pin the key set the subpath owns, as the Input.Text parity test does, so
+    // a dropped `color` fails instead of vanishing from both sides.
+    expect(Object.keys(primitives).sort()).toEqual([
+      "color",
+      "text",
+      "type",
+      "weight",
+      "wrap",
+    ]);
+    expect(
+      Object.fromEntries(Object.keys(primitives).map((key) => [key, sdk[key]]))
+    ).toEqual(primitives);
+    // Everything else the full adapter emits must be a library default, so an
+    // SDK-only style field such as `isSubtle` fails here too.
+    expect(
+      Object.keys(sdk)
+        .filter((key) => !(key in primitives))
+        .sort()
+    ).toEqual([
+      "height",
+      "isSortKey",
+      "isVisible",
+      "requires",
+      "separator",
+      "spacing",
+    ]);
   });
 });
 

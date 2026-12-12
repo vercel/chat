@@ -72,6 +72,15 @@ describe("Card Builder Functions", () => {
       const text = Text("Subtle note", { style: "muted" });
       expect(text.style).toBe("muted");
     });
+
+    it("keeps a color next to a style", () => {
+      expect(Text("At risk", { color: "warning", style: "bold" })).toEqual({
+        type: "text",
+        content: "At risk",
+        style: "bold",
+        color: "warning",
+      });
+    });
   });
 
   describe("Image", () => {
