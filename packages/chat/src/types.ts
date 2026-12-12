@@ -2697,9 +2697,9 @@ export type SlashCommandHandler<TState = Record<string, unknown>> = (
 export interface AgentSessionStoppedEvent {
   adapter: Adapter;
   channelId: string;
-  streamingMessageTs: string[];
+  streamingMessageTs?: string[];
   threadId: string;
-  threadTs: string;
+  threadTs?: string;
   userId: string;
 }
 
