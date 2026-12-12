@@ -1,15 +1,27 @@
+import { createError, useLogger } from "evlog";
+import { toWebRequest } from "h3";
 import { bot } from "../lib/bot";
-import { toChatRequest } from "../lib/web-request";
+import { runChat } from "../lib/logging";
 
 export default defineEventHandler((event) => {
+  const requestLog = useLogger(event);
+  requestLog.set({ route: "chat" });
   const handler = bot.webhooks.web;
   if (!handler) {
+    const code = "WEB_ADAPTER_NOT_CONFIGURED";
+    requestLog.set({ errorCode: code });
     throw createError({
-      statusCode: 500,
+      status: 500,
+      code,
       message: "Web adapter not configured",
+      why: "The chat endpoint requires the web adapter.",
+      fix: "Register the web adapter in buildAdapters() and restart the app.",
     });
   }
-  return handler(toChatRequest(event), {
-    waitUntil: (task) => event.waitUntil(task),
-  });
+  return runChat(
+    requestLog,
+    "web",
+    (options) => handler(toWebRequest(event), options),
+    (task) => event.waitUntil(task)
+  );
 });

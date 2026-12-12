@@ -38,10 +38,8 @@ import {
   connectSlackAdapter,
 } from "@vercel/connect/chat";
 import { ConsoleLogger } from "chat";
+import { logger } from "./logging";
 import { recorder, withRecording } from "./recorder";
-
-// Create a shared logger for adapters that need explicit logger overrides
-const logger = new ConsoleLogger("info");
 
 export interface Adapters {
   discord?: DiscordAdapter;
@@ -241,11 +239,8 @@ export function buildAdapters(): Adapters {
         "messenger",
         MESSENGER_METHODS
       );
-    } catch (err) {
-      console.warn(
-        "[chat] Failed to create messenger adapter:",
-        err instanceof Error ? err.message : err
-      );
+    } catch {
+      logger.warn("Failed to create messenger adapter");
     }
   }
 
@@ -266,11 +261,8 @@ export function buildAdapters(): Adapters {
         "instagram",
         INSTAGRAM_METHODS
       );
-    } catch (err) {
-      console.warn(
-        "[chat] Failed to create instagram adapter:",
-        err instanceof Error ? err.message : err
-      );
+    } catch {
+      logger.warn("Failed to create instagram adapter");
     }
   }
 
@@ -334,8 +326,8 @@ export function buildAdapters(): Adapters {
         GCHAT_METHODS
       );
     } catch {
-      console.warn(
-        "[chat] Failed to create gchat adapter (check GOOGLE_CHAT_CREDENTIALS or GOOGLE_CHAT_USE_ADC)"
+      logger.warn(
+        "Failed to create gchat adapter (check GOOGLE_CHAT_CREDENTIALS or GOOGLE_CHAT_USE_ADC)"
       );
     }
   }
@@ -362,8 +354,8 @@ export function buildAdapters(): Adapters {
         GITHUB_METHODS
       );
     } catch {
-      console.warn(
-        "[chat] Failed to create github adapter (check GITHUB_CONNECTOR and VERCEL_OIDC_TOKEN)"
+      logger.warn(
+        "Failed to create github adapter (check GITHUB_CONNECTOR and VERCEL_OIDC_TOKEN)"
       );
     }
   }
@@ -389,8 +381,8 @@ export function buildAdapters(): Adapters {
         LINEAR_METHODS
       );
     } catch {
-      console.warn(
-        "[chat] Failed to create linear adapter (check LINEAR_CONNECTOR and VERCEL_OIDC_TOKEN)"
+      logger.warn(
+        "Failed to create linear adapter (check LINEAR_CONNECTOR and VERCEL_OIDC_TOKEN)"
       );
     }
   }
@@ -399,23 +391,25 @@ export function buildAdapters(): Adapters {
   // Optional: NOTION_MENTION_MODE, NOTION_KEYWORDS, NOTION_BOT_USERNAME, NOTION_VERSION
   // Setup: https://app.notion.com/developers/connections → Access token connection,
   // enable Read/Insert comments, Content access for target pages, Webhooks → Comment
-  // events at https://<ngrok>/api/webhooks/notion. Paste logged verification_token into
+  // events at https://<ngrok>/api/webhooks/notion. In local development, paste the logged token into
   // Notion Verify + NOTION_VERIFICATION_TOKEN, then restart. For easy local testing
   // without @-mentions, set NOTION_MENTION_MODE=all-comments.
   if (process.env.NOTION_TOKEN) {
     try {
       adapters.notion = withRecording(
         createNotionAdapter({
-          logger: logger.child("notion"),
+          // Keep the one-time local verification flow out of structured logs.
+          logger:
+            process.env.NODE_ENV === "development" &&
+            !process.env.NOTION_VERIFICATION_TOKEN
+              ? new ConsoleLogger("warn").child("notion")
+              : logger.child("notion"),
         }),
         "notion",
         NOTION_METHODS
       );
-    } catch (err) {
-      console.warn(
-        "[chat] Failed to create notion adapter:",
-        err instanceof Error ? err.message : err
-      );
+    } catch {
+      logger.warn("Failed to create notion adapter");
     }
   }
 
@@ -431,12 +425,6 @@ export function buildAdapters(): Adapters {
   }
 
   // WhatsApp adapter (optional) - env vars: WHATSAPP_ACCESS_TOKEN, WHATSAPP_APP_SECRET, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_VERIFY_TOKEN
-  console.log("[chat] WhatsApp env check:", {
-    hasAccessToken: !!process.env.WHATSAPP_ACCESS_TOKEN,
-    hasAppSecret: !!process.env.WHATSAPP_APP_SECRET,
-    hasPhoneNumberId: !!process.env.WHATSAPP_PHONE_NUMBER_ID,
-    hasVerifyToken: !!process.env.WHATSAPP_VERIFY_TOKEN,
-  });
   if (
     process.env.WHATSAPP_ACCESS_TOKEN &&
     process.env.WHATSAPP_PHONE_NUMBER_ID
@@ -449,11 +437,8 @@ export function buildAdapters(): Adapters {
         "whatsapp",
         WHATSAPP_METHODS
       );
-    } catch (err) {
-      console.warn(
-        "[chat] Failed to create whatsapp adapter:",
-        err instanceof Error ? err.message : err
-      );
+    } catch {
+      logger.warn("Failed to create whatsapp adapter");
     }
   }
 

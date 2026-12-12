@@ -1,5 +1,12 @@
 export default defineNuxtConfig({
   compatibilityDate: "2025-07-15",
+  modules: ["evlog/nuxt"],
+  evlog: {
+    client: false,
+    env: { service: "nuxt-chat" },
+    include: ["/api/chat", "/api/webhooks/**"],
+    redact: { paths: ["error", "path", "requestId"] },
+  },
   devtools: { enabled: false },
   typescript: { strict: true },
   css: ["~/assets/css/main.css"],

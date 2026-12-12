@@ -1,8 +1,6 @@
 import { createSlackAdapter, type SlackAdapter } from "@chat-adapter/slack";
 import { createWebAdapter, type WebAdapter } from "@chat-adapter/web";
-import { ConsoleLogger } from "chat";
-
-const logger = new ConsoleLogger("info");
+import { logger } from "./logging";
 
 export interface Adapters {
   slack?: SlackAdapter;

@@ -26,6 +26,7 @@ import {
 } from "chat";
 import { type AiMessage, createChatTools, toAiMessages } from "chat/ai";
 import { buildAdapters } from "./adapters";
+import { chatEvent, logGeneration, logger, observeStream } from "./logging";
 
 const AI_MENTION_REGEX = /\bAI\b/i;
 const DISABLE_AI_REGEX = /disable\s*AI/i;
@@ -54,7 +55,7 @@ export const bot = new Chat<typeof adapters, ThreadState>({
   userName: process.env.BOT_USERNAME || "mybot",
   adapters,
   state,
-  logger: "debug",
+  logger,
   identity: () => TEST_USER_KEY,
   transcripts: {
     retention: "30d",
@@ -78,6 +79,7 @@ function transcriptToAiMessages(entries: TranscriptEntry[]): AiMessage[] {
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 bot.onNewMention(async (thread, message) => {
+  chatEvent("mention");
   await thread.subscribe();
 
   if (AI_MENTION_REGEX.test(message.text)) {
@@ -85,10 +87,13 @@ bot.onNewMention(async (thread, message) => {
     await thread.startTyping("Thinking...");
     try {
       const history = await toAiMessages([message]);
-      const result = await agent.stream({ prompt: history });
-      await thread.post(result.fullStream);
+      const result = await agent.stream({
+        onEnd: logGeneration(),
+        prompt: history,
+      });
+      await thread.post(observeStream(result.fullStream));
     } catch (err) {
-      console.error("Error in AI response:", err);
+      logger.error("Error in AI response");
       await thread.post(
         `${emoji.warning} Error in AI response: ${
           err instanceof Error ? err.message : "Unknown error"
@@ -157,6 +162,7 @@ bot.onNewMention(async (thread, message) => {
 });
 
 bot.onMemberJoinedChannel(async (event) => {
+  chatEvent("member_joined");
   if (event.userId !== event.adapter.botUserId) {
     return;
   }
@@ -168,6 +174,7 @@ bot.onMemberJoinedChannel(async (event) => {
 });
 
 bot.onDirectMessage(async (thread, message, channel) => {
+  chatEvent("dm");
   if (POSTCARD_TRIGGER_REGEX.test(message.text.trim())) {
     await thread.post(
       <Card title={`${emoji.sparkles} Test Menu`}>
@@ -205,10 +212,13 @@ bot.onDirectMessage(async (thread, message, channel) => {
     history = await toAiMessages([message]);
   }
   try {
-    const result = await agent.stream({ prompt: history });
-    await thread.post(result.fullStream);
+    const result = await agent.stream({
+      onEnd: logGeneration(),
+      prompt: history,
+    });
+    await thread.post(observeStream(result.fullStream));
   } catch (err) {
-    console.error("Error in DM AI response:", err);
+    logger.error("Error in DM AI response");
     await channel.post(
       `${emoji.warning} Error: ${
         err instanceof Error ? err.message : "Unknown error"
@@ -218,6 +228,7 @@ bot.onDirectMessage(async (thread, message, channel) => {
 });
 
 bot.onAction("show_channel_help", async (event) => {
+  chatEvent("action.show_channel_help");
   if (!event.thread) {
     return;
   }
@@ -238,6 +249,7 @@ bot.onAction("show_channel_help", async (event) => {
 });
 
 bot.onAction("ephemeral", async (event) => {
+  chatEvent("action.ephemeral");
   if (!event.thread) {
     return;
   }
@@ -259,6 +271,7 @@ bot.onAction("ephemeral", async (event) => {
 });
 
 bot.onAction("ephemeral_modal", async (event) => {
+  chatEvent("action.ephemeral_modal");
   await event.openModal(
     <Modal
       callbackId="ephemeral_modal_form"
@@ -276,6 +289,7 @@ bot.onAction("ephemeral_modal", async (event) => {
 });
 
 bot.onModalSubmit("ephemeral_modal_form", async (event) => {
+  chatEvent("modal_submit.ephemeral_modal_form");
   await event.relatedMessage?.edit(
     <Card title={`${emoji.check} Submitted!`}>
       <Text>Your response: **{event.values.response}**</Text>
@@ -285,6 +299,7 @@ bot.onModalSubmit("ephemeral_modal_form", async (event) => {
 });
 
 bot.onAction("quick_action", async (event) => {
+  chatEvent("action.quick_action");
   if (!event.thread) {
     return;
   }
@@ -303,6 +318,7 @@ bot.onAction("quick_action", async (event) => {
 });
 
 bot.onAction("choose_plan", (event) => {
+  chatEvent("action.choose_plan");
   if (!event.thread) {
     return;
   }
@@ -337,6 +353,7 @@ bot.onAction("choose_plan", (event) => {
 });
 
 bot.onAction("plan_selected", (event) => {
+  chatEvent("action.plan_selected");
   if (!event.thread) {
     return;
   }
@@ -348,6 +365,7 @@ bot.onAction("plan_selected", (event) => {
 });
 
 bot.onAction("preferences", (event) => {
+  chatEvent("action.preferences");
   if (!event.thread) {
     return;
   }
@@ -371,6 +389,7 @@ bot.onAction("preferences", (event) => {
 });
 
 bot.onAction("theme_selected", (event) => {
+  chatEvent("action.theme_selected");
   if (!event.thread) {
     return;
   }
@@ -378,6 +397,7 @@ bot.onAction("theme_selected", (event) => {
 });
 
 bot.onAction("notifications_selected", (event) => {
+  chatEvent("action.notifications_selected");
   if (!event.thread) {
     return;
   }
@@ -385,6 +405,7 @@ bot.onAction("notifications_selected", (event) => {
 });
 
 bot.onAction("hello", async (event) => {
+  chatEvent("action.hello");
   if (!event.thread) {
     return;
   }
@@ -392,6 +413,7 @@ bot.onAction("hello", async (event) => {
 });
 
 bot.onAction("info", async (event) => {
+  chatEvent("action.info");
   if (!event.thread) {
     return;
   }
@@ -414,6 +436,7 @@ bot.onAction("info", async (event) => {
 });
 
 bot.onAction("who-am-i", async (event) => {
+  chatEvent("action.who-am-i");
   if (!event.thread) {
     return;
   }
@@ -444,6 +467,7 @@ bot.onAction("who-am-i", async (event) => {
 });
 
 bot.onAction("goodbye", async (event) => {
+  chatEvent("action.goodbye");
   if (!event.thread) {
     return;
   }
@@ -453,6 +477,7 @@ bot.onAction("goodbye", async (event) => {
 });
 
 bot.onAction("show-table", async (event) => {
+  chatEvent("action.show-table");
   if (!event.thread) {
     return;
   }
@@ -474,6 +499,7 @@ bot.onAction("show-table", async (event) => {
 });
 
 bot.onAction("agent-demo", async (event) => {
+  chatEvent("action.agent-demo");
   const thread = event.thread;
   if (!thread) {
     return;
@@ -488,6 +514,7 @@ bot.onAction("agent-demo", async (event) => {
   await thread.startTyping("Running agent...");
   try {
     const result = await generateText({
+      onEnd: logGeneration(),
       model: "anthropic/claude-sonnet-5",
       tools,
       stopWhen: ({ steps }) => steps.length >= 6,
@@ -509,7 +536,7 @@ bot.onAction("agent-demo", async (event) => {
       );
     }
   } catch (err) {
-    console.error("agent-demo error:", err);
+    logger.error("agent-demo error");
     await thread.post(
       `${emoji.warning} Agent demo failed: ${
         err instanceof Error ? err.message : "Unknown error"
@@ -548,16 +575,19 @@ const FeedbackModal = (
 );
 
 bot.onAction("feedback", async (event) => {
+  chatEvent("action.feedback");
   await event.openModal(FeedbackModal);
 });
 
 bot.onSlashCommand("/ping", async (event) => {
+  chatEvent("slash_command.ping");
   await event.channel.post(
     `Pong! Command invoked by ${event.user.fullName}${event.text ? `: ${event.text}` : ""}`
   );
 });
 
 bot.onSlashCommand("/test-feedback", async (event) => {
+  chatEvent("slash_command.test-feedback");
   const result = await event.openModal(FeedbackModal);
   if (!result) {
     await event.channel.post(
@@ -567,6 +597,7 @@ bot.onSlashCommand("/test-feedback", async (event) => {
 });
 
 bot.onSlashCommand("/agent", async (event) => {
+  chatEvent("slash_command.agent");
   const prompt = event.text.trim();
   if (!prompt) {
     await event.channel.post(
@@ -599,11 +630,11 @@ bot.onSlashCommand("/agent", async (event) => {
     `${emoji.sparkles} Agent thinking...`
   );
   try {
-    const result = await toolAgent.stream({ prompt });
-    await event.channel.post(result.fullStream);
+    const result = await toolAgent.stream({ onEnd: logGeneration(), prompt });
+    await event.channel.post(observeStream(result.fullStream));
     await placeholder.delete();
   } catch (err) {
-    console.error("/agent error:", err);
+    logger.error("/agent error");
     await placeholder.edit(
       `${emoji.warning} Agent failed: ${
         err instanceof Error ? err.message : "Unknown error"
@@ -613,6 +644,7 @@ bot.onSlashCommand("/agent", async (event) => {
 });
 
 bot.onAction("report", async (event) => {
+  chatEvent("action.report");
   await event.openModal(
     <Modal
       callbackId="report_form"
@@ -646,7 +678,7 @@ bot.onAction("report", async (event) => {
 });
 
 bot.onModalSubmit("report_form", async (event) => {
-  console.log("report_form privateMetadata:", event.privateMetadata);
+  chatEvent("modal_submit.report_form");
   const metadata = event.privateMetadata
     ? JSON.parse(event.privateMetadata)
     : {};
@@ -675,6 +707,7 @@ bot.onModalSubmit("report_form", async (event) => {
 });
 
 bot.onModalSubmit("feedback_form", async (event) => {
+  chatEvent("modal_submit.feedback_form");
   const { message, category, email } = event.values;
 
   if (!message || message.length < 5) {
@@ -684,12 +717,6 @@ bot.onModalSubmit("feedback_form", async (event) => {
     };
   }
 
-  console.log("Received feedback:", {
-    message,
-    category,
-    email,
-    user: event.user.userName,
-  });
   await event.relatedMessage?.edit(`${emoji.check} **Feedback received!**`);
   const target = event.relatedChannel || event.relatedThread;
   await target?.postEphemeral(
@@ -707,11 +734,12 @@ bot.onModalSubmit("feedback_form", async (event) => {
   );
 });
 
-bot.onModalClose("feedback_form", (event) => {
-  console.log(`${event.user.userName} cancelled the feedback form`);
+bot.onModalClose("feedback_form", () => {
+  chatEvent("modal_close.feedback_form");
 });
 
 bot.onAction("transcripts", async (event) => {
+  chatEvent("action.transcripts");
   if (!event.thread) {
     return;
   }
@@ -753,6 +781,7 @@ bot.onAction("transcripts", async (event) => {
 });
 
 bot.onAction("clear-transcripts", async (event) => {
+  chatEvent("action.clear-transcripts");
   if (!event.thread) {
     return;
   }
@@ -767,6 +796,7 @@ bot.onAction("clear-transcripts", async (event) => {
 });
 
 bot.onAction("messages", async (event) => {
+  chatEvent("action.messages");
   if (!event.thread) {
     return;
   }
@@ -858,6 +888,7 @@ bot.onAction("messages", async (event) => {
 });
 
 bot.onAction("channel-post", async (event) => {
+  chatEvent("action.channel-post");
   if (!event.thread) {
     return;
   }
@@ -901,6 +932,7 @@ bot.onAction("channel-post", async (event) => {
 });
 
 bot.onAction("channel-info", async (event) => {
+  chatEvent("action.channel-info");
   if (!event.thread) {
     return;
   }
@@ -984,6 +1016,7 @@ bot.onAction("channel-info", async (event) => {
 });
 
 bot.onAction("pin-message", async (event) => {
+  chatEvent("action.pin-message");
   if (!event.thread) {
     return;
   }
@@ -1014,6 +1047,7 @@ bot.onAction("pin-message", async (event) => {
 });
 
 bot.onNewMessage(/help/i, async (thread, message) => {
+  chatEvent("message");
   const platforms = Object.keys(adapters).join(", ") || "none configured";
   await thread.post(
     <Card title={`${emoji.question} Help`}>
@@ -1031,6 +1065,7 @@ bot.onNewMessage(/help/i, async (thread, message) => {
 });
 
 bot.onSubscribedMessage(async (thread, message) => {
+  chatEvent("subscribed_message");
   if (!message.isMention) {
     return;
   }
@@ -1079,8 +1114,11 @@ bot.onSubscribedMessage(async (thread, message) => {
 
     await thread.startTyping("Thinking...");
     try {
-      const result = await agent.stream({ prompt: history });
-      await thread.post(result.fullStream);
+      const result = await agent.stream({
+        onEnd: logGeneration(),
+        prompt: history,
+      });
+      await thread.post(observeStream(result.fullStream));
       const responseText = await result.text;
       if (message.userKey) {
         await bot.transcripts.append(
@@ -1090,7 +1128,7 @@ bot.onSubscribedMessage(async (thread, message) => {
         );
       }
     } catch (err) {
-      console.error("Error in AI response:", err);
+      logger.error("Error in AI response");
       await thread.post(
         `${emoji.warning} Error: ${
           err instanceof Error ? err.message : "Unknown error"
@@ -1152,6 +1190,7 @@ bot.onSubscribedMessage(async (thread, message) => {
 });
 
 bot.onReaction(["thumbs_up", "heart", "fire", "rocket"], async (event) => {
+  chatEvent("reaction");
   if (!event.added) {
     return;
   }
