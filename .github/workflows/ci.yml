@@ -130,7 +130,8 @@ jobs:
       fail-fast: false
       matrix:
         node-version: [24, 26]
-    name: build-and-test (Node ${{ matrix.node-version }})
+        shard: [core, adapters-a, adapters-b, integration]
+    name: build-and-test (Node ${{ matrix.node-version }}, ${{ matrix.shard }})
     env:
       SLACK_BOT_TOKEN: xoxb-mock
       SLACK_SIGNING_SECRET: mock
@@ -153,37 +154,58 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: "pnpm"
+          # Keep the package-only store separate from the full workspace cache.
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install package dependencies
+        run: pnpm --filter . --filter './packages/*' install --frozen-lockfile
 
       - name: Cache Turbo tasks
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .turbo/cache
-          key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          key: turbo-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
           restore-keys: |
-            turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('pnpm-lock.yaml') }}-
+            turbo-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
-      # Examples and docs have their own jobs. Filter both tasks because
-      # each test depends on its package's build.
+      # Assign each package to one test shard. Turbo also builds its dependencies.
+      # Keep Telegram off the shard with Slack and Teams to balance cold runs.
       - name: Build and test packages
-        run: pnpm turbo run build test --filter='./packages/*' --output-logs=new-only
+        env:
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          filters=()
+          for dir in packages/*; do
+            [[ -f "$dir/package.json" ]] || continue
+            case "${dir#packages/}" in
+              integration-tests) shard=integration ;;
+              adapter-shared|adapter-telegram) shard=core ;;
+              adapter-[a-n]*) shard=adapters-a ;;
+              adapter-*) shard=adapters-b ;;
+              *) shard=core ;;
+            esac
+            if [[ "$shard" == "$SHARD" ]]; then
+              filters+=("--filter=./$dir")
+            fi
+          done
+          if (( ${#filters[@]} == 0 )); then
+            echo "No packages selected for $SHARD" >&2
+            exit 1
+          fi
+          pnpm turbo run build test "${filters[@]}" --output-logs=new-only
 
-  # Separate "build-and-test" job to set as required in branch protections,
-  # as the matrix build names above change each time Node versions change.
+  # Stable required check across Node versions and package shards.
   build-and-test:
     runs-on: ubuntu-latest
     needs: [build-and-test-matrix]
     if: ${{ !cancelled() }}
     name: build-and-test (Summary)
     steps:
-      - name: All matrix versions passed
-        if: ${{ !(contains(needs.*.result, 'failure')) }}
-        run: exit 0
-      - name: Some matrix version failed
-        if: ${{ contains(needs.*.result, 'failure') }}
-        run: exit 1
+      - name: Check all matrix jobs passed
+        run: test "${{ needs.build-and-test-matrix.result }}" = success
 
   # Decides whether a PR touches anything the docs site is built from, so
   # docs-a11y can skip PRs that cannot change it. Pushes to main always run.
