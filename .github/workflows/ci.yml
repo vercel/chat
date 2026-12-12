@@ -154,24 +154,25 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: "pnpm"
-          # Keep the package-only store separate from the full workspace cache.
+          # The package-only store also depends on the pnpm version pinned at the root.
           cache-dependency-path: |
+            package.json
             pnpm-lock.yaml
             pnpm-workspace.yaml
 
       - name: Install package dependencies
-        run: pnpm --filter . --filter './packages/*' install --frozen-lockfile
+        run: pnpm --filter . --filter './packages/*' install --frozen-lockfile --network-concurrency=32
 
       - name: Cache Turbo tasks
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .turbo/cache
-          key: turbo-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
           restore-keys: |
-            turbo-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('pnpm-lock.yaml') }}-
+            turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
       # Assign each package to one test shard. Turbo also builds its dependencies.
-      # Keep Telegram off the shard with Slack and Teams to balance cold runs.
+      # Keep Telegram and Web off the shard with Slack and Teams to balance cold runs.
       - name: Build and test packages
         env:
           SHARD: ${{ matrix.shard }}
@@ -183,7 +184,7 @@ jobs:
             case "${dir#packages/}" in
               integration-tests) shard=integration ;;
               adapter-shared|adapter-telegram) shard=core ;;
-              adapter-[a-n]*) shard=adapters-a ;;
+              adapter-[a-n]*|adapter-web) shard=adapters-a ;;
               adapter-*) shard=adapters-b ;;
               *) shard=core ;;
             esac
