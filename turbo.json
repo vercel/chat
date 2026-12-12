@@ -1,5 +1,6 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": ["tsconfig.base.json"],
   "globalEnv": [
     "NODE_ENV",
     "SLACK_BOT_TOKEN",
@@ -62,9 +63,54 @@
       "cache": false,
       "persistent": true
     },
+    "chat#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**", "docs/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/docs/content/docs/**"]
+    },
     "test": {
       "dependsOn": ["build"],
       "outputs": []
+    },
+    "@chat-adapter/catalog#test": {
+      "dependsOn": ["build", "@chat-adapter/shared#build"]
+    },
+    "create-chat-sdk#test": {
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/docs/content/docs/create-chat-sdk.mdx",
+        "$TURBO_ROOT$/skills/chat/SKILL.md"
+      ]
+    },
+    "@chat-adapter/state-pg#test": {
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/docs/content/adapters/official/postgres.mdx"
+      ]
+    },
+    "@chat-adapter/integration-tests#test": {
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.agents/skills/add-adapter/assets/adapter.mdx",
+        "$TURBO_ROOT$/.changeset/config.json",
+        "$TURBO_ROOT$/README.md",
+        "$TURBO_ROOT$/apps/docs/content/**",
+        "$TURBO_ROOT$/apps/docs/package.json",
+        "$TURBO_ROOT$/apps/docs/proxy.ts",
+        "$TURBO_ROOT$/apps/docs/public/AGENTS.md",
+        "$TURBO_ROOT$/apps/docs/public/.well-known/agent-skills/chat-sdk/SKILL.md",
+        "$TURBO_ROOT$/apps/docs/resources-edge-config.json",
+        "$TURBO_ROOT$/examples/*/package.json",
+        "$TURBO_ROOT$/packages/*/README.md",
+        "$TURBO_ROOT$/packages/*/package.json",
+        "$TURBO_ROOT$/packages/*/src/**",
+        "$TURBO_ROOT$/packages/create-chat-sdk/_template/**/SKILL.md",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/skills/chat/SKILL.md"
+      ]
     },
     "typecheck": {
       "dependsOn": ["^build"],

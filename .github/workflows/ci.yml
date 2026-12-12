@@ -148,6 +148,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
 
       - name: Setup Node.js
+        id: node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
         with:
           node-version: ${{ matrix.node-version }}
@@ -156,11 +157,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build
-        run: pnpm turbo build --filter='!example-nextjs-chat' --filter='!example-nuxt-chat' --filter='!example-tanstack-start-chat'
+      - name: Cache Turbo tasks
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
-      - name: Test
-        run: pnpm test
+      # Examples and docs have their own jobs. Filter both tasks because
+      # each test depends on its package's build.
+      - name: Build and test packages
+        run: pnpm turbo run build test --filter='./packages/*' --output-logs=new-only
 
   # Separate "build-and-test" job to set as required in branch protections,
   # as the matrix build names above change each time Node versions change.
