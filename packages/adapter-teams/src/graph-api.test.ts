@@ -892,6 +892,10 @@ describe("pasted images", () => {
     teamId: "team-id",
     channelId: "19:channel@thread.tacv2",
   };
+  const channelId = encodeThreadId({
+    conversationId: context.channelId,
+    serviceUrl: "https://smba.trafficmanager.net/teams/",
+  });
   const channelPath = `https://graph.microsoft.com/v1.0/teams/team-id/channels/${encodeURIComponent(context.channelId)}/messages`;
   const rootImage = `${channelPath}/1/hostedContents/a/$value`;
   const replyImage = `${channelPath}/1/replies/2/hostedContents/b/$value`;
@@ -952,15 +956,32 @@ describe("pasted images", () => {
 
   it("adds pasted images to channel thread roots", async () => {
     const reader = createReader(async () => ({ value: [parent] }));
-    const channelId = encodeThreadId({
-      conversationId: context.channelId,
-      serviceUrl: "https://smba.trafficmanager.net/teams/",
-    });
 
     const { threads } = await reader.listThreads(channelId);
 
     expect(threads[0]?.rootMessage.attachments.map((a) => a.url)).toEqual([
       rootImage,
+    ]);
+  });
+
+  it("ignores tag ends and src text inside quoted attributes", async () => {
+    const secondImage = `${channelPath}/1/hostedContents/b/$value`;
+    const thirdImage = `${channelPath}/1/hostedContents/c/$value`;
+    const content = [
+      `<img alt="2 > 1" src="${rootImage}">`,
+      `<img alt='Example src=file.png' src="${secondImage}">`,
+      `<img alt="See src='${secondImage}'" src='${thirdImage}'>`,
+    ].join("");
+    const reader = createReader(async () => ({
+      value: [{ ...parent, body: { ...parent.body, content } }],
+    }));
+
+    const { messages } = await reader.fetchChannelMessages(channelId);
+
+    expect(messages[0]?.attachments.map((a) => a.url)).toEqual([
+      rootImage,
+      secondImage,
+      thirdImage,
     ]);
   });
 
@@ -976,10 +997,6 @@ describe("pasted images", () => {
         },
       ],
     }));
-    const channelId = encodeThreadId({
-      conversationId: context.channelId,
-      serviceUrl: "https://smba.trafficmanager.net/teams/",
-    });
 
     const { messages } = await reader.fetchChannelMessages(channelId);
 

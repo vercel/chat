@@ -30,8 +30,9 @@ import type {
 const MESSAGEID_STRIP_PATTERN = /;messageid=\d+/;
 const SEMICOLON_MESSAGEID_CAPTURE_PATTERN = /;messageid=(\d+)/;
 const IMG_TAG_PATTERN = /<img(?=[\s/>])/gi;
-const IMG_SRC_ATTRIBUTE_PATTERN =
-  /[\s/]src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+// Match one separator, tag end, or complete attribute at the current offset.
+const IMG_TOKEN_PATTERN =
+  /[\s/]+|>|([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?/y;
 const HOSTED_CONTENT_OWNER_PATTERN =
   /^(?:chats\/[^/]+\/messages\/[^/]+|teams\/[^/]+\/channels\/[^/]+\/messages\/[^/]+(?:\/replies\/[^/]+)?)$/;
 
@@ -108,20 +109,22 @@ export function isGraphHostedContentUrl(value: string): boolean {
 /** The `src` of each `<img>` tag, scanned in linear time. */
 function extractImgSrcs(html: string): string[] {
   const tags = new RegExp(IMG_TAG_PATTERN);
+  const tokens = new RegExp(IMG_TOKEN_PATTERN);
   const srcs: string[] = [];
   while (tags.exec(html)) {
-    const end = html.indexOf(">", tags.lastIndex);
-    if (end === -1) {
-      break;
+    tokens.lastIndex = tags.lastIndex;
+    let src: string | undefined;
+    let token = tokens.exec(html);
+    while (token && token[0] !== ">") {
+      if (token[1]?.toLowerCase() === "src") {
+        src ??= token[2] ?? token[3] ?? token[4];
+      }
+      tags.lastIndex = tokens.lastIndex;
+      token = tokens.exec(html);
     }
-    const match = IMG_SRC_ATTRIBUTE_PATTERN.exec(
-      html.slice(tags.lastIndex, end)
-    );
-    const src = match?.[1] ?? match?.[2] ?? match?.[3];
-    if (src) {
+    if (token && src) {
       srcs.push(src);
     }
-    tags.lastIndex = end;
   }
   return srcs;
 }
