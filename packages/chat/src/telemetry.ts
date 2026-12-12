@@ -1,3 +1,5 @@
+import type { ConcurrencyStrategy } from "./types";
+
 /** Low-cardinality metadata only. Never pass messages, identifiers or errors to providers. */
 export type ChatSpanAttributes = Readonly<
   Record<string, string | number | boolean>
@@ -11,8 +13,20 @@ export interface ChatSpan {
   run?(callback: () => void): void;
 }
 
+/** Point observations that cannot be inferred from operation durations. */
+export type ChatTelemetryEvent = {
+  platform: string;
+  strategy: ConcurrencyStrategy;
+} & (
+  | { type: "message.processed"; outcome: "success" | "error" }
+  | { type: "message.dropped"; reason: "lock_conflict" | "queue_full" }
+  | { type: "queue.depth"; depth: number }
+);
+
 /** Optional, per-bot instrumentation. Return undefined to skip an operation. */
 export interface ChatTelemetry {
+  /** Observe message and queue decisions synchronously, independently of tracing. */
+  record?(event: ChatTelemetryEvent): void;
   startSpan(name: string, attributes: ChatSpanAttributes): ChatSpan | undefined;
 }
 

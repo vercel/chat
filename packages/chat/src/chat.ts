@@ -18,7 +18,11 @@ import { isJSX, toModalElement } from "./jsx-runtime";
 import { Message, type SerializedMessage, setMessageAdapter } from "./message";
 import type { ModalElement } from "./modals";
 import { createReviver } from "./reviver";
-import { type ChatTelemetry, traceOperation } from "./telemetry";
+import {
+  type ChatTelemetry,
+  type ChatTelemetryEvent,
+  traceOperation,
+} from "./telemetry";
 import { type SerializedThread, ThreadImpl } from "./thread";
 import { ThreadHistoryCache } from "./thread-history";
 import type {
@@ -2874,6 +2878,23 @@ export class Chat<
     });
   }
 
+  private record(event: ChatTelemetryEvent) {
+    try {
+      this.telemetry?.record?.(event);
+    } catch {
+      // Telemetry must not affect dispatch or lock cleanup.
+    }
+  }
+
+  private recordQueueDepth(adapter: Adapter, depth: number) {
+    this.record({
+      type: "queue.depth",
+      platform: adapter.name,
+      strategy: this._concurrencyStrategy,
+      depth,
+    });
+  }
+
   private acquireLock(adapter: Adapter, lockKey: string) {
     return traceOperation(
       this.telemetry,
@@ -2910,6 +2931,12 @@ export class Chat<
         lock = await this.acquireLock(adapter, lockKey);
       }
       if (!lock) {
+        this.record({
+          type: "message.dropped",
+          platform: adapter.name,
+          strategy: "drop",
+          reason: "lock_conflict",
+        });
         this.logger.warn("Could not acquire lock on thread", {
           threadId,
           lockKey,
@@ -2958,6 +2985,13 @@ export class Chat<
         strategy !== "debounce" &&
         onQueueFull === "drop-newest"
       ) {
+        this.recordQueueDepth(adapter, depth);
+        this.record({
+          type: "message.dropped",
+          platform: adapter.name,
+          strategy,
+          reason: "queue_full",
+        });
         this.logger.info("message-dropped", {
           threadId,
           lockKey,
@@ -2967,7 +3001,7 @@ export class Chat<
         return;
       }
 
-      await this._stateAdapter.enqueue(
+      const newDepth = await this._stateAdapter.enqueue(
         lockKey,
         {
           message,
@@ -2976,6 +3010,7 @@ export class Chat<
         },
         effectiveMaxSize
       );
+      this.recordQueueDepth(adapter, newDepth);
 
       this.logger.info(
         strategy === "debounce" ? "message-debounce-reset" : "message-queued",
@@ -2983,7 +3018,7 @@ export class Chat<
           threadId,
           lockKey,
           messageId: message.id,
-          queueDepth: Math.min(depth + 1, effectiveMaxSize),
+          queueDepth: newDepth,
         }
       );
       return;
@@ -3004,7 +3039,7 @@ export class Chat<
       async (heartbeat) => {
         if (strategy === "debounce") {
           // Debounce: enqueue our own message and enter the debounce loop
-          await this._stateAdapter.enqueue(
+          const depth = await this._stateAdapter.enqueue(
             lockKey,
             {
               message,
@@ -3013,6 +3048,7 @@ export class Chat<
             },
             maxQueueSize
           );
+          this.recordQueueDepth(adapter, depth);
           this.logger.info("message-debouncing", {
             threadId,
             lockKey,
@@ -3021,7 +3057,7 @@ export class Chat<
           });
           await this.debounceLoop(heartbeat, adapter, lockKey, scope);
         } else if (strategy === "burst") {
-          await this._stateAdapter.enqueue(
+          const depth = await this._stateAdapter.enqueue(
             lockKey,
             {
               message,
@@ -3030,6 +3066,7 @@ export class Chat<
             },
             maxQueueSize
           );
+          this.recordQueueDepth(adapter, depth);
           this.logger.info("message-debouncing", {
             threadId,
             lockKey,
@@ -3198,6 +3235,7 @@ export class Chat<
       while (true) {
         const entry = await this._stateAdapter.dequeue(lockKey);
         if (!entry) {
+          this.recordQueueDepth(adapter, 0);
           break;
         }
         const msg = this.rehydrateMessage(entry.message, adapter);
@@ -3224,6 +3262,7 @@ export class Chat<
 
       // Check if anything new arrived during sleep
       const depth = await this._stateAdapter.queueDepth(lockKey);
+      this.recordQueueDepth(adapter, depth);
       if (depth > 0) {
         // Newer message superseded this one — loop again
         skipped.push(latest.message);
@@ -3287,6 +3326,7 @@ export class Chat<
       while (true) {
         const entry = await this._stateAdapter.dequeue(lockKey);
         if (!entry) {
+          this.recordQueueDepth(adapter, 0);
           break;
         }
         const msg = this.rehydrateMessage(entry.message, adapter);
@@ -3451,6 +3491,7 @@ export class Chat<
           monitorStop.signal
         )
       : Promise.resolve();
+    let dispatched = false;
     try {
       await this.dispatchToHandlersWithSignal(
         adapter,
@@ -3459,7 +3500,14 @@ export class Chat<
         controller.signal,
         context
       );
+      dispatched = true;
     } finally {
+      this.record({
+        type: "message.processed",
+        platform: adapter.name,
+        strategy: this._concurrencyStrategy,
+        outcome: dispatched ? "success" : "error",
+      });
       monitorStop.abort();
       await monitor;
       controllers.delete(turnId);

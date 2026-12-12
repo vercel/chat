@@ -1,6 +1,6 @@
 ---
-title: Tracing
-description: Trace webhook requests, message handlers, and outgoing posts with OpenTelemetry.
+title: Tracing and metrics
+description: Trace an individual reply and measure webhook traffic, handler latency, failures, and queue depth with OpenTelemetry.
 type: guide
 prerequisites:
   - /docs/usage
@@ -9,11 +9,11 @@ related:
   - /docs/handling-events
 ---
 
-Use OpenTelemetry to see how long your bot spends processing a message and posting a reply. Tracing is off by default.
+Use traces to follow one reply and metrics to measure traffic and latency across requests. Both are off by default.
 
-## Enable tracing
+## Enable OpenTelemetry
 
-[Initialize OpenTelemetry](https://opentelemetry.io/docs/languages/js/instrumentation) in your app before creating the bot. Chat SDK uses your app's tracer provider and context manager without changing the global configuration. Configure the exporter and sampling policy in your app.
+[Initialize OpenTelemetry](https://opentelemetry.io/docs/languages/js/instrumentation) in your app before creating the bot. Configure a tracer provider and context manager for traces, a meter provider with a metric reader for metrics, or both. Your app controls sampling and export. Chat SDK doesn't register global providers.
 
 Install the optional peer dependency in your bot project:
 
@@ -56,10 +56,34 @@ Chat SDK excludes message content, credentials, model data, and IDs for users, m
 
 Chat SDK uses the active trace context. It doesn't extract trace headers from an incoming webhook or persist trace context in a queue. A queued message runs in the context of the worker that drains the queue.
 
-The integration emits traces only. To trace model calls, configure [AI SDK telemetry](https://ai-sdk.dev/docs/ai-sdk-core/telemetry) separately. Set `recordInputs` and `recordOutputs` to `false` there to exclude prompts and responses.
+To trace model calls, configure [AI SDK telemetry](https://ai-sdk.dev/docs/ai-sdk-core/telemetry) separately. Set `recordInputs` and `recordOutputs` to `false` there to exclude prompts and responses.
+
+## Inspect metrics
+
+The `chat` meter records metrics even when tracing is disabled or the sampler drops a span. All instruments include `chat.platform`. Durations are histograms in seconds. No metric uses message content, user IDs, thread IDs, exception text, or trace IDs as labels.
+
+| Instrument | Kind | What it measures |
+|------------|------|------------------|
+| `chat.webhook.count` | Counter | Completed webhook calls by `chat.outcome` and HTTP status when available |
+| `chat.webhook.duration` | Histogram | Time for the adapter to return a response or throw, excluding subsequent background work |
+| `chat.message.processed` | Counter | Completed message dispatches by outcome, including failures. Multiple handlers for one dispatch count once. |
+| `chat.message.duplicate` | Counter | Deliveries skipped by deduplication |
+| `chat.message.dropped` | Counter | Messages rejected by the drop strategy or a full queue with `drop-newest`, by `chat.reason` (`lock_conflict` or `queue_full`) |
+| `chat.handler.duration` | Histogram | Duration of each handler invocation by `chat.handler` and outcome |
+| `chat.handler.errors` | Counter | Handler invocations that threw or rejected |
+| `chat.thread.post.duration` | Histogram | Duration of `thread.post()`, including streaming |
+| `chat.channel.post.duration` | Histogram | Duration of `channel.post()`, including stream consumption |
+| `chat.lock.contention` | Counter | Lock attempts that found a busy lock, even if a retry or enqueue succeeded |
+| `chat.queue.depth` | Gauge | Last observed depth of a single queue for each platform and concurrency strategy, not the total backlog |
+
+For example, a webhook can return `200` and its background handler can fail later. Compare `chat.handler.errors` with the observation count of `chat.handler.duration` for the same platform, handler, and time window to calculate the handler error rate. Include all outcomes in the denominator.
+
+A queued message counts as processed only when dispatched. If several messages collapse into a single dispatch, only that dispatch counts. The drop counter doesn't include coalesced, evicted, or expired entries. Queue depth uses existing state operations and returns to zero when the SDK observes an empty queue.
 
 ## Use a different provider
 
 Implement `ChatTelemetry` from `chat` and pass it as `telemetry`. Chat SDK calls `startSpan(name, attributes)` for each operation. Return `undefined` to skip it, or return a span with an `end` hook. Chat SDK calls `end` with an `error` flag and any additional attributes when the operation settles. The flag indicates that the operation threw or rejected. For webhook responses, check `http.response.status_code` separately.
 
 If your provider supports an active context, implement the span's `run(callback)` hook. Call `callback()` synchronously inside that context. Keep all hooks synchronous and let your provider handle exporting spans.
+
+Implement the optional `record(event)` hook to receive `ChatTelemetryEvent` observations for message dispatches, drops, and queue depth. These observations are independent of `startSpan`.

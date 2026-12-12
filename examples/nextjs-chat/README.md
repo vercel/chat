@@ -58,6 +58,8 @@ To try a [structured error](https://www.evlog.dev/learn/structured-errors), open
 
 To correlate these logs with traces, [initialize OpenTelemetry](https://opentelemetry.io/docs/languages/js/instrumentation) with a tracer provider, context manager, and exporter in the server process. Set `CHAT_OTEL_ENABLED=1` and restart the app. Send `post-card` again and look up the log's `traceId` in your tracing backend. The `chat.onDirectMessage` span contains the `chat.thread.post` span. Without a provider, the app doesn't export traces.
 
+To also collect metrics, configure an OpenTelemetry meter provider and metric reader in the server process. Send `post-card` and look for `chat.webhook.count` and `chat.handler.duration` on the `chat` meter. Metrics work without a tracer provider.
+
 ## Project structure
 
 ```

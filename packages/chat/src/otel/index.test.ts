@@ -119,7 +119,9 @@ describe("OpenTelemetry", () => {
       processing.spanContext().spanId
     );
     expect(post.parentSpanContext?.spanId).toBe(handler.spanContext().spanId);
-    expect(webhook.status.code).not.toBe(SpanStatusCode.ERROR);
+    expect(webhook.status.code).toBe(SpanStatusCode.UNSET);
+    expect(webhook.attributes["chat.outcome"]).toBe("success");
+    expect(handler.attributes["chat.outcome"]).toBe("error");
     expect(processing.status.code).toBe(SpanStatusCode.ERROR);
     expect(handler.status.code).toBe(SpanStatusCode.ERROR);
 
@@ -237,6 +239,30 @@ describe("OpenTelemetry", () => {
     await expect(thread.post("first")).rejects.toBe(failure);
     await expect(thread.post("second")).resolves.toMatchObject({ id: "msg-1" });
     expect(adapter.postMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("releases the lock and preserves application failures when a metric hook throws", async () => {
+    const { adapter, chat } = setup({
+      startSpan: () => undefined,
+      record() {
+        throw new Error("meter failed");
+      },
+    });
+    const failure = new Error("handler failed");
+    const ids: string[] = [];
+    chat.onNewMention((_, message) => {
+      ids.push(message.id);
+      if (message.id === "first") {
+        throw failure;
+      }
+    });
+    const first = createTestMessage("first", "@slack-bot hello");
+    const second = createTestMessage("second", "@slack-bot hello");
+    await expect(
+      chat.processMessage(adapter, first.threadId, first)
+    ).rejects.toBe(failure);
+    await chat.processMessage(adapter, second.threadId, second);
+    expect(ids).toEqual(["first", "second"]);
   });
 
   it("emits no spans by default even with a global tracer provider", async () => {

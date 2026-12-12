@@ -44,7 +44,7 @@ const bot = new Chat(config);
       default: 'ConsoleLogger("info")',
     },
     telemetry: {
-      description: 'Optional tracing hooks. Omit to disable tracing.',
+      description: 'Optional telemetry hooks. Omit to disable tracing and metrics.',
       type: 'ChatTelemetry',
     },
     streamingUpdateIntervalMs: {
@@ -74,7 +74,7 @@ const bot = new Chat(config);
   }}
 />
 
-To trace webhook requests and replies, pass `new OpenTelemetry()` from `chat/otel` as `telemetry`. See [Tracing](/docs/tracing) for setup.
+To trace requests and collect metrics, pass `new OpenTelemetry()` from `chat/otel` as `telemetry`. See [Tracing and metrics](/docs/tracing) for setup.
 
 These options are deprecated but still read, so existing bots keep working:
 

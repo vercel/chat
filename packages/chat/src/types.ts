@@ -161,7 +161,7 @@ export interface ChatConfig<
    * Defaults to 500ms. Lower values provide smoother updates but may hit rate limits.
    */
   streamingUpdateIntervalMs?: number;
-  /** Optional per-bot tracing. Pass `new OpenTelemetry()` from `chat/otel` to use the app's tracer. */
+  /** Optional per-bot traces and metrics. Pass `new OpenTelemetry()` from `chat/otel` to use the app's providers. */
   telemetry?: ChatTelemetry;
   /**
    * @deprecated Use {@link ChatConfig.history}.thread instead.
