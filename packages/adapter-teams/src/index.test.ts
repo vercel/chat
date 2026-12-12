@@ -1288,6 +1288,29 @@ describe("TeamsAdapter", () => {
       ]);
     });
 
+    it("should preserve explicit link destinations when over the budget", async () => {
+      const { message, parsed } = await receive(
+        `<p><at>Bot</at> see <a href="https://example.com/a?b=1&amp;c=2" target="_blank"><b>the docs</b></a></p>${"[1] ".repeat(130)}`
+      );
+
+      expect(parsed).toBe(false);
+      expect(message?.text).toContain("@Bot see the docs");
+      expect(message?.formatted.children).toMatchObject([
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: "@Bot see " },
+            {
+              type: "link",
+              url: "https://example.com/a?b=1&c=2",
+              children: [{ type: "text", value: "the docs" }],
+            },
+            { type: "text", value: `\n${"[1] ".repeat(130).trimEnd()}` },
+          ],
+        },
+      ]);
+    });
+
     it.each([
       ["unclosed hrefs", '<a href="'.repeat(1820)],
       ["unclosed attributes", '<a b href="x"'.repeat(1260)],

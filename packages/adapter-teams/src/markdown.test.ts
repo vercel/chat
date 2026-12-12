@@ -1,5 +1,5 @@
 import { parseMarkdown, toPlainText } from "chat";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { TeamsFormatConverter } from "./markdown";
 
 describe("TeamsFormatConverter", () => {
@@ -560,6 +560,274 @@ describe("TeamsFormatConverter", () => {
           { type: "paragraph", children: [{ type: "text", value: plain }] },
         ],
       });
+    });
+
+    it("preserves explicit link destinations in formatted when parsing is skipped", () => {
+      const html = '<p>see <a href="https://example.com/docs">the docs</a></p>';
+      const result = skipping.parseIncoming(html);
+      expect(result.text).toBe("see the docs");
+      expect(result.formatted).toEqual({
+        type: "root",
+        children: [
+          {
+            type: "paragraph",
+            children: [
+              { type: "text", value: "see " },
+              {
+                type: "link",
+                url: "https://example.com/docs",
+                children: [{ type: "text", value: "the docs" }],
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    it("preserves multiple links and decodes entities in link URLs when over budget", () => {
+      const html = `<p>See <a href="https://a.example?x=1&amp;y=2">A</a> and <a class="x" href="https://b.example">B</a>.</p>${"[1] ".repeat(130)}`;
+      const result = converter.parseIncoming(html);
+      expect(result.text).toContain("See A and B.");
+      const paragraph = result.formatted.children[0];
+      expect(paragraph?.type).toBe("paragraph");
+      if (paragraph?.type === "paragraph") {
+        const links = paragraph.children.filter((node) => node.type === "link");
+        expect(links).toEqual([
+          {
+            type: "link",
+            url: "https://a.example?x=1&y=2",
+            children: [{ type: "text", value: "A" }],
+          },
+          {
+            type: "link",
+            url: "https://b.example",
+            children: [{ type: "text", value: "B" }],
+          },
+        ]);
+      }
+    });
+
+    it("falls back to a single text node when incomingFallbackText is overridden", () => {
+      class RedactingConverter extends TeamsFormatConverter {
+        protected override maxIncomingParseLength = 0;
+        protected override incomingFallbackText(teamsText: string): string {
+          return super.incomingFallbackText(teamsText);
+        }
+      }
+      const redacting = new RedactingConverter();
+      expect(
+        redacting.parseIncoming(
+          '<p>see <a href="https://example.com">link</a></p>'
+        )
+      ).toEqual({
+        text: "see link",
+        formatted: {
+          type: "root",
+          children: [
+            {
+              type: "paragraph",
+              children: [{ type: "text", value: "see link" }],
+            },
+          ],
+        },
+      });
+    });
+
+    it.each([
+      [
+        "bold",
+        '<p>see <a href="https://example.com/docs"><b>the docs</b></a></p>',
+        "the docs",
+      ],
+      [
+        "strong",
+        '<p>see <a href="https://example.com/docs"><strong>the docs</strong></a></p>',
+        "the docs",
+      ],
+      [
+        "em",
+        '<p>see <a href="https://example.com/docs"><em>the docs</em></a></p>',
+        "the docs",
+      ],
+      [
+        "s",
+        '<p>see <a href="https://example.com/docs"><s>the docs</s></a></p>',
+        "the docs",
+      ],
+      [
+        "at mention",
+        '<p>see <a href="https://example.com/docs"><at>Bot</at></a></p>',
+        "@Bot",
+      ],
+    ])("preserves link node for formatted %s label", (_kind, html, label) => {
+      const result = skipping.parseIncoming(html);
+      expect(result.text).toBe(`see ${label}`);
+      expect(toPlainText(result.formatted)).toBe(result.text);
+      expect(result.formatted).toEqual({
+        type: "root",
+        children: [
+          {
+            type: "paragraph",
+            children: [
+              { type: "text", value: "see " },
+              {
+                type: "link",
+                url: "https://example.com/docs",
+                children: [{ type: "text", value: label }],
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    it("handles newlines inside and across link boundaries", () => {
+      const bounded = skipping.parseIncoming(
+        '<p><a href="https://example.com">\nfoo\n</a></p>'
+      );
+      expect(bounded.text).toBe("foo");
+      expect(toPlainText(bounded.formatted)).toBe("foo");
+      expect(bounded.formatted).toEqual({
+        type: "root",
+        children: [
+          {
+            type: "paragraph",
+            children: [
+              {
+                type: "link",
+                url: "https://example.com",
+                children: [{ type: "text", value: "foo" }],
+              },
+            ],
+          },
+        ],
+      });
+
+      const across = skipping.parseIncoming(
+        '<p>a</p>\n\n<a href="https://example.com">\nfoo</a>'
+      );
+      expect(across.text).toBe("a\n\nfoo");
+      expect(toPlainText(across.formatted)).toBe(across.text);
+
+      const inside = skipping.parseIncoming(
+        '<a href="https://example.com">a\n\n\nb</a>'
+      );
+      expect(inside.text).toBe("a\n\nb");
+      expect(toPlainText(inside.formatted)).toBe(inside.text);
+
+      const trailingEmpty = skipping.parseIncoming(
+        '<p>First</p><p><a href="https://example.com">\n</a></p>'
+      );
+      expect(trailingEmpty.text).toBe("First");
+      expect(trailingEmpty.formatted).toEqual({
+        type: "root",
+        children: [
+          { type: "paragraph", children: [{ type: "text", value: "First" }] },
+        ],
+      });
+    });
+
+    it("accepts mailto: and tel: links and keeps unsafe or malformed hrefs as merged plain text", () => {
+      const safe = skipping.parseIncoming(
+        '<a href="mailto:user@example.com">email</a> or <a href="tel:+15551234567">call</a>'
+      );
+      expect(toPlainText(safe.formatted)).toBe(safe.text);
+      expect(safe.formatted).toEqual({
+        type: "root",
+        children: [
+          {
+            type: "paragraph",
+            children: [
+              {
+                type: "link",
+                url: "mailto:user@example.com",
+                children: [{ type: "text", value: "email" }],
+              },
+              { type: "text", value: " or " },
+              {
+                type: "link",
+                url: "tel:+15551234567",
+                children: [{ type: "text", value: "call" }],
+              },
+            ],
+          },
+        ],
+      });
+
+      for (const [html, expectedText] of [
+        [
+          'before <a href="javascript:alert(1)">click</a> after',
+          "before click after",
+        ],
+        ['before <a href="   ">blank</a> after', "before blank after"],
+        [
+          'before <a href="https://example.com/a b">spaced</a> after',
+          "before spaced after",
+        ],
+        [`${'<a href="'.repeat(1850)}">t</a>`, "t"],
+      ]) {
+        const result = converter.parseIncoming(
+          html.length > 16_384 ? html : `${html}${"[1] ".repeat(130)}`
+        );
+        expect(result.text).toContain(expectedText);
+        expect(toPlainText(result.formatted)).toBe(result.text);
+        const paragraph = result.formatted.children[0];
+        expect(paragraph?.type).toBe("paragraph");
+        if (paragraph?.type === "paragraph") {
+          expect(paragraph.children).toHaveLength(1);
+          expect(paragraph.children[0]?.type).toBe("text");
+        }
+      }
+    });
+
+    it("does not call toAst when over budget and falls back on RangeError and maxIncomingAstDepth", () => {
+      const toAstSpy = vi.spyOn(converter, "toAst");
+      try {
+        const overBudget = converter.parseIncoming(
+          `<p>see <a href="https://example.com/docs">docs</a></p>${"[1] ".repeat(130)}`
+        );
+        expect(toAstSpy).not.toHaveBeenCalled();
+        expect(toPlainText(overBudget.formatted)).toBe(overBudget.text);
+      } finally {
+        toAstSpy.mockRestore();
+      }
+
+      class ThrowingConverter extends TeamsFormatConverter {
+        override toAst(): ReturnType<TeamsFormatConverter["toAst"]> {
+          throw new RangeError("Maximum call stack size exceeded");
+        }
+      }
+      const throwing = new ThrowingConverter();
+      const rangeResult = throwing.parseIncoming(
+        '<p>see <a href="https://example.com/docs">docs</a></p>'
+      );
+      expect(toPlainText(rangeResult.formatted)).toBe(rangeResult.text);
+      expect(rangeResult.formatted).toEqual({
+        type: "root",
+        children: [
+          {
+            type: "paragraph",
+            children: [
+              { type: "text", value: "see " },
+              {
+                type: "link",
+                url: "https://example.com/docs",
+                children: [{ type: "text", value: "docs" }],
+              },
+            ],
+          },
+        ],
+      });
+
+      class ShallowDepthConverter extends TeamsFormatConverter {
+        protected override maxIncomingAstDepth = 1;
+      }
+      const shallow = new ShallowDepthConverter();
+      const depthResult = shallow.parseIncoming(
+        '<p>see <a href="https://example.com/docs">docs</a></p>'
+      );
+      expect(toPlainText(depthResult.formatted)).toBe(depthResult.text);
+      expect(depthResult.formatted).toEqual(rangeResult.formatted);
     });
   });
 });
