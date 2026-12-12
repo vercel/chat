@@ -1,0 +1,29 @@
+{
+  "name": "example-eve-with-chat-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "eve dev",
+    "build": "eve build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@chat-adapter/slack": "workspace:*",
+    "@chat-adapter/state-memory": "workspace:*",
+    "@vercel/connect": "^2.9.8",
+    "ai": "^7.1.4",
+    "chat": "workspace:*",
+    "eve": "^1.10.0",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "25.3.2",
+    "typescript": "5.9.3",
+    "vitest": "5.0.3"
+  }
+}

@@ -14,6 +14,17 @@
     "packages/integration-tests": {
       "entry": ["src/exact-optional-adapters.ts"]
     },
+    "examples/eve-with-chat-sdk": {
+      "entry": [
+        "agent/agent.ts",
+        "agent/channels/*.ts",
+        "agent/connections/*.ts",
+        "agent/hooks/*.ts",
+        "agent/memory/*.ts",
+        "agent/schedules/*.ts",
+        "agent/tools/*.ts"
+      ]
+    },
     "examples/nuxt-chat": {
       "nuxt": {
         "entry": [
