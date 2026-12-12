@@ -6359,7 +6359,61 @@ describe("TelegramAdapter", () => {
     );
   });
 
-  it("processes edited_message webhook updates", async () => {
+  it.each([
+    {
+      kind: "edited_message",
+      message: sampleMessage({ text: "edited text", edit_date: 1735689700 }),
+      threadId: "telegram:123",
+    },
+    {
+      kind: "edited_channel_post",
+      message: sampleMessage({
+        chat: { id: -100999, type: "channel", title: "MyChannel" },
+        text: "edited text",
+        edit_date: 1735689700,
+      }),
+      threadId: "telegram:-100999",
+    },
+    {
+      kind: "edited_message",
+      message: sampleMessage({
+        text: "/help edited text",
+        entities: [{ type: "bot_command", offset: 0, length: 5 }],
+        edit_date: 1735689700,
+      }),
+      threadId: "telegram:123",
+    },
+    {
+      kind: "edited_message",
+      message: sampleMessage({
+        caption: "edited text",
+        text: undefined,
+        media_group_id: "album-1",
+        edit_date: 1735689700,
+      }),
+      threadId: "telegram:123",
+    },
+    {
+      kind: "edited_message",
+      message: sampleMessage({
+        chat: REGULAR_SUPERGROUP,
+        is_topic_message: true,
+        message_thread_id: 200,
+        text: "edited text",
+        edit_date: 1735689700,
+      }),
+      threadId: "telegram:-100123:200",
+    },
+    {
+      kind: "edited_message",
+      message: sampleMessage({ text: "edited without edit_date" }),
+      threadId: "telegram:123",
+    },
+  ])("routes $kind webhook updates to processMessageUpdated", async ({
+    kind,
+    message,
+    threadId,
+  }) => {
     mockFetch.mockResolvedValueOnce(
       telegramOk({
         id: 999,
@@ -6382,29 +6436,196 @@ describe("TelegramAdapter", () => {
     const request = new Request("https://example.com/webhook", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        update_id: 1,
-        edited_message: sampleMessage({
-          text: "edited text",
-          edit_date: 1735689700,
-        }),
-      }),
+      body: JSON.stringify({ update_id: 1, [kind]: message }),
     });
 
     const response = await adapter.handleWebhook(request);
     expect(response.status).toBe(200);
 
-    const processMessage = chat.processMessage as ReturnType<typeof vi.fn>;
-    expect(processMessage).toHaveBeenCalledTimes(1);
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.processSlashCommand).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
 
-    const [, threadId, parsedMessage] = processMessage.mock.calls[0] as [
-      unknown,
-      string,
-      { text: string },
+    const processMessageUpdated = chat.processMessageUpdated as ReturnType<
+      typeof vi.fn
+    >;
+    expect(processMessageUpdated).toHaveBeenCalledTimes(1);
+    const [event] = processMessageUpdated.mock.calls[0] as [
+      {
+        message: { id: string; text: string; metadata: { edited: boolean } };
+        previousMessage?: unknown;
+        threadId: string;
+      },
     ];
+    expect(event.threadId).toBe(threadId);
+    expect(event.message.id).toBe(`${message.chat.id}:11`);
+    expect(event.message.text).toBe(message.text ?? message.caption);
+    expect(event.message.metadata.edited).toBe(true);
+    expect(event.previousMessage).toBeUndefined();
+    expect((await adapter.fetchMessage(threadId, event.message.id))?.text).toBe(
+      message.text ?? message.caption
+    );
+  });
 
-    expect(threadId).toBe("telegram:123");
-    expect(parsedMessage.text).toBe("edited text");
+  it("drops edited_message updates from users outside allowedUserIds", async () => {
+    mockFetch.mockResolvedValueOnce(
+      telegramOk({
+        id: 999,
+        is_bot: true,
+        first_name: "Bot",
+        username: "mybot",
+      })
+    );
+
+    const adapter = createTelegramAdapter({
+      allowedUserIds: [456],
+      botToken: "token",
+      mode: "webhook",
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    const chat = createMockChat();
+    await adapter.initialize(chat);
+
+    const edit = (updateId: number, fromId: number) =>
+      adapter.handleWebhook(
+        new Request("https://example.com/webhook", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            update_id: updateId,
+            edited_message: sampleMessage({
+              message_id: updateId,
+              from: { id: fromId, is_bot: false, first_name: "User" },
+              text: "edited text",
+              edit_date: 1735689700,
+            }),
+          }),
+        })
+      );
+    await edit(1, 789);
+    await edit(2, 456);
+
+    const processMessageUpdated = chat.processMessageUpdated as ReturnType<
+      typeof vi.fn
+    >;
+    expect(processMessageUpdated).toHaveBeenCalledTimes(1);
+    expect(processMessageUpdated.mock.calls[0]?.[0].message.id).toBe("123:2");
+    expect(await adapter.fetchMessage("telegram:123", "123:1")).toBeNull();
+  });
+
+  it.each([
+    {
+      chat: REGULAR_SUPERGROUP,
+      original: "can someone look at this",
+      edited: "can someone look at this @mybot",
+      entities: [{ type: "mention" as const, offset: 25, length: 6 }],
+      threadId: "telegram:-100123",
+      isMention: true,
+    },
+    {
+      chat: { id: 123, type: "private" as const, first_name: "User" },
+      original: "hi",
+      edited: "hi there",
+      entities: undefined,
+      threadId: "telegram:123",
+      isMention: false,
+    },
+  ])("reports a $chat.type edit to onMessageUpdated once, without a second reply or typing", async ({
+    chat: telegramChat,
+    original,
+    edited,
+    entities,
+    threadId,
+    isMention,
+  }) => {
+    mockFetch.mockImplementation(async (input: RequestInfo | URL) =>
+      String(input).endsWith("/getMe")
+        ? telegramOk({
+            id: 999,
+            is_bot: true,
+            first_name: "Bot",
+            username: "mybot",
+          })
+        : telegramOk(true)
+    );
+    const adapter = createTelegramAdapter({
+      botToken: "token",
+      mode: "webhook",
+      allowUnverifiedWebhooks: true,
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    const chat = new Chat({
+      adapters: { telegram: adapter },
+      logger: mockLogger,
+      state: createMockState(),
+      userName: "mybot",
+    });
+    await chat.initialize();
+    const replies: string[] = [];
+    const updates: {
+      threadId: string;
+      text: string;
+      isMention?: boolean;
+      prev: unknown;
+    }[] = [];
+    chat.onNewMention(async (_thread, message) => {
+      replies.push(message.text);
+    });
+    chat.onDirectMessage(async (_thread, message) => {
+      replies.push(message.text);
+    });
+    chat.onMessageUpdated(async (thread, message, previousMessage) => {
+      updates.push({
+        threadId: thread.id,
+        text: message.text,
+        isMention: message.isMention,
+        prev: previousMessage,
+      });
+    });
+
+    const post = async (update: Record<string, unknown>) => {
+      const pending: Promise<unknown>[] = [];
+      const response = await adapter.handleWebhook(
+        new Request("https://example.com/webhook", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(update),
+        }),
+        { waitUntil: (task: Promise<unknown>) => pending.push(task) }
+      );
+      await Promise.all(pending);
+      expect(response.status).toBe(200);
+    };
+
+    await post({
+      update_id: 1,
+      message: sampleMessage({ chat: telegramChat, text: original }),
+    });
+    const typingBeforeEdit = mockFetch.mock.calls.filter(([input]) =>
+      String(input).includes("/sendChatAction")
+    ).length;
+    await post({
+      update_id: 2,
+      edited_message: sampleMessage({
+        chat: telegramChat,
+        text: edited,
+        entities,
+        edit_date: 1735689700,
+      }),
+    });
+
+    expect(replies.length).toBeLessThanOrEqual(1);
+    expect(replies).not.toContain(edited);
+    expect(updates).toEqual([
+      { threadId, text: edited, isMention, prev: undefined },
+    ]);
+    expect(
+      mockFetch.mock.calls.filter(([input]) =>
+        String(input).includes("/sendChatAction")
+      )
+    ).toHaveLength(typingBeforeEdit);
   });
 
   it("processes channel_post webhook updates", async () => {
@@ -7625,6 +7846,108 @@ describe("polling checkpoint bounds", () => {
         "poll:1",
       ]);
       expect(await state.get(CHECKPOINT_KEY)).toBeNull();
+    } finally {
+      await adapter.stopPolling();
+    }
+  });
+
+  it.each([
+    { kind: "edited_message", businessMode: false },
+    { kind: "edited_channel_post", businessMode: false },
+    { kind: "edited_business_message", businessMode: true },
+  ])("dispatches a polled $kind album caption edit without buffering it", async ({
+    kind,
+    businessMode,
+  }) => {
+    vi.useFakeTimers();
+    const { message } = albumUpdate(10, 456, "edited-album");
+    routeFetch([
+      [
+        {
+          update_id: 10,
+          ...(businessMode
+            ? { business_connection: sampleBusinessConnection }
+            : {}),
+          [kind]: {
+            ...message,
+            business_connection_id: businessMode ? "conn-abc" : undefined,
+            caption: "new caption",
+            edit_date: 1735689700,
+          },
+        } as TelegramUpdate,
+      ],
+    ]);
+    const adapter = createTelegramAdapter({
+      botToken: "token",
+      businessMode,
+      mode: "webhook",
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    const state = createMockState();
+    const chat = new Chat({
+      adapters: { telegram: adapter },
+      logger: mockLogger,
+      state,
+      userName: "mybot",
+    });
+    await chat.initialize();
+    const edited: string[] = [];
+    chat.onMessageUpdated((_thread, updated) => {
+      edited.push(updated.text);
+    });
+
+    await adapter.startPolling({ limit: 10, retryDelayMs: 0, timeout: 1 });
+
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(edited).toEqual(["new caption"]);
+      expect(
+        pendingIds(await state.get<SeededCheckpoint>(CHECKPOINT_KEY))
+      ).toEqual([]);
+    } finally {
+      await adapter.stopPolling();
+    }
+  });
+
+  it("retries a failed polled caption edit without delivering its album again", async () => {
+    vi.useFakeTimers();
+    const edit: TelegramUpdate = {
+      update_id: 12,
+      edited_message: {
+        ...albumUpdate(12, 123, "album").message,
+        message_id: 10,
+        caption: "new caption",
+        edit_date: 1735689700,
+      },
+    } as TelegramUpdate;
+    routeFetch([
+      [albumUpdate(10, 123, "album"), albumUpdate(11, 123, "album"), edit],
+    ]);
+    const { adapter, chat, state } = await createRealChat();
+    const albums: string[] = [];
+    chat.onNewMention((_thread, message) => {
+      albums.push(message.id);
+    });
+    let editAttempts = 0;
+    chat.onMessageUpdated(() => {
+      editAttempts++;
+      if (editAttempts === 1) {
+        throw new Error("handler failed");
+      }
+    });
+
+    await adapter.startPolling({ limit: 10, retryDelayMs: 0, timeout: 1 });
+
+    try {
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(albums).toHaveLength(1);
+      expect(editAttempts).toBe(2);
+      expect(
+        pendingIds(await state.get<SeededCheckpoint>(CHECKPOINT_KEY))
+      ).toEqual([]);
     } finally {
       await adapter.stopPolling();
     }
@@ -9977,6 +10300,140 @@ describe("Telegram Business mode", () => {
     expect(
       telegramMethods().filter((method) => method === "getBusinessConnection")
     ).toHaveLength(1);
+  });
+
+  it.each([
+    sampleBusinessMessage({ text: "Need help with my order, #42" }),
+    sampleBusinessMessage({
+      text: "/help orders",
+      entities: [{ type: "bot_command", offset: 0, length: 5 }],
+    }),
+    sampleBusinessMessage({
+      caption: "Photos of the damaged box",
+      media_group_id: "business-album",
+      text: undefined,
+    }),
+  ])("routes edited_business_message updates to processMessageUpdated", async (message) => {
+    mockFetch
+      .mockResolvedValueOnce(
+        telegramOk({
+          id: 999,
+          is_bot: true,
+          first_name: "Bot",
+          username: "mybot",
+        })
+      )
+      .mockResolvedValue(telegramOk(true));
+
+    const adapter = createTelegramAdapter({
+      allowUnverifiedWebhooks: true,
+      botToken: "token",
+      businessMode: true,
+      mode: "webhook",
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    const chat = createMockChat();
+    await adapter.initialize(chat);
+
+    const pendingTasks: Promise<unknown>[] = [];
+    const waitUntil = (task: Promise<unknown>) => {
+      pendingTasks.push(task);
+    };
+    await adapter.handleWebhook(
+      new Request("https://example.com/webhooks/telegram", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          update_id: 1,
+          business_connection: sampleBusinessConnection,
+          edited_business_message: { ...message, edit_date: 1_735_689_700 },
+        }),
+      }),
+      { waitUntil }
+    );
+    await Promise.all(pendingTasks);
+
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.processSlashCommand).not.toHaveBeenCalled();
+    expect(
+      mockFetch.mock.calls.some(([input]) =>
+        String(input).includes("/sendChatAction")
+      )
+    ).toBe(false);
+    const processMessageUpdated = chat.processMessageUpdated as ReturnType<
+      typeof vi.fn
+    >;
+    expect(processMessageUpdated).toHaveBeenCalledTimes(1);
+    const [event] = processMessageUpdated.mock.calls[0] as [
+      { message: { text: string }; threadId: string },
+    ];
+    expect(event.threadId).toBe("telegram:biz:conn-abc:456");
+    expect(event.message.text).toBe(message.text ?? message.caption);
+    expect(processMessageUpdated.mock.calls[0]?.[1]).toEqual({ waitUntil });
+  });
+
+  it.each([
+    {
+      name: "typed by the account owner",
+      message: sampleBusinessMessage({ from: sampleBusinessConnection.user }),
+    },
+    {
+      name: "sent by the bot on behalf of the account",
+      message: sampleBusinessMessage({
+        from: sampleBusinessConnection.user,
+        sender_business_bot: {
+          id: 999,
+          is_bot: true,
+          first_name: "Bot",
+          username: "mybot",
+        },
+      }),
+    },
+  ])("skips edited_business_message updates $name", async ({ message }) => {
+    mockFetch
+      .mockResolvedValueOnce(
+        telegramOk({
+          id: 999,
+          is_bot: true,
+          first_name: "Bot",
+          username: "mybot",
+        })
+      )
+      .mockResolvedValue(telegramOk(true));
+
+    const adapter = createTelegramAdapter({
+      allowUnverifiedWebhooks: true,
+      botToken: "token",
+      businessMode: true,
+      mode: "webhook",
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    const chat = createMockChat();
+    await adapter.initialize(chat);
+
+    const pendingTasks: Promise<unknown>[] = [];
+    await adapter.handleWebhook(
+      new Request("https://example.com/webhooks/telegram", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          update_id: 1,
+          business_connection: sampleBusinessConnection,
+          edited_business_message: { ...message, edit_date: 1_735_689_700 },
+        }),
+      }),
+      {
+        waitUntil: (task: Promise<unknown>) => {
+          pendingTasks.push(task);
+        },
+      }
+    );
+    await Promise.all(pendingTasks);
+
+    expect(chat.processMessageUpdated).not.toHaveBeenCalled();
+    expect(chat.processMessage).not.toHaveBeenCalled();
   });
 
   it("routes slash commands from business chats to processSlashCommand", async () => {
