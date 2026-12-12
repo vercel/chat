@@ -1,4 +1,4 @@
-import { useLogger } from "evlog";
+import { createError, useLogger } from "evlog";
 import { toWebRequest } from "h3";
 import { bot } from "../../lib/bot";
 import { runChat } from "../../lib/logging";
@@ -9,12 +9,18 @@ export default defineEventHandler(async (event) => {
   const requestLog = useLogger(event);
   requestLog.set({ route: "webhook" });
   const platform = getRouterParam(event, "platform") as Platform;
-  const handler = bot.webhooks[platform];
-
+  const handler = Object.hasOwn(bot.webhooks, platform)
+    ? bot.webhooks[platform]
+    : undefined;
   if (!handler) {
+    const code = "UNKNOWN_PLATFORM";
+    requestLog.set({ errorCode: code });
     throw createError({
-      statusCode: 404,
-      message: `Unknown platform: ${platform}`,
+      status: 404,
+      code,
+      message: "Unknown platform",
+      why: "No webhook adapter is configured for this platform.",
+      fix: "Check the platform in the webhook URL and the adapter configuration.",
     });
   }
 

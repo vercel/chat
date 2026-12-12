@@ -3,7 +3,6 @@ export default defineNuxtConfig({
   modules: ["evlog/nuxt"],
   evlog: {
     client: false,
-    errorHandler: false,
     env: { service: "nuxt-chat" },
     include: ["/api/chat", "/api/webhooks/**"],
     redact: { paths: ["error", "path", "requestId"] },

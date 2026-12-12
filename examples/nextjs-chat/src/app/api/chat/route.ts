@@ -1,6 +1,6 @@
 import { after } from "next/server";
 import { bot } from "@/lib/bot";
-import { useLogger, withEvlog } from "@/lib/evlog";
+import { createError, useLogger, withEvlog } from "@/lib/evlog";
 import { runChat } from "@/lib/logging";
 
 /**
@@ -13,7 +13,15 @@ export const POST = withEvlog(async (request: Request): Promise<Response> => {
   requestLog.set({ route: "chat" });
   const handler = bot.webhooks.web;
   if (!handler) {
-    return new Response("Web adapter not configured", { status: 500 });
+    const code = "WEB_ADAPTER_NOT_CONFIGURED";
+    requestLog.set({ errorCode: code });
+    throw createError({
+      status: 500,
+      code,
+      message: "Web adapter not configured",
+      why: "The chat endpoint requires the web adapter.",
+      fix: "Register the web adapter in buildAdapters() and restart the app.",
+    });
   }
   return await runChat(
     requestLog,

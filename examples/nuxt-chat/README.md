@@ -7,3 +7,5 @@ Run `pnpm --filter example-nuxt-chat dev` from the repository root after install
 The [evlog integration for Nuxt](https://nuxt.com/modules/evlog) writes structured events to the server console. You don't need a logging service. Open `/chat`, send `post-card`, and select **Say Hello**. Look for `dm` and `action.hello` in the `eventType` field.
 
 When an adapter calls `waitUntil`, match the request to the `chat.background` event by `deliveryId`. A `200` response confirms the webhook acknowledgment. Check the background event's `level` and `failedOperation` to see whether processing failed after the acknowledgment.
+
+To try a [structured error](https://www.evlog.dev/learn/structured-errors), open `/api/webhooks/missing`. The app returns HTTP 404 with `data.code` set to `UNKNOWN_PLATFORM`. Read `data.why` and `data.fix` for guidance, or search the server logs for `errorCode`. The app passes responses from configured adapters through unchanged.
