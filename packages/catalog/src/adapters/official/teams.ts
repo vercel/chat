@@ -74,4 +74,11 @@ export const teams = {
   readme: "https://github.com/vercel/chat/tree/main/packages/adapter-teams",
   slug: "teams",
   type: "platform",
+  vercelConnect: {
+    connectorEnvVar: "TEAMS_CONNECTOR",
+    connectorService: "microsoft-teams",
+    helper: "connectTeamsAdapter",
+    inbound: "connect-triggers",
+    outboundFields: ["appId", "token"],
+  },
 } as const satisfies CatalogAdapter;

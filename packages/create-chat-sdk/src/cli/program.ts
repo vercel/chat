@@ -1,5 +1,6 @@
 import { Command, InvalidArgumentError, Option } from "commander";
 import {
+  connectAdapterNames,
   listCliPlatformAdapters,
   listCliStateAdapters,
 } from "../catalog/index.js";
@@ -71,7 +72,7 @@ export function createProgram(): Command {
     )
     .option(
       "--connect",
-      "authenticate Slack, Discord, GitHub, Linear, Notion, Teams, and Telegram adapters with Vercel Connect"
+      `authenticate ${connectAdapterNames} with Vercel Connect`
     )
     .option(
       "--pm <manager>",

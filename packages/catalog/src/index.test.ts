@@ -397,6 +397,20 @@ describe("getAdapter", () => {
     expect(getAdapter("xchat")).toBe(ADAPTERS.xchat);
   });
 
+  test("keeps Connect setup separate from native credentials", () => {
+    expect(getAdapter("resend").vercelConnect).toEqual({
+      helper: "connectResendAdapter",
+      connectorEnvVar: "RESEND_CONNECTOR",
+      inbound: "connect-triggers",
+      outboundFields: ["apiKey"],
+    });
+    expect(listEnvVars("resend").map(({ key }) => key)).toEqual([
+      "RESEND_API_KEY",
+      "RESEND_WEBHOOK_SECRET",
+    ]);
+    expect(getAdapter("gchat").vercelConnect).toBeUndefined();
+  });
+
   test("does not return community adapters", () => {
     expect(COMMUNITY_ADAPTERS.mattermost).toBeDefined();
     expect(getAdapter("mattermost")).toBeUndefined();

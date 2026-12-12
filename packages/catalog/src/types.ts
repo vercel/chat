@@ -77,7 +77,7 @@ export interface AdapterEnvSpec {
    */
   optional?: readonly EnvVar[];
   /**
-   * Variables needed regardless of credential mode.
+   * Variables needed for every native credential mode.
    */
   required?: readonly EnvVar[];
 }
@@ -132,6 +132,24 @@ export interface AdapterListing {
 }
 
 /**
+ * How an adapter uses Vercel Connect for credentials and webhooks.
+ */
+export interface VercelConnectSpec {
+  /** Suggested environment variable for the connector UID. */
+  connectorEnvVar: string;
+  /** Connector service prefix. Defaults to the adapter slug. */
+  connectorService?: string;
+  /** Additional variables to configure alongside the connector. */
+  extraEnv?: readonly EnvVar[];
+  /** Named export from `@vercel/connect/chat` to spread into the factory. */
+  helper: string;
+  /** Whether Connect forwards triggers or the provider delivers webhooks directly. */
+  inbound: "connect-triggers" | "native";
+  /** Factory options the helper supplies for outbound API calls. */
+  outboundFields: readonly string[];
+}
+
+/**
  * An official or vendor-official adapter, with the metadata setup tools need
  * to install and configure it.
  */
@@ -156,6 +174,8 @@ export interface CatalogAdapter extends AdapterListing {
    * install alongside it.
    */
   peerDeps: readonly string[];
+  /** Present when the adapter supports Vercel Connect. */
+  vercelConnect?: VercelConnectSpec;
 }
 
 /**

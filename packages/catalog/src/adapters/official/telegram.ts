@@ -1,6 +1,11 @@
 import { env, secretEnv, urlEnv } from "../../env";
 import type { CatalogAdapter } from "../../types";
 
+const webhookSecretToken = secretEnv(
+  "TELEGRAM_WEBHOOK_SECRET_TOKEN",
+  "Webhook secret token required in webhook mode."
+);
+
 export const telegram = {
   description:
     "Connect to Telegram with support for groups, channels, and inline keyboards.",
@@ -15,10 +20,7 @@ export const telegram = {
         "TELEGRAM_ALLOWED_USER_IDS",
         "Comma-separated Telegram user IDs allowed to trigger the adapter."
       ),
-      secretEnv(
-        "TELEGRAM_WEBHOOK_SECRET_TOKEN",
-        "Webhook secret token required in webhook mode."
-      ),
+      webhookSecretToken,
       env(
         "TELEGRAM_ALLOW_UNVERIFIED_WEBHOOKS",
         "Set to true to accept unverified webhooks for local fixtures."
@@ -76,4 +78,11 @@ export const telegram = {
   readme: "https://github.com/vercel/chat/tree/main/packages/adapter-telegram",
   slug: "telegram",
   type: "platform",
+  vercelConnect: {
+    connectorEnvVar: "TELEGRAM_CONNECTOR",
+    extraEnv: [webhookSecretToken],
+    helper: "connectTelegramAdapter",
+    inbound: "native",
+    outboundFields: ["botToken"],
+  },
 } as const satisfies CatalogAdapter;

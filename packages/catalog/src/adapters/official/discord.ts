@@ -65,4 +65,10 @@ export const discord = {
   readme: "https://github.com/vercel/chat/tree/main/packages/adapter-discord",
   slug: "discord",
   type: "platform",
+  vercelConnect: {
+    connectorEnvVar: "DISCORD_CONNECTOR",
+    helper: "connectDiscordAdapter",
+    inbound: "connect-triggers",
+    outboundFields: ["botToken", "applicationId"],
+  },
 } as const satisfies CatalogAdapter;

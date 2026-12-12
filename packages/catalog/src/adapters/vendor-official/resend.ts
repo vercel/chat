@@ -55,4 +55,10 @@ export const resend = {
     "https://github.com/resend/resend-chat-sdk/tree/6b66fc12eabdf2529422fc0c0cf946392f1b5a76",
   slug: "resend",
   type: "platform",
+  vercelConnect: {
+    connectorEnvVar: "RESEND_CONNECTOR",
+    helper: "connectResendAdapter",
+    inbound: "connect-triggers",
+    outboundFields: ["apiKey"],
+  },
 } as const satisfies CatalogAdapter;
