@@ -657,6 +657,10 @@ This requires the [message history](#message-history) permissions for the conver
 
 `fetchData()` downloads the file with the app's tenant-wide `Files.ReadWrite.All` permission. It doesn't check whether the person who posted the message, or the person your bot replies to, can open the file, so only share file contents with people who should have access to them.
 
+### Pasted images in message history
+
+Messages read through Graph (`fetchMessages`, `fetchChannelMessages`, and `listThreads`) include each image pasted into that message as an `image` attachment. Its `fetchData()` downloads the image with the app's Graph token, which the adapter sends only to the message's `hostedContents` URLs on Microsoft Graph hosts, without following redirects. This uses the [message history](#message-history) permissions. Because those permissions can be tenant-wide, only share image contents with people who should have access to them.
+
 ## Low-level APIs
 
 Use the low-level Teams subpaths when your app already owns routing, state, sessions, or workflow execution and only needs Teams-specific primitives.
