@@ -1,5 +1,12 @@
 # chat
 
+## 4.49.0
+
+### Patch Changes
+
+- Updated dependencies [dcc6517]
+  - @chat-adapter/catalog@4.49.0
+
 ## 4.48.0
 
 ### Minor Changes
