@@ -10,7 +10,7 @@ related:
   - /docs/slash-commands
 ---
 
-Modals open form dialogs in response to button clicks or [slash commands](/docs/slash-commands). They support text inputs, dropdowns, radio buttons, and server-side validation. Modals are currently supported on Slack and Teams.
+Modals open form dialogs in response to button clicks or [slash commands](/docs/slash-commands). They support text inputs, dropdowns, radio buttons, and server-side validation. Modals are supported on Slack, Teams, and [Discord](#discord). Discord supports a subset of the features on this page.
 
 ## Open a modal
 
@@ -50,6 +50,16 @@ bot.onAction("feedback", async (event) => {
   );
 });
 ```
+
+### Discord
+
+On Discord, a modal opens from a button with `actionType="modal"` that arrives through [HTTP interactions](/adapters/official/discord#http-interactions-vs-gateway):
+
+```tsx
+<Button id="feedback" actionType="modal">Give feedback</Button>
+```
+
+Modals don't open from slash commands, select menus, or Gateway interactions. See [Discord modals](/adapters/official/discord#modals) for the response deadline, supported inputs, and limits.
 
 ## Components
 
@@ -280,6 +290,8 @@ bot.onModalSubmit("feedback_form", async (event) => {
 | `{ action: "errors", errors: { fieldId: "message" } }` | Show validation errors on specific fields |
 | `{ action: "update", modal: ModalElement }` | Replace the modal content |
 | `{ action: "push", modal: ModalElement }` | Push a new modal view onto the stack |
+
+On Discord, `errors` sends an ephemeral message after the modal closes, and `update` and `push` close the modal and log a warning.
 
 ### ModalSubmitEvent
 

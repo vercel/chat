@@ -19,6 +19,7 @@ HTTP interactions and the Discord Gateway. It covers:
 - Embeds rendering for cards (Discord has no native card primitive,
   but embeds are the closest analogue).
 - Slash commands, components, and modals via the Interactions API.
+  Modals open only from HTTP button interactions.
 - Threaded replies, DM channels, and bulk message fetches.
 
 Both transports run side-by-side: HTTP for interactions (low
@@ -39,6 +40,8 @@ packages/adapter-discord/
 │   ├── gateway.test.ts
 │   ├── markdown.ts          # DiscordFormatConverter (mdast ↔ Discord MD)
 │   ├── markdown.test.ts
+│   ├── modals.ts            # ModalElement → Discord modal, submitted values
+│   ├── modals.test.ts
 │   └── types.ts             # Discord API typings (raw)
 ├── sample-messages.md       # captured webhook + gateway events
 ├── package.json
@@ -82,7 +85,7 @@ Main exports from `src/index.ts`:
 - `DiscordAdapter` class — implements `Adapter<DiscordThreadId,
   unknown>`. Public methods: `handleWebhook`, `postMessage`,
   `editMessage`, `deleteMessage`, `addReaction`, `removeReaction`,
-  `startTyping`, `openModal`, `fetchThread`, `setThreadTitle`, `listThreads`,
+  `startTyping`, `fetchThread`, `setThreadTitle`, `listThreads`,
   `fetchMessages`, `fetchSingleMessage`, `fetchChannelInfo`,
   `postChannelMessage`, `openDM`, `startGatewayListener`.
 - Configuration: `DiscordAdapterConfig`, `DiscordThreadId`.
@@ -114,8 +117,8 @@ point for HTTP interactions:
 2. **Interaction type**
    - `PING` (1) → respond with `PONG`.
    - `APPLICATION_COMMAND` (2) → `chat.handleSlashCommand`.
-   - `MESSAGE_COMPONENT` (3) → `chat.handleAction` (buttons + selects).
-   - `MODAL_SUBMIT` (5) → modal `onSubmit` callbacks.
+   - `MESSAGE_COMPONENT` (3) → `chat.processAction` (buttons + selects).
+   - `MODAL_SUBMIT` (5) → `chat.processModalSubmit`.
    - `APPLICATION_COMMAND_AUTOCOMPLETE` (4) → `chat.handleOptionsLoad`.
 3. **Deferred responses** — Discord requires a response within 3 s.
    Long handlers should return `DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE`
@@ -191,11 +194,23 @@ custom_id). `<Button>` becomes a primary/secondary/danger button with
 
 ## Modals
 
-`openModal` returns a deferred response that opens a Discord modal.
-Modal limits: up to 5 components, only `TEXT_INPUT` (short and
-paragraph styles) and `STRING_SELECT` are accepted. Submit events
-arrive as `MODAL_SUBMIT` interactions and dispatch through
-`chat.handleAction` with the modal's callback id.
+The adapter has no `openModal` method. A button with
+`actionType: "modal"` carries the `__m` marker in its `custom_id` (see
+`encodeDiscordCustomId`). For such a button, `handleWebhook` passes
+`onOpenModal` to `chat.processAction` and waits up to 2.5 s from receiving
+the request. It responds with `MODAL`, or with `DEFERRED_UPDATE_MESSAGE`
+when the handler finishes or the deadline passes first. Other components,
+and all Gateway interactions, are deferred immediately.
+
+`modals.ts` renders `TextInput` and `Select`, each in a `Label`, and throws
+`ValidationError` for other children, more than 5 children, or values over
+Discord's limits. The modal `custom_id` holds the context ID and the
+callback ID. `privateMetadata` goes to the state adapter.
+
+`MODAL_SUBMIT` calls `chat.processModalSubmit` under the same deadline.
+`action: "errors"` becomes an ephemeral message, sent as a followup after
+the deadline. Discord rejects `MODAL` as a response to a submission, so
+`update` and `push` log a warning.
 
 ## Discord quirks worth remembering
 

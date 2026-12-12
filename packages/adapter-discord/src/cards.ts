@@ -55,6 +55,9 @@ type DiscordActionRow = APIActionRowComponent<
 
 const DISCORD_CUSTOM_ID_DELIMITER = "\n";
 const DISCORD_CUSTOM_ID_MAX_LENGTH = 100;
+/** First segment of the custom_id of a button with `actionType: "modal"`. */
+const DISCORD_MODAL_MARKER = "__m";
+const DISCORD_MODAL_PREFIX = `${DISCORD_MODAL_MARKER}${DISCORD_CUSTOM_ID_DELIMITER}`;
 const DISCORD_BLURPLE = 0x5865f2;
 const DISCORD_MAX_BUTTONS_PER_ROW = 5;
 const DISCORD_MAX_SELECT_OPTIONS = 25;
@@ -91,18 +94,41 @@ function validateDiscordCustomId(customId: string): void {
 
 export function encodeDiscordCustomId(
   actionId: string,
-  value?: string
+  value?: string,
+  actionType?: ButtonElement["actionType"]
 ): string {
-  if (value == null || value === "") {
+  const hasValue = !(value == null || value === "");
+  if (actionType === "modal") {
     validateDiscordCustomId(actionId);
-    return actionId;
+  } else if (hasValue && actionId === DISCORD_MODAL_MARKER) {
+    throw new ValidationError(
+      "discord",
+      `Discord action id "${DISCORD_MODAL_MARKER}" is reserved for modal buttons when the button has a value.`
+    );
   }
-  const encoded = `${actionId}${DISCORD_CUSTOM_ID_DELIMITER}${value}`;
+  const prefix = actionType === "modal" ? DISCORD_MODAL_PREFIX : "";
+  const suffix = hasValue ? `${DISCORD_CUSTOM_ID_DELIMITER}${value}` : "";
+  const encoded = `${prefix}${actionId}${suffix}`;
   validateDiscordCustomId(encoded);
   return encoded;
 }
 
 export function decodeDiscordCustomId(customId: string): {
+  actionId: string;
+  /** Present when the button has `actionType: "modal"`. */
+  actionType?: "modal";
+  value: string | undefined;
+} {
+  if (customId.startsWith(DISCORD_MODAL_PREFIX)) {
+    return {
+      ...splitDiscordCustomId(customId.slice(DISCORD_MODAL_PREFIX.length)),
+      actionType: "modal",
+    };
+  }
+  return splitDiscordCustomId(customId);
+}
+
+function splitDiscordCustomId(customId: string): {
   actionId: string;
   value: string | undefined;
 } {
@@ -520,7 +546,11 @@ function convertButtonElement(
     type: ComponentType.Button,
     style: getButtonStyle(button.style),
     label: button.label,
-    custom_id: encodeDiscordCustomId(button.id, button.value),
+    custom_id: encodeDiscordCustomId(
+      button.id,
+      button.value,
+      button.actionType
+    ),
   };
 
   if (button.disabled) {
