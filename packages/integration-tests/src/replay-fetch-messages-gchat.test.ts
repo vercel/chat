@@ -25,10 +25,10 @@ import {
 describe("fetchMessages Replay Tests - Google Chat", () => {
   let ctx: GchatTestContext;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
 
-    ctx = createGchatTestContext(
+    ctx = await createGchatTestContext(
       { botName: "Chat SDK Demo", botUserId: GCHAT_BOT_USER_ID },
       {}
     );
@@ -203,10 +203,10 @@ describe("fetchMessages Replay Tests - Google Chat", () => {
 describe("allMessages Replay Tests - Google Chat", () => {
   let ctx: GchatTestContext;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
 
-    ctx = createGchatTestContext(
+    ctx = await createGchatTestContext(
       { botName: "Chat SDK Demo", botUserId: GCHAT_BOT_USER_ID },
       {}
     );

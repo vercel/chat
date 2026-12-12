@@ -9119,6 +9119,7 @@ describe("resolveInlineMentions", () => {
       signingSecret: secret,
       logger: mockLogger,
       botUserId: "U_BOT",
+      unfurlWaitMs: 0,
     });
 
     mockClientMethod(
@@ -16137,6 +16138,7 @@ describe("link unfurl enrichment", () => {
       botToken: "xoxb-test-token",
       signingSecret: secret,
       logger: mockLogger,
+      unfurlWaitMs: 0,
     });
     await adapter.initialize(chatInstance);
     mockClientMethod(
@@ -16189,6 +16191,7 @@ describe("link unfurl enrichment", () => {
       botToken: "xoxb-test-token",
       signingSecret: secret,
       logger: mockLogger,
+      unfurlWaitMs: 0,
     });
     await adapter.initialize(chatInstance);
     mockClientMethod(

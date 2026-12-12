@@ -45,7 +45,7 @@ describe("fetchMessages Replay Tests - Teams", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
 
-    ctx = createTeamsTestContext(
+    ctx = await createTeamsTestContext(
       { botName: "Chat SDK Demo", appId: TEAMS_BOT_APP_ID },
       {}
     );
@@ -330,7 +330,7 @@ describe("allMessages Replay Tests - Teams", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
 
-    ctx = createTeamsTestContext(
+    ctx = await createTeamsTestContext(
       { botName: "Chat SDK Demo", appId: TEAMS_BOT_APP_ID },
       {}
     );

@@ -139,6 +139,12 @@ export function createTempProject(codeBlocks: string[]): string {
         "@chat-adapter/catalog": [
           join(import.meta.dirname, "../../catalog/src/index.ts"),
         ],
+        "@chat-adapter/shared": [
+          join(import.meta.dirname, "../../adapter-shared/src/index.ts"),
+        ],
+        "@chat-adapter/shared/mentions": [
+          join(import.meta.dirname, "../../adapter-shared/src/mentions.ts"),
+        ],
         "@chat-adapter/slack": [
           join(import.meta.dirname, "../../adapter-slack/src/index.ts"),
         ],

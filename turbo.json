@@ -57,6 +57,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
+      "env": ["CHAT_INTEGRATION_JS_ONLY"],
       "outputs": ["dist/**", "docs/**", ".next/**", "!.next/cache/**"]
     },
     "dev": {
@@ -65,6 +66,7 @@
     },
     "chat#build": {
       "dependsOn": ["^build"],
+      "env": ["CHAT_INTEGRATION_JS_ONLY"],
       "outputs": ["dist/**", "docs/**"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/docs/content/docs/**"]
     },
