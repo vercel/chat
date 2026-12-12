@@ -1,0 +1,65 @@
+---
+title: Tracing
+description: Trace webhook requests, message handlers, and outgoing posts with OpenTelemetry.
+type: guide
+prerequisites:
+  - /docs/usage
+related:
+  - /docs/api/chat
+  - /docs/handling-events
+---
+
+Use OpenTelemetry to see how long your bot spends processing a message and posting a reply. Tracing is off by default.
+
+## Enable tracing
+
+[Initialize OpenTelemetry](https://opentelemetry.io/docs/languages/js/instrumentation) in your app before creating the bot. Chat SDK uses your app's tracer provider and context manager without changing the global configuration. Configure the exporter and sampling policy in your app.
+
+Install the optional peer dependency in your bot project:
+
+```bash
+pnpm add @opentelemetry/api@^1.9.0
+```
+
+Import `OpenTelemetry` from `chat/otel`, a subpath of the `chat` package. In `lib/bot.ts`, use your existing [bot configuration](/docs/usage#configuration-options) as `config`:
+
+```typescript title="lib/bot.ts" lineNumbers
+import { Chat } from "chat";
+import { OpenTelemetry } from "chat/otel";
+
+const bot = new Chat({
+  ...config,
+  telemetry: new OpenTelemetry(),
+});
+```
+
+## Inspect a trace
+
+Mention your bot in a new thread. If your `onNewMention` handler replies with `thread.post()`, look for `chat.onNewMention` and `chat.thread.post` in a sampled trace. Compare their durations to see how much of the handler's time went into posting the reply.
+
+| Operation | Span names |
+|-----------|------------|
+| Webhook request | `chat.webhook` |
+| Event processing | `chat.processMessage`, `chat.processMessageUpdated`, `chat.processMessageDeleted`, `chat.processAction`, `chat.processReaction`, `chat.processSlashCommand` |
+| Message handlers | `chat.onNewMention`, `chat.onDirectMessage`, `chat.onNewMessage`, `chat.onSubscribedMessage` |
+| Other handlers | `chat.onAction`, `chat.onReaction`, `chat.onSlashCommand`, and the corresponding `chat.on` span for each registered handler that runs |
+| Outgoing posts | `chat.thread.post`, `chat.channel.post` |
+| Deduplication and locking | `chat.deduplicate`, `chat.acquireLock`, `chat.releaseLock` |
+
+Keep your existing [`waitUntil` setup](/docs/usage#webhook-routing). Background handlers can finish after the webhook responds, so `chat.webhook` alone doesn't measure the time it takes your bot to reply.
+
+Spans include `chat.platform` and `chat.outcome`. Use `chat.duplicate` on `chat.deduplicate` and `chat.lock.acquired` on `chat.acquireLock` to distinguish duplicate deliveries from lock contention.
+
+The `chat.webhook` span records `http.response.status_code`. A 4xx response sets `chat.outcome` to `rejected`. A 5xx response sets `chat.outcome` to `error` and marks the span `ERROR`. If a traced operation throws, Chat SDK marks its span `ERROR` without recording the exception.
+
+Chat SDK excludes message content, credentials, model data, and IDs for users, messages, threads, and channels from spans.
+
+Chat SDK uses the active trace context. It doesn't extract trace headers from an incoming webhook or persist trace context in a queue. A queued message runs in the context of the worker that drains the queue.
+
+The integration emits traces only. To trace model calls, configure [AI SDK telemetry](https://ai-sdk.dev/docs/ai-sdk-core/telemetry) separately. Set `recordInputs` and `recordOutputs` to `false` there to exclude prompts and responses.
+
+## Use a different provider
+
+Implement `ChatTelemetry` from `chat` and pass it as `telemetry`. Chat SDK calls `startSpan(name, attributes)` for each operation. Return `undefined` to skip it, or return a span with an `end` hook. Chat SDK calls `end` with an `error` flag and any additional attributes when the operation settles. The flag indicates that the operation threw or rejected. For webhook responses, check `http.response.status_code` separately.
+
+If your provider supports an active context, implement the span's `run(callback)` hook. Call `callback()` synchronously inside that context. Keep all hooks synchronous and let your provider handle exporting spans.

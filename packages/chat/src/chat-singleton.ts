@@ -2,6 +2,7 @@
  * Singleton holder for Chat instance.
  * Separate module to avoid circular dependency between chat.ts and thread.ts.
  */
+import type { ChatTelemetry } from "./telemetry";
 import type { Adapter, StateAdapter, StreamOptions } from "./types";
 
 /**
@@ -15,6 +16,7 @@ export interface ChatSingleton {
     "updateIntervalMs" | "fallbackStreamingPlaceholderText"
   >;
   ownsAdapter(adapter: Adapter): boolean;
+  readonly telemetry?: ChatTelemetry;
 }
 
 let _singleton: ChatSingleton | null = null;

@@ -16,6 +16,7 @@
     "@chat-adapter/state-memory": "workspace:*",
     "@chat-adapter/state-redis": "workspace:*",
     "@chat-adapter/web": "workspace:*",
+    "@opentelemetry/api": "^1.9.0",
     "ai": "^7.0.0",
     "chat": "workspace:*",
     "evlog": "^2.39.0",

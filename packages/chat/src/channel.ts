@@ -14,6 +14,7 @@ import {
 import { Message } from "./message";
 import { isPostableObject, postPostableObject } from "./postable-object";
 import type { StreamingPlanData } from "./streaming-plan";
+import { type ChatTelemetry, traceOperation } from "./telemetry";
 import type { ThreadHistoryCache } from "./thread-history";
 import type {
   Adapter,
@@ -56,6 +57,7 @@ interface ChannelImplConfigWithAdapter {
   id: string;
   isDM?: boolean;
   stateAdapter: StateAdapter;
+  telemetry?: ChatTelemetry;
   threadHistory?: ThreadHistoryCache;
 }
 
@@ -115,6 +117,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
   private _stateAdapterInstance?: StateAdapter;
   private _name: string | null = null;
   private readonly _threadHistory?: ThreadHistoryCache;
+  private readonly _telemetry?: ChatTelemetry;
 
   constructor(config: ChannelImplConfig) {
     this.id = config.id;
@@ -128,6 +131,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
       this._adapter = config.adapter;
       this._stateAdapterInstance = config.stateAdapter;
       this._threadHistory = config.threadHistory;
+      this._telemetry = config.telemetry;
     }
   }
 
@@ -293,6 +297,22 @@ export class ChannelImpl<TState = Record<string, unknown>>
       | ChatElement
   ): Promise<SentMessage>;
   async post(
+    message: string | PostableMessage | ChatElement
+  ): Promise<SentMessage | PostableObject> {
+    const telemetry =
+      this._telemetry ?? this._binding?.resolveOwner(this.adapter)?.telemetry;
+    if (!telemetry) {
+      return this.postMessage(message);
+    }
+    return traceOperation(
+      telemetry,
+      "chat.channel.post",
+      { "chat.platform": this.adapter.name },
+      () => this.postMessage(message)
+    );
+  }
+
+  private async postMessage(
     message: string | PostableMessage | ChatElement
   ): Promise<SentMessage | PostableObject> {
     if (isPostableObject(message)) {
