@@ -284,7 +284,7 @@ export function CommandPromptViewport({
       style={{ width }}
     >
       <span
-        className="block overflow-x-auto whitespace-nowrap"
+        className="block overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         key={copyValue}
         ref={viewportRef}
       >
