@@ -34,6 +34,11 @@ const config: NextConfig = {
         permanent: true,
       },
       {
+        source: "/docs/tracing.mdx",
+        destination: "/docs/observability/opentelemetry.mdx",
+        permanent: true,
+      },
+      {
         source: "/docs/contributing",
         destination: "/docs/contributing/building",
         permanent: true,
