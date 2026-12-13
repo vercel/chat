@@ -54,11 +54,21 @@ export const agent: GeistdocsAgentReadinessConfig = {
       "Stream AI responses into chat threads in real time",
     ],
   },
+  mcp: {
+    servers: [
+      {
+        name: "Chat SDK docs",
+        url: "/api/mcp",
+        description: "Use search_docs to search Chat SDK docs and adapters.",
+      },
+    ],
+  },
   instructions: [
     "See /adapters for the catalog of official, vendor-official, and community platform and state adapters; each adapter page is available as Markdown with a .md extension.",
     "Use /sitemap.md to identify the most relevant documentation pages before answering broad questions.",
     "Use /llms.txt for an index of every documentation page, or /llms-full.txt for the complete documentation corpus as Markdown context.",
     "Fetch individual documentation pages with a .md or .mdx extension for focused page-level context.",
+    "In browsers that support WebMCP, use search_docs to search the docs and adapters or read_current_page to read the current page as Markdown.",
     "Do not assume API, authentication, OpenAPI, or MCP support unless it is listed in this file.",
   ],
   links: [
