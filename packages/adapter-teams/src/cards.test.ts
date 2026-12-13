@@ -767,6 +767,31 @@ describe("cardToAdaptiveCard with Actions among body content", () => {
     ).toEqual([{ actionId: "__auto_submit" }, { actionId: "skip" }]);
   });
 
+  it("preserves an explicit dialog button with the auto-submit ID", () => {
+    const card = Card({
+      children: [
+        Actions([radio("goal-1")]),
+        Actions([radio("goal-2")]),
+        Actions([
+          Button({
+            id: "__auto_submit",
+            label: "Explain",
+            actionType: "modal",
+          }),
+        ]),
+      ],
+    });
+
+    expect(toJson(cardToAdaptiveCard(card)).actions).toMatchObject([
+      { title: "Submit", data: { actionId: "__auto_submit" } },
+      {
+        title: "Explain",
+        associatedInputs: "none",
+        data: { actionId: "__auto_submit", msteams: { type: "task/fetch" } },
+      },
+    ]);
+  });
+
   it("emits the same card as the cards subpath", () => {
     const radioJson = (id: string) => ({
       id,
