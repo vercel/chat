@@ -40,16 +40,6 @@ This example uses Node.js 22 or later and sends one in-process request to the [W
 pnpm add chat @chat-adapter/web @chat-adapter/state-memory @opentelemetry/api@1.9.0 @opentelemetry/sdk-node@0.223.0
 ```
 
-<Callout type="info">
-  Check that your installed `chat` package exports `chat/otel`. The published `4.48.0` package doesn't include it. To use a local build instead, check out the [Chat SDK repository](https://github.com/vercel/chat) at `../chat` relative to your example directory. Run these commands from the example directory:
-
-  ```bash
-  pnpm --dir ../chat install
-  pnpm --dir ../chat exec turbo build --filter=@chat-adapter/web --filter=@chat-adapter/state-memory
-  pnpm add link:../chat/packages/chat link:../chat/packages/adapter-web link:../chat/packages/state-memory
-  ```
-</Callout>
-
 Create a script that starts OpenTelemetry before loading the bot. The fixed user and in-memory state are for this local test only.
 
 ```javascript title="observe.mjs" lineNumbers
@@ -108,7 +98,7 @@ Find `chat.webhook.count` and `chat.handler.duration` in the console output. Run
 
 ## Send data to a backend
 
-Use [Vercel Observability](/docs/observability/vercel) to inspect a deployed function. To send data over OTLP, the OpenTelemetry Protocol, try [Grafana locally](/docs/observability/grafana), [PostHog](/docs/observability/posthog), or [another backend](/docs/observability/integrations). Keep credentials in the server's exporter configuration, not in `new Chat()`.
+Chat SDK uses your application's OpenTelemetry configuration, so you can send traces and metrics to your preferred observability provider. The [integration guides](/docs/observability/integrations) show how to configure exporters and verify that your data is arriving.
 
 To see model and tool calls alongside the handler and post, [combine Chat SDK and AI SDK telemetry](/docs/observability/ai-sdk). The guide includes a local example that needs no model credentials.
 
