@@ -17,10 +17,7 @@ import {
   getReadme,
 } from "@/lib/geistdocs/adapter-readme";
 import { adaptersSource } from "@/lib/geistdocs/adapters-source";
-import {
-  AdapterPrompt,
-  adapterPromptToc,
-} from "../../../components/adapter-prompt";
+import { getAdapterPrompt } from "../../../components/adapter-prompt";
 import { ReadmeContent } from "../../../components/readme-content";
 
 const EXTERNAL_HREF_PATTERN = /^https?:\/\//i;
@@ -103,6 +100,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
 
   const data = page.data as unknown as AdapterFrontmatter;
   const adapter = getAdapter(slug);
+  const prompt = getAdapterPrompt(page, adapter);
   const markdownPath = `/adapters/community/${slug}.md`;
   const jsonLd = getAdapterJsonLd({
     adapter,
@@ -128,6 +126,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
       return (
         <MDX
           components={getMDXComponents({
+            ...prompt.components,
             a: wrapWithNofollow(createRelativeLink(adaptersSource, page)),
             FeatureSupport: BoundFeatureSupport,
           })}
@@ -168,7 +167,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
         ),
       }}
       tableOfContentPopover={{ enabled: false }}
-      toc={[adapterPromptToc, ...page.data.toc]}
+      toc={prompt.toc}
     >
       <DocsBody>
         <JsonLd data={jsonLd} />
@@ -191,8 +190,8 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
           tagline={data.tagline}
         />
         {adapter ? <CommunityNotice adapter={adapter} /> : null}
-        <AdapterPrompt adapter={data} markdownPath={markdownPath} />
         {renderBody()}
+        {prompt.afterBody}
       </DocsBody>
     </DocsPage>
   );

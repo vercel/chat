@@ -1,5 +1,4 @@
 diff --git a/dist/components/copy-prompt.js b/dist/components/copy-prompt.js
-index 05e12fdf1c3f7ea8ecb11411557760ef9891f412..5373cb2ea408ab1f52c7f199298a6f9bcf96eaa0 100644
 --- a/dist/components/copy-prompt.js
 +++ b/dist/components/copy-prompt.js
 @@ -1,7 +1,7 @@
@@ -7,18 +6,16 @@ index 05e12fdf1c3f7ea8ecb11411557760ef9891f412..5373cb2ea408ab1f52c7f199298a6f9b
  import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
  import { useState } from "react";
 -import { IconCheck, IconChevronDown, IconChevronUp, IconExternal, } from "#geistdocs-assets/icons";
-+import { IconCheck, IconChevronDown, IconChevronUp, IconExternal, IconSparkles as CopyPromptIcon, } from "#geistdocs-assets/icons";
++import { IconCheck, IconChevronDown, IconChevronUp, IconExternal, IconSparkles, } from "#geistdocs-assets/icons";
  import { Button } from "#geistdocs-ui/components/button";
  import { cn } from "#geistdocs-ui/utils";
  import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, } from "../internal/ui/dropdown-menu";
-@@ -20,7 +20,7 @@ const getPlatformUrl = (platform, prompt) => {
+@@ -20,7 +20,7 @@
              return encoded;
      }
  };
 -export const CopyPrompt = ({ children, className, collapsible = false, onCopy, onOpenPlatform, projectOnly = false, text, title = "Prompt for coding agents", }) => {
-+export const CopyPrompt = ({ children, className, collapsible = false, onCopy, onOpenPlatform, projectOnly = false, text, title = "Agent Prompt", }) => {
++export const CopyPrompt = ({ children, className, collapsible = false, onCopy, onOpenPlatform, projectOnly = false, text, title = [_jsx(IconSparkles, {}, "sparkles"), "Agent Prompt"], }) => {
      const [isCopied, setIsCopied] = useState(false);
      const [isExpanded, setIsExpanded] = useState(false);
      const copy = async () => {
-@@ -56 +55,0 @@
--const CopyPromptIcon = ({ className }) => (_jsxs("svg", { "aria-hidden": true, className: className, fill: "none", height: "16", viewBox: "0 0 16 16", width: "16", children: [_jsx("title", { children: "Copy prompt" }), _jsx("path", { d: "M6.75 14a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5m3.75 0a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5m3.75 0a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5m-7.5-3.25a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5m7.5 0a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5M8.25.5C9.22.5 10 1.28 10 2.25V3H8.5v-.75A.25.25 0 0 0 8.25 2h-5.5a.25.25 0 0 0-.25.25v7.5c0 .14.11.25.25.25H4.5v1.5H2.75C1.78 11.5 1 10.72 1 9.75v-7.5C1 1.28 1.78.5 2.75.5zm-1.5 7.25a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5m7.5 0a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5M6.75 4.5a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5m3.75 0a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5m3.75 0a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5", fill: "currentColor" })] }));
