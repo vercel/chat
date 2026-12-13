@@ -65,8 +65,9 @@ import type {
 } from "chat";
 import { cardChildToFallbackText } from "chat";
 import {
+  type CardPlacement,
+  claimAutoSubmit,
   hasContentAfterButtons,
-  keepFirstAction,
 } from "./cards-primitives/action-placement";
 import type { TeamsPostableMessage } from "./types";
 
@@ -222,10 +223,15 @@ export function submitValueToString(value: unknown): string | undefined {
 export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
   const body: CardElementArray = [];
   const actions: ActionArray = [];
-  const inline = hasContentAfterButtons(
-    card.children,
-    (leaf) => convertChildToAdaptive(leaf, false).elements.length > 0
-  );
+  const placement: CardPlacement = {
+    autoSubmitAdded: false,
+    inline: hasContentAfterButtons(
+      card.children,
+      (leaf) =>
+        convertChildToAdaptive(leaf, { autoSubmitAdded: false, inline: false })
+          .elements.length > 0
+    ),
+  };
 
   // Add title as TextBlock
   if (card.title) {
@@ -255,11 +261,10 @@ export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
 
   // Convert children
   for (const child of card.children) {
-    const result = convertChildToAdaptive(child, inline);
+    const result = convertChildToAdaptive(child, placement);
     body.push(...result.elements);
     actions.push(...result.actions);
   }
-  const barActions = keepFirstAction(actions, AUTO_SUBMIT_ACTION_ID);
 
   const adaptiveCard = new AdaptiveCard(...body).withOptions({
     $schema: ADAPTIVE_CARD_SCHEMA,
@@ -267,8 +272,8 @@ export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
     ...(card.width === "full" ? { msteams: { width: "full" } } : {}),
   });
 
-  if (barActions.length > 0) {
-    adaptiveCard.withActions(...barActions);
+  if (actions.length > 0) {
+    adaptiveCard.withActions(...actions);
   }
 
   return adaptiveCard;
@@ -281,13 +286,13 @@ interface ConvertResult {
 }
 
 /**
- * Convert a card child element to Adaptive Card elements. With `inline`, each
- * `Actions` renders in place as an `ActionSet` instead of moving its buttons to
- * the card's action bar; see `hasContentAfterButtons`.
+ * Convert a card child element to Adaptive Card elements. With
+ * `placement.inline`, each `Actions` renders in place as an `ActionSet` instead
+ * of moving its buttons to the card's action bar; see `hasContentAfterButtons`.
  */
 function convertChildToAdaptive(
   child: CardChild,
-  inline: boolean
+  placement: CardPlacement
 ): ConvertResult {
   switch (child.type) {
     case "text":
@@ -297,9 +302,9 @@ function convertChildToAdaptive(
     case "divider":
       return { elements: [convertDividerToElement(child)], actions: [] };
     case "actions":
-      return convertActionsToElements(child, inline);
+      return convertActionsToElements(child, placement);
     case "section":
-      return convertSectionToElements(child, inline);
+      return convertSectionToElements(child, placement);
     case "fields":
       return { elements: [convertFieldsToElement(child)], actions: [] };
     case "link":
@@ -389,7 +394,7 @@ function convertDividerToElement(_element: DividerElement): Container {
 
 function convertActionsToElements(
   element: ActionsElement,
-  inline: boolean
+  placement: CardPlacement
 ): ConvertResult {
   const buttons: ActionArray = [];
   const elements: CardElementArray = [];
@@ -419,7 +424,7 @@ function convertActionsToElements(
   }
 
   const actions: ActionArray = [];
-  if (!inline) {
+  if (!placement.inline) {
     actions.push(...buttons);
   } else if (buttons.length > 0) {
     elements.push(new ActionSet(...buttons));
@@ -427,9 +432,9 @@ function convertActionsToElements(
 
   // Auto-inject a submit button when there are inputs but no buttons.
   // Teams inputs don't auto-submit like Slack — they need an Action.Submit.
-  // It always goes to the action bar, below every input it submits, and
-  // `cardToAdaptiveCard` keeps only the first one.
-  if (hasInputs && !hasButtons) {
+  // It always goes to the action bar, below every input it submits, and the
+  // card gets only one; see `CardPlacement`.
+  if (hasInputs && !hasButtons && claimAutoSubmit(placement)) {
     actions.push(
       new SubmitAction({
         title: "Submit",
@@ -527,7 +532,7 @@ function convertLinkButtonToAction(button: LinkButtonElement): OpenUrlAction {
 
 function convertSectionToElements(
   element: SectionElement,
-  inline: boolean
+  placement: CardPlacement
 ): ConvertResult {
   const elements: CardElementArray = [];
   const actions: ActionArray = [];
@@ -536,7 +541,7 @@ function convertSectionToElements(
   const containerItems: CardElementArray = [];
 
   for (const child of element.children) {
-    const result = convertChildToAdaptive(child, inline);
+    const result = convertChildToAdaptive(child, placement);
     containerItems.push(...result.elements);
     actions.push(...result.actions);
   }

@@ -254,7 +254,8 @@ Adaptive Card v1.5 JSON. Notable mappings:
   `__auto_submit` button, in the top-level `actions`, because every
   `Action.Submit` sends every input on the card. Both converters take these
   rules from `cards-primitives/action-placement.ts` (`hasContentAfterButtons`,
-  `keepFirstAction`).
+  and the per-card `CardPlacement` that records the one auto Submit, so a
+  caller button with the `__auto_submit` id is never dropped).
 - `<LinkButton>` → `Action.OpenUrl`.
 - `tooltip` on either button → the action `tooltip` (Adaptive Card 1.5+,
   which is why the emitted `version` is `1.5`).

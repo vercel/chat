@@ -62,24 +62,23 @@ export function hasContentAfterButtons<Child extends PlacementNode>(
 }
 
 /**
- * Drops every action with this `actionId` after the first. Every Action.Submit
- * sends every input on the card, so the card needs one auto-injected Submit
- * however many groups of inputs asked for it.
+ * Per-card placement state, passed down through sections to every `Actions`.
+ * `inline` comes from `hasContentAfterButtons`. Every Action.Submit sends every
+ * input on the card, so the card needs one auto-injected Submit however many
+ * groups of inputs ask for it; `autoSubmitAdded` records that the first one
+ * has. Tracking it here, rather than filtering by `actionId`, leaves a caller's
+ * button alone whatever its `id`.
  */
-export function keepFirstAction<Action>(
-  actions: Action[],
-  actionId: string
-): Action[] {
-  let seen = false;
-  return actions.filter((action) => {
-    const data = (action as { data?: { actionId?: unknown } }).data;
-    if (data?.actionId !== actionId) {
-      return true;
-    }
-    if (seen) {
-      return false;
-    }
-    seen = true;
-    return true;
-  });
+export interface CardPlacement {
+  autoSubmitAdded: boolean;
+  readonly inline: boolean;
+}
+
+/** True for the first group that asks for the auto-injected Submit. */
+export function claimAutoSubmit(placement: CardPlacement): boolean {
+  if (placement.autoSubmitAdded) {
+    return false;
+  }
+  placement.autoSubmitAdded = true;
+  return true;
 }

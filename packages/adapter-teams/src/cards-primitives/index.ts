@@ -1,5 +1,9 @@
 import { convertTeamsEmojiPlaceholders } from "../format";
-import { hasContentAfterButtons, keepFirstAction } from "./action-placement";
+import {
+  type CardPlacement,
+  claimAutoSubmit,
+  hasContentAfterButtons,
+} from "./action-placement";
 import type {
   TeamsActionsElement,
   TeamsAdaptiveCard,
@@ -26,10 +30,15 @@ export type * from "./types";
 export function cardToAdaptiveCard(card: TeamsCardElement): TeamsAdaptiveCard {
   const body: unknown[] = [];
   const actions: unknown[] = [];
-  const inline = hasContentAfterButtons(
-    card.children,
-    (leaf) => convertChild(leaf, false).body.length > 0
-  );
+  const placement: CardPlacement = {
+    autoSubmitAdded: false,
+    inline: hasContentAfterButtons(
+      card.children,
+      (leaf) =>
+        convertChild(leaf, { autoSubmitAdded: false, inline: false }).body
+          .length > 0
+    ),
+  };
 
   if (card.title) {
     body.push(textBlock(card.title, { size: "Large", weight: "Bolder" }));
@@ -46,15 +55,14 @@ export function cardToAdaptiveCard(card: TeamsCardElement): TeamsAdaptiveCard {
   }
 
   for (const child of card.children) {
-    const converted = convertChild(child, inline);
+    const converted = convertChild(child, placement);
     body.push(...converted.body);
     actions.push(...converted.actions);
   }
-  const barActions = keepFirstAction(actions, "__auto_submit");
 
   return {
     $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
-    ...(barActions.length > 0 ? { actions: barActions } : {}),
+    ...(actions.length > 0 ? { actions } : {}),
     body,
     ...(card.width === "full" ? { msteams: { width: "full" as const } } : {}),
     type: "AdaptiveCard",
@@ -77,9 +85,12 @@ interface ConvertedChild {
   body: unknown[];
 }
 
-// With `inline`, each Actions renders in place as an ActionSet; same rule as
-// `convertChildToAdaptive` in the full adapter's cards.ts.
-function convertChild(child: TeamsCardChild, inline: boolean): ConvertedChild {
+// With `placement.inline`, each Actions renders in place as an ActionSet; same
+// rule as `convertChildToAdaptive` in the full adapter's cards.ts.
+function convertChild(
+  child: TeamsCardChild,
+  placement: CardPlacement
+): ConvertedChild {
   switch (child.type) {
     case "text":
       return { actions: [], body: [convertText(child)] };
@@ -88,9 +99,9 @@ function convertChild(child: TeamsCardChild, inline: boolean): ConvertedChild {
     case "divider":
       return { actions: [], body: [{ separator: true, type: "Container" }] };
     case "actions":
-      return convertActions(child, inline);
+      return convertActions(child, placement);
     case "section":
-      return convertSection(child, inline);
+      return convertSection(child, placement);
     case "fields":
       return { actions: [], body: [convertFields(child)] };
     case "link":
@@ -156,7 +167,7 @@ function convertTextInput(input: TeamsTextInputElement): unknown {
 
 function convertActions(
   element: TeamsActionsElement,
-  inline: boolean
+  placement: CardPlacement
 ): ConvertedChild {
   const body: unknown[] = [];
   const buttons: unknown[] = [];
@@ -186,14 +197,14 @@ function convertActions(
   }
 
   const actions: unknown[] = [];
-  if (!inline) {
+  if (!placement.inline) {
     actions.push(...buttons);
   } else if (buttons.length > 0) {
     body.push({ actions: buttons, type: "ActionSet" });
   }
 
-  // The card keeps only the first auto-injected Submit (`keepFirstAction`).
-  if (hasInputs && !hasSubmitAction) {
+  // One auto-injected Submit per card; see `CardPlacement`.
+  if (hasInputs && !hasSubmitAction && claimAutoSubmit(placement)) {
     actions.push({
       data: { actionId: "__auto_submit" },
       title: "Submit",
@@ -249,12 +260,12 @@ function convertSelect(
 
 function convertSection(
   section: TeamsSectionElement,
-  inline: boolean
+  placement: CardPlacement
 ): ConvertedChild {
   const body: unknown[] = [];
   const actions: unknown[] = [];
   for (const child of section.children) {
-    const converted = convertChild(child, inline);
+    const converted = convertChild(child, placement);
     body.push(...converted.body);
     actions.push(...converted.actions);
   }

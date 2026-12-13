@@ -790,6 +790,12 @@ describe("cardToAdaptiveCard with Actions among body content", () => {
         data: { actionId: "__auto_submit", msteams: { type: "task/fetch" } },
       },
     ]);
+    // The cards subpath has no dialog metadata, but it keeps the button too.
+    expect(
+      toJson(
+        primitivesCardToAdaptiveCard(card as unknown as TeamsCardElement)
+      ).actions.map((action: { title: string }) => action.title)
+    ).toEqual(["Submit", "Explain"]);
   });
 
   it("emits the same card as the cards subpath", () => {
