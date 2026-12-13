@@ -1,0 +1,207 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Chat } from "./chat";
+import {
+  createMockAdapter,
+  createMockState,
+  createTestMessage,
+  mockLogger,
+} from "./mock-adapter";
+import type { StateAdapter } from "./types";
+
+function worker(state: StateAdapter, installation = "T1", name = "slack") {
+  const adapter = {
+    ...createMockAdapter(name),
+    getConcurrencyScope: () => installation,
+    supportsTurnCancellation: true,
+  };
+  const chat = new Chat({
+    adapters: { [name]: adapter },
+    userName: "bot",
+    state,
+    concurrency: "concurrent",
+    logger: mockLogger,
+  });
+  return { adapter, chat };
+}
+
+const origin = "slack:origin:1";
+const room = "room:42";
+
+describe("turn cancellation scopes", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("stops concurrent turns across threads and workers, but leaves newer work running", async () => {
+    const state = createMockState();
+    const { chat, adapter } = worker(state);
+    const remote = worker(state);
+    const signals = new Map<string, AbortSignal>();
+    let finish!: () => void;
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    chat.onNewMention(async (thread, message) => {
+      await chat.addCancellationScope(adapter, room, Number(message.id));
+      signals.set(message.id, thread.signal);
+      await done;
+    });
+    const runs = [
+      [origin, "1"],
+      [origin, "2"],
+      ["slack:room:", "3"],
+      [origin, "5"],
+    ].map(([id, time]) =>
+      chat.processMessage(
+        adapter,
+        id,
+        createTestMessage(time, "hello", { threadId: id, isMention: true })
+      )
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signals.size).toBe(4);
+      await remote.chat.abortScope(remote.adapter, room, 4);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(signals.get("1")?.aborted).toBe(true);
+      expect(signals.get("2")?.aborted).toBe(true);
+      expect(signals.get("3")?.aborted).toBe(true);
+      expect(signals.get("5")?.aborted).toBe(false);
+    } finally {
+      finish();
+      await Promise.all(runs);
+    }
+  });
+
+  it("keeps the original thread stop and allows a narrower scope to stop a single turn", async () => {
+    const { chat, adapter } = worker(createMockState());
+    const results: boolean[] = [];
+    chat.onNewMention(async (thread, message) => {
+      await chat.addCancellationScope(adapter, room, 1);
+      await chat.addCancellationScope(adapter, "reply:1", 1);
+      if (message.id === "first") {
+        await chat.abortTurn(origin);
+      } else {
+        await chat.abortScope(adapter, "reply:2", 2);
+        results.push(thread.signal.aborted);
+        await chat.abortScope(adapter, "reply:1", 2);
+      }
+      results.push(thread.signal.aborted);
+    });
+    for (const id of ["first", "second"]) {
+      await chat.processMessage(
+        adapter,
+        origin,
+        createTestMessage(id, "hello", { isMention: true })
+      );
+    }
+    expect(results).toEqual([true, false, true]);
+  });
+
+  it("handles a stop during handoff and ignores retries and out-of-order delivery", async () => {
+    const state = createMockState();
+    const { chat, adapter } = worker(state);
+    const remote = worker(state);
+    await Promise.all(
+      [20, 10].map((time) => remote.chat.abortScope(remote.adapter, room, time))
+    );
+    const results: boolean[] = [];
+    chat.onNewMention(async (thread, message) => {
+      await chat.addCancellationScope(adapter, room, Number(message.id));
+      await remote.chat.abortScope(remote.adapter, room, 20);
+      results.push(thread.signal.aborted);
+    });
+    for (const id of ["15", "21"]) {
+      await chat.processMessage(
+        adapter,
+        origin,
+        createTestMessage(id, "hello", { isMention: true })
+      );
+    }
+    expect(results).toEqual([true, false]);
+  });
+
+  it("isolates the same ID by adapter and authenticated installation", async () => {
+    const state = createMockState();
+    const { chat, adapter } = worker(state);
+    const others = [worker(state, "T2"), worker(state, "T1", "other")];
+    for (const other of others) {
+      await other.chat.abortScope(other.adapter, room, 20);
+    }
+    let signal: AbortSignal | undefined;
+    chat.onNewMention(async (thread) => {
+      await chat.addCancellationScope(adapter, room, 10);
+      signal = thread.signal;
+    });
+    await chat.processMessage(
+      adapter,
+      origin,
+      createTestMessage("a", "hello", { isMention: true })
+    );
+    await chat.abortScope(adapter, room, 20);
+    expect(signal?.aborted).toBe(false);
+  });
+
+  it("does not read stop lists for unregistered turns", async () => {
+    const state = createMockState();
+    const { chat, adapter } = worker(state);
+    chat.onNewMention(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    await chat.processMessage(
+      adapter,
+      origin,
+      createTestMessage("a", "hello", { isMention: true })
+    );
+    expect(state.getList).not.toHaveBeenCalled();
+  });
+
+  it("keeps polling after a transient scope read failure", async () => {
+    const state = createMockState();
+    const { chat, adapter } = worker(state);
+    const remote = worker(state);
+    let signal: AbortSignal | undefined;
+    chat.onNewMention(async (thread) => {
+      signal = thread.signal;
+      await chat.addCancellationScope(adapter, room, 10);
+      await remote.chat.abortScope(remote.adapter, room, 11);
+      state.getList.mockRejectedValueOnce(new Error("temporary outage"));
+      await vi.advanceTimersByTimeAsync(750);
+    });
+    await chat.processMessage(
+      adapter,
+      origin,
+      createTestMessage("a", "hello", { isMention: true })
+    );
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("rejects registration outside an active turn, including a detached continuation", async () => {
+    const { chat, adapter } = worker(createMockState());
+    const register = () => chat.addCancellationScope(adapter, room, 1);
+    await expect(register()).rejects.toMatchObject({
+      code: "INVALID_CANCELLATION_CONTEXT",
+    });
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    let late: Promise<void> | undefined;
+    chat.onNewMention(async () => {
+      await register();
+      late = gate.then(register);
+    });
+    await chat.processMessage(
+      adapter,
+      origin,
+      createTestMessage("a", "hello", { isMention: true })
+    );
+    resume();
+    await expect(late).rejects.toMatchObject({
+      code: "INVALID_CANCELLATION_CONTEXT",
+    });
+  });
+});

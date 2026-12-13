@@ -6,6 +6,7 @@ import {
   resolveCallbackUrl,
   restoreCallbackToken,
 } from "./callback-url";
+import { CancellationScopes } from "./cancellation-scopes";
 import { ChannelImpl, type SerializedChannel } from "./channel";
 import {
   getChatSingleton,
@@ -370,6 +371,7 @@ export class Chat<
   private readonly uninstalledHandlers: UninstalledHandler[] = [];
   private readonly memberJoinedChannelHandlers: MemberJoinedChannelHandler[] =
     [];
+  private readonly cancellationScopes: CancellationScopes;
   private readonly activeTurnControllers = new Map<
     string,
     Map<string, AbortController>
@@ -390,6 +392,7 @@ export class Chat<
     this.userName = config.userName;
     this.telemetry = config.telemetry;
     this._stateAdapter = config.state;
+    this.cancellationScopes = new CancellationScopes(config.state);
     this.adapters = new Map();
     this._streamingUpdateIntervalMs = config.streamingUpdateIntervalMs ?? 500;
     this._fallbackStreamingPlaceholderText =
@@ -1650,6 +1653,20 @@ export class Chat<
     });
 
     options?.waitUntil?.(task);
+  }
+
+  /** @internal Register another stop target without changing the thread or its lock. */
+  addCancellationScope(
+    adapter: Adapter,
+    id: string,
+    startedAt: number
+  ): Promise<void> {
+    return this.cancellationScopes.add(adapter, id, startedAt);
+  }
+
+  /** @internal Stop matching turns on this instance and others sharing state. */
+  abortScope(adapter: Adapter, id: string, stoppedAt: number): Promise<void> {
+    return this.cancellationScopes.abort(adapter, id, stoppedAt);
   }
 
   async abortTurn(threadId: string): Promise<void> {
@@ -3639,12 +3656,18 @@ export class Chat<
     let matched = false;
     let failed = true;
     try {
-      matched = await this.dispatchToHandlersWithSignal(
+      matched = await this.cancellationScopes.run(
         adapter,
-        threadId,
-        message,
-        controller.signal,
-        context
+        scope,
+        controller,
+        () =>
+          this.dispatchToHandlersWithSignal(
+            adapter,
+            threadId,
+            message,
+            controller.signal,
+            context
+          )
       );
       failed = false;
     } finally {
@@ -3697,9 +3720,16 @@ export class Chat<
           error,
           threadId,
         });
-        return;
       }
       if (!stopSignal.aborted) {
+        try {
+          await this.cancellationScopes.poll(controller);
+        } catch (error) {
+          this.logger.warn("Could not poll cancellation scopes", {
+            error,
+            threadId,
+          });
+        }
         await sleepUntilAbort(ABORT_POLL_INTERVAL_MS, stopSignal);
       }
     }

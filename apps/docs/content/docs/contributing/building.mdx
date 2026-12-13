@@ -656,6 +656,14 @@ For multi-tenant adapters whose conversation IDs can overlap, implement `getConc
 
 Returning `undefined` preserves unscoped keys for single-tenant adapters. If tenant context is required but unavailable, throw rather than silently using unscoped keys. This hook does not change public conversation IDs or scope subscriptions, thread state, or history.
 
+### Cancellation across conversations
+
+If work starts in one thread and continues in a separate session, let users stop it from either place. Set `supportsTurnCancellation` to `true` on the adapter. During message handling, call `await chat.addCancellationScope?.(this, sessionId, startedAt)` on the `ChatInstance` passed to `initialize`. Register each turn that belongs to the session. A turn can join multiple scopes without changing its thread ID, lock, or subscription.
+
+When the platform sends a stop event, call `await chat.abortScope?.(this, sessionId, stoppedAt)` from the same authenticated installation. Use numeric platform timestamps in the same units for both calls. Use the original event times, not delivery times, so a retried stop won't cancel a newer turn. The SDK aborts `thread.signal` for turns that started at or before the stop. Pass that signal to any operation that should stop with the turn.
+
+Local turns receive the abort immediately. Other instances poll for stops through the shared state adapter. Registration also checks for a stop that arrived while the adapter was opening the session. The state adapter keeps up to 32 recent stops per scope, with a one-hour expiry after the last append.
+
 ## Factory function
 
 Export a factory function that creates your adapter with environment variable fallbacks:

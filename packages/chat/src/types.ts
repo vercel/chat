@@ -729,11 +729,25 @@ export interface TypingOptions {
 
 /** Internal interface for Chat instance passed to adapters */
 export interface ChatInstance {
+  /** Stop turns in this installation that joined the scope at or before the event. */
+  abortScope?(adapter: Adapter, id: string, stoppedAt: number): Promise<void>;
+
   /**
    * Abort active work for a conversation, including work running in another
    * process that shares the configured state adapter.
    */
   abortTurn(threadId: string): Promise<void>;
+
+  /**
+   * Bind the current message turn to an additional stop target. Use the
+   * platform event time for both start and stop, in the same units.
+   * Requires supportsTurnCancellation. The first start for each ID wins.
+   */
+  addCancellationScope?(
+    adapter: Adapter,
+    id: string,
+    startedAt: number
+  ): Promise<void>;
 
   /** Get the configured logger, optionally with a child prefix */
   getLogger(prefix?: string): Logger;
