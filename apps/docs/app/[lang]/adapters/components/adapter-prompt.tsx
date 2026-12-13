@@ -1,6 +1,6 @@
-import { CopyPrompt } from "@vercel/geistdocs/components/copy-prompt";
 import { getGeistdocsMDXComponents } from "@vercel/geistdocs/mdx";
 import type { ComponentProps, ComponentType } from "react";
+import { CopyPrompt } from "@/components/geistdocs/copy-prompt";
 import type { AdapterPage } from "@/lib/geistdocs/adapters-source";
 import { absoluteUrl } from "@/lib/geistdocs/jsonld";
 
