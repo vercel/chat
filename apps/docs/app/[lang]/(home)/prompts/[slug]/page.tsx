@@ -1,13 +1,11 @@
-import { IconSparkles } from "@vercel/geistdocs/assets/icons/icon-sparkles";
-import { CopyPrompt } from "@vercel/geistdocs/components/copy-prompt";
 import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { CopyPrompt } from "@/components/custom/copy-prompt";
+import { prompts } from "@/lib/prompts";
 import { PromptGrid } from "../prompt-grid";
 import { PromptHeader } from "../prompt-header";
-import { prompts } from "../prompts";
-import styles from "./agent-prompt.module.css";
 
 type Props = PageProps<"/[lang]/prompts/[slug]">;
 
@@ -25,7 +23,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return {
     title: prompt.title,
     description: prompt.lead,
-    alternates: { canonical: `/prompts/${prompt.slug}` },
+    alternates: {
+      canonical: `/prompts/${prompt.slug}`,
+      types: { "text/markdown": `/prompts/${prompt.slug}.md` },
+    },
   };
 }
 
@@ -42,25 +43,21 @@ export default async function PromptPage({ params }: Props) {
         All prompts
       </Link>
       <PromptHeader prompt={prompt} />
-      <div className="relative">
-        <IconSparkles className="pointer-events-none absolute top-5 left-4 z-10 md:left-6" />
-        <CopyPrompt
-          className={styles.prompt}
-          collapsible
-          key={prompt.slug}
-          text={prompt.body}
-          title="Agent Prompt"
-        >
-          {prompt.body.split("\n\n").map((paragraph) => (
-            <p
-              className="not-first:mt-4 text-pretty text-[15px] text-gray-1000 leading-relaxed md:text-base"
-              key={paragraph.slice(0, 40)}
-            >
-              {paragraph}
-            </p>
-          ))}
-        </CopyPrompt>
-      </div>
+      <CopyPrompt
+        className="my-0"
+        collapsible
+        key={prompt.slug}
+        text={prompt.body}
+      >
+        {prompt.body.split("\n\n").map((paragraph) => (
+          <p
+            className="not-first:mt-4 text-pretty text-[15px] text-gray-1000 leading-relaxed md:text-base"
+            key={paragraph}
+          >
+            {paragraph}
+          </p>
+        ))}
+      </CopyPrompt>
       <section aria-labelledby="browse-prompts" className="mt-16 md:mt-20">
         <h2
           className="mb-4 font-[540] text-xl tracking-[-0.04em] md:mb-5 md:text-2xl"

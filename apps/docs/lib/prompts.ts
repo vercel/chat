@@ -1,3 +1,7 @@
+export const libraryTitle = "Prompt library";
+export const libraryDescription =
+  "Choose what to build with Chat SDK, then paste the prompt into your coding agent.";
+
 const setup =
   "Read https://chat-sdk.dev/AGENTS.md for Chat SDK setup and usage.";
 

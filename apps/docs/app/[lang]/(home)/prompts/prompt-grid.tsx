@@ -1,7 +1,7 @@
 import Link from "next/link";
+import { type Prompt, prompts } from "@/lib/prompts";
 import { cn } from "@/lib/utils";
 import { illustrations } from "./illustrations";
-import { type Prompt, prompts } from "./prompts";
 
 export function PromptGrid({ current }: { current?: Prompt }) {
   const Heading = current ? "h3" : "h2";

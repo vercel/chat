@@ -5,12 +5,13 @@ import {
   jsonLdGraph,
   webPageNode,
 } from "@/lib/geistdocs/jsonld";
+import {
+  libraryDescription,
+  libraryTitle,
+  type Prompt,
+  prompts,
+} from "@/lib/prompts";
 import { cn } from "@/lib/utils";
-import { type Prompt, prompts } from "./prompts";
-
-export const libraryTitle = "Prompt library";
-export const libraryDescription =
-  "Choose what to build with Chat SDK, then paste the prompt into your coding agent.";
 
 export function PromptHeader({ prompt }: { prompt?: Prompt }) {
   const name = prompt?.title ?? libraryTitle;

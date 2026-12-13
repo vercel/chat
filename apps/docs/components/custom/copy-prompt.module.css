@@ -1,4 +1,4 @@
-/* CopyPrompt is hidden on small screens in documentation. Here it's the main content. */
+/* Override the package’s desktop-only default for all Chat SDK prompts. */
 .prompt {
   --paper: var(--ds-background-100);
   --ink: var(--ds-gray-1000);
@@ -14,8 +14,9 @@
 
 /* Geistdocs exposes a root class, but not separate slots for the toolbar and preview. */
 .prompt > div > :first-child {
-  height: 56px;
-  padding: 0 10px 0 48px;
+  height: auto;
+  min-height: 56px;
+  padding: 10px 10px 10px 48px;
   border-color: inherit;
   border-radius: 13px 13px 0 0;
 }
@@ -24,6 +25,7 @@
   font-size: 14px;
   font-weight: 500;
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .prompt > div > :first-child > div > :last-child {
@@ -61,20 +63,20 @@
   border-radius: 0 0 13px 13px;
 }
 
-.prompt div:has(> p):not(:last-child) {
+.prompt [class~="line-clamp-2"] {
   -webkit-line-clamp: 4;
 }
 
-.prompt div:has(> p):not(:last-child) + div {
+.prompt [class~="line-clamp-2"] + div {
   background: linear-gradient(transparent 48%, var(--paper));
 }
 
-.prompt > div > :last-child > :last-child {
+.prompt > div > :last-child > :nth-child(2) {
   bottom: 0;
   translate: -50% 50%;
 }
 
-.prompt > div > :last-child button {
+.prompt > div > :last-child > :nth-child(2) button {
   height: 32px;
   padding-inline: 13px;
   font-size: 13px;
@@ -98,7 +100,7 @@
     padding: 16px 17px 25px;
   }
 
-  .prompt div:has(> p):not(:last-child) {
+  .prompt [class~="line-clamp-2"] {
     -webkit-line-clamp: 5;
   }
 }

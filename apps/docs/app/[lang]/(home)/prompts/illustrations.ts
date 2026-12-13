@@ -1,4 +1,4 @@
-import type { Prompt } from "./prompts";
+import type { Prompt } from "@/lib/prompts";
 
 // Each horizontal stroke is one pixel high on a 48 by 24 grid.
 export const illustrations: Record<Prompt["slug"], string> = {

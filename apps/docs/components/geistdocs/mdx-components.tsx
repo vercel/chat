@@ -13,6 +13,7 @@ import {
   isValidElement,
   type ReactNode,
 } from "react";
+import { CopyPrompt } from "@/components/custom/copy-prompt";
 import { Check, Cross, Warn } from "@/components/custom/status-icons";
 import {
   vercelConnectColumns,
@@ -135,6 +136,7 @@ export const getMDXComponents = (
     TypeTable,
 
     Check,
+    CopyPrompt,
     Cross,
     Warn,
 
