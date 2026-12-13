@@ -88,7 +88,8 @@ describe("generateBotTs", () => {
           ? makeConfig(["slack"], slug)
           : makeConfig([slug]);
       const result = generateBotTs(config);
-      expect(result).toContain(catalogAdapter.factoryExport);
+      const slot = catalogAdapter.type === "state" ? "state" : slug;
+      expect(result).toContain(`${slot}: ${catalogAdapter.factoryExport}(`);
     }
   });
 });

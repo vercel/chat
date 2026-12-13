@@ -892,14 +892,29 @@ describe("toCardElement with Select elements", () => {
     const cardElement = jsxs(Card, { children: [actions] });
     const card = toCardElement(cardElement);
 
-    const actionsEl = card?.children[0];
-    if (actionsEl?.type === "actions") {
-      const selectEl = actionsEl.children[0];
-      if (selectEl.type === "select") {
-        expect(selectEl.options[0].description).toBe("For individuals");
-        expect(selectEl.options[1].description).toBe("For teams");
-      }
-    }
+    expect(card).toMatchObject({
+      type: "card",
+      children: [
+        {
+          type: "actions",
+          children: [
+            {
+              type: "select",
+              id: "plan",
+              label: "Plan",
+              options: [
+                {
+                  label: "Basic",
+                  value: "basic",
+                  description: "For individuals",
+                },
+                { label: "Pro", value: "pro", description: "For teams" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
   });
 
   it("converts mixed Buttons, Select, and RadioSelect in Actions", () => {
@@ -919,13 +934,20 @@ describe("toCardElement with Select elements", () => {
     const cardElement = jsxs(Card, { children: [actions] });
     const card = toCardElement(cardElement);
 
-    const actionsEl = card?.children[0];
-    if (actionsEl?.type === "actions") {
-      expect(actionsEl.children).toHaveLength(3);
-      expect(actionsEl.children[0].type).toBe("button");
-      expect(actionsEl.children[1].type).toBe("select");
-      expect(actionsEl.children[2].type).toBe("radio_select");
-    }
+    const options = [{ label: "Option", value: "opt" }];
+    expect(card).toMatchObject({
+      type: "card",
+      children: [
+        {
+          type: "actions",
+          children: [
+            { type: "button", id: "submit", label: "Submit" },
+            { type: "select", id: "dropdown", label: "Dropdown", options },
+            { type: "radio_select", id: "choice", label: "Choice", options },
+          ],
+        },
+      ],
+    });
   });
 
   it("throws when Select in Actions has no options", () => {

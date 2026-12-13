@@ -393,10 +393,12 @@ describe("JSX Support", () => {
         children: [optEl],
       });
       const result = fromReactModalElement(selEl);
-      expect(result).not.toBeNull();
-      if (result && "type" in result && result.type === "select") {
-        expect(result.options).toHaveLength(1);
-      }
+      expect(result).toMatchObject({
+        type: "select",
+        id: "s1",
+        label: "Pick",
+        options: [{ label: "A", value: "a" }],
+      });
     });
 
     it("should convert an ExternalSelect react element", () => {

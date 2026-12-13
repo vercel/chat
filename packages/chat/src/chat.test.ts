@@ -56,6 +56,7 @@ import type {
   ActionEvent,
   Adapter,
   Lock,
+  MentionHandler,
   ModalSubmitEvent,
   ReactionEvent,
   StateAdapter,
@@ -94,20 +95,25 @@ describe("Chat", () => {
   });
 
   it("should wire adapter on message for subject access", async () => {
-    const handler = vi.fn().mockResolvedValue(undefined);
+    const subject = { type: "issue", id: "ENG-123", raw: {} };
+    mockAdapter.fetchSubject = vi.fn().mockResolvedValue(subject);
+    const handler = vi.fn<MentionHandler>();
     chat.onNewMention(handler);
 
-    const message = createTestMessage("msg-subject", "Hey @slack-bot test");
+    const raw = { issueId: "ENG-123" };
+    const message = createTestMessage("msg-subject", "Hey @slack-bot test", {
+      raw,
+    });
     await chat.handleIncomingMessage(
       mockAdapter,
       "slack:C123:1234.5678",
       message
     );
 
-    expect(handler).toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledOnce();
     const receivedMessage = handler.mock.calls[0][1];
-    expect(receivedMessage.subject).toBeDefined();
-    expect(await receivedMessage.subject).toBeNull();
+    await expect(receivedMessage.subject).resolves.toEqual(subject);
+    expect(mockAdapter.fetchSubject).toHaveBeenCalledExactlyOnceWith(raw);
   });
 
   it("should disconnect adapters during shutdown", async () => {

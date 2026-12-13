@@ -154,10 +154,11 @@ describe("fromReactElement - React JSX mode", () => {
       });
       const result = fromReactElement(reactText);
 
-      if (result?.type === "text") {
-        expect(result.content).toBe("Bold text");
-        expect(result.style).toBe("bold");
-      }
+      expect(result).toMatchObject({
+        type: "text",
+        content: "Bold text",
+        style: "bold",
+      });
     });
   });
 

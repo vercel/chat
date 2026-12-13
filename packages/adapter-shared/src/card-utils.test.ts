@@ -76,18 +76,12 @@ describe("createEmojiConverter", () => {
 
   it("creates a Teams emoji converter", () => {
     const convert = createEmojiConverter("teams");
-    // Teams uses Unicode emoji
-    const result = convert("{{emoji:wave}} Hello");
-    expect(result).toContain("Hello");
-    expect(result).not.toContain("{{emoji:");
+    expect(convert("{{emoji:wave}} Hello")).toBe("👋 Hello");
   });
 
   it("creates a GChat emoji converter", () => {
     const convert = createEmojiConverter("gchat");
-    // GChat uses Unicode emoji
-    const result = convert("{{emoji:wave}} Hello");
-    expect(result).toContain("Hello");
-    expect(result).not.toContain("{{emoji:");
+    expect(convert("{{emoji:wave}} Hello")).toBe("👋 Hello");
   });
 
   it("returns text unchanged when no emoji placeholders", () => {

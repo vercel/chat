@@ -181,11 +181,27 @@ describe("chat-sdk JSX runtime with actual JSX syntax", () => {
       );
       const result = toCardElement(element);
 
-      if (result?.children[0].type === "actions") {
-        expect(result.children[0].children).toHaveLength(2);
-        expect(result.children[0].children[0].type).toBe("button");
-        expect(result.children[0].children[1].type).toBe("link-button");
-      }
+      expect(result).toMatchObject({
+        type: "card",
+        children: [
+          {
+            type: "actions",
+            children: [
+              {
+                type: "button",
+                id: "submit",
+                style: "primary",
+                label: "Submit",
+              },
+              {
+                type: "link-button",
+                url: "https://docs.example.com",
+                label: "View Docs",
+              },
+            ],
+          },
+        ],
+      });
     });
   });
 
@@ -241,10 +257,16 @@ describe("chat-sdk JSX runtime with actual JSX syntax", () => {
       );
       const result = toCardElement(element);
 
-      if (result?.children[0].type === "image") {
-        expect(result.children[0].url).toBe("https://example.com/photo.jpg");
-        expect(result.children[0].alt).toBe("A photo");
-      }
+      expect(result).toMatchObject({
+        type: "card",
+        children: [
+          {
+            type: "image",
+            url: "https://example.com/photo.jpg",
+            alt: "A photo",
+          },
+        ],
+      });
     });
   });
 

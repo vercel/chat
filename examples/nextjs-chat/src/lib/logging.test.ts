@@ -77,9 +77,12 @@ it("forwards AI stream errors unchanged without logging their contents", async (
     request,
     "web",
     async () => {
+      const chunks: (typeof part)[] = [];
       for await (const chunk of observeStream(source())) {
-        expect(chunk).toBe(part);
+        chunks.push(chunk);
       }
+      expect(chunks).toHaveLength(1);
+      expect(chunks[0]).toBe(part);
       return new Response();
     },
     () => {
