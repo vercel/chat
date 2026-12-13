@@ -17,7 +17,9 @@ it("accepts OpenTelemetry and existing span-only providers without requiring a m
 it("narrows metric events to the values each decision carries", () => {
   type Event = Parameters<NonNullable<ChatTelemetry["record"]>>[0];
   expectTypeOf<Event>().toEqualTypeOf<ChatTelemetryEvent>();
-  expectTypeOf<Extract<Event, { type: "queue.depth" }>["depth"]>().toBeNumber();
+  expectTypeOf<
+    Extract<Event, { type: "message.enqueued" }>["depth"]
+  >().toBeNumber();
   expectTypeOf<
     Extract<Event, { type: "message.dropped" }>["reason"]
   >().toEqualTypeOf<"lock_conflict" | "queue_full">();

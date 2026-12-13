@@ -57,7 +57,7 @@ interface ChannelImplConfigWithAdapter {
   id: string;
   isDM?: boolean;
   stateAdapter: StateAdapter;
-  telemetry?: ChatTelemetry;
+  telemetry?: ChatTelemetry | undefined;
   threadHistory?: ThreadHistoryCache;
 }
 
@@ -307,9 +307,9 @@ export class ChannelImpl<TState = Record<string, unknown>>
   ): Promise<SentMessage | PostableObject> {
     const telemetry = this.resolveTelemetry();
     if (!telemetry) {
-      return this.postMessage(message);
+      return await this.postMessage(message);
     }
-    return traceOperation(
+    return await traceOperation(
       telemetry,
       "chat.channel.post",
       { "chat.platform": this.adapter.name },
@@ -394,9 +394,9 @@ export class ChannelImpl<TState = Record<string, unknown>>
   ): Promise<EphemeralMessage | null> {
     const telemetry = this.resolveTelemetry();
     if (!telemetry) {
-      return this.postEphemeralMessage(user, message, options);
+      return await this.postEphemeralMessage(user, message, options);
     }
-    return traceOperation(
+    return await traceOperation(
       telemetry,
       "chat.channel.postEphemeral",
       { "chat.platform": this.adapter.name },

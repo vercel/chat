@@ -73,7 +73,7 @@ interface ThreadImplConfigWithAdapter {
   signal?: AbortSignal;
   stateAdapter: StateAdapter;
   streamingUpdateIntervalMs?: number;
-  telemetry?: ChatTelemetry;
+  telemetry?: ChatTelemetry | undefined;
   threadHistory?: ThreadHistoryCache;
 }
 
@@ -400,16 +400,16 @@ export class ThreadImpl<TState = Record<string, unknown>>
     }
   }
 
-  /**
-   * Get the Channel containing this thread.
-   * Lazy-created and cached.
-   */
   private resolveTelemetry(): ChatTelemetry | undefined {
     return (
       this._telemetry ?? this._binding?.resolveOwner(this.adapter)?.telemetry
     );
   }
 
+  /**
+   * Get the Channel containing this thread.
+   * Lazy-created and cached.
+   */
   get channel(): Channel<TState> {
     if (!this._channel) {
       const channelId = deriveChannelId(this.adapter, this.id);
@@ -575,9 +575,9 @@ export class ThreadImpl<TState = Record<string, unknown>>
   ): Promise<SentMessage | PostableObject> {
     const telemetry = this.resolveTelemetry();
     if (!telemetry) {
-      return this.postMessage(message);
+      return await this.postMessage(message);
     }
-    return traceOperation(
+    return await traceOperation(
       telemetry,
       "chat.thread.post",
       { "chat.platform": this.adapter.name },
@@ -686,9 +686,9 @@ export class ThreadImpl<TState = Record<string, unknown>>
   ): Promise<EphemeralMessage | null> {
     const telemetry = this.resolveTelemetry();
     if (!telemetry) {
-      return this.postEphemeralMessage(user, message, options);
+      return await this.postEphemeralMessage(user, message, options);
     }
-    return traceOperation(
+    return await traceOperation(
       telemetry,
       "chat.thread.postEphemeral",
       { "chat.platform": this.adapter.name },
@@ -757,9 +757,9 @@ export class ThreadImpl<TState = Record<string, unknown>>
   ): Promise<SentMessage> {
     const telemetry = this.resolveTelemetry();
     if (!telemetry) {
-      return this.replyToMessage(target, message);
+      return await this.replyToMessage(target, message);
     }
-    return traceOperation(
+    return await traceOperation(
       telemetry,
       "chat.thread.reply",
       { "chat.platform": this.adapter.name },

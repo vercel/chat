@@ -26,7 +26,8 @@ export class OpenTelemetry implements ChatTelemetry {
       end(result) {
         const duration = (performance.now() - start) / 1000;
         const status = result.attributes?.["http.response.status_code"];
-        let outcome = "success";
+        const described = result.attributes?.["chat.outcome"];
+        let outcome = typeof described === "string" ? described : "success";
         if (result.error || (typeof status === "number" && status >= 500)) {
           outcome = "error";
         } else if (typeof status === "number" && status >= 400) {

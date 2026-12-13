@@ -55,14 +55,12 @@ function createInstruments(meter: Meter) {
       unit: "{attempt}",
       description: "Lock attempts that found the lock busy.",
     }),
-    queueDepth:
-      typeof meter.createGauge === "function"
-        ? meter.createGauge("chat.queue.depth", {
-            unit: "{message}",
-            description:
-              "Last observed depth of one queue, not the sum across queues.",
-          })
-        : undefined,
+    queueDepth: meter.createHistogram("chat.queue.depth", {
+      unit: "{message}",
+      description:
+        "Depth of the queue a message joined, right after each enqueue.",
+      advice: { explicitBucketBoundaries: [1, 2, 3, 5, 10, 25, 50, 100] },
+    }),
   };
 }
 
@@ -94,8 +92,8 @@ export function recordEvent(event: ChatTelemetryEvent) {
     case "message.dropped":
       meter.dropped.add(1, { ...labels, "chat.reason": event.reason });
       break;
-    case "queue.depth":
-      meter.queueDepth?.record(event.depth, labels);
+    case "message.enqueued":
+      meter.queueDepth.record(event.depth, labels);
       break;
     default:
       break;

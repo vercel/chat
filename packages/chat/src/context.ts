@@ -39,3 +39,27 @@ export function activeConversation(): string | undefined {
 export function inHandler(): boolean {
   return conversationStorage.getStore() !== undefined;
 }
+
+const deliveryStorage = new AsyncLocalStorage<{ claimed: boolean }>();
+
+/**
+ * Run `fn` as a message delivery whose caller has already opened the
+ * delivery's span.
+ */
+export function runInTracedDelivery<T>(fn: () => T): T {
+  return deliveryStorage.run({ claimed: false }, fn);
+}
+
+/**
+ * Whether this async call stack is a traced delivery that nothing has claimed
+ * yet. Only the first call per delivery returns true, so a message dispatched
+ * again from inside a handler still gets its own span.
+ */
+export function claimTracedDelivery(): boolean {
+  const delivery = deliveryStorage.getStore();
+  if (!delivery || delivery.claimed) {
+    return false;
+  }
+  delivery.claimed = true;
+  return true;
+}

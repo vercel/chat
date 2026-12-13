@@ -7,20 +7,28 @@ export type ChatSpanAttributes = Readonly<
 
 /** A single operation owned by Chat SDK. All hooks must be synchronous. */
 export interface ChatSpan {
-  /** End the span after the operation settles, including any streamed post. */
+  /**
+   * End the span after the operation settles, including any streamed post.
+   * `error` is true when the operation failed. A message dropped on a lock
+   * conflict rejects with `LockError` but ends with `error: false` and
+   * `chat.outcome: "dropped"` in `attributes`.
+   */
   end(result: { error: boolean; attributes?: ChatSpanAttributes }): void;
   /** Invoke the callback synchronously in this span's context. */
   run?(callback: () => void): void;
 }
 
-/** Point observations that cannot be inferred from operation durations. */
+/**
+ * Point observations that cannot be inferred from operation durations.
+ * `message.enqueued` carries the queue depth right after the message joined it.
+ */
 export type ChatTelemetryEvent = {
   platform: string;
   strategy: ConcurrencyStrategy;
 } & (
   | { type: "message.processed"; outcome: "success" | "error" }
   | { type: "message.dropped"; reason: "lock_conflict" | "queue_full" }
-  | { type: "queue.depth"; depth: number }
+  | { type: "message.enqueued"; depth: number }
 );
 
 /** Optional, per-bot instrumentation. Return undefined to skip an operation. */
@@ -30,13 +38,18 @@ export interface ChatTelemetry {
   startSpan(name: string, attributes: ChatSpanAttributes): ChatSpan | undefined;
 }
 
-/** Instrument the actual task, not the promise handed to waitUntil after error handling. */
+/**
+ * Instrument the actual task, not the promise handed to waitUntil after error handling.
+ * `describeError` can return attributes for a rejection that is an expected
+ * outcome, which ends the span without the error flag. The task still rejects.
+ */
 export function traceOperation<T>(
   telemetry: ChatTelemetry | undefined,
   name: string,
   attributes: ChatSpanAttributes,
   operation: () => Promise<T>,
-  describe?: (result: T) => ChatSpanAttributes
+  describe?: (result: T) => ChatSpanAttributes,
+  describeError?: (error: unknown) => ChatSpanAttributes | undefined
 ): Promise<T> {
   if (!telemetry) {
     return operation();
@@ -52,25 +65,20 @@ export function traceOperation<T>(
   }
 
   async function execute(active: ChatSpan) {
-    let outcome: { value: T } | undefined;
+    let result: Parameters<ChatSpan["end"]>[0] = { error: true };
     try {
-      outcome = { value: await operation() };
-      return outcome.value;
-    } finally {
-      let endAttributes: ChatSpanAttributes | undefined;
-      if (outcome && describe) {
-        try {
-          endAttributes = describe(outcome.value);
-        } catch {
-          // Still end the span if describing the result fails.
-        }
+      const value = await operation();
+      result = { error: false, attributes: attempt(() => describe?.(value)) };
+      return value;
+    } catch (error) {
+      const expected = attempt(() => describeError?.(error));
+      if (expected) {
+        result = { error: false, attributes: expected };
       }
+      throw error;
+    } finally {
       try {
-        active.end(
-          outcome
-            ? { error: false, attributes: endAttributes }
-            : { error: true }
-        );
+        active.end(result);
       } catch {
         // Instrumentation must never mask an error or change a response.
       }
@@ -91,4 +99,13 @@ export function traceOperation<T>(
   }
   task ??= execute(active);
   return task;
+}
+
+/** Describing a result must never keep a span from ending. */
+function attempt<T>(describe: () => T): T | undefined {
+  try {
+    return describe();
+  } catch {
+    return undefined;
+  }
 }

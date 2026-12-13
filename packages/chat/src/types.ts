@@ -162,7 +162,7 @@ export interface ChatConfig<
    */
   streamingUpdateIntervalMs?: number;
   /** Optional per-bot traces and metrics. Pass `new OpenTelemetry()` from `chat/otel` to use the app's providers. */
-  telemetry?: ChatTelemetry;
+  telemetry?: ChatTelemetry | undefined;
   /**
    * @deprecated Use {@link ChatConfig.history}.thread instead.
    *

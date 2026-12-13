@@ -52,6 +52,10 @@ Spans include `chat.platform` and `chat.outcome`. Use `chat.duplicate` on `chat.
 
 The `chat.webhook` span records `http.response.status_code`. A 4xx response sets `chat.outcome` to `rejected`. A 5xx response sets `chat.outcome` to `error` and marks the span `ERROR`. If a traced operation throws, Chat SDK marks its span `ERROR` without recording the exception.
 
+With the `drop` [concurrency strategy](/docs/concurrency), a message that arrives while another message holds the lock still rejects with `LockError`, but `chat.processMessage` ends with `chat.outcome` set to `dropped` and no `ERROR` status. Count these drops with `chat.message.dropped`.
+
+Chat SDK initializes the bot before it starts the first `chat.webhook` span, so that span doesn't include connecting to state or initializing adapters. A webhook that fails during initialization still ends a `chat.webhook` span with `chat.outcome` set to `error` and counts in `chat.webhook.count`.
+
 Chat SDK excludes message content, credentials, model data, and IDs for users, messages, threads, and channels from spans.
 
 Chat SDK uses the active trace context. It doesn't extract trace headers from an incoming webhook or persist trace context in a queue. A queued message runs in the context of the worker that drains the queue.
@@ -74,16 +78,18 @@ The `chat` meter records metrics even when tracing is disabled or the sampler dr
 | `chat.thread.post.duration` | Histogram | Duration of `thread.post()`, including streaming |
 | `chat.channel.post.duration` | Histogram | Duration of `channel.post()`, including stream consumption |
 | `chat.lock.contention` | Counter | Lock attempts that found a busy lock, even if a retry or enqueue succeeded |
-| `chat.queue.depth` | Gauge | Last observed depth of a single queue for each platform and `chat.concurrency` strategy, not the total backlog |
+| `chat.queue.depth` | Histogram | Depth of the queue a message joined, right after each enqueue, by `chat.concurrency` |
 
 For example, a webhook can return `200` and its background handler can fail later. Compare `chat.handler.errors` with the observation count of `chat.handler.duration` for the same platform, handler, and time window to calculate the handler error rate. Aggregate `chat.handler.duration` across all outcomes in the denominator.
 
-A queued message counts as processed only when dispatched to a handler or when dispatch fails. Messages that match no handler do not increment `chat.message.processed`. If several messages collapse into a single dispatch, only that dispatch counts. The drop counter doesn't include coalesced, evicted, or expired entries. Queue depth uses existing state operations and returns to zero when the SDK observes an empty queue.
+A queued message counts as processed only when dispatched to a handler or when dispatch fails. Messages that match no handler do not increment `chat.message.processed`. If several messages collapse into a single dispatch, only that dispatch counts. The drop counter doesn't include coalesced, evicted, or expired entries.
+
+Chat SDK records `chat.queue.depth` once for each message it enqueues, using the depth the state adapter returns. Draining a queue adds no observations. With the `queue` strategy, a message that acquires the lock is handled without being enqueued and records nothing. With `debounce` and `burst`, the message that acquires the lock is enqueued too, so the first message of a burst also records a depth.
 
 ## Use a different provider
 
-Implement `ChatTelemetry` from `chat` and pass it as `telemetry`. Chat SDK calls `startSpan(name, attributes)` for each operation. Return `undefined` to skip it, or return a span with an `end` hook. Chat SDK calls `end` with an `error` flag and any additional attributes when the operation settles. The flag indicates that the operation threw or rejected. For webhook responses, check `http.response.status_code` separately.
+Implement `ChatTelemetry` from `chat` and pass it as `telemetry`. Chat SDK calls `startSpan(name, attributes)` for each operation. Return `undefined` to skip it, or return a span with an `end` hook. Chat SDK calls `end` with an `error` flag and any additional attributes when the operation settles. The flag indicates that the operation failed. For webhook responses, check `http.response.status_code` separately. A message dropped on a lock conflict rejects with `LockError`, but its `chat.processMessage` span ends with `error: false` and `chat.outcome: "dropped"` in the attributes.
 
 If your provider supports an active context, implement the span's `run(callback)` hook. Call `callback()` synchronously inside that context. Keep all hooks synchronous and let your provider handle exporting spans.
 
-Implement the optional `record(event)` hook to receive `ChatTelemetryEvent` observations for message dispatches, drops, and queue depth. These observations are independent of `startSpan`.
+Implement the optional `record(event)` hook to receive `ChatTelemetryEvent` observations for message dispatches, drops, and the queue depth after each enqueue. These observations are independent of `startSpan`.

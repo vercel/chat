@@ -176,10 +176,10 @@ describe("Chat SDK metrics without a tracer provider", () => {
     }
   });
 
-  it("distinguishes contention from drops and reports queue depth until drain", async () => {
+  it("distinguishes contention from drops and records queue depth once per enqueue", async () => {
     const { chat, deliver, state, threadId } = setup({
       strategy: "queue",
-      maxQueueSize: 1,
+      maxQueueSize: 2,
       onQueueFull: "drop-newest",
     });
     const handled: string[] = [];
@@ -192,26 +192,114 @@ describe("Chat SDK metrics without a tracer provider", () => {
     });
     const first = deliver("first");
     await started.promise;
-    await deliver("queued");
+    await deliver("queued-1");
+    await deliver("queued-2");
     await deliver("dropped");
-    expect(await state.queueDepth(threadId)).toBe(1);
+    expect(await state.queueDepth(threadId)).toBe(2);
     const busy = await collect();
-    expect(busy["chat.queue.depth"].dataPointType).toBe(DataPointType.GAUGE);
-    expect(busy["chat.queue.depth"].dataPoints).toMatchObject([
-      { value: 1, attributes: { "chat.concurrency": "queue" } },
-    ]);
-    expect(busy["chat.lock.contention"].dataPoints[0].value).toBe(2);
+    expect(busy["chat.queue.depth"]).toBeDefined();
+    expect(busy["chat.queue.depth"].dataPointType).toBe(
+      DataPointType.HISTOGRAM
+    );
+    expect(busy["chat.queue.depth"].descriptor.unit).toBe("{message}");
+    expect(busy["chat.queue.depth"].dataPoints).toHaveLength(1);
+    expect(busy["chat.queue.depth"].dataPoints[0].attributes).toEqual({
+      "chat.platform": "slack",
+      "chat.concurrency": "queue",
+    });
+    expect(busy["chat.queue.depth"].dataPoints[0].value).toMatchObject({
+      count: 2,
+      sum: 3,
+      min: 1,
+      max: 2,
+    });
+    expect(busy["chat.lock.contention"].dataPoints[0].value).toBe(3);
     expect(busy["chat.message.dropped"].dataPoints).toMatchObject([
       { value: 1, attributes: { "chat.reason": "queue_full" } },
     ]);
     expect(busy["chat.message.processed"]).toBeUndefined();
     gate.resolve();
     await first;
-    expect(handled).toEqual(["first", "queued"]);
-    const drained = await collect();
-    expect(drained["chat.queue.depth"].dataPoints[0].value).toBe(0);
-    expect(drained["chat.message.processed"].dataPoints[0].value).toBe(2);
+    expect(handled).toEqual(["first", "queued-2"]);
     expect(await state.queueDepth(threadId)).toBe(0);
+    const drained = await collect();
+    expect(drained["chat.queue.depth"].dataPoints[0].value).toMatchObject({
+      count: 2,
+      sum: 3,
+    });
+    expect(drained["chat.message.processed"].dataPoints[0].value).toBe(2);
+  });
+
+  it("records no queue depth for a message that never waits", async () => {
+    const { chat, deliver } = setup({ strategy: "queue" });
+    const handler = vi.fn();
+    chat.onNewMention(handler);
+    await deliver("alone");
+    expect(handler).toHaveBeenCalledOnce();
+    const data = await collect();
+    expect(data["chat.message.processed"].dataPoints[0].value).toBe(1);
+    expect(data["chat.queue.depth"]).toBeUndefined();
+  });
+
+  it("leaves initialization out of the webhook duration", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const { adapter, chat, state } = setup();
+    vi.mocked(state.connect).mockImplementationOnce(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    vi.mocked(adapter.initialize).mockImplementationOnce(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    vi.mocked(adapter.handleWebhook).mockImplementation(async () => {
+      vi.advanceTimersByTime(25);
+      return new Response("ack");
+    });
+    for (const _ of [1, 2]) {
+      const response = await chat.webhooks.slack(
+        new Request("https://example.com")
+      );
+      expect(response.status).toBe(200);
+    }
+    expect(state.connect).toHaveBeenCalledOnce();
+    expect(adapter.initialize).toHaveBeenCalledOnce();
+    const data = await collect();
+    expect(data["chat.webhook.duration"].dataPoints[0].value).toMatchObject({
+      count: 2,
+      sum: 0.05,
+      max: 0.025,
+    });
+  });
+
+  it("counts a webhook that fails during initialization and retries on the next call", async () => {
+    const { adapter, chat, state } = setup();
+    const failure = new Error("state unavailable");
+    vi.mocked(state.connect).mockRejectedValueOnce(failure);
+    const request = new Request("https://example.com");
+    await expect(chat.webhooks.slack(request)).rejects.toBe(failure);
+    expect(state.connect).toHaveBeenCalledOnce();
+    expect(adapter.handleWebhook).not.toHaveBeenCalled();
+    const failed = await collect();
+    expect(failed["chat.webhook.count"]).toBeDefined();
+    expect(failed["chat.webhook.count"].dataPoints).toHaveLength(1);
+    expect(failed["chat.webhook.count"].dataPoints[0].value).toBe(1);
+    expect(failed["chat.webhook.count"].dataPoints[0].attributes).toEqual({
+      "chat.platform": "slack",
+      "chat.outcome": "error",
+    });
+
+    expect((await chat.webhooks.slack(request)).status).toBe(200);
+    expect(state.connect).toHaveBeenCalledTimes(2);
+    const recovered = await collect();
+    const totals = recovered["chat.webhook.count"].dataPoints.map(
+      ({ attributes, value }) => [attributes["chat.outcome"], value]
+    );
+    expect(totals).toHaveLength(2);
+    expect(totals).toEqual(
+      expect.arrayContaining([
+        ["error", 1],
+        ["success", 1],
+      ])
+    );
   });
 
   it("keeps the drop strategy's lock error and doesn't count a rejected attempt as processed", async () => {
@@ -299,7 +387,7 @@ describe("Chat SDK metrics without a tracer provider", () => {
     });
   });
 
-  it("coalesces debounced messages into one processed dispatch and resets queue depth", async () => {
+  it("coalesces debounced messages into one processed dispatch and records each enqueue", async () => {
     const { chat, deliver } = setup({
       strategy: "debounce",
       debounceMs: 20,
@@ -324,46 +412,15 @@ describe("Chat SDK metrics without a tracer provider", () => {
         },
       },
     ]);
-    expect(data["chat.queue.depth"].dataPoints).toMatchObject([
-      {
-        value: 0,
-        attributes: {
-          "chat.platform": "slack",
-          "chat.concurrency": "debounce",
-        },
-      },
-    ]);
-  });
-
-  it("keeps recording other metrics if the MeterProvider lacks createGauge", async () => {
-    const realMeter = provider.getMeter("chat");
-    const legacyMeter = {
-      createCounter: realMeter.createCounter.bind(realMeter),
-      createHistogram: realMeter.createHistogram.bind(realMeter),
-      createUpDownCounter: realMeter.createUpDownCounter.bind(realMeter),
-      createObservableCounter:
-        realMeter.createObservableCounter.bind(realMeter),
-      createObservableGauge: realMeter.createObservableGauge.bind(realMeter),
-      createObservableUpDownCounter:
-        realMeter.createObservableUpDownCounter.bind(realMeter),
-      addBatchObservableCallback:
-        realMeter.addBatchObservableCallback.bind(realMeter),
-      removeBatchObservableCallback:
-        realMeter.removeBatchObservableCallback.bind(realMeter),
-    };
-    metrics.disable();
-    metrics.setGlobalMeterProvider({
-      getMeter: () => legacyMeter as ReturnType<MeterProvider["getMeter"]>,
+    expect(data["chat.queue.depth"].dataPoints).toHaveLength(1);
+    expect(data["chat.queue.depth"].dataPoints[0].attributes).toEqual({
+      "chat.platform": "slack",
+      "chat.concurrency": "debounce",
     });
-
-    const { chat, deliver } = setup({ strategy: "queue" });
-    chat.onNewMention(() => undefined);
-    await deliver("legacy-1");
-    const data = await collect();
-    expect(data["chat.message.processed"].dataPoints[0].value).toBe(1);
-    expect(data["chat.handler.duration"].dataPoints[0].value).toMatchObject({
-      count: 1,
+    expect(data["chat.queue.depth"].dataPoints[0].value).toMatchObject({
+      count: 3,
+      sum: 6,
+      max: 3,
     });
-    expect(data["chat.queue.depth"]).toBeUndefined();
   });
 });

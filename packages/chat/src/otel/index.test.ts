@@ -15,26 +15,33 @@ import {
   vi,
 } from "vitest";
 import { clearChatSingleton } from "../chat-singleton";
-import { ChannelImpl, Chat, type ChatTelemetry, ThreadImpl } from "../index";
+import {
+  ChannelImpl,
+  Chat,
+  type ChatTelemetry,
+  LockError,
+  ThreadImpl,
+} from "../index";
 import {
   createMockAdapter,
   createMockState,
   createTestMessage,
   mockLogger,
 } from "../mock-adapter";
-import { traceOperation } from "../telemetry";
+import { type ChatSpanAttributes, traceOperation } from "../telemetry";
 import { OpenTelemetry } from "./index";
 
 function setup(telemetry?: ChatTelemetry) {
   const adapter = createMockAdapter();
+  const state = createMockState();
   const chat = new Chat({
     adapters: { slack: adapter },
     logger: mockLogger,
-    state: createMockState(),
+    state,
     telemetry,
     userName: "bot",
   });
-  return { adapter, chat };
+  return { adapter, chat, state };
 }
 
 describe("OpenTelemetry", () => {
@@ -140,6 +147,224 @@ describe("OpenTelemetry", () => {
     ]) {
       expect(data).not.toContain(value);
     }
+  });
+
+  function spans(name: string) {
+    return exporter.getFinishedSpans().filter((s) => s.name === name);
+  }
+
+  it("keeps a listener started during initialization out of the first webhook's trace", async () => {
+    const { adapter, chat } = setup(new OpenTelemetry());
+    chat.onNewMention(() => undefined);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let polling: Promise<void> | undefined;
+    vi.mocked(adapter.initialize).mockImplementation(async () => {
+      polling = (async () => {
+        await gate;
+        const polled = createTestMessage("polled", "@slack-bot hello", {
+          threadId: "slack:C123:polled",
+        });
+        await chat.processMessage(adapter, polled.threadId, polled);
+      })();
+    });
+
+    await chat.webhooks.slack(new Request("https://example.com"));
+    expect(adapter.initialize).toHaveBeenCalledOnce();
+    release();
+    await polling;
+
+    const webhook = span("chat.webhook");
+    const processing = span("chat.processMessage");
+    expect(processing.parentSpanContext).toBeUndefined();
+    expect(processing.spanContext().traceId).not.toBe(
+      webhook.spanContext().traceId
+    );
+  });
+
+  it("ends a lock-conflict drop as dropped while processMessage still rejects", async () => {
+    const { adapter, chat, state } = setup(new OpenTelemetry());
+    const handler = vi.fn();
+    chat.onNewMention(handler);
+    vi.mocked(state.acquireLock).mockResolvedValueOnce(null);
+    const message = createTestMessage("locked", "@slack-bot hello");
+    await expect(
+      chat.processMessage(adapter, message.threadId, message)
+    ).rejects.toBeInstanceOf(LockError);
+    expect(handler).not.toHaveBeenCalled();
+    const processing = span("chat.processMessage");
+    expect(processing.status.code).toBe(SpanStatusCode.UNSET);
+    expect(processing.attributes["chat.outcome"]).toBe("dropped");
+  });
+
+  it("keeps a LockError from application code as a span error", async () => {
+    const { adapter, chat } = setup(new OpenTelemetry());
+    const failure = new LockError("thrown by a handler");
+    chat.onNewMention(() => {
+      throw failure;
+    });
+    const message = createTestMessage("id", "@slack-bot hello");
+    await expect(
+      chat.processMessage(adapter, message.threadId, message)
+    ).rejects.toBe(failure);
+    const processing = span("chat.processMessage");
+    expect(processing.status.code).toBe(SpanStatusCode.ERROR);
+    expect(processing.attributes["chat.outcome"]).toBe("error");
+  });
+
+  it("keeps a failing onLockConflict callback as a span error", async () => {
+    const adapter = createMockAdapter();
+    const state = createMockState();
+    const failure = new Error("resolver failed");
+    const chat = new Chat({
+      adapters: { slack: adapter },
+      logger: mockLogger,
+      onLockConflict: () => {
+        throw failure;
+      },
+      state,
+      telemetry: new OpenTelemetry(),
+      userName: "bot",
+    });
+    vi.mocked(state.acquireLock).mockResolvedValueOnce(null);
+    const message = createTestMessage("id", "@slack-bot hello");
+    await expect(
+      chat.processMessage(adapter, message.threadId, message)
+    ).rejects.toBe(failure);
+    expect(span("chat.processMessage").status.code).toBe(SpanStatusCode.ERROR);
+  });
+
+  it("routes processMessage through handleIncomingMessage with one span per delivery", async () => {
+    const { adapter, chat } = setup(new OpenTelemetry());
+    const handler = vi.fn();
+    chat.onNewMention(handler);
+    const incoming = vi.spyOn(chat, "handleIncomingMessage");
+    const message = createTestMessage("first", "@slack-bot hello");
+
+    await chat.processMessage(adapter, message.threadId, async () => message);
+    expect(incoming).toHaveBeenCalledExactlyOnceWith(
+      adapter,
+      message.threadId,
+      message
+    );
+    expect(handler).toHaveBeenCalledOnce();
+    expect(spans("chat.processMessage")).toHaveLength(1);
+    expect(spans("chat.deduplicate")).toHaveLength(1);
+
+    const direct = createTestMessage("second", "@slack-bot hello");
+    await chat.handleIncomingMessage(adapter, direct.threadId, direct);
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect(spans("chat.processMessage")).toHaveLength(2);
+  });
+
+  it("traces a delivery that skips deduplication once, without the public entry point", async () => {
+    const { adapter, chat } = setup(new OpenTelemetry());
+    const handler = vi.fn();
+    chat.onNewMention(handler);
+    const incoming = vi.spyOn(chat, "handleIncomingMessage");
+    const message = createTestMessage("id", "@slack-bot hello");
+    for (const _ of [1, 2]) {
+      await chat.processMessage(adapter, message.threadId, message, {
+        deduplicate: false,
+      });
+    }
+    expect(incoming).not.toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect(spans("chat.processMessage")).toHaveLength(2);
+    expect(spans("chat.deduplicate")).toHaveLength(0);
+  });
+
+  it("traces a later direct delivery of a message an override filtered out", async () => {
+    const { adapter, chat } = setup(new OpenTelemetry());
+    const handler = vi.fn();
+    chat.onNewMention(handler);
+    const message = createTestMessage("id", "@slack-bot hello");
+    const incoming = vi
+      .spyOn(chat, "handleIncomingMessage")
+      .mockResolvedValueOnce(undefined);
+    await chat.processMessage(adapter, message.threadId, message);
+    expect(handler).not.toHaveBeenCalled();
+    expect(spans("chat.processMessage")).toHaveLength(1);
+
+    await chat.handleIncomingMessage(adapter, message.threadId, message);
+    expect(incoming).toHaveBeenCalledTimes(2);
+    expect(handler).toHaveBeenCalledOnce();
+    expect(spans("chat.processMessage")).toHaveLength(2);
+  });
+
+  it("keeps one span when an override defers and forwards a copy of the message", async () => {
+    const forwarded: string[] = [];
+    class Wrapping extends Chat {
+      override async handleIncomingMessage(
+        ...[adapter, threadId, message]: Parameters<
+          Chat["handleIncomingMessage"]
+        >
+      ) {
+        await Promise.resolve();
+        forwarded.push(message.id);
+        const copy = createTestMessage(message.id, message.text, { threadId });
+        await super.handleIncomingMessage(adapter, threadId, copy);
+      }
+    }
+    const adapter = createMockAdapter();
+    const chat = new Wrapping({
+      adapters: { slack: adapter },
+      logger: mockLogger,
+      state: createMockState(),
+      telemetry: new OpenTelemetry(),
+      userName: "bot",
+    });
+    const handled: string[] = [];
+    chat.onNewMention(async (_, message) => {
+      handled.push(message.id);
+      if (message.id === "outer") {
+        const nested = createTestMessage("nested", "@slack-bot hello", {
+          threadId: "slack:C123:nested",
+        });
+        await chat.handleIncomingMessage(adapter, nested.threadId, nested);
+      }
+    });
+    const outer = createTestMessage("outer", "@slack-bot hello", {
+      threadId: "slack:C123:outer",
+    });
+    const other = createTestMessage("other", "@slack-bot hello", {
+      threadId: "slack:C123:other",
+    });
+    await Promise.all([
+      chat.processMessage(adapter, outer.threadId, outer),
+      chat.processMessage(adapter, other.threadId, other),
+    ]);
+    expect([...forwarded].sort()).toEqual(["nested", "other", "outer"]);
+    expect([...handled].sort()).toEqual(["nested", "other", "outer"]);
+    const processing = spans("chat.processMessage");
+    expect(processing).toHaveLength(3);
+    const handlers = spans("chat.onNewMention");
+    expect(handlers).toHaveLength(3);
+    const nestedParents = processing.filter((s) =>
+      handlers.some(
+        (h) => h.spanContext().spanId === s.parentSpanContext?.spanId
+      )
+    );
+    expect(nestedParents).toHaveLength(1);
+    expect(
+      processing.filter((s) => s.parentSpanContext === undefined)
+    ).toHaveLength(2);
+  });
+
+  it("marks the processMessage span as an error when the message factory rejects", async () => {
+    const { adapter, chat } = setup(new OpenTelemetry());
+    const incoming = vi.spyOn(chat, "handleIncomingMessage");
+    const failure = new Error("fetch failed");
+    await expect(
+      chat.processMessage(adapter, "slack:C123:thread", () =>
+        Promise.reject(failure)
+      )
+    ).rejects.toBe(failure);
+    expect(incoming).not.toHaveBeenCalled();
+    expect(spans("chat.processMessage")).toHaveLength(1);
+    expect(span("chat.processMessage").status.code).toBe(SpanStatusCode.ERROR);
   });
 
   it("keeps concurrent handlers in their caller's active trace", async () => {
@@ -295,6 +520,44 @@ describe("OpenTelemetry", () => {
     expect(end).toHaveBeenCalledWith({ error: false, attributes: undefined });
   });
 
+  it("ends a span without the error flag only when describeError returns attributes", async () => {
+    const end = vi.fn();
+    const telemetry: ChatTelemetry = { startSpan: () => ({ end }) };
+    const failure = new Error("expected");
+    const run = (
+      describeError: (error: unknown) => ChatSpanAttributes | undefined
+    ) =>
+      traceOperation(
+        telemetry,
+        "chat.processMessage",
+        { "chat.platform": "slack" },
+        () => Promise.reject(failure),
+        undefined,
+        describeError
+      );
+
+    await expect(
+      run((error) =>
+        error === failure ? { "chat.outcome": "dropped" } : undefined
+      )
+    ).rejects.toBe(failure);
+    expect(end).toHaveBeenLastCalledWith({
+      error: false,
+      attributes: { "chat.outcome": "dropped" },
+    });
+
+    await expect(run(() => undefined)).rejects.toBe(failure);
+    expect(end).toHaveBeenLastCalledWith({ error: true });
+
+    await expect(
+      run(() => {
+        throw new Error("describeError failed");
+      })
+    ).rejects.toBe(failure);
+    expect(end).toHaveBeenLastCalledWith({ error: true });
+    expect(end).toHaveBeenCalledTimes(3);
+  });
+
   it("marks chat.webhook ERROR without an HTTP status when the adapter throws", async () => {
     const { adapter, chat } = setup(new OpenTelemetry());
     const failure = new Error("adapter crashed");
@@ -383,7 +646,7 @@ describe("OpenTelemetry", () => {
 
   it("wraps modal and lifecycle events in chat.process* parent spans", async () => {
     const { adapter, chat } = setup(new OpenTelemetry());
-    chat.onModalSubmit("feedback", () => ({ action: "clear" }));
+    chat.onModalSubmit("feedback", async () => ({ action: "clear" }));
     chat.onModalClose("feedback", () => {
       throw new Error("close failed");
     });
@@ -427,16 +690,17 @@ describe("OpenTelemetry", () => {
       {
         adapter,
         threadId: "slack:C123:t1",
+        threadTs: "t1",
         channelId: "slack:C123",
         userId: "U1",
         context: {},
-        raw: {},
       },
       { waitUntil }
     );
     chat.processInstalled(
       {
         adapter,
+        action: "add",
         id: "act-1",
         conversationId: "conv-1",
         channelId: "slack:C123",
