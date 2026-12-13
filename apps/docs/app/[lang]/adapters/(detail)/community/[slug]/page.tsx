@@ -17,6 +17,10 @@ import {
   getReadme,
 } from "@/lib/geistdocs/adapter-readme";
 import { adaptersSource } from "@/lib/geistdocs/adapters-source";
+import {
+  AdapterPrompt,
+  adapterPromptToc,
+} from "../../../components/adapter-prompt";
 import { ReadmeContent } from "../../../components/readme-content";
 
 const EXTERNAL_HREF_PATTERN = /^https?:\/\//i;
@@ -164,7 +168,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
         ),
       }}
       tableOfContentPopover={{ enabled: false }}
-      toc={page.data.toc}
+      toc={[adapterPromptToc, ...page.data.toc]}
     >
       <DocsBody>
         <JsonLd data={jsonLd} />
@@ -187,6 +191,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
           tagline={data.tagline}
         />
         {adapter ? <CommunityNotice adapter={adapter} /> : null}
+        <AdapterPrompt adapter={data} markdownPath={markdownPath} />
         {renderBody()}
       </DocsBody>
     </DocsPage>
