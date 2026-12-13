@@ -1,6 +1,5 @@
 "use client";
 
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Children,
   type ComponentPropsWithoutRef,
@@ -25,12 +24,6 @@ type CommandPromptContextValue = {
   copyActiveValue: () => void;
   activeCopyValue: string;
   setActiveCopyValue: (value: string) => void;
-  commandWidth?: number;
-  setCommandWidth: (value: number | undefined) => void;
-  isOverflowing: boolean;
-  setIsOverflowing: (value: boolean) => void;
-  canShowGradient: boolean;
-  setCanShowGradient: (value: boolean) => void;
 };
 
 const CommandPromptContext = createContext<CommandPromptContextValue | null>(
@@ -69,9 +62,6 @@ export function CommandPromptRoot({
   );
   const [copied, setCopied] = useState(false);
   const [activeCopyValue, setActiveCopyValue] = useState("");
-  const [commandWidth, setCommandWidth] = useState<number>();
-  const [isOverflowing, setIsOverflowing] = useState(false);
-  const [canShowGradient, setCanShowGradient] = useState(true);
   const timeoutRef = useRef<ReturnType<typeof setTimeout>>(null);
   const value = valueProp ?? uncontrolledValue;
 
@@ -113,12 +103,6 @@ export function CommandPromptRoot({
         copyActiveValue,
         activeCopyValue,
         setActiveCopyValue,
-        commandWidth,
-        setCommandWidth,
-        isOverflowing,
-        setIsOverflowing,
-        canShowGradient,
-        setCanShowGradient,
       }}
     >
       <div
@@ -200,29 +184,22 @@ export function CommandPromptSurface({
   onClick?: ComponentPropsWithoutRef<"div">["onClick"];
 }): JSX.Element {
   const context = useCommandPromptContext("CommandPrompt.Surface");
-  const shouldReduceMotion = useReducedMotion();
 
   return (
-    <motion.div
+    <div
       className={cn(
         "relative flex items-center group gap-1 material-small transition-colors pl-5 py-2 pr-3 max-w-[calc(100vw-48px)] rounded-full",
         className
       )}
-      layout
       onClick={(event) => {
         onClick?.(event);
         if (event.defaultPrevented) return;
         if (window.getSelection()?.toString()) return;
         context.copyActiveValue();
       }}
-      transition={
-        shouldReduceMotion
-          ? { duration: 0 }
-          : { type: "spring", bounce: 0, duration: 0.4 }
-      }
     >
       {children}
-    </motion.div>
+    </div>
   );
 }
 
@@ -252,25 +229,19 @@ export function CommandPromptViewport({
   className?: string;
   children: ReactNode;
 }): JSX.Element {
-  const context = useCommandPromptContext("CommandPrompt.Viewport");
-  const shouldReduceMotion = useReducedMotion();
-  const {
-    commandWidth,
-    canShowGradient,
-    isOverflowing,
-    setActiveCopyValue,
-    setCanShowGradient,
-    setCommandWidth,
-    setIsOverflowing,
-  } = context;
-  const measureRef = useRef<HTMLSpanElement>(null);
-  const scrollObserverCleanup = useRef<(() => void) | null>(null);
+  const { value, setActiveCopyValue } = useCommandPromptContext(
+    "CommandPrompt.Viewport"
+  );
+  const viewportRef = useRef<HTMLSpanElement>(null);
+  const contentRef = useRef<HTMLSpanElement>(null);
+  const [width, setWidth] = useState<number>();
+  const [isOverflowing, setIsOverflowing] = useState(false);
   const items = Children.toArray(children)
     .filter((child): child is React.ReactElement<CommandPromptContentProps> =>
       isValidElement<CommandPromptContentProps>(child)
     )
     .map((child) => child.props);
-  const activeItem = items.find((item) => item.value === context.value);
+  const activeItem = items.find((item) => item.value === value);
   const command = activeItem?.children ?? null;
   const fallbackCopyValue =
     typeof command === "string" || typeof command === "number"
@@ -284,110 +255,56 @@ export function CommandPromptViewport({
   const copyValue = activeItem?.copyValue ?? fallbackCopyValue;
 
   useLayoutEffect(() => {
-    setIsOverflowing(false);
-    setCanShowGradient(Boolean(shouldReduceMotion));
-  }, [copyValue, setCanShowGradient, setIsOverflowing, shouldReduceMotion]);
-
-  useEffect(() => {
     setActiveCopyValue(copyValue);
-
-    return () => {
-      setIsOverflowing(false);
-      scrollObserverCleanup.current?.();
-      scrollObserverCleanup.current = null;
-    };
-  }, [copyValue, setActiveCopyValue, setIsOverflowing]);
+  }, [copyValue, setActiveCopyValue]);
 
   useLayoutEffect(() => {
-    if (!measureRef.current) return;
+    const viewport = viewportRef.current;
+    const content = contentRef.current;
+    if (!viewport || !content) return;
 
-    setCommandWidth(measureRef.current.getBoundingClientRect().width);
-  }, [command, copyValue, setCommandWidth]);
+    // The font can load after hydration, and the pill can shrink on narrow screens.
+    const measure = () => {
+      setWidth(content.getBoundingClientRect().width);
+      setIsOverflowing(viewport.scrollWidth > viewport.clientWidth);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [copyValue]);
 
   return (
-    <motion.span
-      animate={
-        commandWidth === undefined
-          ? undefined
-          : { width: shouldReduceMotion ? "auto" : commandWidth }
-      }
+    <span
       className={cn(
-        "relative block min-w-0 overflow-hidden text-label-14-mono! text-gray-1000",
+        "relative block min-w-0 overflow-hidden text-label-14-mono! text-gray-1000 motion-safe:transition-[width] motion-safe:duration-300",
         className
       )}
-      initial={false}
-      onAnimationComplete={() => {
-        setCanShowGradient(true);
-      }}
-      transition={
-        shouldReduceMotion
-          ? { duration: 0 }
-          : { type: "spring", bounce: 0, duration: 0.4 }
-      }
+      style={{ width }}
     >
       <span
-        aria-hidden
-        className="pointer-events-none invisible absolute whitespace-nowrap"
-        ref={measureRef}
+        className="block overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        key={copyValue}
+        ref={viewportRef}
       >
-        {command}
+        <span
+          className={cn(
+            "inline-block w-max py-2 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-150",
+            activeItem?.className
+          )}
+          ref={contentRef}
+        >
+          {command}
+        </span>
       </span>
-      <AnimatePresence initial={false} mode="wait">
-        {Children.toArray(children).map((child) => {
-          if (!isValidElement<CommandPromptContentProps>(child)) return null;
-          if (child.props.value !== context.value) return null;
-
-          return (
-            <motion.span
-              animate={{ opacity: 1, filter: "blur(0px)" }}
-              className={cn(
-                "block whitespace-nowrap min-w-0 py-2",
-                canShowGradient && isOverflowing
-                  ? "overflow-x-auto"
-                  : "overflow-x-hidden",
-                child.props.className
-              )}
-              exit={{ opacity: 0, filter: "blur(1px)" }}
-              initial={{ opacity: 0, filter: "blur(1px)" }}
-              key={copyValue}
-              ref={(element) => {
-                scrollObserverCleanup.current?.();
-                scrollObserverCleanup.current = null;
-                if (!element) return;
-
-                const checkOverflow = () => {
-                  setIsOverflowing(element.scrollWidth > element.clientWidth);
-                };
-
-                checkOverflow();
-                const observer = new ResizeObserver(checkOverflow);
-                observer.observe(element);
-                scrollObserverCleanup.current = () => observer.disconnect();
-              }}
-              transition={
-                shouldReduceMotion ? { duration: 0 } : { duration: 0.15 }
-              }
-            >
-              {child.props.children}
-            </motion.span>
-          );
-        })}
-      </AnimatePresence>
-      <AnimatePresence>
-        {canShowGradient && isOverflowing && (
-          <motion.span
-            animate={{ opacity: 1 }}
-            aria-hidden
-            className="pointer-events-none block z-10 absolute right-0 bg-gradient-to-r from-transparent to-background-100 top-0 bottom-0 w-4"
-            exit={{ opacity: 0 }}
-            initial={{ opacity: 0 }}
-            transition={
-              shouldReduceMotion ? { duration: 0 } : { duration: 0.2 }
-            }
-          />
-        )}
-      </AnimatePresence>
-    </motion.span>
+      {isOverflowing && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 right-0 w-4 bg-gradient-to-r from-transparent to-background-100"
+        />
+      )}
+    </span>
   );
 }
 
@@ -403,7 +320,6 @@ export function CommandPromptCopy({
   ...props
 }: ComponentPropsWithoutRef<"button">): JSX.Element {
   const context = useCommandPromptContext("CommandPrompt.Copy");
-  const shouldReduceMotion = useReducedMotion();
 
   return (
     <button
@@ -423,66 +339,12 @@ export function CommandPromptCopy({
       type="button"
       {...props}
     >
-      <AnimatePresence initial={false}>
-        {!context.copied && (
-          <motion.span
-            animate={{
-              opacity: 1,
-              transform: "scale(1)",
-              filter: "blur(0px)",
-            }}
-            className="absolute inset-0 flex items-center justify-center"
-            exit={{
-              opacity: 0,
-              transform: "scale(0.5)",
-              filter: "blur(1px)",
-            }}
-            initial={{
-              opacity: 0,
-              transform: "scale(0.5)",
-              filter: "blur(1px)",
-            }}
-            key="copy"
-            transition={
-              shouldReduceMotion
-                ? { duration: 0 }
-                : { duration: 0.2, ease: [0.23, 1, 0.32, 1] }
-            }
-          >
-            <IconCopy className="block" size={16} />
-          </motion.span>
-        )}
-      </AnimatePresence>
-      <AnimatePresence initial={false}>
-        {context.copied && (
-          <motion.span
-            animate={{
-              opacity: 1,
-              transform: "scale(1)",
-              filter: "blur(0px)",
-            }}
-            className="absolute inset-0 flex items-center justify-center"
-            exit={{
-              opacity: 0,
-              transform: "scale(0.5)",
-              filter: "blur(1px)",
-            }}
-            initial={{
-              opacity: 0,
-              transform: "scale(0.5)",
-              filter: "blur(1px)",
-            }}
-            key="check"
-            transition={
-              shouldReduceMotion
-                ? { duration: 0 }
-                : { duration: 0.2, ease: [0.23, 1, 0.32, 1] }
-            }
-          >
-            <IconCheck className="block" size={16} />
-          </motion.span>
-        )}
-      </AnimatePresence>
+      <span
+        className="flex items-center justify-center motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-50 motion-safe:duration-200"
+        key={context.copied ? "check" : "copy"}
+      >
+        {context.copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+      </span>
     </button>
   );
 }

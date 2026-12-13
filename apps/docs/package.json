@@ -26,7 +26,6 @@
     "fumadocs-ui": "16.2.2",
     "geist": "^1.7.1",
     "lucide-react": "^0.555.0",
-    "motion": "^12.23.25",
     "next": "16.4.6",
     "radix-ui": "latest",
     "react": "^19.2.3",
@@ -34,7 +33,7 @@
     "shiki": "^4.6.0",
     "sonner": "^2.0.7",
     "streamdown": "^2.8.0",
-    "tailwind-merge": "^3.4.0",
+    "tailwind-merge": "^3.7.0",
     "zod": "^4.1.13"
   },
   "devDependencies": {
