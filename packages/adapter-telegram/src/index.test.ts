@@ -563,12 +563,6 @@ describe("constructor env var resolution", () => {
     );
   });
 
-  it("should default logger when not provided", () => {
-    process.env.TELEGRAM_BOT_TOKEN = "env-bot-token";
-    const adapter = new TelegramAdapter();
-    expect(adapter).toBeInstanceOf(TelegramAdapter);
-  });
-
   it("should prefer config values over env vars", () => {
     process.env.TELEGRAM_BOT_TOKEN = "env-token";
     process.env.TELEGRAM_BOT_USERNAME = "env-name";

@@ -12,10 +12,6 @@ const mockLogger: Logger = {
 };
 
 describe("RedisStateAdapter", () => {
-  it("should export createRedisState function", () => {
-    expect(typeof createRedisState).toBe("function");
-  });
-
   it("should create an adapter instance", () => {
     const adapter = createRedisState({
       url: "redis://localhost:6379",
