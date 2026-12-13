@@ -31,6 +31,9 @@ export const config = defineConfig({
       route: "/adapters",
     },
   ],
+  webmcp: {
+    enabled: true,
+  },
   ai: {
     enabled: false,
   },

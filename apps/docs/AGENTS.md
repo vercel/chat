@@ -61,7 +61,7 @@ Use these instructions when an AI coding agent edits this app.
 - Preserve markdown negotiation unless the task explicitly changes AI-readable output. This site serves `/agents.md`, `/llms.txt`, `/llms-full.txt`, `/sitemap.md`, and per-page Markdown for `.md`, `.mdx`, `Accept: text/markdown`, and AI-agent requests across both the `/docs` and `/adapters` families.
 - When adding custom proxy behavior, prefer `before`, `after`, and `markdownRoutes` options on `createProxy` instead of replacing the proxy. This site maps `/docs/*` and `/adapters/*` explicitly because the two families use different markdown route handlers.
 - `llms.txt` is a curated index with section descriptions; do not replace it with the concatenated `createLlmsRoute` output. `llms-full.txt` serves the concatenated corpus.
-- `/.well-known/mcp.json` intentionally returns 404; no MCP server is configured for this site.
+- WebMCP exposes `search_docs` through `/api/mcp` and `read_current_page` in the browser. The separate discovery manifest at `/.well-known/mcp.json` still returns 404.
 - `/sitemap.xml` is served by an external rewrite in `next.config.ts`, not an app route.
 
 ## Package updates
