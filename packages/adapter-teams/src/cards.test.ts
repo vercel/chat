@@ -521,6 +521,18 @@ describe("cardToAdaptiveCard with text color", () => {
     expect(Object.keys(renderText("Status", { color }))).not.toContain("color");
   });
 
+  // `Object.hasOwn` coerces its key, and `["good"]` coerces to "good".
+  it("drops a color that isn't a string on both converters", () => {
+    const color = ["good"] as unknown as TextOptions["color"];
+    const primitives = primitivesCardToAdaptiveCard({
+      children: [{ color, content: "Status", type: "text" }],
+      type: "card",
+    }).body[0] as Record<string, unknown>;
+
+    expect(Object.keys(primitives)).not.toContain("color");
+    expect(Object.keys(renderText("Status", { color }))).not.toContain("color");
+  });
+
   it.each([
     "default",
     "accent",
