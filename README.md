@@ -82,6 +82,30 @@ const slackSecrets = getSecretEnvVars("slack").map((envVar) => envVar.key);
 
 See the [Adapter Catalog docs](https://chat-sdk.dev/docs/adapter-catalog) for the full API.
 
+## Observability
+
+Trace a webhook through its handler to the outgoing reply, or use metrics to track latency, errors, and dropped messages across requests. Install the optional OpenTelemetry API peer and add `telemetry` to your bot:
+
+```bash
+npm install @opentelemetry/api@^1.9.0
+```
+
+```typescript
+import { Chat } from "chat";
+import { OpenTelemetry } from "chat/otel";
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createRedisState } from "@chat-adapter/state-redis";
+
+const bot = new Chat({
+  userName: "mybot",
+  adapters: { slack: createSlackAdapter() },
+  state: createRedisState(),
+  telemetry: new OpenTelemetry(),
+});
+```
+
+`chat/otel` uses your application's tracer and meter providers. Configure exporters at server startup, not in `new Chat()`. See the [Observability docs](https://chat-sdk.dev/docs/observability) for setup, logging, and debugging guides.
+
 ## Features
 
 - [**Event handlers**](https://chat-sdk.dev/docs/usage) — mentions, messages, reactions, button clicks, slash commands, modals

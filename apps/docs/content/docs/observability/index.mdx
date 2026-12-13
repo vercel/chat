@@ -1,0 +1,33 @@
+---
+title: Overview
+description: Choose logs, traces, or metrics to understand what happens between an incoming webhook and a bot reply.
+type: overview
+related:
+  - /docs/usage
+  - /docs/handling-events
+  - /docs/error-handling
+---
+
+A `200` response can mean the platform received an acknowledgment while your bot is still composing its reply. To find out what happened next, start with the question you need to answer.
+
+| Question | Where to look |
+|---|---|
+| Why didn't the bot reply to this message? | [Logs](/docs/observability/logging) show routing decisions and errors. |
+| Did the handler or the outgoing post take longer? | [Traces](/docs/observability/opentelemetry) show individual operations and how they overlap. |
+| Are failures increasing across conversations? | [Metrics](/docs/observability/reference#metrics) count outcomes and measure latency across requests. |
+
+If you're investigating a specific failure, start with [Debugging](/docs/observability/debugging).
+
+## Follow a reply
+
+For a new mention, the platform adapter verifies the webhook and hands the message to Chat SDK. The SDK checks for duplicates, applies your [concurrency strategy](/docs/concurrency), and chooses a handler. Your handler might call `thread.post()` to reply.
+
+With [`waitUntil`](/docs/usage#webhook-routing), the webhook can return before the handler finishes. Compare `chat.webhook` with `chat.onNewMention` and `chat.thread.post` in the same trace. A fast webhook and a slow post point to different parts of the request.
+
+## Choose an integration
+
+`Chat` uses an info-level console logger by default. Set `logger` to change log output. Set `telemetry` to opt into traces and metrics. You can use either option independently or both together.
+
+Try [OpenTelemetry locally](/docs/observability/opentelemetry#try-it-locally) without a messaging account, or [compare integrations](/docs/observability/integrations) to choose between Vercel Observability, AI SDK, evlog, and PostHog.
+
+The [reference](/docs/observability/reference) lists span names, metric units, attributes, and the hooks you can implement for a different provider.

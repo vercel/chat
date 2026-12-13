@@ -1,0 +1,11 @@
+{
+  "title": "Observability",
+  "pages": [
+    "index",
+    "logging",
+    "opentelemetry",
+    "(integrations)",
+    "debugging",
+    "reference"
+  ]
+}

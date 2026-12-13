@@ -8,6 +8,11 @@ export const geistdocsSource = createSource({
   config,
   id: "docs",
   label: "Docs",
+  // The route group keeps guide URLs flat. Give only its index a distinct URL.
+  slugs: ({ path, slugs }) =>
+    path === "observability/(integrations)/index.mdx"
+      ? [...slugs, "integrations"]
+      : slugs,
   markdown: {
     components: { VercelConnectTable: vercelConnectTableMarkdown },
   },

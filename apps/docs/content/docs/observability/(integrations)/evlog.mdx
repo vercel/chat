@@ -1,0 +1,97 @@
+---
+title: evlog
+description: Log each webhook as a structured event and match it to the work your bot runs after responding.
+type: guide
+prerequisites:
+  - /docs/usage
+related:
+  - /docs/observability/logging
+  - /docs/observability/opentelemetry
+  - /docs/observability/posthog
+---
+
+Use [evlog](https://www.evlog.dev/learn/wide-events) to record the platform, HTTP status, and duration in one log entry per webhook. A `200` tells you the adapter acknowledged the delivery. To find out whether the bot replied, [correlate the request with background work](#correlate-background-work).
+
+## Log a Next.js webhook
+
+Start with a [configured bot](/docs/usage) exported as `bot` from `src/lib/bot.ts`. This example uses the Next.js App Router on Node.js with `@/*` mapped to `src/*`. For evlog 2.39.0, use Next.js 16.4.5 or later.
+
+Install evlog in your bot project:
+
+```bash
+pnpm add evlog
+```
+
+Create the [Next.js integration](https://www.evlog.dev/integrate/frameworks/nextjs) once. Redact raw errors, paths, and incoming request IDs because they can contain private data.
+
+```typescript title="src/lib/evlog.ts" lineNumbers
+import { createEvlog } from "evlog/next";
+
+export const { createError, useLogger, withEvlog } = createEvlog({
+  service: "nextjs-chat",
+  redact: { paths: ["error", "path", "requestId"] },
+});
+```
+
+Wrap the `POST` handler with `withEvlog`. Call `useLogger()` inside the handler so each request gets its own event. Keep any `GET` handler your platform needs for verification.
+
+```typescript title="src/app/api/webhooks/[platform]/route.ts" lineNumbers
+import { after } from "next/server";
+import { bot } from "@/lib/bot";
+import { createError, useLogger, withEvlog } from "@/lib/evlog";
+
+type Platform = keyof typeof bot.webhooks;
+type Context = { params: Promise<{ platform: string }> };
+
+export const POST = withEvlog(async (request: Request, { params }: Context) => {
+  const { platform } = await params;
+  const log = useLogger();
+  log.set({ route: "webhook" });
+
+  const handler = Object.hasOwn(bot.webhooks, platform)
+    ? bot.webhooks[platform as Platform]
+    : undefined;
+  if (!handler) {
+    const code = "UNKNOWN_PLATFORM";
+    log.set({ errorCode: code });
+    throw createError({
+      status: 404,
+      code,
+      message: "Unknown platform",
+      why: "No adapter is configured for this platform.",
+      fix: "Check the webhook URL against the registered adapters.",
+    });
+  }
+
+  log.set({ platform });
+  return handler(request, { waitUntil: (task) => after(task) });
+});
+```
+
+Only the route's own lookup failure uses [`createError`](https://www.evlog.dev/learn/structured-errors). Its guidance is public. Pass the original request to the adapter and return its response unchanged, including verification challenges and error responses.
+
+The adapter passes an existing promise to `waitUntil`. Next.js [`after`](https://nextjs.org/docs/app/api-reference/functions/after) lets that work continue after the response, up to the function's timeout. It doesn't retry failed work.
+
+## Verify the route
+
+With your development server running, send a request for an unconfigured platform:
+
+```bash
+curl -i -X POST http://localhost:3000/api/webhooks/missing
+```
+
+Expect HTTP `404` with `data.code` set to `UNKNOWN_PLATFORM`, plus `data.why` and `data.fix`. Look for `errorCode: UNKNOWN_PLATFORM` in the server console. Then send a real webhook from a configured platform and check the event's `platform` and `status`.
+
+## Correlate background work
+
+Once evlog emits the request event, it ignores further updates to that logger. The route above logs the acknowledgment only. The [Next.js example](https://github.com/vercel/chat/tree/main/examples/nextjs-chat) uses an application-level [logger bridge](https://github.com/vercel/chat/blob/main/examples/nextjs-chat/src/lib/logging.ts) to capture later activity:
+
+1. Pass the bridge's `logger` to `new Chat({ ...config, logger })`. It implements the [Chat SDK logger interface](/docs/observability/logging) and uses `AsyncLocalStorage` to find the current delivery on each call.
+2. In the route, import `runChat` from the bridge and replace `log.set({ platform })` and the `return` statement with `return runChat(log, platform, (options) => handler(request, options), after);`. The helper adds a generated `deliveryId` to the request and switches to a separate `chat.background` event when the adapter calls `waitUntil`.
+3. Match the two events by `deliveryId`. Check `level` and `failedOperation` on the background event. Chat SDK can log a handler error even when the promise passed to `waitUntil` resolves.
+
+Keep raw SDK arguments, message text, credentials, and provider exceptions out of both events. Review operation labels before forwarding them, too.
+
+The [Nuxt example](https://github.com/vercel/chat/tree/main/examples/nuxt-chat) uses the same pattern with [`evlog/nuxt`](https://www.evlog.dev/integrate/frameworks/nuxt), `useLogger(event)`, and `event.waitUntil(task)`. In either example, open `/chat`, send `post-card`, and select **Say Hello**. Look for `dm` and `action.hello` in `eventType`.
+
+To follow a reply across spans, [configure OpenTelemetry](/docs/observability/opentelemetry) and pass `telemetry: new OpenTelemetry()` from `chat/otel` to `Chat`. In the examples, set `CHAT_OTEL_ENABLED=1` and restart the app. If the active span is recording, `chatEvent()` adds its `traceId` to the log. The flag alone doesn't configure a tracer provider or exporter.

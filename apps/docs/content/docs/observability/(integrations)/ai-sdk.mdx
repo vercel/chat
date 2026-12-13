@@ -1,0 +1,142 @@
+---
+title: AI SDK
+description: Trace model calls, tools, and message delivery together to find out why a bot reply was slow or missing.
+type: guide
+prerequisites:
+  - /docs/observability/opentelemetry
+related:
+  - /docs/ai
+  - /docs/streaming
+  - /docs/observability/debugging
+  - /docs/observability/reference
+---
+
+A slow `thread.post()` doesn't always mean the messaging platform is slow. When you stream a reply, the post also waits for the model to produce text. Enable both integrations to see generation and delivery on the same timeline.
+
+## What each SDK measures
+
+| Question | Chat SDK (`chat/otel`) | AI SDK (`@ai-sdk/otel`) |
+|---|---|---|
+| Did the message reach my code? | Shows the webhook, duplicate check, lock attempts, and handler selection. | Starts when you call the AI SDK. It can't explain why a handler never ran. |
+| Why was the reply slow? | Measures the handler and outgoing post, including time spent consuming a stream. | Breaks generation into steps, model calls, and tool executions. Reports time to first output for streaming calls. |
+| Did the model finish? | Sees the handler's outcome, not token usage or the model's finish reason. | Reports finish reasons and available token counts. A completed generation doesn't confirm that the platform accepted the reply. |
+| Is this happening across requests? | Counts webhook and handler failures, duplicate messages, drops, and lock contention. | Records inference duration per model call. One handler can make several calls. |
+
+## Connect both integrations
+
+Start with a [bot configured for OpenTelemetry](/docs/observability/opentelemetry#enable-opentelemetry). Both integrations use your server's tracer provider and active context. Use one context manager and exporter setup, not a second `NodeSDK`. Configure a meter provider and reader to collect metrics as well.
+
+This example uses AI SDK 7 on Node.js 22 or later. Install the AI SDK and its OpenTelemetry integration in your bot project:
+
+```bash
+pnpm add ai@7 @ai-sdk/otel zod@4
+```
+
+Keep your existing adapters and state. Here `./config` exports your existing [Chat options](/docs/usage#configuration-options). The model string uses [AI Gateway](https://vercel.com/docs/ai-gateway/sdks-and-apis/ai-sdk). Configure `AI_GATEWAY_API_KEY` on the server or use your own model. For a test without credentials or model charges, [use the local example](#try-it-without-a-model-key).
+
+```typescript title="src/lib/bot.ts" lineNumbers
+import { OpenTelemetry as AITelemetry } from "@ai-sdk/otel";
+import { streamText } from "ai";
+import { Chat } from "chat";
+import { OpenTelemetry as ChatOTel } from "chat/otel";
+import { config } from "./config";
+
+const aiTelemetry = new AITelemetry();
+export const bot = new Chat({ ...config, telemetry: new ChatOTel() });
+
+bot.onDirectMessage(async (thread, message) => {
+  const result = streamText({
+    model: "anthropic/claude-sonnet-5",
+    prompt: message.text,
+    abortSignal: thread.signal,
+    telemetry: {
+      integrations: [aiTelemetry],
+      functionId: "bot-reply",
+      recordInputs: false,
+      recordOutputs: false,
+    },
+  });
+
+  await thread.post(result.fullStream);
+});
+```
+
+Calling `streamText` inside the handler gives the AI operation the handler's active context. Awaiting `thread.post()` keeps the handler open while Chat SDK [consumes the stream](/docs/streaming#ai-sdk-integration). You don't need to pass a trace ID through the prompt or message metadata.
+
+The `integrations` array **replaces** globally registered AI SDK integrations for this call. To instrument all supported calls instead, import `registerTelemetry` from `ai`, call `registerTelemetry(new AITelemetry())` once at server startup, and omit `integrations` from the call.
+
+<Callout type="warn">
+  [AI SDK telemetry](https://ai-sdk.dev/docs/ai-sdk-core/telemetry) records inputs and outputs by default. Set `recordInputs` and `recordOutputs` to `false` on each call that handles private data. This keeps token counts but doesn't sanitize custom metadata or application logs. Use a stable `functionId`, not a user or thread ID.
+</Callout>
+
+## Try it without a model key
+
+Start with `observe.mjs` from the [local OpenTelemetry example](/docs/observability/opentelemetry#try-it-locally). Install the AI packages above. Replace its `bot.onDirectMessage(...)` block with this code, leaving the existing request and shutdown logic in place. The [test model](https://ai-sdk.dev/docs/ai-sdk-core/testing) supplies a fixed response and token counts. Both SDKs still emit real telemetry.
+
+```javascript title="observe.mjs" lineNumbers
+const { OpenTelemetry: AITelemetry } = await import("@ai-sdk/otel");
+const { simulateReadableStream, streamText } = await import("ai");
+const { MockLanguageModelV4 } = await import("ai/test");
+
+const model = new MockLanguageModelV4({
+  modelId: "demo-model",
+  doStream: async () => ({
+    stream: simulateReadableStream({
+      chunks: [
+        { type: "text-start", id: "1" },
+        { type: "text-delta", id: "1", delta: "Hello from the model!" },
+        { type: "text-end", id: "1" },
+        {
+          type: "finish",
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: { inputTokens: { total: 3 }, outputTokens: { total: 5 } },
+        },
+      ],
+    }),
+  }),
+});
+
+const aiTelemetry = new AITelemetry();
+bot.onDirectMessage(async (thread, message) => {
+  const result = streamText({
+    model,
+    prompt: message.text,
+    abortSignal: thread.signal,
+    telemetry: {
+      integrations: [aiTelemetry],
+      functionId: "bot-reply",
+      recordInputs: false,
+      recordOutputs: false,
+    },
+  });
+  await thread.post(result.fullStream);
+});
+```
+
+```bash
+OTEL_TRACES_EXPORTER=console OTEL_METRICS_EXPORTER=console OTEL_LOGS_EXPORTER=none node observe.mjs
+```
+
+## Read the combined trace
+
+Look for `Hello from the model!` in the response stream. Group the spans by `traceId`, then match each span's parent ID to its parent's span ID. The console prints spans as they finish. With lock spans omitted, the example produces this tree:
+
+```text
+chat.webhook
+└── chat.processMessage
+    └── chat.onDirectMessage
+        ├── invoke_agent demo-model
+        │   └── step 1
+        │       └── chat demo-model
+        └── chat.thread.post
+```
+
+`chat demo-model` is an AI SDK provider call, not a Chat SDK post. It reports `gen_ai.usage.input_tokens` of `3` and `gen_ai.usage.output_tokens` of `5` in this example. If you add a local tool, look for `execute_tool {toolName}` under the step that ran it.
+
+- **Slow first output:** Check `gen_ai.client.operation.time_to_first_chunk` on the model span. If the first chunk arrives late, the post may be waiting on inference.
+- **Slow delivery:** If `chat.thread.post` continues long after generation ends, check adapter retries and [rate limits](/docs/error-handling#ratelimiterror). The post and generation overlap, so don't add their durations.
+- **Missing reply:** If generation succeeded, check the post's `chat.outcome`. If no AI span appears, first verify that the [expected handler ran](/docs/observability/debugging#the-webhook-returns-200-but-the-bot-does-not-reply) and that the call has an AI telemetry integration.
+
+A handler that catches a model failure and posts a fallback can still report `chat.outcome: success`. Check the AI span for the original failure. `chat.handler.errors` only counts handlers that throw or reject.
+
+For trends, compare the [Chat SDK histograms](/docs/observability/reference#metrics) `chat.handler.duration` and `chat.thread.post.duration` with `gen_ai.client.inference.duration`. All three use seconds, but they measure different operations. Inference excludes local tool execution. Use one trace to investigate a slow turn rather than subtracting percentiles across different populations.

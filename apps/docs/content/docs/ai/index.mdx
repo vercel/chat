@@ -59,6 +59,8 @@ Using TanStack AI instead? The same flow works with `toTanStackMessages` and `cr
 
 To let the model choose a table or chart instead of replying with text, [build a generative UI agent with json-render](/docs/ai/generative-ui).
 
+To see which part of a reply took the most time, [trace AI SDK calls and Chat SDK delivery together](/docs/observability/ai-sdk).
+
 ## Backwards compatibility
 
 `toAiMessages` and the related `Ai*` types are still re-exported from the top-level `chat` package so older bots keep working. Those re-exports are marked `@deprecated` in JSDoc, so your editor shows a hint pointing at `chat/ai`. To migrate, change the import:

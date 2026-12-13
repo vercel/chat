@@ -358,34 +358,4 @@ You rarely need to build these yourself, because the threads your event handlers
 
 ## Logging
 
-If you omit the `logger` option, Chat SDK uses `ConsoleLogger("info")`. Each adapter also creates its own child logger.
-
-```typescript title="lib/bot.ts" lineNumbers
-// Use defaults (ConsoleLogger at "info" level)
-const bot = new Chat({
-  // ...
-});
-
-// Or set a specific log level
-const bot = new Chat({
-  // ...
-  logger: "debug", // "debug" | "info" | "warn" | "error" | "silent"
-});
-
-// Or use a custom ConsoleLogger for child loggers
-import { ConsoleLogger } from "chat";
-
-const logger = new ConsoleLogger("info");
-const bot = new Chat({
-  // ...
-  logger,
-});
-```
-
-You can pass child loggers to adapters for prefixed log output, but adapters create their own child loggers by default:
-
-```typescript title="lib/bot.ts"
-createSlackAdapter({
-  logger: logger.child("slack"), // optional; auto-created if omitted
-});
-```
+See [Logging](/docs/observability/logging) to set a log level, give each adapter a child logger, or implement a custom logger.
