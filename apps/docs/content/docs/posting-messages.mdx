@@ -160,7 +160,10 @@ Pass an AI SDK or TanStack AI stream to `thread.post()` to stream a message in r
 ```typescript title="lib/bot.ts" lineNumbers
 import { ToolLoopAgent } from "ai";
 
-const agent = new ToolLoopAgent({ model, instructions: "You are a helpful assistant." });
+const agent = new ToolLoopAgent({
+  model: "openai/gpt-6.3-astra",
+  instructions: "You are a helpful assistant.",
+});
 const result = await agent.stream({ prompt: message.text });
 await thread.post(result.fullStream);
 ```

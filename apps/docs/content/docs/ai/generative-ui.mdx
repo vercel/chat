@@ -39,7 +39,7 @@ export const components = { Card, Text, Table, Chart };
 const catalog = defineCatalog(schema, { components });
 
 export const agent = new ToolLoopAgent({
-  model: "anthropic/claude-sonnet-5.5",
+  model: "openai/gpt-6.3-astra",
   instructions: catalog.prompt({
     customRules: [
       "Use only the user's data. If it's missing, ask for it in a Text element.",

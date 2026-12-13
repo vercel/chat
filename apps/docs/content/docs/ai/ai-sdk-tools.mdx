@@ -59,7 +59,7 @@ const chat = new Chat({
 });
 
 const result = await generateText({
-  model: "xai/grok-4.5",
+  model: "openai/gpt-6.3-astra",
   tools: createChatTools({
     chat,
     preset: "messenger",
@@ -117,7 +117,7 @@ bot.onNewMention(async (thread, message) => {
   });
 
   const result = await generateText({
-    model: "openai/gpt-5",
+    model: "openai/gpt-6.3-astra",
     tools,
     prompt: message.text,
   });
@@ -134,7 +134,7 @@ bot.onNewMention(async (thread, message) => {
   const tools = createChatTools({ chat, preset: "reader" });
 
   const result = await generateText({
-    model: "openai/gpt-5",
+    model: "openai/gpt-6.3-astra",
     tools,
     prompt: message.text,
   });
@@ -174,7 +174,7 @@ bot.onNewMention(async (thread, message) => {
   });
 
   const result = await generateText({
-    model: "openai/gpt-5",
+    model: "openai/gpt-6.3-astra",
     tools,
     prompt: message.text,
   });
@@ -230,7 +230,7 @@ import { addReaction, fetchMessages, postMessage } from "chat/ai";
 
 bot.onNewMention(async (thread, message) => {
   const result = await generateText({
-    model: "openai/gpt-5",
+    model: "openai/gpt-6.3-astra",
     tools: {
       fetchMessages: fetchMessages(chat),
       postMessage: postMessage(chat, { needsApproval: false }),

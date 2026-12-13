@@ -60,7 +60,7 @@ async function recentMessages(thread: Thread, limit = 20) {
 
 bot.onNewMention(async (thread) => {
   const stream = chat({
-    adapter: vercelGatewayText("anthropic/claude-opus-5"),
+    adapter: vercelGatewayText("openai/gpt-6.3-astra"),
     systemPrompts: ["You are a helpful assistant in a team chat workspace."],
     messages: await toTanStackMessages(await recentMessages(thread)),
   });
@@ -107,7 +107,7 @@ import { createTanStackTools, toTanStackMessages } from "chat/ai/tanstack";
 
 bot.onNewMention(async (thread) => {
   const stream = chat({
-    adapter: vercelGatewayText("anthropic/claude-opus-5"),
+    adapter: vercelGatewayText("openai/gpt-6.3-astra"),
     systemPrompts: ["You operate inside a chat workspace via Chat SDK tools."],
     messages: await toTanStackMessages(await recentMessages(thread)),
     tools: createTanStackTools({
@@ -199,7 +199,7 @@ Web messages are routed as direct messages, so handle them in `onDirectMessage`.
 ```typescript title="lib/bot.ts" lineNumbers
 async function respond(thread: Thread) {
   const stream = chat({
-    adapter: vercelGatewayText("anthropic/claude-opus-5"),
+    adapter: vercelGatewayText("openai/gpt-6.3-astra"),
     systemPrompts: ["You are a helpful assistant."],
     messages: await toTanStackMessages(await recentMessages(thread)),
   });

@@ -25,10 +25,10 @@ const withModelModes = ({
     let aiImports = imports;
     let providerImport = "";
     let setup = "";
-    let model = '"google/gemini-4-neon"';
+    let model = '"openai/gpt-6.3-astra"';
     if (mode !== "gateway") {
-      providerImport = '\nimport { google } from "@ai-sdk/google";';
-      model = 'google("gemini-4-neon")';
+      providerImport = '\nimport { openai } from "@ai-sdk/openai";';
+      model = 'openai("gpt-6.3-astra")';
     }
     if (mode === "custom") {
       aiImports += ", customProvider";
