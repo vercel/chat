@@ -26,7 +26,7 @@ const ADAPTIVE_TEXT_COLOR: Record<
 export function adaptiveTextColor(
   color: TeamsTextElement["color"]
 ): AdaptiveTextColor | undefined {
-  return color && Object.hasOwn(ADAPTIVE_TEXT_COLOR, color)
+  return typeof color === "string" && Object.hasOwn(ADAPTIVE_TEXT_COLOR, color)
     ? ADAPTIVE_TEXT_COLOR[color]
     : undefined;
 }
