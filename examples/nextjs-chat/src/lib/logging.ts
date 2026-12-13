@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { trace } from "@opentelemetry/api";
 import type { LanguageModelUsage } from "ai";
 import type { Logger, WebhookOptions } from "chat";
 import { createLogger, log, type RequestLogger } from "evlog";
@@ -8,7 +9,12 @@ import { createLogger, log, type RequestLogger } from "evlog";
 const delivery = new AsyncLocalStorage<{ logger: RequestLogger }>();
 
 export function chatEvent(eventType: string) {
-  delivery.getStore()?.logger.set({ eventType });
+  const span =
+    process.env.CHAT_OTEL_ENABLED === "1" ? trace.getActiveSpan() : undefined;
+  delivery.getStore()?.logger.set({
+    eventType,
+    ...(span?.isRecording() && { traceId: span.spanContext().traceId }),
+  });
 }
 
 // A provider can send an error part without rejecting the stream.

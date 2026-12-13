@@ -343,6 +343,12 @@ export type {
   TextInputElement,
   TextInputOptions,
 } from "./modals";
+export type {
+  ChatSpan,
+  ChatSpanAttributes,
+  ChatTelemetry,
+  ChatTelemetryEvent,
+} from "./telemetry";
 // Types (Plan types are exported from ./plan, PostableObject types from ./postable-object)
 export type {
   ActionEvent,

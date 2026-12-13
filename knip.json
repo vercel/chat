@@ -12,7 +12,10 @@
       "entry": ["fixtures/workflow-serialization.ts"]
     },
     "packages/integration-tests": {
-      "entry": ["src/exact-optional-adapters.ts"]
+      "entry": [
+        "src/exact-optional-adapters.ts",
+        "src/exact-optional-config.ts"
+      ]
     },
     "examples/eve-with-chat-sdk": {
       "entry": [

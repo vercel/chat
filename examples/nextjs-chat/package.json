@@ -27,6 +27,7 @@
     "@chat-adapter/telegram": "workspace:*",
     "@chat-adapter/web": "workspace:*",
     "@chat-adapter/whatsapp": "workspace:*",
+    "@opentelemetry/api": "^1.9.0",
     "@tailwindcss/postcss": "^4.1.18",
     "@vercel/connect": "^0.3.0",
     "@vercel/oidc": "5.0.1",
