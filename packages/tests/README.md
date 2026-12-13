@@ -110,6 +110,12 @@ await expect(state).toBeSubscribedTo("slack:C1:t1");
 
 Text-pattern matchers (`toHavePosted`, `toHaveEdited`, `toHavePostedToChannel`) extract a comparable string from `AdapterPostableMessage` — handling plain strings, `PostableMarkdown.markdown`, `PostableRaw.raw`, and `PostableCard.fallbackText`. AST-shaped messages (`PostableAst`) and cards without `fallbackText` aren't text-matchable; assert without `textPattern` and inspect `mock.calls` directly for deeper checks.
 
+## Markdown and card contracts
+
+Use `markdownCardContract` or `plainTextCardContract` to test a card renderer. Use `markdownConverterContract` to test Markdown input and output, or `markdownParserContract` if you only need to test parsing. The converter contract already includes the parser cases.
+
+See the [testing guide](https://chat-sdk.dev/docs/testing#test-markdown-and-card-rendering) for an example.
+
 ## Audience
 
 - **Bot authors** — drive simulated events through your handlers, assert on outbound calls.

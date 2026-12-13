@@ -1,4 +1,9 @@
 export {
+  type CardContractDescriptor,
+  markdownCardContract,
+  plainTextCardContract,
+} from "./card-contract";
+export {
   type ConnectWebhookContractDescriptor,
   type ConnectWebhookVerifier,
   connectWebhookContract,
@@ -13,6 +18,12 @@ export {
   type MockStateAdapter,
   mockLogger,
 } from "./factories";
+export {
+  type MarkdownConverterContractDescriptor,
+  type MarkdownParserContractDescriptor,
+  markdownConverterContract,
+  markdownParserContract,
+} from "./markdown-contract";
 export { type ChatHandler, matchers } from "./matchers";
 export {
   type SelfMessageContractDescriptor,
