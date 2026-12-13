@@ -10,9 +10,15 @@ related:
   - /docs/observability/posthog
 ---
 
-`chat/otel` is part of the `chat` package. It creates spans and records metrics using the providers your application registers. It doesn't choose a backend, set a sampling policy, or export data on its own.
+Chat SDK uses OpenTelemetry to collect traces and metrics. OpenTelemetry is an open-source observability framework that standardizes how applications collect and export telemetry data.
+
+With Chat SDK, you can trace a message from an incoming webhook to a bot reply, measure handler latency, and monitor failures across conversations.
+
+The [integration guides](/docs/observability/integrations) show how to send telemetry to your preferred observability provider.
 
 ## Enable OpenTelemetry
+
+`chat/otel` is part of the `chat` package. It creates spans and records metrics using the providers your application registers. It doesn't choose a backend, set a sampling policy, or export data on its own.
 
 If your server already runs OpenTelemetry, use the same `@opentelemetry/api` version as your providers. Install the optional API peer if it isn't already in your project:
 
@@ -98,7 +104,7 @@ Find `chat.webhook.count` and `chat.handler.duration` in the console output. Run
 
 ## Send data to a backend
 
-Use [Vercel Observability](/docs/observability/vercel) to inspect a deployed function or [PostHog](/docs/observability/posthog) to receive data over OTLP, the OpenTelemetry Protocol. Keep credentials in the server's exporter configuration, not in `new Chat()`.
+Chat SDK uses your application's OpenTelemetry configuration, so you can send traces and metrics to your preferred observability provider. The [integration guides](/docs/observability/integrations) show how to configure exporters and verify that your data is arriving.
 
 To see model and tool calls alongside the handler and post, [combine Chat SDK and AI SDK telemetry](/docs/observability/ai-sdk). The guide includes a local example that needs no model credentials.
 

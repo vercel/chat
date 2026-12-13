@@ -1,0 +1,70 @@
+---
+title: Sentry
+description: Link a Sentry error to the Chat SDK handler that failed after a webhook returned 200.
+type: guide
+prerequisites:
+  - /docs/observability/opentelemetry
+related:
+  - /docs/observability/debugging
+  - /docs/error-handling
+---
+
+A webhook can succeed even when the handler fails before posting a reply. Chat SDK marks the failed span with `chat.outcome: error` but doesn't attach exception messages or stacks. Capture the exception inside the handler to associate a Sentry issue with that span.
+
+## Send spans to Sentry
+
+Use Node.js 22.15 or later. Set up the [local OpenTelemetry example](/docs/observability/opentelemetry#try-it-locally) in a separate directory. Use a test project because the next step reports an intentional error. Save its DSN in `SENTRY_DSN` in a local `.env` file and keep that file out of version control.
+
+In the example directory, install Sentry and update the OpenTelemetry packages together. If Sentry loads a newer OpenTelemetry API than the registered provider supports, the error and handler can have different trace IDs.
+
+```bash
+pnpm add @sentry/node@11.27.0 @opentelemetry/api@1.10.0 @opentelemetry/sdk-node@0.302.0 @opentelemetry/exporter-trace-otlp-http@0.302.0
+```
+
+Replace the beginning of `observe.mjs` through `sdk.start()` with the following setup. [OpenTelemetry owns tracing](https://docs.sentry.io/platforms/javascript/guides/node/opentelemetry/custom-setup/). The exporter sends spans to Sentry, and the integration links errors to the active span.
+
+```javascript title="observe.mjs" lineNumbers
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
+import { NodeSDK } from "@opentelemetry/sdk-node";
+import * as Sentry from "@sentry/node";
+
+const dsn = process.env.SENTRY_DSN;
+const endpoint = dsn && Sentry.getOtlpTracesEndpoint(dsn);
+if (!endpoint) throw new Error("Set a valid SENTRY_DSN");
+
+const sdk = new NodeSDK({
+  serviceName: "chat-demo",
+  traceExporter: new OTLPTraceExporter(endpoint),
+  metricReaders: [],
+  logRecordProcessors: [],
+});
+sdk.start();
+
+Sentry.init({
+  dsn,
+  enableOpenTelemetrySetup: false,
+  integrations: [Sentry.openTelemetryIntegration()],
+});
+```
+
+If you already export traces elsewhere, you can keep that exporter and use only the `Sentry.init()` block with your DSN after your provider starts. Sentry records the trace ID, but you'll need the other backend to inspect the spans.
+
+## Reproduce a missing reply
+
+Replace the `bot.onDirectMessage(...)` block with a handler that reports a fixed test error. Throwing it after capture lets Chat SDK record the failure. In your app, review errors and breadcrumbs for private data before sending them to Sentry.
+
+```javascript title="observe.mjs"
+bot.onDirectMessage(async () => {
+  const error = new Error("Demo reply failed");
+  Sentry.captureException(error);
+  throw error;
+});
+```
+
+Add `await Sentry.close(5000);` after `await sdk.shutdown();` in the `finally` block to flush pending events before the script exits. Don't close a shared client after each request. Run the script:
+
+```bash
+node --env-file=.env observe.mjs
+```
+
+Open the `Demo reply failed` event in Sentry and follow its trace ID. Look for a `200` on `chat.webhook`, an error on `chat.onDirectMessage`, and no `chat.thread.post`. If you see the issue but no spans, check the OpenTelemetry sampler and exporter. Capturing an exception doesn't force the trace to be sampled.
