@@ -92,7 +92,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
 
   const data = page.data as unknown as AdapterFrontmatter;
   const adapter = getAdapter(slug);
-  const prompt = getAdapterPrompt(page, adapter);
+  const prompt = getAdapterPrompt(page);
   const markdownPath = `/adapters/vendor-official/${slug}.md`;
   const jsonLd = getAdapterJsonLd({
     adapter,
