@@ -20,7 +20,7 @@ Pass an AI SDK `fullStream` or `textStream` directly to `thread.post()`:
 import { ToolLoopAgent } from "ai";
 
 const agent = new ToolLoopAgent({
-  model: "xai/grok-4.5",
+  model: "openai/gpt-6.3-astra",
   instructions: "You are a helpful assistant.",
 });
 
@@ -80,7 +80,7 @@ bot.onNewMention(async (thread, message) => {
   });
 
   const stream = chat({
-    adapter: vercelGatewayText("anthropic/claude-opus-5"),
+    adapter: vercelGatewayText("openai/gpt-6.3-astra"),
     messages: [{ role: "user", content: message.text }],
     abortController,
   });
@@ -236,7 +236,10 @@ Reasoning is streamed only from `reasoning` chunks you yield. When you pass an A
 import { streamText } from "ai";
 import type { StreamChunk } from "chat";
 
-const result = streamText({ model, prompt: message.text });
+const result = streamText({
+  model: "openai/gpt-6.3-astra",
+  prompt: message.text,
+});
 
 const stream = (async function* () {
   for await (const part of result.fullStream) {

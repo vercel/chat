@@ -192,7 +192,10 @@ The resolved `user.id` is embedded in the Chat SDK thread ID. IDs containing `:`
 import { streamText } from "ai";
 
 bot.onDirectMessage(async (thread, message) => {
-  const result = streamText({ model, prompt: message.text });
+  const result = streamText({
+    model: "openai/gpt-6.3-astra",
+    prompt: message.text,
+  });
   await thread.post(result.textStream);
 });
 ```

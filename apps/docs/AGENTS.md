@@ -6,8 +6,8 @@ Use these instructions when an AI coding agent edits this app.
 
 ## Architecture
 
-- Runtime features come from `@vercel/geistdocs`, including the docs page renderer, layout helpers, MDX components, search, Ask AI, markdown routes, proxy helpers, and source helpers.
-- `@vercel/geistdocs` owns the Ask AI client, server route behavior, and AI SDK v6 runtime dependencies. Do not fork package internals to fit an older app-level `ai` version.
+- Runtime features come from `@vercel/geistdocs`, including the docs page renderer, layout helpers, MDX components, search, markdown routes, proxy helpers, and source helpers.
+- This site disables Ask AI in `lib/geistdocs/config.tsx` and has no chat route.
 - Local files are user-owned adapters. They should stay thin and call public package exports from `@vercel/geistdocs/*`.
 - Do not copy package internals into the app to make a customization. Prefer configuring an adapter file or upgrading `@vercel/geistdocs`.
 - Do not deep import from `@vercel/geistdocs/dist` or edit files in `node_modules/@vercel/geistdocs`.
@@ -24,7 +24,7 @@ Use these instructions when an AI coding agent edits this app.
 
 | Task | Edit |
 | --- | --- |
-| Configure site title, logo, nav, GitHub links, AI prompt, suggestions, translations, `basePath`, `siteId`, or agent-readiness metadata | `geistdocs.tsx` |
+| Configure site title, logo, nav, GitHub links, translations, `basePath`, `siteId`, or agent-readiness metadata | `geistdocs.tsx` |
 | Add or update documentation pages | `content/docs/**/*.mdx` |
 | Add or update adapter listing pages | `content/adapters/**/*.mdx` and the matching entry in `packages/catalog/src/adapters/` (listing metadata and feature support) |
 | Control sidebar order, groups, and folder labels | `content/docs/meta.json`, `content/adapters/meta.json` |
@@ -36,7 +36,7 @@ Use these instructions when an AI coding agent edits this app.
 | Configure Fumadocs collections and source-safe MDX processing | `source.config.ts` |
 | Configure the docs page renderer | `app/[lang]/docs/[[...slug]]/page.tsx` |
 | Configure AI-readable markdown output | `app/[lang]/agents.md/route.ts`, `app/[lang]/llms.txt/route.ts` (curated index), `app/[lang]/llms-full.txt/route.ts`, `app/[lang]/llms.mdx/[[...slug]]/route.ts`, `app/[lang]/adapters.mdx/[[...slug]]/route.ts`, `app/[lang]/sitemap.md/route.ts` |
-| Configure chat or search APIs | `app/api/chat/route.ts`, `app/api/search/route.ts` |
+| Configure the search API | `app/api/search/route.ts` |
 | Add request handling before or after Geistdocs routing | `proxy.ts` |
 | Edit the marketing home page | `app/[lang]/(home)/**` |
 | Edit shared styles | `app/global.css`, `app/styles/geistdocs.css` |
@@ -51,7 +51,7 @@ Use these instructions when an AI coding agent edits this app.
 
 ## Routing and proxy guidelines
 
-- Keep App Router route files as thin adapters around package helpers such as `createDocsPage`, `createChatRoute`, `createProxy`, and the route factories under `@vercel/geistdocs/routes/*`.
+- Keep App Router route files as thin adapters around package helpers such as `createDocsPage`, `createProxy`, and the route factories under `@vercel/geistdocs/routes/*`.
 - Keep `cacheComponents: true` and `partialPrefetching: true` in `next.config.ts`. Do not export `dynamic`, `revalidate`, or `fetchCache` from App Router pages or route handlers; package route factories may still return them, so destructure only `GET` and `generateStaticParams`. Cache custom data with `"use cache"` and `cacheLife` instead.
 - Read `[lang]` from `next/root-params` (via `lib/geistdocs/root-params.ts`) in Server Components. Keep route context `params` in Route Handlers and Server Actions.
 - Keep `generateStaticParams` for the root `lang` param in `app/[lang]/layout.tsx`; it must return every configured language.
@@ -63,12 +63,6 @@ Use these instructions when an AI coding agent edits this app.
 - `llms.txt` is a curated index with section descriptions; do not replace it with the concatenated `createLlmsRoute` output. `llms-full.txt` serves the concatenated corpus.
 - `/.well-known/mcp.json` intentionally returns 404; no MCP server is configured for this site.
 - `/sitemap.xml` is served by an external rewrite in `next.config.ts`, not an app route.
-
-## Ask AI guidelines
-
-- Leave `GEISTDOCS_CHAT_PROXY_URL` unset to use the default AI Gateway path. The route adapter pins the model with `createChatRoute({ model })`.
-- Geistdocs Ask AI targets AI SDK v6: `ai` v6 and `@ai-sdk/react` v3. Keep those dependencies on the package-pinned versions unless a `@vercel/geistdocs` release changes them.
-- Keep `app/api/chat/route.ts` as a thin adapter around `createChatRoute`.
 
 ## Package updates
 

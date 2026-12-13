@@ -5,9 +5,7 @@ import {
   github,
   Logo,
   nav,
-  prompt,
   siteId,
-  suggestions,
   title,
   translations,
 } from "@/geistdocs";
@@ -34,7 +32,6 @@ export const config = defineConfig({
     },
   ],
   ai: {
-    prompt,
-    suggestions,
+    enabled: false,
   },
 });

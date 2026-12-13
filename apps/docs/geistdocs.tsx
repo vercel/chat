@@ -37,23 +37,9 @@ export const nav = [
     label: "API",
     href: "/docs/api",
   },
-  {
-    label: "GitHub",
-    href: `https://github.com/${github.owner}/${github.repo}/`,
-  },
-];
-
-export const suggestions = [
-  "What platforms does Chat SDK support?",
-  "How do I set up a Slack bot with Next.js?",
-  "How do I send cards and interactive messages?",
-  "How do I stream AI responses in real-time?",
 ];
 
 export const title = "Chat SDK Documentation";
-
-export const prompt =
-  "You are a helpful assistant specializing in answering questions about Chat SDK, a unified SDK for building chat bots across Slack, Microsoft Teams, Google Chat, Discord, and more.";
 
 export const agent: GeistdocsAgentReadinessConfig = {
   product: {

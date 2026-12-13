@@ -36,7 +36,7 @@ import { ToolLoopAgent } from "ai";
 const chat = new Chat({ /* adapters, state, ... */ });
 
 const agent = new ToolLoopAgent({
-  model: "xai/grok-4.5",
+  model: "openai/gpt-6.3-astra",
   instructions: "You operate inside a chat workspace via Chat SDK tools.",
   tools: createChatTools({ chat, preset: "messenger", requireApproval: true }),
 });

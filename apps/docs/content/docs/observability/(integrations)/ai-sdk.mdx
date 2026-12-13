@@ -46,7 +46,7 @@ export const bot = new Chat({ ...config, telemetry: new ChatOTel() });
 
 bot.onDirectMessage(async (thread, message) => {
   const result = streamText({
-    model: "anthropic/claude-sonnet-5",
+    model: "openai/gpt-6.3-astra",
     prompt: message.text,
     abortSignal: thread.signal,
     telemetry: {

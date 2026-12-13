@@ -376,7 +376,7 @@ Converts `history.user.list()` results into `{ role, content }` entries ready to
 ```typescript title="lib/bot.ts" lineNumbers
 const entries = await bot.history.user.list({ userKey });
 const { text } = await generateText({
-  model,
+  model: "openai/gpt-6.3-astra",
   messages: toPromptEntries(entries),
 });
 ```
