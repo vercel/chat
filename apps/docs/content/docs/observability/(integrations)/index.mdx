@@ -14,14 +14,14 @@ Choose an integration based on what you want to observe and where you already co
 
 | Integration | What you'll see | How to verify it |
 |---|---|---|
-| [Vercel Observability](/docs/observability/vercel) | Chat SDK spans alongside a deployed function's request and runtime logs. | Open **Traces → Spans** and search for `span.name:chat.webhook`. |
 | [AI SDK](/docs/observability/ai-sdk) | Model calls and tool executions in the same trace as the handler and outgoing post. | Compare the model span with `chat.thread.post` in the local example. |
-| [evlog](/docs/observability/evlog) | Structured logs for the webhook acknowledgment and background work. | Match the two events by `deliveryId` in the example apps. |
-| [PostHog](/docs/observability/posthog) | Traces and metrics sent over OTLP, plus optional structured logs. | Find `chat.webhook.count` and `chat.handler.duration` in **Metrics**. |
-| [Sentry](/docs/observability/sentry) | A captured exception linked to the handler that failed. | Follow the test error to `chat.onDirectMessage`. |
 | [Axiom](/docs/observability/axiom) | Traces, metrics, and optional logs in separate datasets. | Find a post in `chat-traces` and handler duration in `chat-metrics`. |
+| [evlog](/docs/observability/evlog) | Structured logs for the webhook acknowledgment and background work. | Match the two events by `deliveryId` in the example apps. |
 | [Grafana](/docs/observability/grafana) | A local trace timeline in Tempo. | Query `chat-demo` and expand the handler to see the post. |
 | [Langfuse](/docs/observability/langfuse) | Model generation and message delivery in one trace. | Find the model call and post under the same handler. |
+| [PostHog](/docs/observability/posthog) | Traces and metrics sent over OTLP, plus optional structured logs. | Find `chat.webhook.count` and `chat.handler.duration` in **Metrics**. |
+| [Sentry](/docs/observability/sentry) | A captured exception linked to the handler that failed. | Follow the test error to `chat.onDirectMessage`. |
+| [Vercel Observability](/docs/observability/vercel) | Chat SDK spans alongside a deployed function's request and runtime logs. | Open **Traces → Spans** and search for `span.name:chat.webhook`. |
 
 ## Combine integrations
 
