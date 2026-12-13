@@ -224,13 +224,53 @@ describe("constructor env var resolution", () => {
     expect(adapter.userName).toBe("bot");
   });
 
-  it("should resolve mentionRoleIds from DISCORD_MENTION_ROLE_IDS env var", () => {
+  function forwardedRoleMessage(token: string, role: string) {
+    return new Request("https://example.com/webhook", {
+      method: "POST",
+      headers: { "x-discord-gateway-token": token },
+      body: JSON.stringify({
+        type: "GATEWAY_MESSAGE_CREATE",
+        timestamp: Date.now(),
+        data: {
+          id: "msg123",
+          channel_id: "thread789",
+          guild_id: "guild1",
+          thread: { id: "thread789", parent_id: "channel456" },
+          content: "Hey team",
+          timestamp: "2021-01-01T00:00:00.000Z",
+          author: { id: "user789", username: "testuser", bot: false },
+          mentions: [],
+          mention_roles: [role],
+          attachments: [],
+        },
+      }),
+    });
+  }
+
+  it("should resolve mentionRoleIds from DISCORD_MENTION_ROLE_IDS env var", async () => {
     process.env.DISCORD_BOT_TOKEN = "env-token";
     process.env.DISCORD_PUBLIC_KEY = testPublicKey;
     process.env.DISCORD_APPLICATION_ID = "env-app-id";
     process.env.DISCORD_MENTION_ROLE_IDS = "role1, role2, role3";
-    const adapter = new DiscordAdapter();
-    expect(adapter).toBeInstanceOf(DiscordAdapter);
+    const adapter = new DiscordAdapter({ logger: mockLogger });
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+
+    await adapter.handleWebhook(forwardedRoleMessage("env-token", "role2"));
+    await adapter.handleWebhook(forwardedRoleMessage("env-token", "other"));
+
+    expect(chat.handleIncomingMessage).toHaveBeenNthCalledWith(
+      1,
+      adapter,
+      expect.any(String),
+      expect.objectContaining({ isMention: true })
+    );
+    expect(chat.handleIncomingMessage).toHaveBeenNthCalledWith(
+      2,
+      adapter,
+      expect.any(String),
+      expect.objectContaining({ isMention: undefined })
+    );
   });
 
   it("should resolve respondToChannelIds from DISCORD_RESPOND_TO_CHANNEL_IDS env var", () => {
@@ -245,17 +285,26 @@ describe("constructor env var resolution", () => {
     ).toEqual(["channel1", "channel2"]);
   });
 
-  it("should prefer config values over env vars", () => {
+  it("should prefer config values over env vars", async () => {
     process.env.DISCORD_BOT_TOKEN = "env-token";
-    process.env.DISCORD_PUBLIC_KEY = testPublicKey;
+    process.env.DISCORD_PUBLIC_KEY = "ab".repeat(32);
     process.env.DISCORD_APPLICATION_ID = "env-app-id";
     const adapter = new DiscordAdapter({
       botToken: "config-token",
       publicKey: testPublicKey,
       applicationId: "config-app-id",
-      userName: "mybot",
+      logger: mockLogger,
     });
-    expect(adapter.userName).toBe("mybot");
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+
+    expect(adapter.botUserId).toBe("config-app-id");
+    await adapter.handleWebhook(forwardedRoleMessage("config-token", "role1"));
+    expect(chat.handleIncomingMessage).toHaveBeenCalledOnce();
+    const ping = createWebhookRequest(
+      JSON.stringify({ type: InteractionType.Ping })
+    );
+    expect((await adapter.handleWebhook(ping)).status).toBe(200);
   });
 
   it("should resolve apiUrl from DISCORD_API_URL env var", () => {

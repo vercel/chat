@@ -455,13 +455,7 @@ describe("listEnvVars", () => {
     ).toHaveLength(2);
 
     const keys = listEnvVars("slack").map((envVar) => envVar.key);
-    expect(new Set(keys).size).toBe(keys.length);
-    expect(new Set(keys)).toEqual(new Set([...modeKeys, ...optionalKeys]));
-    const lastModeIndex = Math.max(...modeKeys.map((key) => keys.indexOf(key)));
-    const firstOptionalIndex = Math.min(
-      ...optionalKeys.map((key) => keys.indexOf(key))
-    );
-    expect(lastModeIndex).toBeLessThan(firstOptionalIndex);
+    expect(keys).toEqual([...new Set([...modeKeys, ...optionalKeys])]);
   });
 
   test("lists required vars first", () => {

@@ -599,8 +599,7 @@ describe("TeamsAdapter", () => {
         appId: "config-app-id",
         appPassword: "test",
       });
-      expect(adapter).toBeInstanceOf(TeamsAdapter);
-      expect(adapter.name).toBe("teams");
+      expect(adapter.botUserId).toBe("28:config-app-id");
     });
 
     it("should resolve apiUrl from TEAMS_API_URL env var", () => {

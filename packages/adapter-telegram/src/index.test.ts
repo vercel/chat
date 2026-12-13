@@ -486,11 +486,26 @@ describe("constructor env var resolution", () => {
     expect(adapter).toBeInstanceOf(TelegramAdapter);
   });
 
-  it("should resolve secretToken from TELEGRAM_WEBHOOK_SECRET_TOKEN env var", () => {
+  it("should resolve secretToken from TELEGRAM_WEBHOOK_SECRET_TOKEN env var", async () => {
     process.env.TELEGRAM_BOT_TOKEN = "env-bot-token";
     process.env.TELEGRAM_WEBHOOK_SECRET_TOKEN = "env-secret";
-    const adapter = new TelegramAdapter();
-    expect(adapter).toBeInstanceOf(TelegramAdapter);
+    const adapter = new TelegramAdapter({
+      mode: "webhook",
+      logger: mockLogger,
+    });
+
+    for (const [token, status] of [
+      ["bad-secret", 401],
+      ["env-secret", 200],
+    ] as const) {
+      const request = new Request("https://example.com/webhook", {
+        method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": token },
+        body: JSON.stringify({ update_id: 1 }),
+      });
+      const response = await adapter.handleWebhook(request);
+      expect(response.status).toBe(status);
+    }
   });
 
   it("should resolve allowUnverifiedWebhooks from TELEGRAM_ALLOW_UNVERIFIED_WEBHOOKS", () => {
@@ -515,11 +530,18 @@ describe("constructor env var resolution", () => {
     expect(adapter.userName).toBe("env_bot_name");
   });
 
-  it("should resolve apiBaseUrl from TELEGRAM_API_BASE_URL env var", () => {
+  it("should resolve apiBaseUrl from TELEGRAM_API_BASE_URL env var", async () => {
     process.env.TELEGRAM_BOT_TOKEN = "env-bot-token";
     process.env.TELEGRAM_API_BASE_URL = "https://custom-api.example.com";
     const adapter = new TelegramAdapter();
-    expect(adapter).toBeInstanceOf(TelegramAdapter);
+    mockFetch.mockResolvedValueOnce(telegramOk(true));
+
+    await adapter.startTyping("telegram:123");
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      "https://custom-api.example.com/botenv-bot-token/sendChatAction",
+      expect.objectContaining({ method: "POST" })
+    );
   });
 
   it("should resolve allowedUserIds from TELEGRAM_ALLOWED_USER_IDS env var", () => {

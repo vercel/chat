@@ -4917,7 +4917,7 @@ describe("createLinearAdapter", () => {
     expect(adapter).toBeInstanceOf(LinearAdapter);
   });
 
-  it("should use LINEAR_CLIENT_CREDENTIALS env vars before LINEAR_CLIENT_ID/SECRET", () => {
+  it("should use LINEAR_CLIENT_CREDENTIALS env vars before LINEAR_CLIENT_ID/SECRET", async () => {
     process.env.LINEAR_WEBHOOK_SECRET = "env-secret";
     process.env.LINEAR_CLIENT_CREDENTIALS_CLIENT_ID = "env-cc-client-id";
     process.env.LINEAR_CLIENT_CREDENTIALS_CLIENT_SECRET =
@@ -4925,9 +4925,26 @@ describe("createLinearAdapter", () => {
     process.env.LINEAR_CLIENT_ID = "env-oauth-client-id";
     process.env.LINEAR_CLIENT_SECRET = "env-oauth-client-secret";
 
-    const adapter = createLinearAdapter();
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("test rejection", { status: 401 }));
+    vi.stubGlobal("fetch", request);
+    const adapter = createLinearAdapter({ logger: createMockLogger() });
 
-    expect(adapter).toBeInstanceOf(LinearAdapter);
+    await expect(adapter.initialize(createMockChatInstance())).rejects.toThrow(
+      "Failed to fetch Linear client credentials token"
+    );
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "https://api.linear.app/oauth/token",
+      expect.objectContaining({ method: "POST" })
+    );
+    const body = request.mock.calls[0][1]?.body;
+    expect(body).toBeInstanceOf(URLSearchParams);
+    expect(Object.fromEntries(body as URLSearchParams)).toMatchObject({
+      grant_type: "client_credentials",
+      client_id: "env-cc-client-id",
+      client_secret: "env-cc-client-secret",
+    });
   });
 
   it("should throw when no auth is available", () => {

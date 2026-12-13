@@ -1,5 +1,6 @@
 import { describe, expectTypeOf, it } from "vitest";
 import type { CardElement } from "../cards";
+import type { ChatElement } from "../jsx-runtime";
 import type {
   AnyApprovalCardOptions,
   AnyBuildApprovalCardOptions,
@@ -26,7 +27,9 @@ describe("chat/workflow approval option types", () => {
 
     expectTypeOf<ExtendedStandard["title"]>().toEqualTypeOf<string>();
     expectTypeOf<ExtendedRequest["title"]>().toEqualTypeOf<string>();
-    expectTypeOf<ExtendedCustom["card"]>().toExtend<CardElement | unknown>();
+    expectTypeOf<ExtendedCustom["card"]>().toEqualTypeOf<
+      CardElement | ChatElement
+    >();
 
     expectTypeOf<AnyApprovalCardOptions>().toExtend<
       Parameters<typeof buildApprovalCard>[0]

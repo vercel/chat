@@ -74,17 +74,12 @@ describe("CLI adapter matrix", () => {
         dependencies?: Record<string, string>;
       };
 
-      expect(botTs).toContain(adapter.factoryExport);
+      const slot = adapter.type === "state" ? "state" : adapter.slug;
+      expect(botTs).toContain(`${slot}: ${adapter.factoryExport}(`);
       expect(packageJson.dependencies?.[adapter.packageName]).toBe("latest");
 
       for (const envVar of listEnvVars(slug)) {
         expect(envExample).toContain(`${envVar.key}=`);
-      }
-
-      if (adapter.type === "platform") {
-        expect(botTs).toContain(`${adapter.slug}:`);
-      } else {
-        expect(botTs).toContain(`state: ${adapter.factoryExport}`);
       }
     });
   }

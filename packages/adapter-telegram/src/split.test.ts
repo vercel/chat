@@ -1797,6 +1797,8 @@ describe("splitMarkdownAst with an oversized first table row", () => {
 
     const parts = splitMarkdownAst(root, fits);
 
+    expect(parts.length).toBeGreaterThan(2);
+    expect(splitProblems(root, fits, parts)).toEqual([]);
     for (const table of tableRows(parts)) {
       expect(table[0]).toEqual(["A", "B"]);
       expect(table.length).toBeGreaterThan(1);

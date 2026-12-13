@@ -1533,16 +1533,15 @@ describe("group quote-replies (real crypto)", () => {
 
       await adapter.postMessage(groupThreadId, "reply");
 
-      // Both encryptReply calls (event-based, then override fallback for the
-      // unparseable raw event) must target the newest message.
-      for (const call of replySpy.mock.calls) {
-        const params = call[0] as Record<string, unknown>;
-        if (params.replyToEvent !== undefined) {
-          expect(params.replyToEvent).toBe("raw-newest");
-        } else {
-          expect(params.replyToSequenceId).toBe("seq-newest");
-        }
-      }
+      expect(replySpy).toHaveBeenCalledTimes(2);
+      expect(replySpy.mock.calls[0][0]).toMatchObject({
+        replyToEvent: "raw-newest",
+      });
+      expect(replySpy.mock.calls[1][0]).toMatchObject({
+        replyToSequenceId: "seq-newest",
+        replyToText: "newest",
+      });
+      expect(xdk.chat.sendMessage).toHaveBeenCalledOnce();
     } finally {
       restore();
     }

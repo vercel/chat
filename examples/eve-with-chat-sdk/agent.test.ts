@@ -53,6 +53,10 @@ it.each([
     }
   ) => void;
   handle({ type: event }, { end, session: {} });
+  handle(
+    { type: event },
+    { end, session: { schedule: { definition: "daily-report" } } }
+  );
   expect(end).not.toHaveBeenCalled();
   handle(
     { type: event },
