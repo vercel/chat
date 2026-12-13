@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
-import { type ChatInstance, paragraph, parseMarkdown, root, text } from "chat";
+import { markdownFallbackCases } from "@chat-adapter/tests";
+import { type ChatInstance, parseMarkdown } from "chat";
 import { describe, expect, it, vi } from "vitest";
 
 const createChatMock = vi.hoisted(() => vi.fn());
@@ -307,16 +308,12 @@ describe("parseMessage inbound markdown bounds", () => {
     expect(message.formatted).toEqual(parseMarkdown("**bold** and `code`"));
   });
 
-  it.each([
-    ["an emphasis run", "*a".repeat(8192)],
-    ["6,000 nested blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ])("keeps text with %s verbatim", (_, body) => {
+  it.each(
+    Object.values(markdownFallbackCases)
+  )("keeps text with %s verbatim", (_, body) => {
     const message = createTestAdapter().parseMessage(rawWithText(body));
 
-    expect(message.text).toBe(body);
-    expect(message.formatted).toEqual(root([paragraph([text(body)])]));
+    expect(message).toBeMarkdownFallback(body);
     expect(() => JSON.stringify(message.toJSON())).not.toThrow();
   });
 });

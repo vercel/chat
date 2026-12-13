@@ -95,6 +95,7 @@ expect.extend(matchers);
 | `expect(adapter).toHaveStartedTyping(threadId)` | `adapter.startTyping` was called for this thread |
 | `expect(adapter).toHavePostedToChannel(channelId, textPattern?)` | `adapter.postChannelMessage` was called for this channel |
 | `expect(chat).toHaveDispatched(handler)` | The named `process*` handler on the mock `ChatInstance` was called |
+| `expect(message).toBeMarkdownFallback(body)` | The message preserves the original text and stores it in a single, JSON-serializable text node |
 | `expect(state).toBeSubscribedTo(threadId)` | `state.isSubscribed(threadId)` resolves to `true` (async — needs `await`) |
 
 ```typescript
@@ -109,6 +110,14 @@ await expect(state).toBeSubscribedTo("slack:C1:t1");
 ```
 
 Text-pattern matchers (`toHavePosted`, `toHaveEdited`, `toHavePostedToChannel`) extract a comparable string from `AdapterPostableMessage` — handling plain strings, `PostableMarkdown.markdown`, `PostableRaw.raw`, and `PostableCard.fallbackText`. AST-shaped messages (`PostableAst`) and cards without `fallbackText` aren't text-matchable; assert without `textPattern` and inspect `mock.calls` directly for deeper checks.
+
+## Markdown and card contracts
+
+Use `markdownCardContract` or `plainTextCardContract` to test a card renderer. Use `markdownConverterContract` to test Markdown input and output, or `markdownParserContract` if you only need to test parsing. The converter contract already includes the parser cases.
+
+For inbound messages, `inboundMarkdownContract` checks that ordinary Markdown is parsed once and over-limit input stays verbatim. Register the matchers first. You can also use `inboundMarkdownSample` and `markdownFallbackCases` in your own tests.
+
+See the [testing guide](https://chat-sdk.dev/docs/testing#test-markdown-and-card-rendering) for an example.
 
 ## Audience
 

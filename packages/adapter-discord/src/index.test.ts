@@ -7,6 +7,9 @@ import { EventEmitter } from "node:events";
 import { NetworkError, ValidationError } from "@chat-adapter/shared";
 import {
   createMockChatInstance,
+  inboundMarkdownContract,
+  inboundMarkdownSample,
+  markdownFallbackCases,
   mockLogger,
   threadIdContract,
 } from "@chat-adapter/tests";
@@ -16,23 +19,12 @@ import {
   Button,
   Card,
   DEFAULT_MAX_INCOMING_PARSE_LENGTH,
-  paragraph,
-  root,
   Select,
   SelectOption,
-  text,
 } from "chat";
 import { type Client, Collection, Events } from "discord.js";
 import { InteractionType } from "discord-api-types/v10";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  type MockInstance,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createDiscordAdapter,
   DiscordAdapter,
@@ -45,9 +37,6 @@ import {
 import { DiscordFormatConverter } from "./markdown";
 
 const AT_ME_REGEX = /\/@me$/;
-const MARKDOWN_BODY = "**bold** with [a link](https://example.com) and `code`";
-const MARKDOWN_PLAIN_TEXT = "bold with a link and code";
-const OVER_LIMIT_BODY = `**bold** ${"a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH)}`;
 
 // ============================================================================
 // Test Helpers
@@ -1884,16 +1873,6 @@ describe("inbound markdown parsing", () => {
     applicationId: "test-app-id",
     logger: mockLogger,
   });
-  let toAstSpy: MockInstance<DiscordFormatConverter["toAst"]>;
-
-  beforeEach(() => {
-    toAstSpy = vi.spyOn(DiscordFormatConverter.prototype, "toAst");
-  });
-
-  afterEach(() => {
-    toAstSpy.mockRestore();
-  });
-
   function rawMessage(content: string) {
     return {
       id: "message123",
@@ -1917,44 +1896,19 @@ describe("inbound markdown parsing", () => {
     };
   }
 
-  it("parses markdown once into text and formatted", () => {
-    const message = adapter.parseMessage(rawMessage(MARKDOWN_BODY));
-
-    expect(message.text).toBe(MARKDOWN_PLAIN_TEXT);
-    expect(message.formatted).toMatchObject({
-      children: [
-        {
-          type: "paragraph",
-          children: expect.arrayContaining([
-            expect.objectContaining({ type: "strong" }),
-          ]),
-        },
-      ],
-    });
-    expect(toAstSpy).toHaveBeenCalledOnce();
+  inboundMarkdownContract({
+    name: "discord",
+    converter: DiscordFormatConverter.prototype,
+    maxLength: DEFAULT_MAX_INCOMING_PARSE_LENGTH,
+    receive: (body) => adapter.parseMessage(rawMessage(body)),
   });
 
-  it("keeps an over-limit message verbatim without parsing", () => {
-    const message = adapter.parseMessage(rawMessage(OVER_LIMIT_BODY));
-
-    expect(message.text).toBe(OVER_LIMIT_BODY);
-    expect(message.formatted).toEqual(
-      root([paragraph([text(OVER_LIMIT_BODY)])])
-    );
-    expect(toAstSpy).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["too many emphasis markers", "*a".repeat(8192)],
-    ["a line opening too many blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ])("keeps a message with %s verbatim", (_case, value) => {
+  it.each(
+    Object.values(markdownFallbackCases)
+  )("keeps a message with %s verbatim", (_case, value) => {
     const message = adapter.parseMessage(rawMessage(value));
 
-    expect(message.text).toBe(value);
-    expect(message.formatted).toEqual(root([paragraph([text(value)])]));
-    expect(() => JSON.stringify(message.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(value);
   });
 });
 
@@ -6442,13 +6396,6 @@ describe("getUser", () => {
 // ============================================================================
 
 describe("inbound markdown budget", () => {
-  const VERBATIM_CASES = [
-    ["too many emphasis markers", "*a".repeat(8192)],
-    ["a line opening too many blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ] as const;
-
   class TestGatewayDiscordAdapter extends DiscordAdapter {
     listen(client: Client) {
       this.setupLegacyGatewayHandlers(client, () => false);
@@ -6475,7 +6422,9 @@ describe("inbound markdown budget", () => {
     return handleIncomingMessage.mock.calls[0][2] as Message;
   }
 
-  const MARKDOWN_AST = new DiscordFormatConverter().toAst(MARKDOWN_BODY);
+  const MARKDOWN_AST = new DiscordFormatConverter().toAst(
+    inboundMarkdownSample.body
+  );
 
   describe("forwarded gateway messages", () => {
     async function forward(content: string) {
@@ -6513,20 +6462,18 @@ describe("inbound markdown budget", () => {
     }
 
     it("parses markdown into formatting nodes", async () => {
-      const message = await forward(MARKDOWN_BODY);
+      const message = await forward(inboundMarkdownSample.body);
 
-      expect(message.text).toBe(MARKDOWN_BODY);
+      expect(message.text).toBe(inboundMarkdownSample.body);
       expect(message.formatted).toEqual(MARKDOWN_AST);
     });
 
     it.each(
-      VERBATIM_CASES
+      Object.values(markdownFallbackCases)
     )("keeps content with %s verbatim", async (_case, value) => {
       const message = await forward(value);
 
-      expect(message.formatted).toEqual(root([paragraph([text(value)])]));
-      expect(message.text).toBe(value);
-      expect(() => JSON.stringify(message.formatted)).not.toThrow();
+      expect(message).toBeMarkdownFallback(value);
     });
   });
 
@@ -6559,20 +6506,18 @@ describe("inbound markdown budget", () => {
     }
 
     it("parses markdown into formatting nodes", async () => {
-      const message = await receive(MARKDOWN_BODY);
+      const message = await receive(inboundMarkdownSample.body);
 
-      expect(message.text).toBe(MARKDOWN_BODY);
+      expect(message.text).toBe(inboundMarkdownSample.body);
       expect(message.formatted).toEqual(MARKDOWN_AST);
     });
 
     it.each(
-      VERBATIM_CASES
+      Object.values(markdownFallbackCases)
     )("keeps content with %s verbatim", async (_case, value) => {
       const message = await receive(value);
 
-      expect(message.formatted).toEqual(root([paragraph([text(value)])]));
-      expect(message.text).toBe(value);
-      expect(() => JSON.stringify(message.formatted)).not.toThrow();
+      expect(message).toBeMarkdownFallback(value);
     });
   });
 
@@ -6611,20 +6556,18 @@ describe("inbound markdown budget", () => {
     }
 
     it("parses the thread name into formatting nodes", async () => {
-      const message = await placeholder(MARKDOWN_BODY);
+      const message = await placeholder(inboundMarkdownSample.body);
 
-      expect(message.text).toBe(MARKDOWN_BODY);
+      expect(message.text).toBe(inboundMarkdownSample.body);
       expect(message.formatted).toEqual(MARKDOWN_AST);
     });
 
     it.each(
-      VERBATIM_CASES
+      Object.values(markdownFallbackCases)
     )("keeps a thread name with %s verbatim", async (_case, value) => {
       const message = await placeholder(value);
 
-      expect(message.formatted).toEqual(root([paragraph([text(value)])]));
-      expect(message.text).toBe(value);
-      expect(() => JSON.stringify(message.formatted)).not.toThrow();
+      expect(message).toBeMarkdownFallback(value);
     });
   });
 });

@@ -3,6 +3,7 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  markdownFallbackCases,
   threadIdContract,
 } from "@chat-adapter/tests";
 import { Chat, type Message, parseMarkdown } from "chat";
@@ -3027,22 +3028,12 @@ describe("inbound markdown parsing", () => {
     );
   });
 
-  it.each([
-    ["unmatched emphasis markers", "*a".repeat(8192)],
-    ["deeply nested blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ])("keeps a comment with %s as one text node", async (_name, body) => {
+  it.each(
+    Object.values(markdownFallbackCases)
+  )("keeps a comment with %s as one text node", async (_name, body) => {
     const { status, message } = await dispatchComment([span(body)]);
 
     expect(status).toBe(200);
-    expect(message?.text).toBe(body);
-    expect(message?.formatted).toStrictEqual({
-      type: "root",
-      children: [
-        { type: "paragraph", children: [{ type: "text", value: body }] },
-      ],
-    });
-    expect(() => JSON.stringify(message?.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(body);
   });
 });

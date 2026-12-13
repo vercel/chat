@@ -13,6 +13,7 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  markdownFallbackCases,
   mockLogger,
   threadIdContract,
 } from "@chat-adapter/tests";
@@ -17333,8 +17334,8 @@ describe("event routing via authorizations[]", () => {
 
 describe("inbound markdown budget", { timeout: 20_000 }, () => {
   const secret = "test-signing-secret";
-  const EMPHASIS = "*a".repeat(8192);
-  const NESTED = ">".repeat(6000);
+  const { emphasis, blockquotes } = markdownFallbackCases;
+  const [, EMPHASIS] = emphasis;
   const ESCAPED_NESTED = "&gt;".repeat(4000);
   const channel = "C456";
   const ts = "1234567890.424242";
@@ -17435,27 +17436,13 @@ describe("inbound markdown budget", { timeout: 20_000 }, () => {
     });
 
     it.each([
-      ["too many emphasis markers", EMPHASIS, EMPHASIS],
-      ["deep nesting", NESTED, NESTED],
+      ...Object.values(markdownFallbackCases).map(
+        ([label, body]) => [label, body, body] as const
+      ),
       ["entity-escaped deep nesting", ESCAPED_NESTED, ">".repeat(4000)],
-      [
-        "a footnote opening 40 nested lists",
-        `[^a]: ${"- ".repeat(40)}a`,
-        `[^a]: ${"- ".repeat(40)}a`,
-      ],
-      [
-        "65 www. autolinks in one word",
-        "www.example.com/".repeat(65),
-        "www.example.com/".repeat(65),
-      ],
     ])("keeps text with %s unparsed", async (_case, input, value) => {
       for (const message of await parseBoth({ text: input })) {
-        expect(message.formatted).toEqual({
-          type: "root",
-          children: [unparsed(value)],
-        });
-        expect(message.text).toBe(value);
-        expect(() => JSON.stringify(message.formatted)).not.toThrow();
+        expect(message).toBeMarkdownFallback(value);
       }
     });
 
@@ -17530,16 +17517,11 @@ describe("inbound markdown budget", { timeout: 20_000 }, () => {
     });
 
     it.each([
-      ["too many emphasis markers", EMPHASIS],
-      ["deep nesting", NESTED],
+      emphasis,
+      blockquotes,
     ])("keeps section text with %s unparsed", async (_case, value) => {
       for (const message of await parseBoth(sectionEvent(value))) {
-        expect(message.formatted).toEqual({
-          type: "root",
-          children: [unparsed(value)],
-        });
-        expect(message.text).toBe(value);
-        expect(() => JSON.stringify(message.formatted)).not.toThrow();
+        expect(message).toBeMarkdownFallback(value);
       }
     });
   });
@@ -17564,8 +17546,8 @@ describe("inbound markdown budget", { timeout: 20_000 }, () => {
     });
 
     it.each([
-      ["too many emphasis markers", EMPHASIS],
-      ["deep nesting", NESTED],
+      emphasis,
+      blockquotes,
     ])("keeps attachment text with %s unparsed", async (_case, value) => {
       for (const message of await parseBoth(attachmentEvent(value))) {
         expect(message.formatted).toEqual({
@@ -17629,7 +17611,7 @@ describe("inbound markdown budget", { timeout: 20_000 }, () => {
     });
 
     it.each([
-      ["too many emphasis markers", EMPHASIS, EMPHASIS],
+      [...emphasis, EMPHASIS],
       ["entity-escaped deep nesting", ">".repeat(4000), ">".repeat(4000)],
     ])("keeps a cell with %s unparsed", async (_case, cell, value) => {
       for (const message of await parseBoth(

@@ -6,6 +6,7 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  markdownFallbackCases,
   threadIdContract,
 } from "@chat-adapter/tests";
 import {
@@ -5268,13 +5269,6 @@ describe("fetchSubject", () => {
 });
 
 describe("inbound markdown parsing", () => {
-  const pathologicalBodies = [
-    ["unmatched emphasis markers", "*a".repeat(8192)],
-    ["deeply nested blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ] as const;
-
   async function dispatchComment(body: string) {
     const logger = createMockLogger();
     const adapter = createWebhookAdapter(logger);
@@ -5304,18 +5298,11 @@ describe("inbound markdown parsing", () => {
   });
 
   it.each(
-    pathologicalBodies
+    Object.values(markdownFallbackCases)
   )("keeps a comment with %s as one text node", async (_name, body) => {
     const { status, message } = await dispatchComment(body);
 
     expect(status).toBe(200);
-    expect(message?.text).toBe(body);
-    expect(message?.formatted).toStrictEqual({
-      type: "root",
-      children: [
-        { type: "paragraph", children: [{ type: "text", value: body }] },
-      ],
-    });
-    expect(() => JSON.stringify(message?.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(body);
   });
 });

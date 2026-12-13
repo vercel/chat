@@ -1,5 +1,5 @@
 import type { MatcherState, SyncExpectationResult } from "@vitest/expect";
-import type { Adapter, ChatInstance, StateAdapter } from "chat";
+import type { Adapter, ChatInstance, Message, StateAdapter } from "chat";
 
 const PROCESS_HANDLERS = [
   "processMessage",
@@ -335,7 +335,44 @@ export function toHavePostedToChannel(
   };
 }
 
+/** Check that inbound Markdown survived as verbatim text and one serializable text node. */
+export function toBeMarkdownFallback(
+  this: MatcherState,
+  received: Pick<Message, "text" | "formatted"> | undefined,
+  body: string
+): SyncExpectationResult {
+  const expected = {
+    text: body,
+    formatted: {
+      type: "root",
+      children: [
+        { type: "paragraph", children: [{ type: "text", value: body }] },
+      ],
+    },
+  };
+  const actual = { text: received?.text, formatted: received?.formatted };
+  try {
+    JSON.stringify(actual.formatted);
+  } catch {
+    return {
+      pass: false,
+      message: () => "expected a JSON-serializable Markdown fallback",
+    };
+  }
+  const pass = this.equals(actual, expected, [], true);
+  return {
+    pass,
+    actual,
+    expected,
+    message: () =>
+      pass
+        ? "expected the message not to be a Markdown fallback"
+        : "expected verbatim text and a single matching Markdown text node",
+  };
+}
+
 export const matchers = {
+  toBeMarkdownFallback,
   toHavePosted,
   toHaveEdited,
   toHaveDeleted,
@@ -347,6 +384,7 @@ export const matchers = {
 };
 
 interface ChatMatchers<R = unknown> {
+  toBeMarkdownFallback(body: string): R;
   toBeSubscribedTo(threadId: string): Promise<void>;
   toHaveDeleted(threadId: string, messageId: string): R;
   toHaveDispatched(handler: ChatHandler): R;

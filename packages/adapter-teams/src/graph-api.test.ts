@@ -1,5 +1,9 @@
 import { PermissionError, ValidationError } from "@chat-adapter/shared";
-import { createMockChatInstance, createMockState } from "@chat-adapter/tests";
+import {
+  createMockChatInstance,
+  createMockState,
+  markdownFallbackCases,
+} from "@chat-adapter/tests";
 import { Client as GraphClient } from "@microsoft/teams.graph";
 import { chats, shares, teams } from "@microsoft/teams.graph-endpoints";
 import { ConsoleLogger } from "chat";
@@ -1026,8 +1030,6 @@ describe("pasted images", () => {
 
 describe("inbound markdown budget", () => {
   const MARKDOWN = "**bold** with [a link](https://example.com)";
-  const EMPHASIS = "*a".repeat(8192);
-  const NESTED = ">".repeat(6000);
   const serviceUrl = "https://smba.trafficmanager.net/teams/";
   const channelContext = {
     teamId: "team-id",
@@ -1119,19 +1121,14 @@ describe("inbound markdown budget", () => {
     });
 
     it.each([
-      ["too many emphasis markers", EMPHASIS],
-      ["a line opening too many blockquotes", NESTED],
+      markdownFallbackCases.emphasis,
+      markdownFallbackCases.blockquotes,
     ])("keeps a message with %s verbatim", async (_case, value) => {
       const { adapter, call } = await createAdapter(value);
       const message = await load(adapter);
 
       expect(call).toHaveBeenCalledWith(endpoint, expect.anything());
-      expect(message?.text).toBe(value);
-      expect(message?.formatted).toEqual({
-        type: "root",
-        children: [{ type: "paragraph", children: [{ type: "text", value }] }],
-      });
-      expect(() => JSON.stringify(message?.formatted)).not.toThrow();
+      expect(message).toBeMarkdownFallback(value);
     });
 
     it("checks the budget after decoding entities", async () => {

@@ -6,6 +6,7 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  markdownFallbackCases,
   threadIdContract,
 } from "@chat-adapter/tests";
 import type { CardElement, Logger, Message } from "chat";
@@ -4302,25 +4303,9 @@ describe("createWhatsAppAdapter", () => {
 });
 
 describe("inbound markdown parsing", () => {
-  const pathologicalBodies = [
-    ["unmatched emphasis markers", "*a".repeat(8192)],
-    ["deeply nested blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ] as const;
-
   // WhatsApp's single-asterisk bold becomes standard markdown before parsing.
   const markdownBody = "*Ship it* after [review](https://example.com/review)";
   const expectedMarkdownAst = new WhatsAppFormatConverter().toAst(markdownBody);
-
-  function fallbackAst(body: string) {
-    return {
-      type: "root",
-      children: [
-        { type: "paragraph", children: [{ type: "text", value: body }] },
-      ],
-    };
-  }
 
   async function dispatchText(
     body: string
@@ -4355,14 +4340,12 @@ describe("inbound markdown parsing", () => {
   });
 
   it.each(
-    pathologicalBodies
+    Object.values(markdownFallbackCases)
   )("keeps a webhook message with %s as one text node", async (_name, body) => {
     const { status, message } = await dispatchText(body);
 
     expect(status).toBe(200);
-    expect(message?.text).toBe(body);
-    expect(message?.formatted).toStrictEqual(fallbackAst(body));
-    expect(() => JSON.stringify(message?.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(body);
   });
 
   it("parses WhatsApp formatting when reparsing raw messages", () => {
@@ -4373,12 +4356,10 @@ describe("inbound markdown parsing", () => {
   });
 
   it.each(
-    pathologicalBodies
+    Object.values(markdownFallbackCases)
   )("keeps a reparsed raw message with %s as one text node", (_name, body) => {
     const message = parseText(body);
 
-    expect(message.text).toBe(body);
-    expect(message.formatted).toStrictEqual(fallbackAst(body));
-    expect(() => JSON.stringify(message.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(body);
   });
 });
