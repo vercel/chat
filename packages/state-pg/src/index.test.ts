@@ -65,14 +65,6 @@ function createMockPool(
 }
 
 describe("PostgresStateAdapter", () => {
-  it("should export createPostgresState function", () => {
-    expect(typeof createPostgresState).toBe("function");
-  });
-
-  it("should export PostgresStateAdapter class", () => {
-    expect(typeof PostgresStateAdapter).toBe("function");
-  });
-
   describe("createPostgresState", () => {
     it("should create an adapter with url option", () => {
       const adapter = createPostgresState({
@@ -678,12 +670,6 @@ describe("PostgresStateAdapter", () => {
         expect(result).toBe(false);
       });
 
-      it("should support setIfNotExists with TTL", async () => {
-        queryRows = [{ cache_key: "key" }];
-        const result = await adapter.setIfNotExists("key", "value", 5000);
-        expect(result).toBe(true);
-      });
-
       it("should allow setIfNotExists to replace expired keys", async () => {
         queryRows = [{ cache_key: "key" }];
         const result = await adapter.setIfNotExists("key", "value", 5000);
@@ -727,16 +713,6 @@ describe("PostgresStateAdapter", () => {
             c[0].includes("DELETE FROM chat_state_lists")
         );
         expect(deleteCall).toBeTruthy();
-      });
-
-      it("should update TTL when ttlMs is specified", async () => {
-        await adapter.appendToList("mylist", { id: 1 }, { ttlMs: 60000 });
-        const calls = (pool.query as ReturnType<typeof vi.fn>).mock.calls;
-        const updateCall = calls.find(
-          (c: unknown[]) =>
-            typeof c[0] === "string" && c[0].includes("UPDATE chat_state_lists")
-        );
-        expect(updateCall).toBeTruthy();
       });
 
       it("should only renew the TTL of entries that have not expired", async () => {

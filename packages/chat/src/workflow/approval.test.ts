@@ -110,7 +110,6 @@ vi.mock("workflow", () => ({
 
 import {
   APPROVE_ACTION_ID,
-  type ApprovalCardOptions,
   type BuildApprovalCardOptions,
   buildApprovalCard,
   buildResolvedCard,
@@ -1301,20 +1300,6 @@ describe("custom CardElement approval cards", () => {
       timedOut: false,
       user: ALICE,
     });
-  });
-
-  it("preserves interface extensibility on ApprovalCardOptions and RequestApprovalOptions", () => {
-    interface ExtendedCard extends ApprovalCardOptions {
-      custom?: boolean;
-    }
-    interface ExtendedRequest extends RequestApprovalOptions {
-      custom?: boolean;
-    }
-    const cardOpts: ExtendedCard = { title: "Deploy?", custom: true };
-    const reqOpts: ExtendedRequest = { title: "Deploy?", timeout: "5m" };
-    const title: string = cardOpts.title;
-    expect(title).toBe("Deploy?");
-    expect(reqOpts.timeout).toBe("5m");
   });
 
   it("times out a custom card and finalizes it with display blocks and links intact", async () => {

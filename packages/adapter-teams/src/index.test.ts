@@ -429,15 +429,6 @@ describe("TeamsAdapter", () => {
           })
       ).not.toThrow();
     });
-
-    it("should have name 'teams'", () => {
-      const adapter = new TeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-      expect(adapter.name).toBe("teams");
-    });
   });
 
   it("preserves the empty dialog response when an action rejects", async () => {
@@ -602,13 +593,6 @@ describe("TeamsAdapter", () => {
       expect(adapter).toBeInstanceOf(TeamsAdapter);
     });
 
-    it("should default logger when not provided", () => {
-      process.env.TEAMS_APP_ID = "env-app-id";
-      process.env.TEAMS_APP_PASSWORD = "env-password";
-      const adapter = new TeamsAdapter();
-      expect(adapter).toBeInstanceOf(TeamsAdapter);
-    });
-
     it("should prefer config values over env vars", () => {
       process.env.TEAMS_APP_ID = "env-app-id";
       const adapter = new TeamsAdapter({
@@ -643,15 +627,6 @@ describe("TeamsAdapter", () => {
   // ==========================================================================
 
   describe("createTeamsAdapter factory", () => {
-    it("should delegate to constructor", () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-      expect(adapter).toBeInstanceOf(TeamsAdapter);
-    });
-
     it("should create adapter with federated auth", () => {
       const adapter = createTeamsAdapter({
         appId: "test",
@@ -1459,25 +1434,6 @@ describe("TeamsAdapter", () => {
       expect(response.status).toBe(400);
       const text = await response.text();
       expect(text).toBe("Invalid JSON");
-    });
-  });
-
-  // ==========================================================================
-  // initialize Tests
-  // ==========================================================================
-
-  describe("initialize", () => {
-    it("should store chat instance and initialize app", async () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-
-      // initialize() calls app.initialize() which registers the bridge route handler
-      await adapter.initialize(createMockChatInstance());
-
-      expect(adapter.name).toBe("teams");
     });
   });
 

@@ -274,32 +274,10 @@ describe("constructor env var resolution", () => {
     ).rejects.toThrow();
   });
 
-  it("should default logger when not provided", () => {
-    process.env.SLACK_SIGNING_SECRET = "env-signing-secret";
-    const adapter = new SlackAdapter();
-    expect(adapter).toBeInstanceOf(SlackAdapter);
-  });
-
   it("should prefer config values over env vars", () => {
     process.env.SLACK_SIGNING_SECRET = "env-secret";
     const adapter = new SlackAdapter({
       signingSecret: "config-secret",
-      logger: mockLogger,
-    });
-    expect(adapter).toBeInstanceOf(SlackAdapter);
-  });
-
-  it("should resolve apiUrl from SLACK_API_URL env var", () => {
-    process.env.SLACK_SIGNING_SECRET = "env-signing-secret";
-    process.env.SLACK_API_URL = "https://slack-gov.com/api/";
-    const adapter = new SlackAdapter();
-    expect(adapter).toBeInstanceOf(SlackAdapter);
-  });
-
-  it("should accept apiUrl config value", () => {
-    const adapter = new SlackAdapter({
-      signingSecret: "test-secret",
-      apiUrl: "https://slack-gov.com/api/",
       logger: mockLogger,
     });
     expect(adapter).toBeInstanceOf(SlackAdapter);
@@ -437,17 +415,6 @@ describe("handleWebhook - signature verification", () => {
 
     const response = await adapter.handleWebhook(request);
     expect(response.status).toBe(401);
-  });
-
-  it("accepts requests with valid signature", async () => {
-    const body = JSON.stringify({
-      type: "url_verification",
-      challenge: "test-challenge",
-    });
-    const request = createWebhookRequest(body, secret);
-
-    const response = await adapter.handleWebhook(request);
-    expect(response.status).toBe(200);
   });
 });
 
@@ -3914,45 +3881,6 @@ describe("multi-workspace mode", () => {
     expect(response.status).toBe(200);
     // processMessage should have been called (message was dispatched)
     expect(chatInstance).toHaveDispatched("processMessage");
-  });
-
-  it("handleWebhook resolves token for interactive payloads", async () => {
-    const state = createMockState();
-    const chatInstance = createMockChatInstance({ state });
-    const adapter = createSlackAdapter({
-      signingSecret: secret,
-      logger: mockLogger,
-    });
-    await adapter.initialize(chatInstance);
-
-    await adapter.setInstallation("T_INTER_1", {
-      botToken: "xoxb-inter-token",
-    });
-
-    const payload = JSON.stringify({
-      type: "block_actions",
-      team: { id: "T_INTER_1" },
-      user: {
-        id: "U123",
-        username: "testuser",
-        name: "Test User",
-      },
-      container: {
-        type: "message",
-        message_ts: "1234567890.123456",
-        channel_id: "C456",
-      },
-      channel: { id: "C456", name: "general" },
-      message: { ts: "1234567890.123456" },
-      actions: [{ type: "button", action_id: "test_action", value: "v" }],
-    });
-    const body = `payload=${encodeURIComponent(payload)}`;
-    const request = createWebhookRequest(body, secret, {
-      contentType: "application/x-www-form-urlencoded",
-    });
-
-    const response = await adapter.handleWebhook(request);
-    expect(response.status).toBe(200);
   });
 
   it("handleWebhook resolves token for block_suggestion payloads", async () => {

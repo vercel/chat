@@ -245,14 +245,6 @@ describe("constructor env var resolution", () => {
     ).toEqual(["channel1", "channel2"]);
   });
 
-  it("should default logger when not provided", () => {
-    process.env.DISCORD_BOT_TOKEN = "env-token";
-    process.env.DISCORD_PUBLIC_KEY = testPublicKey;
-    process.env.DISCORD_APPLICATION_ID = "env-app-id";
-    const adapter = new DiscordAdapter();
-    expect(adapter).toBeInstanceOf(DiscordAdapter);
-  });
-
   it("should prefer config values over env vars", () => {
     process.env.DISCORD_BOT_TOKEN = "env-token";
     process.env.DISCORD_PUBLIC_KEY = testPublicKey;
@@ -409,14 +401,6 @@ describe("handleWebhook - signature verification", () => {
 
     const response = await adapter.handleWebhook(request);
     expect(response.status).toBe(401);
-  });
-
-  it("accepts requests with valid signature", async () => {
-    const body = JSON.stringify({ type: InteractionType.Ping });
-    const request = createWebhookRequest(body);
-
-    const response = await adapter.handleWebhook(request);
-    expect(response.status).toBe(200);
   });
 });
 
@@ -1922,61 +1906,6 @@ describe("inbound markdown parsing", () => {
     expect(message.text).toBe(value);
     expect(message.formatted).toEqual(root([paragraph([text(value)])]));
     expect(() => JSON.stringify(message.formatted)).not.toThrow();
-  });
-});
-
-// ============================================================================
-// DiscordFormatConverter Tests (additional)
-// ============================================================================
-
-describe("DiscordFormatConverter", () => {
-  const converter = new DiscordFormatConverter();
-
-  describe("toAst", () => {
-    it("should convert user mentions to standard format", () => {
-      const text = converter.extractPlainText("Hello <@123456789>");
-      expect(text).toBe("Hello @123456789");
-    });
-
-    it("should convert channel mentions", () => {
-      const text = converter.extractPlainText("Check <#987654321>");
-      expect(text).toBe("Check #987654321");
-    });
-
-    it("should convert custom emoji", () => {
-      const text = converter.extractPlainText("Nice <:thumbsup:123>");
-      expect(text).toBe("Nice :thumbsup:");
-    });
-
-    it("should handle bold text", () => {
-      const ast = converter.toAst("**bold text**");
-      expect(ast).toBeDefined();
-    });
-
-    it("should handle italic text", () => {
-      const ast = converter.toAst("*italic text*");
-      expect(ast).toBeDefined();
-    });
-  });
-
-  describe("fromAst", () => {
-    it("should convert mentions to Discord format", () => {
-      const ast = converter.toAst("Hello @someone");
-      const result = converter.fromAst(ast);
-      expect(result).toContain("<@someone>");
-    });
-  });
-
-  describe("renderPostable", () => {
-    it("should render a plain string", () => {
-      const result = converter.renderPostable("Hello @user");
-      expect(result).toBe("Hello <@user>");
-    });
-
-    it("should render a raw message", () => {
-      const result = converter.renderPostable({ raw: "Hello @user" });
-      expect(result).toBe("Hello <@user>");
-    });
   });
 });
 

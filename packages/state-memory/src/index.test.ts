@@ -239,11 +239,6 @@ describe("MemoryStateAdapter", () => {
       expect(result).toEqual(entry);
     });
 
-    it("should return null when dequeuing from empty queue", async () => {
-      const result = await adapter.dequeue("thread1");
-      expect(result).toBeNull();
-    });
-
     it("should return null when dequeuing from nonexistent thread", async () => {
       const result = await adapter.dequeue("nonexistent");
       expect(result).toBeNull();
