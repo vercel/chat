@@ -10,10 +10,6 @@ const mockLogger: Logger = {
 };
 
 describe("IoRedisStateAdapter", () => {
-  it("should export createIoRedisState function", () => {
-    expect(typeof createIoRedisState).toBe("function");
-  });
-
   it("should create an adapter instance with URL", () => {
     const adapter = createIoRedisState({
       url: "redis://localhost:6379",

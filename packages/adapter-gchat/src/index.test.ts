@@ -290,10 +290,6 @@ threadIdContract<GoogleChatThreadId>({
 });
 
 describe("GoogleChatAdapter", () => {
-  it("should export createGoogleChatAdapter function", () => {
-    expect(typeof createGoogleChatAdapter).toBe("function");
-  });
-
   it("should create an adapter instance", () => {
     const adapter = createGoogleChatAdapter({
       credentials: TEST_CREDENTIALS,
