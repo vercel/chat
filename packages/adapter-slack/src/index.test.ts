@@ -46,6 +46,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import multiValueSubmission from "../fixtures/multi-value-submission.json";
 import { cardToBlockKit, cardToFallbackText } from "./cards";
 import type {
   SlackAdapterConfig,
@@ -907,34 +908,10 @@ describe("handleWebhook - interactive payloads", () => {
   });
 
   it("keeps selections and cleared fields separate from scalar modal values", async () => {
-    const payload = {
-      type: "view_submission",
-      user: { id: "U123", username: "alice" },
-      view: {
-        id: "V123",
-        callback_id: "deploy",
-        state: {
-          values: {
-            a: {
-              projects: {
-                type: "multi_static_select",
-                selected_options: [{ value: "web,docs" }, { value: "api" }],
-              },
-            },
-            b: { options: { type: "checkboxes", selected_options: [] } },
-            c: { notes: { type: "plain_text_input", value: null } },
-            d: {
-              region: {
-                type: "static_select",
-                selected_option: { value: "iad1" },
-              },
-            },
-          },
-        },
-      },
-    };
     const { chat } = await dispatchWebhook(
-      new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+      new URLSearchParams({
+        payload: JSON.stringify(multiValueSubmission),
+      }).toString(),
       secret,
       "application/x-www-form-urlencoded"
     );

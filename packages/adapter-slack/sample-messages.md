@@ -234,31 +234,3 @@ This `bot_message` event is a hand-written, representative example rather than a
   "channel_type": "channel"
 }
 ```
-
-## Multiple selections in a modal
-
-This trimmed example shows two selected projects and a cleared checkbox group. Slack sends an [empty array for cleared selections](https://docs.slack.dev/changelog/2020/09/01/full-state-on-view-submisson-and-block-actions) in both submissions and block actions.
-
-```json
-{
-  "type": "view_submission",
-  "user": { "id": "U123", "username": "alice" },
-  "view": {
-    "id": "V123",
-    "callback_id": "deploy",
-    "state": {
-      "values": {
-        "projects": {
-          "projects": {
-            "type": "multi_static_select",
-            "selected_options": [{ "value": "web" }, { "value": "api" }]
-          }
-        },
-        "options": {
-          "options": { "type": "checkboxes", "selected_options": [] }
-        }
-      }
-    }
-  }
-}
-```
