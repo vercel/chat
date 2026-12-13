@@ -40,7 +40,6 @@ packages/adapter-discord/
 │   ├── markdown.ts          # DiscordFormatConverter (mdast ↔ Discord MD)
 │   ├── markdown.test.ts
 │   └── types.ts             # Discord API typings (raw)
-├── sample-messages.md       # captured webhook + gateway events
 ├── package.json
 ├── tsconfig.json
 ├── tsup.config.ts
@@ -231,8 +230,10 @@ arrive as `MODAL_SUBMIT` interactions and dispatch through
 - **Gateway shim** — `gateway.test.ts` uses a `vi.fn()` WebSocket so
   tests don't need a network connection.
 
-When you add a new interaction type, capture a fresh fixture in
-`sample-messages.md` and extend the parser tests.
+When you add a new interaction type, use a sanitized fixture in a regression test.
+The context menu tests use synthetic payloads. When available, add captures
+for chat commands with subcommands, context menu interactions, and DM
+reactions without `member` or `guild_id`.
 
 ## Coding conventions
 
@@ -264,4 +265,4 @@ See all guides and templates at [chat-sdk.dev/resources](https://chat-sdk.dev/re
 - README: [`packages/adapter-discord/README.md`](README.md)
 - Shared error/utility helpers: [`packages/adapter-shared/src/index.ts`](../adapter-shared/src/index.ts)
 - Core Adapter contract: [`packages/chat/src/types.ts`](../chat/src/types.ts)
-- Sample webhook + gateway payloads: [`packages/adapter-discord/sample-messages.md`](sample-messages.md)
+- Replay fixtures: [`discord.json`](../integration-tests/fixtures/replay/discord.json)

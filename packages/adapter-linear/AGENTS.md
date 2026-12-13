@@ -36,7 +36,6 @@ packages/adapter-linear/
 │   ├── utils.ts             # GraphQL helpers, identifier parsing
 │   ├── utils.test.ts
 │   └── types.ts             # Linear webhook + GraphQL typings
-├── sample-messages.md       # captured Linear webhook deliveries
 ├── package.json
 ├── tsconfig.json
 ├── tsup.config.ts
@@ -58,9 +57,6 @@ pnpm clean
 pnpm --filter @chat-adapter/linear build
 pnpm --filter @chat-adapter/linear test
 ```
-
-Replay tests live in
-`packages/integration-tests/src/replay-linear-*.test.ts`.
 
 ## Public surface
 
@@ -208,14 +204,10 @@ inbound `Reaction.create` events.
 - **Unit tests** colocated with each module (`*.test.ts`). The
   GraphQL request shape tests in `utils.test.ts` are the most
   comprehensive — extend them when adding new mutations or queries.
-- **Replay tests** in
-  `packages/integration-tests/src/replay-linear-*.test.ts` consume
-  recorded webhook deliveries.
 - **GraphQL transport** is mocked at the `fetch` boundary; never hit
   `api.linear.app` from unit tests.
 
-When you add a new event type or mutation, capture a fresh fixture
-in `sample-messages.md`.
+When you add a new event type or mutation, use a sanitized fixture in a regression test.
 
 ## Coding conventions
 
@@ -241,4 +233,3 @@ fixtures and AGENTS.md edits don't.
 - README: [`packages/adapter-linear/README.md`](README.md)
 - Shared error/utility helpers: [`packages/adapter-shared/src/index.ts`](../adapter-shared/src/index.ts)
 - Core Adapter contract: [`packages/chat/src/types.ts`](../chat/src/types.ts)
-- Sample webhook payloads: [`packages/adapter-linear/sample-messages.md`](sample-messages.md)

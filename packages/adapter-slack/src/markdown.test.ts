@@ -367,7 +367,6 @@ describe("SlackFormatConverter", () => {
     });
 
     it("parses a code block pasted into a message", () => {
-      // From sample-messages.md: a fence with a first line, mid-message.
       const ast = converter.toAst(
         "Here you go:\n```first line\nsecond line```"
       );

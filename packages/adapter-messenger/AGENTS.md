@@ -276,9 +276,7 @@ The cache is lost on restart and isn't shared between instances.
   `packages/integration-tests/src/replay-messenger.test.ts` consumes
   a recorded webhook session.
 
-The package has no `sample-messages.md` yet. When you add support for
-a new event type, record a real payload in one, as the root
-`AGENTS.md` asks of adapter packages.
+When you add a new event type, use a sanitized fixture in a regression test.
 
 ## Coding conventions
 
