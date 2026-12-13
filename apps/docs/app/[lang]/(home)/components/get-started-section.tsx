@@ -143,15 +143,14 @@ export const GetStartedSection = ({ data }: { data: Template[] }) => (
           className="items-stretch lg:w-fit"
           defaultValue="install"
         >
-          {/* Match the adjacent Read the docs button's height. */}
-          <CommandPromptSurface className="h-[42px] py-0">
+          <CommandPromptSurface className="h-[42px] max-w-full py-0 max-sm:pl-3">
             <CommandPromptPrefix>$</CommandPromptPrefix>
             <CommandPromptViewport>
               <CommandPromptContent copyValue={COMMAND} value="install">
                 {COMMAND}
               </CommandPromptContent>
             </CommandPromptViewport>
-            <CommandPromptCopy />
+            <CommandPromptCopy className="ml-auto" />
           </CommandPromptSurface>
         </CommandPromptRoot>
       </div>
