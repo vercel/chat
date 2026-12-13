@@ -9,9 +9,10 @@ export type ChatSpanAttributes = Readonly<
 export interface ChatSpan {
   /**
    * End the span after the operation settles, including any streamed post.
-   * `error` is true when the operation failed. A message dropped on a lock
-   * conflict rejects with `LockError` but ends with `error: false` and
-   * `chat.outcome: "dropped"` in `attributes`.
+   * `error` is true when the operation failed. A message the concurrency
+   * strategy rejects on arrival ends with `error: false` and
+   * `chat.outcome: "dropped"` in `attributes`, including a lock-conflict drop
+   * that rejects with `LockError`.
    */
   end(result: { error: boolean; attributes?: ChatSpanAttributes }): void;
   /** Invoke the callback synchronously in this span's context. */
@@ -35,6 +36,12 @@ export type ChatTelemetryEvent = {
 export interface ChatTelemetry {
   /** Observe message and queue decisions synchronously, independently of tracing. */
   record?(event: ChatTelemetryEvent): void;
+  /**
+   * Invoke the callback synchronously outside any active span. Chat SDK starts
+   * initialization here, so listeners that adapters keep running afterwards
+   * don't join the trace of the request that triggered it.
+   */
+  runDetached?(callback: () => void): void;
   startSpan(name: string, attributes: ChatSpanAttributes): ChatSpan | undefined;
 }
 
@@ -48,7 +55,7 @@ export function traceOperation<T>(
   name: string,
   attributes: ChatSpanAttributes,
   operation: () => Promise<T>,
-  describe?: (result: T) => ChatSpanAttributes,
+  describe?: (result: T) => ChatSpanAttributes | undefined,
   describeError?: (error: unknown) => ChatSpanAttributes | undefined
 ): Promise<T> {
   if (!telemetry) {
@@ -108,4 +115,37 @@ function attempt<T>(describe: () => T): T | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Run `callback` exactly once, outside any active span when the provider
+ * supports it. A failing hook falls back to the caller's context.
+ */
+export function runDetached<T>(
+  telemetry: ChatTelemetry | undefined,
+  callback: () => T
+): T {
+  if (!telemetry?.runDetached) {
+    return callback();
+  }
+  function settle(): { value: T } | { error: unknown } {
+    try {
+      return { value: callback() };
+    } catch (error) {
+      return { error };
+    }
+  }
+  let outcome: { value: T } | { error: unknown } | undefined;
+  try {
+    telemetry.runDetached(() => {
+      outcome ??= settle();
+    });
+  } catch {
+    // Fall back to the caller's context if the callback didn't run.
+  }
+  outcome ??= settle();
+  if ("error" in outcome) {
+    throw outcome.error;
+  }
+  return outcome.value;
 }

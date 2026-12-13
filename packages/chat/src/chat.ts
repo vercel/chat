@@ -14,6 +14,8 @@ import {
 } from "./chat-singleton";
 import {
   claimTracedDelivery,
+  type Delivery,
+  runAsOwnDelivery,
   runInConversation,
   runInTracedDelivery,
 } from "./context";
@@ -25,6 +27,7 @@ import { createReviver } from "./reviver";
 import {
   type ChatTelemetry,
   type ChatTelemetryEvent,
+  runDetached,
   traceOperation,
 } from "./telemetry";
 import { type SerializedThread, ThreadImpl } from "./thread";
@@ -323,8 +326,6 @@ export class Chat<
   private readonly userName: string;
   private readonly logger: Logger;
   readonly telemetry?: ChatTelemetry;
-  /** Errors thrown for a lock-conflict drop, which is an expected outcome and not a failure. */
-  private readonly lockConflictDrops = new WeakSet<LockError>();
   private readonly _streamingUpdateIntervalMs: number;
   private readonly _fallbackStreamingPlaceholderText: string | null | undefined;
   private readonly _dedupeTtlMs: number;
@@ -555,15 +556,17 @@ export class Chat<
     // instead of every later webhook rejecting with the first error (#922).
     if (!this.initPromise) {
       this.logger.info("Initializing chat instance...");
-      const attempt = this._stateAdapter
-        .connect()
-        .catch((error: unknown) => {
-          if (this.initPromise === attempt) {
-            this.initPromise = null;
-          }
-          throw error;
-        })
-        .then(() => this.doInitialize());
+      const attempt: Promise<void> = runDetached(this.telemetry, () =>
+        this._stateAdapter
+          .connect()
+          .catch((error: unknown) => {
+            if (this.initPromise === attempt) {
+              this.initPromise = null;
+            }
+            throw error;
+          })
+          .then(() => this.doInitialize())
+      );
       this.initPromise = attempt;
     }
 
@@ -1157,18 +1160,18 @@ export class Chat<
     messageOrFactory: Message | (() => Promise<Message>),
     options?: WebhookOptions
   ): Promise<void> {
-    const task = this.traceMessage(adapter, async () => {
+    const task = this.traceMessage(adapter, async (delivery) => {
       const message =
         typeof messageOrFactory === "function"
           ? await messageOrFactory()
           : messageOrFactory;
       if (options?.deduplicate === false) {
         await runInConversation(threadId, () =>
-          this.routeIncomingMessage(adapter, threadId, message, false)
+          this.routeIncomingMessage(adapter, threadId, message, delivery, false)
         );
         return;
       }
-      await runInTracedDelivery(() =>
+      await runInTracedDelivery(this, delivery, () =>
         this.handleIncomingMessage(adapter, threadId, message)
       );
     });
@@ -2779,14 +2782,20 @@ export class Chat<
     threadId: string,
     message: Message
   ): Promise<void> {
-    const route = () =>
+    const route = (delivery: Delivery) =>
       runInConversation(threadId, () =>
-        this.routeIncomingMessage(adapter, threadId, message)
+        this.routeIncomingMessage(adapter, threadId, message, delivery)
       );
-    return claimTracedDelivery() ? route() : this.traceMessage(adapter, route);
+    const traced = claimTracedDelivery(this);
+    return traced ? route(traced) : this.traceMessage(adapter, route);
   }
 
-  private traceMessage(adapter: Adapter, process: () => Promise<void>) {
+  private traceMessage(
+    adapter: Adapter,
+    process: (delivery: Delivery) => Promise<void>
+  ) {
+    const delivery: Delivery = { dropped: false };
+    const dropped = { "chat.outcome": "dropped" };
     return traceOperation(
       this.telemetry,
       "chat.processMessage",
@@ -2795,11 +2804,11 @@ export class Chat<
         "chat.event": "message",
         "chat.concurrency": this._concurrencyStrategy,
       },
-      process,
-      undefined,
+      () => runAsOwnDelivery(() => process(delivery)),
+      () => (delivery.dropped ? dropped : undefined),
       (error) =>
-        error instanceof LockError && this.lockConflictDrops.has(error)
-          ? { "chat.outcome": "dropped" }
+        delivery.rejection !== undefined && error === delivery.rejection
+          ? dropped
           : undefined
     );
   }
@@ -2808,6 +2817,7 @@ export class Chat<
     adapter: Adapter,
     threadId: string,
     message: Message,
+    delivery: Delivery,
     deduplicate = true
   ): Promise<void> {
     setMessageAdapter(message, adapter);
@@ -2833,7 +2843,13 @@ export class Chat<
     const scope = this.resolveConcurrencyScope(adapter);
 
     if (!deduplicate) {
-      await this.dispatchIncomingMessage(adapter, threadId, message, scope);
+      await this.dispatchIncomingMessage(
+        adapter,
+        threadId,
+        message,
+        scope,
+        delivery
+      );
       return;
     }
 
@@ -2860,14 +2876,21 @@ export class Chat<
       return;
     }
 
-    await this.dispatchIncomingMessage(adapter, threadId, message, scope);
+    await this.dispatchIncomingMessage(
+      adapter,
+      threadId,
+      message,
+      scope,
+      delivery
+    );
   }
 
   private async dispatchIncomingMessage(
     adapter: Adapter,
     threadId: string,
     message: Message,
-    scope: string | undefined
+    scope: string | undefined,
+    delivery: Delivery
   ): Promise<void> {
     // Persist incoming message BEFORE acquiring the lock.
     // If the lock is already held (e.g., bot is processing a previous message),
@@ -2903,13 +2926,14 @@ export class Chat<
         lockKey,
         message,
         strategy,
-        scope
+        scope,
+        delivery
       );
       return;
     }
 
     // Default: 'drop' strategy (original behavior)
-    await this.handleDrop(adapter, threadId, lockKey, message, scope);
+    await this.handleDrop(adapter, threadId, lockKey, message, scope, delivery);
   }
 
   /**
@@ -3034,7 +3058,8 @@ export class Chat<
     threadId: string,
     lockKey: string,
     message: Message,
-    scope: string | undefined
+    scope: string | undefined,
+    delivery: Delivery
   ): Promise<void> {
     let lock = await this.acquireLock(adapter, lockKey);
     if (!lock) {
@@ -3062,11 +3087,10 @@ export class Chat<
           threadId,
           lockKey,
         });
-        const dropped = new LockError(
+        delivery.rejection = new LockError(
           `Could not acquire lock on thread ${threadId}. Another instance may be processing.`
         );
-        this.lockConflictDrops.add(dropped);
-        throw dropped;
+        throw delivery.rejection;
       }
     }
 
@@ -3090,7 +3114,8 @@ export class Chat<
     lockKey: string,
     message: Message,
     strategy: "queue" | "debounce" | "burst",
-    scope: string | undefined
+    scope: string | undefined,
+    delivery: Delivery
   ): Promise<void> {
     const { maxQueueSize, queueEntryTtlMs, onQueueFull, debounceMs } =
       this._concurrencyConfig;
@@ -3108,6 +3133,7 @@ export class Chat<
         strategy !== "debounce" &&
         onQueueFull === "drop-newest"
       ) {
+        delivery.dropped = true;
         this.record({
           type: "message.dropped",
           platform: adapter.name,

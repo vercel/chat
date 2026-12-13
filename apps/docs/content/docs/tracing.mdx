@@ -52,9 +52,11 @@ Spans include `chat.platform` and `chat.outcome`. Use `chat.duplicate` on `chat.
 
 The `chat.webhook` span records `http.response.status_code`. A 4xx response sets `chat.outcome` to `rejected`. A 5xx response sets `chat.outcome` to `error` and marks the span `ERROR`. If a traced operation throws, Chat SDK marks its span `ERROR` without recording the exception.
 
-With the `drop` [concurrency strategy](/docs/concurrency), a message that arrives while another message holds the lock still rejects with `LockError`, but `chat.processMessage` ends with `chat.outcome` set to `dropped` and no `ERROR` status. Count these drops with `chat.message.dropped`.
+When the [concurrency strategy](/docs/concurrency) rejects a message on arrival, `chat.processMessage` ends with `chat.outcome` set to `dropped` and no `ERROR` status. This applies to a lock conflict under the `drop` strategy, where the call still rejects with `LockError`, and to a full queue with `drop-newest`. A message that is enqueued ends as `success`, even if it is evicted, superseded, or expired later. If a handler fails because a message it dispatched was dropped, only the dispatched message's span ends as `dropped`. The handler's span and the span of the message it was handling end as errors. Count drops with `chat.message.dropped`.
 
 Chat SDK initializes the bot before it starts the first `chat.webhook` span, so that span doesn't include connecting to state or initializing adapters. A webhook that fails during initialization still ends a `chat.webhook` span with `chat.outcome` set to `error` and counts in `chat.webhook.count`.
+
+`OpenTelemetry` also runs initialization in the root context, outside the active trace and without the request's baggage. Listeners that an adapter starts during initialization and keeps running, such as a polling loop, don't join the trace of the request that triggered it. For the same reason, spans that other instrumentation creates during initialization, such as for the state connection, aren't children of that request. They start their own traces, or aren't created if the instrumentation requires a parent span.
 
 Chat SDK excludes message content, credentials, model data, and IDs for users, messages, threads, and channels from spans.
 
@@ -88,8 +90,8 @@ Chat SDK records `chat.queue.depth` once for each message it enqueues, using the
 
 ## Use a different provider
 
-Implement `ChatTelemetry` from `chat` and pass it as `telemetry`. Chat SDK calls `startSpan(name, attributes)` for each operation. Return `undefined` to skip it, or return a span with an `end` hook. Chat SDK calls `end` with an `error` flag and any additional attributes when the operation settles. The flag indicates that the operation failed. For webhook responses, check `http.response.status_code` separately. A message dropped on a lock conflict rejects with `LockError`, but its `chat.processMessage` span ends with `error: false` and `chat.outcome: "dropped"` in the attributes.
+Implement `ChatTelemetry` from `chat` and pass it as `telemetry`. Chat SDK calls `startSpan(name, attributes)` for each operation. Return `undefined` to skip it, or return a span with an `end` hook. Chat SDK calls `end` with an `error` flag and any additional attributes when the operation settles. The flag indicates that the operation failed. For webhook responses, check `http.response.status_code` separately. A message that the concurrency strategy rejects on arrival ends its `chat.processMessage` span with `error: false` and `chat.outcome: "dropped"` in the attributes, including a lock-conflict drop that rejects with `LockError`.
 
-If your provider supports an active context, implement the span's `run(callback)` hook. Call `callback()` synchronously inside that context. Keep all hooks synchronous and let your provider handle exporting spans.
+If your provider supports an active context, implement the span's `run(callback)` hook. Call `callback()` synchronously inside that context. Also implement the provider's optional `runDetached(callback)` hook, and call `callback()` synchronously with no active span. Chat SDK starts initialization inside it. Keep all hooks synchronous and let your provider handle exporting spans.
 
 Implement the optional `record(event)` hook to receive `ChatTelemetryEvent` observations for message dispatches, drops, and the queue depth after each enqueue. These observations are independent of `startSpan`.

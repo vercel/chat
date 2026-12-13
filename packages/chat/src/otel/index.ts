@@ -1,4 +1,9 @@
-import { context, SpanStatusCode, trace } from "@opentelemetry/api";
+import {
+  context,
+  ROOT_CONTEXT,
+  SpanStatusCode,
+  trace,
+} from "@opentelemetry/api";
 import type {
   ChatSpan,
   ChatSpanAttributes,
@@ -11,6 +16,10 @@ import { recordEvent, recordOperation } from "./metrics";
 export class OpenTelemetry implements ChatTelemetry {
   record(event: ChatTelemetryEvent) {
     recordEvent(event);
+  }
+
+  runDetached(callback: () => void) {
+    context.with(ROOT_CONTEXT, callback);
   }
 
   startSpan(name: string, attributes: ChatSpanAttributes): ChatSpan {

@@ -16,10 +16,12 @@ import {
 } from "vitest";
 import { clearChatSingleton } from "../chat-singleton";
 import {
+  type Adapter,
   ChannelImpl,
   Chat,
   type ChatTelemetry,
   LockError,
+  type Message,
   ThreadImpl,
 } from "../index";
 import {
@@ -28,7 +30,11 @@ import {
   createTestMessage,
   mockLogger,
 } from "../mock-adapter";
-import { type ChatSpanAttributes, traceOperation } from "../telemetry";
+import {
+  type ChatSpanAttributes,
+  runDetached,
+  traceOperation,
+} from "../telemetry";
 import { OpenTelemetry } from "./index";
 
 function setup(telemetry?: ChatTelemetry) {
@@ -197,6 +203,381 @@ describe("OpenTelemetry", () => {
     const processing = span("chat.processMessage");
     expect(processing.status.code).toBe(SpanStatusCode.UNSET);
     expect(processing.attributes["chat.outcome"]).toBe("dropped");
+  });
+
+  const entryPoints = [
+    [
+      "processMessage",
+      (chat: Chat, adapter: Adapter, message: Message) =>
+        chat.processMessage(adapter, message.threadId, message),
+    ],
+    [
+      "processMessage without deduplication",
+      (chat: Chat, adapter: Adapter, message: Message) =>
+        chat.processMessage(adapter, message.threadId, message, {
+          deduplicate: false,
+        }),
+    ],
+    [
+      "handleIncomingMessage",
+      (chat: Chat, adapter: Adapter, message: Message) =>
+        chat.handleIncomingMessage(adapter, message.threadId, message),
+    ],
+  ] as const;
+
+  it.each(
+    entryPoints
+  )("keeps a handler that fails on a nested lock conflict as an error when delivered by %s", async (_, deliver) => {
+    const { adapter, chat, state } = setup(new OpenTelemetry());
+    chat.onNewMention(async (_thread, message) => {
+      if (message.id !== "outer") {
+        return;
+      }
+      vi.mocked(state.acquireLock).mockResolvedValueOnce(null);
+      const nested = createTestMessage("nested", "@slack-bot hello", {
+        threadId: "slack:C123:nested",
+      });
+      await chat.handleIncomingMessage(adapter, nested.threadId, nested);
+    });
+    const outer = createTestMessage("outer", "@slack-bot hello", {
+      threadId: "slack:C123:outer",
+    });
+    await expect(deliver(chat, adapter, outer)).rejects.toBeInstanceOf(
+      LockError
+    );
+
+    const handler = span("chat.onNewMention");
+    const processing = spans("chat.processMessage");
+    expect(processing).toHaveLength(2);
+    const [nestedSpan] = processing.filter(
+      (s) => s.parentSpanContext?.spanId === handler.spanContext().spanId
+    );
+    const [outerSpan] = processing.filter((s) => s !== nestedSpan);
+    expect(nestedSpan.attributes["chat.outcome"]).toBe("dropped");
+    expect(nestedSpan.status.code).toBe(SpanStatusCode.UNSET);
+    expect(handler.status.code).toBe(SpanStatusCode.ERROR);
+    expect(outerSpan.attributes["chat.outcome"]).toBe("error");
+    expect(outerSpan.status.code).toBe(SpanStatusCode.ERROR);
+  });
+
+  function queueSetup() {
+    const adapter = createMockAdapter();
+    const chat = new Chat({
+      adapters: { slack: adapter },
+      concurrency: {
+        strategy: "queue",
+        maxQueueSize: 1,
+        onQueueFull: "drop-newest",
+      },
+      logger: mockLogger,
+      state: createMockState(),
+      telemetry: new OpenTelemetry(),
+      userName: "bot",
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const handled: string[] = [];
+    chat.onNewMention(async (_thread, message) => {
+      handled.push(message.id);
+      started();
+      await gate;
+    });
+    const create = (id: string) =>
+      createTestMessage(id, "@slack-bot hello", {
+        threadId: "slack:C123:busy",
+      });
+    const deliver = (id: string) => {
+      const message = create(id);
+      return chat.processMessage(adapter, message.threadId, message);
+    };
+    return { adapter, chat, create, deliver, handled, release, running };
+  }
+
+  it.each(
+    entryPoints
+  )("ends a queue-full drop as dropped and an enqueued message as a success when delivered by %s", async (_, deliverBy) => {
+    const { adapter, chat, create, deliver, handled, release, running } =
+      queueSetup();
+    const first = deliver("first");
+    await running;
+    await deliver("queued");
+    await deliverBy(chat, adapter, create("dropped"));
+    expect(
+      spans("chat.processMessage").map((s) => [
+        s.attributes["chat.outcome"],
+        s.status.code,
+      ])
+    ).toEqual([
+      ["success", SpanStatusCode.UNSET],
+      ["dropped", SpanStatusCode.UNSET],
+    ]);
+    release();
+    await first;
+    expect(handled).toEqual(["first", "queued"]);
+    expect(
+      spans("chat.processMessage").map((s) => s.attributes["chat.outcome"])
+    ).toEqual(["success", "dropped", "success"]);
+  });
+
+  it.each([
+    ["an error", new Error("override failed")],
+    ["undefined", undefined],
+  ])("keeps an override that rejects with %s after a queue-full drop as a span error", async (_, failure) => {
+    const { chat, deliver, release, running } = queueSetup();
+    const first = deliver("first");
+    await running;
+    await deliver("queued");
+    const original = chat.handleIncomingMessage.bind(chat);
+    vi.spyOn(chat, "handleIncomingMessage").mockImplementationOnce(
+      async (...args) => {
+        await original(...args);
+        throw failure;
+      }
+    );
+    await expect(deliver("dropped")).rejects.toBe(failure);
+    const dropped = spans("chat.processMessage").at(-1);
+    expect(dropped?.attributes["chat.outcome"]).toBe("error");
+    expect(dropped?.status.code).toBe(SpanStatusCode.ERROR);
+    release();
+    await first;
+  });
+
+  function overriding(
+    reroute: (
+      chat: Chat,
+      next: Chat["handleIncomingMessage"],
+      ...args: Parameters<Chat["handleIncomingMessage"]>
+    ) => Promise<void>
+  ) {
+    class Overriding extends Chat {
+      override handleIncomingMessage(
+        ...args: Parameters<Chat["handleIncomingMessage"]>
+      ) {
+        return reroute(
+          this,
+          (...next) => super.handleIncomingMessage(...next),
+          ...args
+        );
+      }
+    }
+    const adapter = createMockAdapter();
+    const state = createMockState();
+    const chat = new Overriding({
+      adapters: { slack: adapter },
+      logger: mockLogger,
+      state,
+      telemetry: new OpenTelemetry(),
+      userName: "bot",
+    });
+    return { adapter, chat, state };
+  }
+
+  it("gives a nested delivery its own span when an override reroutes the outer one", async () => {
+    const { adapter, chat, state } = overriding(
+      (self, next, target, threadId, message) =>
+        message.id === "outer"
+          ? self.processMessage(target, threadId, message, {
+              deduplicate: false,
+            })
+          : next(target, threadId, message)
+    );
+    chat.onNewMention(async (_thread, message) => {
+      if (message.id !== "outer") {
+        return;
+      }
+      vi.mocked(state.acquireLock).mockResolvedValueOnce(null);
+      const nested = createTestMessage("nested", "@slack-bot hello", {
+        threadId: "slack:C123:nested",
+      });
+      await chat.handleIncomingMessage(adapter, nested.threadId, nested);
+    });
+    const outer = createTestMessage("outer", "@slack-bot hello", {
+      threadId: "slack:C123:outer",
+    });
+    await expect(
+      chat.processMessage(adapter, outer.threadId, outer)
+    ).rejects.toBeInstanceOf(LockError);
+
+    const handler = span("chat.onNewMention");
+    const processing = spans("chat.processMessage");
+    expect(processing).toHaveLength(3);
+    const nestedSpans = processing.filter(
+      (s) => s.parentSpanContext?.spanId === handler.spanContext().spanId
+    );
+    expect(nestedSpans.map((s) => s.attributes["chat.outcome"])).toEqual([
+      "dropped",
+    ]);
+    expect(
+      processing
+        .filter((s) => !nestedSpans.includes(s))
+        .map((s) => [s.attributes["chat.outcome"], s.status.code])
+    ).toEqual([
+      ["error", SpanStatusCode.ERROR],
+      ["error", SpanStatusCode.ERROR],
+    ]);
+  });
+
+  it("doesn't let another Chat instance claim a delivery's span", async () => {
+    const otherAdapter = createMockAdapter("teams");
+    const other = new Chat({
+      adapters: { teams: otherAdapter },
+      logger: mockLogger,
+      state: createMockState(),
+      telemetry: new OpenTelemetry(),
+      userName: "bot",
+    });
+    const forwarded = vi.fn();
+    other.onNewMention(forwarded);
+    const { adapter, chat } = overriding(
+      async (_self, next, target, threadId, message) => {
+        const copy = createTestMessage("copy", "@teams-bot hello", {
+          threadId: "teams:C123:copy",
+        });
+        await other.handleIncomingMessage(otherAdapter, copy.threadId, copy);
+        await next(target, threadId, message);
+      }
+    );
+    const handler = vi.fn();
+    chat.onNewMention(handler);
+    const message = createTestMessage("id", "@slack-bot hello");
+    await chat.processMessage(adapter, message.threadId, message);
+
+    expect(forwarded).toHaveBeenCalledOnce();
+    expect(handler).toHaveBeenCalledOnce();
+    const processing = spans("chat.processMessage");
+    expect(processing.map((s) => s.attributes["chat.platform"])).toEqual([
+      "teams",
+      "slack",
+    ]);
+    const [teams, slack] = processing;
+    expect(teams.parentSpanContext?.spanId).toBe(slack.spanContext().spanId);
+  });
+
+  it("ends a delivery as a success when an override recovers from a lock conflict", async () => {
+    const { adapter, chat, state } = overriding(
+      async (self, next, target, threadId, message) => {
+        try {
+          await next(target, threadId, message);
+        } catch (error) {
+          if (!(error instanceof LockError)) {
+            throw error;
+          }
+          await self.processMessage(target, threadId, message, {
+            deduplicate: false,
+          });
+        }
+      }
+    );
+    const handler = vi.fn();
+    chat.onNewMention(handler);
+    vi.mocked(state.acquireLock).mockResolvedValueOnce(null);
+    const message = createTestMessage("id", "@slack-bot hello");
+    await chat.processMessage(adapter, message.threadId, message);
+
+    expect(handler).toHaveBeenCalledOnce();
+    expect(
+      spans("chat.processMessage").map((s) => [
+        s.attributes["chat.outcome"],
+        s.status.code,
+        s.parentSpanContext === undefined,
+      ])
+    ).toEqual([
+      ["success", SpanStatusCode.UNSET, false],
+      ["success", SpanStatusCode.UNSET, true],
+    ]);
+  });
+
+  it.each([
+    "webhook",
+    "initialize",
+  ] as const)("starts initialization outside the host's active trace when triggered by %s", async (trigger) => {
+    const { adapter, chat } = setup(new OpenTelemetry());
+    chat.onNewMention(() => undefined);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let polling: Promise<void> | undefined;
+    vi.mocked(adapter.initialize).mockImplementation(async () => {
+      polling = (async () => {
+        await gate;
+        const polled = createTestMessage("polled", "@slack-bot hello", {
+          threadId: "slack:C123:polled",
+        });
+        await chat.processMessage(adapter, polled.threadId, polled);
+      })();
+    });
+
+    await trace.getTracer("host").startActiveSpan("http", async (http) => {
+      if (trigger === "webhook") {
+        await chat.webhooks.slack(new Request("https://example.com"));
+      } else {
+        await chat.initialize();
+      }
+      http.end();
+    });
+    expect(adapter.initialize).toHaveBeenCalledOnce();
+    release();
+    await polling;
+
+    const http = span("http");
+    const processing = span("chat.processMessage");
+    expect(processing.parentSpanContext).toBeUndefined();
+    expect(processing.spanContext().traceId).not.toBe(
+      http.spanContext().traceId
+    );
+    if (trigger === "webhook") {
+      expect(span("chat.webhook").parentSpanContext?.spanId).toBe(
+        http.spanContext().spanId
+      );
+    }
+  });
+
+  it.each([
+    "before",
+    "after",
+    "skipped",
+  ] as const)("initializes exactly once if the detach hook misbehaves (%s)", async (stage) => {
+    const { adapter, chat, state } = setup({
+      startSpan: () => undefined,
+      runDetached(callback) {
+        if (stage === "before") {
+          throw new Error("instrumentation failed");
+        }
+        if (stage !== "skipped") {
+          callback();
+        }
+        if (stage === "after") {
+          throw new Error("instrumentation failed");
+        }
+      },
+    });
+    const response = await chat.webhooks.slack(
+      new Request("https://example.com")
+    );
+    expect(await response.text()).toBe("ok");
+    expect(state.connect).toHaveBeenCalledOnce();
+    expect(adapter.initialize).toHaveBeenCalledOnce();
+  });
+
+  it("runs a detached callback once and rethrows what it throws", () => {
+    const failure = new Error("connect failed");
+    const callback = vi.fn(() => {
+      throw failure;
+    });
+    const telemetry: ChatTelemetry = {
+      startSpan: () => undefined,
+      runDetached: (start) => start(),
+    };
+    expect(() => runDetached(telemetry, callback)).toThrow(failure);
+    expect(callback).toHaveBeenCalledOnce();
+    expect(runDetached(telemetry, () => "value")).toBe("value");
   });
 
   it("keeps a LockError from application code as a span error", async () => {

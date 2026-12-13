@@ -40,26 +40,51 @@ export function inHandler(): boolean {
   return conversationStorage.getStore() !== undefined;
 }
 
-const deliveryStorage = new AsyncLocalStorage<{ claimed: boolean }>();
+/**
+ * What the concurrency strategy did with one incoming message, for the span
+ * that covers that delivery. `dropped` marks a drop that resolves, and
+ * `rejection` is the error of a drop that rejects.
+ */
+export interface Delivery {
+  dropped: boolean;
+  rejection?: unknown;
+}
+
+const deliveryStorage = new AsyncLocalStorage<
+  { claimed: boolean; delivery: Delivery; owner: object } | undefined
+>();
 
 /**
  * Run `fn` as a message delivery whose caller has already opened the
- * delivery's span.
+ * delivery's span. `owner` is the Chat instance that opened it.
  */
-export function runInTracedDelivery<T>(fn: () => T): T {
-  return deliveryStorage.run({ claimed: false }, fn);
+export function runInTracedDelivery<T>(
+  owner: object,
+  delivery: Delivery,
+  fn: () => T
+): T {
+  return deliveryStorage.run({ claimed: false, delivery, owner }, fn);
 }
 
 /**
- * Whether this async call stack is a traced delivery that nothing has claimed
- * yet. Only the first call per delivery returns true, so a message dispatched
- * again from inside a handler still gets its own span.
+ * Run `fn` as a delivery that opens its own span, so nothing it dispatches
+ * can claim a span an outer delivery left open.
  */
-export function claimTracedDelivery(): boolean {
-  const delivery = deliveryStorage.getStore();
-  if (!delivery || delivery.claimed) {
-    return false;
+export function runAsOwnDelivery<T>(fn: () => T): T {
+  return deliveryStorage.run(undefined, fn);
+}
+
+/**
+ * The delivery this async call stack belongs to, if `owner` already opened
+ * its span and nothing has claimed it yet. Only the first call per delivery
+ * gets it, so a message dispatched again from inside a handler still gets its
+ * own span.
+ */
+export function claimTracedDelivery(owner: object): Delivery | undefined {
+  const traced = deliveryStorage.getStore();
+  if (!traced || traced.claimed || traced.owner !== owner) {
+    return undefined;
   }
-  delivery.claimed = true;
-  return true;
+  traced.claimed = true;
+  return traced.delivery;
 }
