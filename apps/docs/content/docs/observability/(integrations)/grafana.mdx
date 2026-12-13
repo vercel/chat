@@ -1,0 +1,49 @@
+---
+title: Grafana
+description: Inspect a bot reply locally with Grafana and Tempo using the OpenTelemetry Docker image.
+type: guide
+prerequisites:
+  - /docs/observability/opentelemetry
+related:
+  - /docs/observability/ai-sdk
+  - /docs/observability/reference
+---
+
+Run the [Web adapter example](/docs/observability/opentelemetry#try-it-locally) against a local Grafana instance to see which operations overlap. You need Docker and a working `observe.mjs`, but no cloud account or messaging credentials.
+
+## Start Grafana locally
+
+[Grafana's OpenTelemetry LGTM image](https://grafana.com/docs/opentelemetry/docker-lgtm) includes an OpenTelemetry Collector and Tempo for traces. Use it for development and testing only. Bind the UI and the OTLP HTTP receiver to the loopback interface:
+
+```bash
+docker run --rm --name chat-lgtm \
+  -p 127.0.0.1:3001:3000 -p 127.0.0.1:4318:4318 \
+  grafana/otel-lgtm
+```
+
+Wait for the services to start. Open [Grafana](http://127.0.0.1:3001) and sign in with `admin` for both the username and password if prompted.
+
+## Send a reply
+
+In another terminal, run the same script with OTLP exporters instead of the console exporters. Run Node.js on the host so `127.0.0.1` reaches the published port.
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 \
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
+OTEL_TRACES_EXPORTER=otlp OTEL_METRICS_EXPORTER=otlp OTEL_LOGS_EXPORTER=none \
+node observe.mjs
+```
+
+The SDK adds `/v1/traces` and `/v1/metrics` to the base URL. The script prints `Hello!` in the response stream and flushes both signals when it exits.
+
+## Inspect the trace
+
+1. Open **Explore**, select the Tempo data source, and open the [TraceQL editor](https://grafana.com/docs/grafana/latest/datasources/tempo/query-editor/traceql-editor).
+2. Enter `{ resource.service.name = "chat-demo" }` and select **Run query**. If the result is empty, check that the time range includes the run and that the collector was ready before you sent the request.
+3. Select the trace ID. Expand `chat.processMessage` and compare `chat.onDirectMessage` with its child `chat.thread.post`. The handler awaits the post, so adding their durations would count the post twice.
+
+To see model generation alongside the post, repeat the command with the [AI SDK test model](/docs/observability/ai-sdk#try-it-without-a-model-key). Look for `chat demo-model` in the same trace.
+
+To check the metrics separately, switch to the [Prometheus data source](https://github.com/grafana/docker-otel-lgtm/blob/main/README.md) in **Explore**. Search the metric names for `chat` and look for the webhook counter and handler duration histogram. The backend can replace dots with underscores and add unit suffixes.
+
+When you're finished, run `docker stop chat-lgtm`. Docker removes the container and its local data.

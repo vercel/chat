@@ -8,7 +8,7 @@ related:
   - /docs/observability/reference
 ---
 
-Start with the question you want to answer. You can inspect a deployed webhook in Vercel Observability, add detail about a single reply with AI SDK and evlog, or compare latency across requests in PostHog.
+To inspect a reply locally, start with [Grafana](/docs/observability/grafana). If your app already sends telemetry to a backend, choose its guide below. You can add model spans with AI SDK or structured logs with evlog.
 
 ## Choose a guide
 
@@ -18,6 +18,10 @@ Start with the question you want to answer. You can inspect a deployed webhook i
 | [AI SDK](/docs/observability/ai-sdk) | Model calls and tool executions in the same trace as the handler and outgoing post. | Compare the model span with `chat.thread.post` in the local example. |
 | [evlog](/docs/observability/evlog) | Structured logs for the webhook acknowledgment and background work. | Match the two events by `deliveryId` in the example apps. |
 | [PostHog](/docs/observability/posthog) | Traces and metrics sent over OTLP, plus optional structured logs. | Find `chat.webhook.count` and `chat.handler.duration` in **Metrics**. |
+| [Sentry](/docs/observability/sentry) | A captured exception linked to the handler that failed. | Follow the test error to `chat.onDirectMessage`. |
+| [Axiom](/docs/observability/axiom) | Traces, metrics, and optional logs in separate datasets. | Find a post in `chat-traces` and handler duration in `chat-metrics`. |
+| [Grafana](/docs/observability/grafana) | A local trace timeline in Tempo. | Query `chat-demo` and expand the handler to see the post. |
+| [Langfuse](/docs/observability/langfuse) | Model generation and message delivery in one trace. | Find the model call and post under the same handler. |
 
 ## Combine integrations
 

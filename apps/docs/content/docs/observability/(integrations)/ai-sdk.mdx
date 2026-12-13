@@ -89,7 +89,10 @@ const model = new MockLanguageModelV4({
         {
           type: "finish",
           finishReason: { unified: "stop", raw: "stop" },
-          usage: { inputTokens: { total: 3 }, outputTokens: { total: 5 } },
+          usage: {
+            inputTokens: { total: 3, noCache: 3, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 5, text: 5, reasoning: 0 },
+          },
         },
       ],
     }),
@@ -116,6 +119,8 @@ bot.onDirectMessage(async (thread, message) => {
 ```bash
 OTEL_TRACES_EXPORTER=console OTEL_METRICS_EXPORTER=console OTEL_LOGS_EXPORTER=none node observe.mjs
 ```
+
+To inspect the same example in [Langfuse](/docs/observability/langfuse), change the span processor and keep the test model.
 
 ## Read the combined trace
 
