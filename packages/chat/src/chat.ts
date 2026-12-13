@@ -1318,35 +1318,42 @@ export class Chat<
     event: OptionsLoadEvent,
     _options?: WebhookOptions
   ): Promise<OptionsLoadResult | undefined> {
-    const matchingHandlers = [
-      ...this.optionsLoadHandlers.filter(
-        ({ actionIds }) =>
-          actionIds.length > 0 && actionIds.includes(event.actionId)
-      ),
-      ...this.optionsLoadHandlers.filter(
-        ({ actionIds }) => actionIds.length === 0
-      ),
-    ];
+    return traceOperation(
+      this.telemetry,
+      "chat.processOptionsLoad",
+      { "chat.platform": event.adapter.name, "chat.event": "options_load" },
+      async () => {
+        const matchingHandlers = [
+          ...this.optionsLoadHandlers.filter(
+            ({ actionIds }) =>
+              actionIds.length > 0 && actionIds.includes(event.actionId)
+          ),
+          ...this.optionsLoadHandlers.filter(
+            ({ actionIds }) => actionIds.length === 0
+          ),
+        ];
 
-    return await runInConversation(undefined, async () => {
-      for (const { handler } of matchingHandlers) {
-        try {
-          const options = await this.traceHandler(
-            "onOptionsLoad",
-            event.adapter,
-            () => handler(event)
-          );
-          if (options) {
-            return options;
+        return await runInConversation(undefined, async () => {
+          for (const { handler } of matchingHandlers) {
+            try {
+              const options = await this.traceHandler(
+                "onOptionsLoad",
+                event.adapter,
+                () => handler(event)
+              );
+              if (options) {
+                return options;
+              }
+            } catch (err) {
+              this.logger.error("Options load handler error", {
+                error: err,
+                actionId: event.actionId,
+              });
+            }
           }
-        } catch (err) {
-          this.logger.error("Options load handler error", {
-            error: err,
-            actionId: event.actionId,
-          });
-        }
+        });
       }
-    });
+    );
   }
 
   async processModalSubmit(
@@ -1357,83 +1364,90 @@ export class Chat<
     contextId?: string,
     options?: WebhookOptions
   ): Promise<ModalResponse | undefined> {
-    const { callbackUrl, relatedThread, relatedMessage, relatedChannel } =
-      await this.retrieveModalContext(event.adapter.name, contextId);
+    return traceOperation(
+      this.telemetry,
+      "chat.processModalSubmit",
+      { "chat.platform": event.adapter.name, "chat.event": "modal_submit" },
+      async () => {
+        const { callbackUrl, relatedThread, relatedMessage, relatedChannel } =
+          await this.retrieveModalContext(event.adapter.name, contextId);
 
-    const fullEvent: ModalSubmitEvent = {
-      ...event,
-      relatedThread,
-      relatedMessage,
-      relatedChannel,
-    };
+        const fullEvent: ModalSubmitEvent = {
+          ...event,
+          relatedThread,
+          relatedMessage,
+          relatedChannel,
+        };
 
-    const conversationId = relatedThread?.id ?? relatedChannel?.id;
-    const runHandlers = async (): Promise<ModalResponse | undefined> => {
-      for (const { callbackIds, handler } of this.modalSubmitHandlers) {
-        if (
-          callbackIds.length === 0 ||
-          callbackIds.includes(event.callbackId)
-        ) {
-          try {
-            const response = await this.traceHandler(
-              "onModalSubmit",
-              event.adapter,
-              () => handler(fullEvent)
-            );
-            if (response) {
-              return response;
+        const conversationId = relatedThread?.id ?? relatedChannel?.id;
+        const runHandlers = async (): Promise<ModalResponse | undefined> => {
+          for (const { callbackIds, handler } of this.modalSubmitHandlers) {
+            if (
+              callbackIds.length === 0 ||
+              callbackIds.includes(event.callbackId)
+            ) {
+              try {
+                const response = await this.traceHandler(
+                  "onModalSubmit",
+                  event.adapter,
+                  () => handler(fullEvent)
+                );
+                if (response) {
+                  return response;
+                }
+              } catch (err) {
+                this.logger.error("Modal submit handler error", {
+                  error: err,
+                  callbackId: event.callbackId,
+                });
+              }
             }
-          } catch (err) {
-            this.logger.error("Modal submit handler error", {
-              error: err,
-              callbackId: event.callbackId,
-            });
+          }
+          return;
+        };
+        let result: ModalResponse | undefined;
+        try {
+          result = await runInConversation(conversationId, runHandlers);
+        } finally {
+          if (!modalStaysOpen(result)) {
+            await this.deleteModalContext(event.adapter.name, contextId);
           }
         }
-      }
-      return;
-    };
-    let result: ModalResponse | undefined;
-    try {
-      result = await runInConversation(conversationId, runHandlers);
-    } finally {
-      if (!modalStaysOpen(result)) {
-        await this.deleteModalContext(event.adapter.name, contextId);
-      }
-    }
 
-    if (
-      callbackUrl &&
-      result?.action !== "errors" &&
-      (await this.claimModalCallback(event.adapter.name, contextId))
-    ) {
-      const task = postToCallbackUrl(callbackUrl, {
-        type: "modal_submit",
-        callbackId: event.callbackId,
-        values: event.values,
-        user: { id: event.user.userId, name: event.user.userName },
-      })
-        .then(({ error }) => {
-          if (error) {
-            this.logger.error("Modal callbackUrl POST failed", {
-              callbackOrigin: callbackOrigin(callbackUrl),
-              error,
+        if (
+          callbackUrl &&
+          result?.action !== "errors" &&
+          (await this.claimModalCallback(event.adapter.name, contextId))
+        ) {
+          const task = postToCallbackUrl(callbackUrl, {
+            type: "modal_submit",
+            callbackId: event.callbackId,
+            values: event.values,
+            user: { id: event.user.userId, name: event.user.userName },
+          })
+            .then(({ error }) => {
+              if (error) {
+                this.logger.error("Modal callbackUrl POST failed", {
+                  callbackOrigin: callbackOrigin(callbackUrl),
+                  error,
+                });
+              }
+            })
+            .catch((error) => {
+              this.logger.error("Modal callbackUrl POST failed", {
+                callbackOrigin: callbackOrigin(callbackUrl),
+                error,
+              });
             });
+
+          if (options?.waitUntil) {
+            options.waitUntil(task);
           }
-        })
-        .catch((error) => {
-          this.logger.error("Modal callbackUrl POST failed", {
-            callbackOrigin: callbackOrigin(callbackUrl),
-            error,
-          });
-        });
+        }
 
-      if (options?.waitUntil) {
-        options.waitUntil(task);
+        return result;
       }
-    }
-
-    return result;
+    );
   }
 
   processModalClose(
@@ -1444,36 +1458,41 @@ export class Chat<
     contextId?: string,
     options?: WebhookOptions
   ): void {
-    const task = (async () => {
-      const { relatedThread, relatedMessage, relatedChannel } =
-        await this.retrieveModalContext(event.adapter.name, contextId);
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processModalClose",
+      { "chat.platform": event.adapter.name, "chat.event": "modal_close" },
+      async () => {
+        const { relatedThread, relatedMessage, relatedChannel } =
+          await this.retrieveModalContext(event.adapter.name, contextId);
 
-      const fullEvent: ModalCloseEvent = {
-        ...event,
-        relatedThread,
-        relatedMessage,
-        relatedChannel,
-      };
+        const fullEvent: ModalCloseEvent = {
+          ...event,
+          relatedThread,
+          relatedMessage,
+          relatedChannel,
+        };
 
-      const conversationId = relatedThread?.id ?? relatedChannel?.id;
-      const runHandlers = async () => {
-        for (const { callbackIds, handler } of this.modalCloseHandlers) {
-          if (
-            callbackIds.length === 0 ||
-            callbackIds.includes(event.callbackId)
-          ) {
-            await this.traceHandler("onModalClose", event.adapter, () =>
-              handler(fullEvent)
-            );
+        const conversationId = relatedThread?.id ?? relatedChannel?.id;
+        const runHandlers = async () => {
+          for (const { callbackIds, handler } of this.modalCloseHandlers) {
+            if (
+              callbackIds.length === 0 ||
+              callbackIds.includes(event.callbackId)
+            ) {
+              await this.traceHandler("onModalClose", event.adapter, () =>
+                handler(fullEvent)
+              );
+            }
           }
+        };
+        try {
+          await runInConversation(conversationId, runHandlers);
+        } finally {
+          await this.deleteModalContext(event.adapter.name, contextId);
         }
-      };
-      try {
-        await runInConversation(conversationId, runHandlers);
-      } finally {
-        await this.deleteModalContext(event.adapter.name, contextId);
       }
-    })().catch((err) => {
+    ).catch((err) => {
       this.logger.error("Modal close handler error", {
         error: err,
         callbackId: event.callbackId,
@@ -1520,13 +1539,24 @@ export class Chat<
     event: AssistantThreadStartedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.threadId, async () => {
-      for (const handler of this.assistantThreadStartedHandlers) {
-        await this.traceHandler("onAssistantThreadStarted", event.adapter, () =>
-          handler(event)
-        );
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAssistantThreadStarted",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "assistant_thread_started",
+      },
+      () =>
+        runInConversation(event.threadId, async () => {
+          for (const handler of this.assistantThreadStartedHandlers) {
+            await this.traceHandler(
+              "onAssistantThreadStarted",
+              event.adapter,
+              () => handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("Assistant thread started handler error", {
         error: err,
         threadId: event.threadId,
@@ -1542,13 +1572,24 @@ export class Chat<
     event: AgentSessionStoppedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.threadId, async () => {
-      for (const handler of this.agentSessionStoppedHandlers) {
-        await this.traceHandler("onAgentSessionStopped", event.adapter, () =>
-          handler(event)
-        );
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAgentSessionStopped",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "agent_session_stopped",
+      },
+      () =>
+        runInConversation(event.threadId, async () => {
+          for (const handler of this.agentSessionStoppedHandlers) {
+            await this.traceHandler(
+              "onAgentSessionStopped",
+              event.adapter,
+              () => handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("Agent session stopped handler error", {
         error: err,
         threadId: event.threadId,
@@ -1562,15 +1603,24 @@ export class Chat<
     event: AgentSessionTitleChangedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.threadId, async () => {
-      for (const handler of this.agentSessionTitleChangedHandlers) {
-        await this.traceHandler(
-          "onAgentSessionTitleChanged",
-          event.adapter,
-          () => handler(event)
-        );
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAgentSessionTitleChanged",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "agent_session_title_changed",
+      },
+      () =>
+        runInConversation(event.threadId, async () => {
+          for (const handler of this.agentSessionTitleChangedHandlers) {
+            await this.traceHandler(
+              "onAgentSessionTitleChanged",
+              event.adapter,
+              () => handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("Agent session title changed handler error", {
         error: err,
         threadId: event.threadId,
@@ -1610,15 +1660,24 @@ export class Chat<
     event: AssistantContextChangedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.threadId, async () => {
-      for (const handler of this.assistantContextChangedHandlers) {
-        await this.traceHandler(
-          "onAssistantContextChanged",
-          event.adapter,
-          () => handler(event)
-        );
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAssistantContextChanged",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "assistant_context_changed",
+      },
+      () =>
+        runInConversation(event.threadId, async () => {
+          for (const handler of this.assistantContextChangedHandlers) {
+            await this.traceHandler(
+              "onAssistantContextChanged",
+              event.adapter,
+              () => handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("Assistant context changed handler error", {
         error: err,
         threadId: event.threadId,
@@ -1634,13 +1693,22 @@ export class Chat<
     event: AppHomeOpenedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.channelId, async () => {
-      for (const handler of this.appHomeOpenedHandlers) {
-        await this.traceHandler("onAppHomeOpened", event.adapter, () =>
-          handler(event)
-        );
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAppHomeOpened",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "app_home_opened",
+      },
+      () =>
+        runInConversation(event.channelId, async () => {
+          for (const handler of this.appHomeOpenedHandlers) {
+            await this.traceHandler("onAppHomeOpened", event.adapter, () =>
+              handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("App home opened handler error", {
         error: err,
         userId: event.userId,
@@ -1656,13 +1724,22 @@ export class Chat<
     event: AppContextChangedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.channelId, async () => {
-      for (const handler of this.appContextChangedHandlers) {
-        await this.traceHandler("onAppContextChanged", event.adapter, () =>
-          handler(event)
-        );
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAppContextChanged",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "app_context_changed",
+      },
+      () =>
+        runInConversation(event.channelId, async () => {
+          for (const handler of this.appContextChangedHandlers) {
+            await this.traceHandler("onAppContextChanged", event.adapter, () =>
+              handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("App context changed handler error", {
         error: err,
         userId: event.userId,
@@ -1701,13 +1778,22 @@ export class Chat<
     if (handlers.length === 0) {
       return;
     }
-    const task = runInConversation(event.channelId, async () => {
-      for (const handler of handlers) {
-        await this.traceHandler(`on${kind}`, event.adapter, () =>
-          handler(event)
-        );
-      }
-    }).catch((error) => {
+    const task = traceOperation(
+      this.telemetry,
+      `chat.process${kind}`,
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": kind.toLowerCase(),
+      },
+      () =>
+        runInConversation(event.channelId, async () => {
+          for (const handler of handlers) {
+            await this.traceHandler(`on${kind}`, event.adapter, () =>
+              handler(event)
+            );
+          }
+        })
+    ).catch((error) => {
       this.logger.error(`${kind} handler error`, {
         error,
         conversationId: event.conversationId,
@@ -1722,13 +1808,24 @@ export class Chat<
     event: MemberJoinedChannelEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.channelId, async () => {
-      for (const handler of this.memberJoinedChannelHandlers) {
-        await this.traceHandler("onMemberJoinedChannel", event.adapter, () =>
-          handler(event)
-        );
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processMemberJoinedChannel",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "member_joined_channel",
+      },
+      () =>
+        runInConversation(event.channelId, async () => {
+          for (const handler of this.memberJoinedChannelHandlers) {
+            await this.traceHandler(
+              "onMemberJoinedChannel",
+              event.adapter,
+              () => handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("Member joined channel handler error", {
         error: err,
         channelId: event.channelId,
@@ -3491,23 +3588,26 @@ export class Chat<
           monitorStop.signal
         )
       : Promise.resolve();
-    let dispatched = false;
+    let matched = false;
+    let failed = true;
     try {
-      await this.dispatchToHandlersWithSignal(
+      matched = await this.dispatchToHandlersWithSignal(
         adapter,
         threadId,
         message,
         controller.signal,
         context
       );
-      dispatched = true;
+      failed = false;
     } finally {
-      this.record({
-        type: "message.processed",
-        platform: adapter.name,
-        strategy: this._concurrencyStrategy,
-        outcome: dispatched ? "success" : "error",
-      });
+      if (failed || matched) {
+        this.record({
+          type: "message.processed",
+          platform: adapter.name,
+          strategy: this._concurrencyStrategy,
+          outcome: failed ? "error" : "success",
+        });
+      }
       monitorStop.abort();
       await monitor;
       controllers.delete(turnId);
@@ -3589,7 +3689,7 @@ export class Chat<
     message: Message,
     signal: AbortSignal,
     context?: MessageContext
-  ): Promise<void> {
+  ): Promise<boolean> {
     const hasMention = this.setMentionFlags(adapter, message, context);
 
     // Check subscription status (needed for createThread optimization)
@@ -3624,7 +3724,7 @@ export class Chat<
           handler(thread, message, channel, context)
         );
       }
-      return;
+      return true;
     }
 
     // Backward compat: treat DMs as mentions when no DM handlers registered.
@@ -3647,7 +3747,7 @@ export class Chat<
         message,
         context
       );
-      return;
+      return this.subscribedMessageHandlers.length > 0;
     }
 
     // Check for @-mention of bot
@@ -3663,7 +3763,7 @@ export class Chat<
         message,
         context
       );
-      return;
+      return this.mentionHandlers.length > 0;
     }
 
     // Check message patterns
@@ -3704,6 +3804,7 @@ export class Chat<
         text: message.text.slice(0, 100),
       });
     }
+    return matchedPattern;
   }
 
   private setMentionFlags(

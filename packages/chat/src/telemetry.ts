@@ -57,10 +57,18 @@ export function traceOperation<T>(
       outcome = { value: await operation() };
       return outcome.value;
     } finally {
+      let endAttributes: ChatSpanAttributes | undefined;
+      if (outcome && describe) {
+        try {
+          endAttributes = describe(outcome.value);
+        } catch {
+          // Still end the span if describing the result fails.
+        }
+      }
       try {
         active.end(
           outcome
-            ? { error: false, attributes: describe?.(outcome.value) }
+            ? { error: false, attributes: endAttributes }
             : { error: true }
         );
       } catch {

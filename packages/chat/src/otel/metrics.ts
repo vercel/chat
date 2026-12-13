@@ -55,11 +55,14 @@ function createInstruments(meter: Meter) {
       unit: "{attempt}",
       description: "Lock attempts that found the lock busy.",
     }),
-    queueDepth: meter.createGauge("chat.queue.depth", {
-      unit: "{message}",
-      description:
-        "Last observed depth of one queue, not the sum across queues.",
-    }),
+    queueDepth:
+      typeof meter.createGauge === "function"
+        ? meter.createGauge("chat.queue.depth", {
+            unit: "{message}",
+            description:
+              "Last observed depth of one queue, not the sum across queues.",
+          })
+        : undefined,
   };
 }
 
@@ -92,7 +95,7 @@ export function recordEvent(event: ChatTelemetryEvent) {
       meter.dropped.add(1, { ...labels, "chat.reason": event.reason });
       break;
     case "queue.depth":
-      meter.queueDepth.record(event.depth, labels);
+      meter.queueDepth?.record(event.depth, labels);
       break;
     default:
       break;
@@ -117,10 +120,16 @@ export function recordOperation(
     meter.webhooks.add(1, attributes);
     meter.webhookDuration.record(duration, attributes);
   } else if (name.startsWith("chat.on")) {
-    const handler = { ...labels, "chat.handler": name.slice(5) };
-    meter.handlerDuration.record(duration, handler);
+    const handlerName = name.slice(5);
+    meter.handlerDuration.record(duration, {
+      ...labels,
+      "chat.handler": handlerName,
+    });
     if (outcome === "error") {
-      meter.handlerErrors.add(1, handler);
+      meter.handlerErrors.add(1, {
+        "chat.platform": platform,
+        "chat.handler": handlerName,
+      });
     }
   } else if (name === "chat.thread.post") {
     meter.threadPost.record(duration, labels);

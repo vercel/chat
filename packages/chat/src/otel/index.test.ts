@@ -14,13 +14,15 @@ import {
   it,
   vi,
 } from "vitest";
-import { Chat, type ChatTelemetry } from "../index";
+import { clearChatSingleton } from "../chat-singleton";
+import { ChannelImpl, Chat, type ChatTelemetry, ThreadImpl } from "../index";
 import {
   createMockAdapter,
   createMockState,
   createTestMessage,
   mockLogger,
 } from "../mock-adapter";
+import { traceOperation } from "../telemetry";
 import { OpenTelemetry } from "./index";
 
 function setup(telemetry?: ChatTelemetry) {
@@ -273,5 +275,199 @@ describe("OpenTelemetry", () => {
     await chat.processMessage(adapter, message.threadId, message);
     expect(handler).toHaveBeenCalledOnce();
     expect(exporter.getFinishedSpans()).toHaveLength(0);
+  });
+
+  it("still ends the span if describe throws in traceOperation", async () => {
+    const end = vi.fn();
+    const telemetry: ChatTelemetry = {
+      startSpan: () => ({ end }),
+    };
+    const result = await traceOperation(
+      telemetry,
+      "chat.webhook",
+      { "chat.platform": "slack" },
+      async () => "ok",
+      () => {
+        throw new Error("describe failed");
+      }
+    );
+    expect(result).toBe("ok");
+    expect(end).toHaveBeenCalledWith({ error: false, attributes: undefined });
+  });
+
+  it("marks chat.webhook ERROR without an HTTP status when the adapter throws", async () => {
+    const { adapter, chat } = setup(new OpenTelemetry());
+    const failure = new Error("adapter crashed");
+    vi.mocked(adapter.handleWebhook).mockRejectedValueOnce(failure);
+    await expect(
+      chat.webhooks.slack(new Request("https://example.com"))
+    ).rejects.toBe(failure);
+    const webhook = span("chat.webhook");
+    expect(webhook.status.code).toBe(SpanStatusCode.ERROR);
+    expect(webhook.attributes["chat.outcome"]).toBe("error");
+    expect(webhook.attributes["http.response.status_code"]).toBeUndefined();
+  });
+
+  it("traces thread.reply, thread.postEphemeral, and channel.postEphemeral", async () => {
+    const { adapter, chat } = setup(new OpenTelemetry());
+    adapter.reply = vi.fn().mockResolvedValue({
+      id: "reply-1",
+      threadId: "slack:C123:thread",
+      raw: {},
+    });
+    adapter.postEphemeral = vi.fn().mockResolvedValue({
+      id: "eph-1",
+      threadId: "slack:C123:thread",
+      usedFallback: false,
+      raw: {},
+    });
+
+    const thread = chat.thread("slack:C123:thread");
+    await thread.reply("msg-0", "reply text");
+    await thread.postEphemeral("U123", "thread secret", {
+      fallbackToDM: false,
+    });
+    await thread.channel.postEphemeral("U123", "channel secret", {
+      fallbackToDM: false,
+    });
+
+    for (const name of [
+      "chat.thread.reply",
+      "chat.thread.postEphemeral",
+      "chat.channel.postEphemeral",
+    ]) {
+      const recorded = span(name);
+      expect(recorded.attributes).toMatchObject({
+        "chat.platform": "slack",
+        "chat.outcome": "success",
+      });
+    }
+  });
+
+  it("traces posts on deserialized threads and channels via ChatBinding", async () => {
+    const { chat } = setup(new OpenTelemetry());
+    try {
+      const reviver = chat.reviver();
+      const originalThread = chat.thread("slack:C123:restored");
+      const originalChannel = chat.channel("slack:C123");
+
+      const revivedThread = JSON.parse(
+        JSON.stringify(originalThread),
+        reviver
+      ) as ThreadImpl;
+      const revivedChannel = JSON.parse(
+        JSON.stringify(originalChannel),
+        reviver
+      ) as ChannelImpl;
+
+      await revivedThread.post("from revived thread");
+      await revivedChannel.post("from revived channel");
+
+      const singletonThread = ThreadImpl.fromJSON(originalThread.toJSON());
+      const singletonChannel = ChannelImpl.fromJSON(originalChannel.toJSON());
+      await singletonThread.post("from singleton thread");
+      await singletonChannel.post("from singleton channel");
+
+      expect(
+        exporter.getFinishedSpans().filter((s) => s.name === "chat.thread.post")
+      ).toHaveLength(2);
+      expect(
+        exporter
+          .getFinishedSpans()
+          .filter((s) => s.name === "chat.channel.post")
+      ).toHaveLength(2);
+    } finally {
+      clearChatSingleton();
+    }
+  });
+
+  it("wraps modal and lifecycle events in chat.process* parent spans", async () => {
+    const { adapter, chat } = setup(new OpenTelemetry());
+    chat.onModalSubmit("feedback", () => ({ action: "clear" }));
+    chat.onModalClose("feedback", () => {
+      throw new Error("close failed");
+    });
+    chat.onAssistantThreadStarted(() => undefined);
+    chat.onInstalled(() => undefined);
+
+    const user = {
+      userId: "U1",
+      userName: "alice",
+      fullName: "Alice",
+      isBot: false,
+      isMe: false,
+    };
+
+    await chat.processModalSubmit({
+      adapter,
+      callbackId: "feedback",
+      viewId: "V1",
+      values: {},
+      user,
+      raw: {},
+    });
+
+    const waitTasks: Promise<unknown>[] = [];
+    const waitUntil = (p: Promise<unknown>) => {
+      waitTasks.push(p);
+    };
+
+    chat.processModalClose(
+      {
+        adapter,
+        callbackId: "feedback",
+        viewId: "V1",
+        user,
+        raw: {},
+      },
+      undefined,
+      { waitUntil }
+    );
+    chat.processAssistantThreadStarted(
+      {
+        adapter,
+        threadId: "slack:C123:t1",
+        channelId: "slack:C123",
+        userId: "U1",
+        context: {},
+        raw: {},
+      },
+      { waitUntil }
+    );
+    chat.processInstalled(
+      {
+        adapter,
+        id: "act-1",
+        conversationId: "conv-1",
+        channelId: "slack:C123",
+        raw: {},
+      },
+      { waitUntil }
+    );
+    await Promise.all(waitTasks);
+
+    const modalSubmit = span("chat.processModalSubmit");
+    const onModalSubmit = span("chat.onModalSubmit");
+    expect(onModalSubmit.parentSpanContext?.spanId).toBe(
+      modalSubmit.spanContext().spanId
+    );
+
+    const modalClose = span("chat.processModalClose");
+    const onModalClose = span("chat.onModalClose");
+    expect(onModalClose.parentSpanContext?.spanId).toBe(
+      modalClose.spanContext().spanId
+    );
+    expect(modalClose.status.code).toBe(SpanStatusCode.ERROR);
+    expect(onModalClose.status.code).toBe(SpanStatusCode.ERROR);
+
+    const assistantStarted = span("chat.processAssistantThreadStarted");
+    expect(
+      span("chat.onAssistantThreadStarted").parentSpanContext?.spanId
+    ).toBe(assistantStarted.spanContext().spanId);
+
+    const installed = span("chat.processInstalled");
+    expect(span("chat.onInstalled").parentSpanContext?.spanId).toBe(
+      installed.spanContext().spanId
+    );
   });
 });

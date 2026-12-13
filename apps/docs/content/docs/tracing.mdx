@@ -40,10 +40,10 @@ Mention your bot in a new thread. If your `onNewMention` handler replies with `t
 | Operation | Span names |
 |-----------|------------|
 | Webhook request | `chat.webhook` |
-| Event processing | `chat.processMessage`, `chat.processMessageUpdated`, `chat.processMessageDeleted`, `chat.processAction`, `chat.processReaction`, `chat.processSlashCommand` |
+| Event processing | `chat.processMessage`, `chat.processMessageUpdated`, `chat.processMessageDeleted`, `chat.processAction`, `chat.processReaction`, `chat.processSlashCommand`, `chat.processModalSubmit`, `chat.processModalClose`, `chat.processOptionsLoad`, and the corresponding `chat.process` span for other lifecycle events |
 | Message handlers | `chat.onNewMention`, `chat.onDirectMessage`, `chat.onNewMessage`, `chat.onSubscribedMessage` |
 | Other handlers | `chat.onAction`, `chat.onReaction`, `chat.onSlashCommand`, and the corresponding `chat.on` span for each registered handler that runs |
-| Outgoing posts | `chat.thread.post`, `chat.channel.post` |
+| Outgoing posts | `chat.thread.post`, `chat.thread.reply`, `chat.thread.postEphemeral`, `chat.channel.post`, `chat.channel.postEphemeral` |
 | Deduplication and locking | `chat.deduplicate`, `chat.acquireLock`, `chat.releaseLock` |
 
 Keep your existing [`waitUntil` setup](/docs/usage#webhook-routing). Background handlers can finish after the webhook responds, so `chat.webhook` alone doesn't measure the time it takes your bot to reply.
@@ -66,19 +66,19 @@ The `chat` meter records metrics even when tracing is disabled or the sampler dr
 |------------|------|------------------|
 | `chat.webhook.count` | Counter | Completed webhook calls by `chat.outcome` and HTTP status when available |
 | `chat.webhook.duration` | Histogram | Time for the adapter to return a response or throw, excluding subsequent background work |
-| `chat.message.processed` | Counter | Completed message dispatches by outcome, including failures. Multiple handlers for one dispatch count once. |
+| `chat.message.processed` | Counter | Completed message dispatches that matched at least one handler, plus failed dispatches, by `chat.concurrency` and `chat.outcome`. Multiple handlers for one dispatch count once. |
 | `chat.message.duplicate` | Counter | Deliveries skipped by deduplication |
-| `chat.message.dropped` | Counter | Messages rejected by the drop strategy or a full queue with `drop-newest`, by `chat.reason` (`lock_conflict` or `queue_full`) |
-| `chat.handler.duration` | Histogram | Duration of each handler invocation by `chat.handler` and outcome |
-| `chat.handler.errors` | Counter | Handler invocations that threw or rejected |
+| `chat.message.dropped` | Counter | Messages rejected by the drop strategy or a full queue with `drop-newest`, by `chat.concurrency` and `chat.reason` (`lock_conflict` or `queue_full`) |
+| `chat.handler.duration` | Histogram | Duration of each handler invocation by `chat.handler` and `chat.outcome` |
+| `chat.handler.errors` | Counter | Handler invocations that threw or rejected, by `chat.handler` |
 | `chat.thread.post.duration` | Histogram | Duration of `thread.post()`, including streaming |
 | `chat.channel.post.duration` | Histogram | Duration of `channel.post()`, including stream consumption |
 | `chat.lock.contention` | Counter | Lock attempts that found a busy lock, even if a retry or enqueue succeeded |
-| `chat.queue.depth` | Gauge | Last observed depth of a single queue for each platform and concurrency strategy, not the total backlog |
+| `chat.queue.depth` | Gauge | Last observed depth of a single queue for each platform and `chat.concurrency` strategy, not the total backlog |
 
-For example, a webhook can return `200` and its background handler can fail later. Compare `chat.handler.errors` with the observation count of `chat.handler.duration` for the same platform, handler, and time window to calculate the handler error rate. Include all outcomes in the denominator.
+For example, a webhook can return `200` and its background handler can fail later. Compare `chat.handler.errors` with the observation count of `chat.handler.duration` for the same platform, handler, and time window to calculate the handler error rate. Aggregate `chat.handler.duration` across all outcomes in the denominator.
 
-A queued message counts as processed only when dispatched. If several messages collapse into a single dispatch, only that dispatch counts. The drop counter doesn't include coalesced, evicted, or expired entries. Queue depth uses existing state operations and returns to zero when the SDK observes an empty queue.
+A queued message counts as processed only when dispatched to a handler or when dispatch fails. Messages that match no handler do not increment `chat.message.processed`. If several messages collapse into a single dispatch, only that dispatch counts. The drop counter doesn't include coalesced, evicted, or expired entries. Queue depth uses existing state operations and returns to zero when the SDK observes an empty queue.
 
 ## Use a different provider
 

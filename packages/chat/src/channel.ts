@@ -288,6 +288,12 @@ export class ChannelImpl<TState = Record<string, unknown>>
     };
   }
 
+  private resolveTelemetry(): ChatTelemetry | undefined {
+    return (
+      this._telemetry ?? this._binding?.resolveOwner(this.adapter)?.telemetry
+    );
+  }
+
   async post<T extends PostableObject>(message: T): Promise<T>;
   async post(
     message:
@@ -299,8 +305,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
   async post(
     message: string | PostableMessage | ChatElement
   ): Promise<SentMessage | PostableObject> {
-    const telemetry =
-      this._telemetry ?? this._binding?.resolveOwner(this.adapter)?.telemetry;
+    const telemetry = this.resolveTelemetry();
     if (!telemetry) {
       return this.postMessage(message);
     }
@@ -383,6 +388,23 @@ export class ChannelImpl<TState = Record<string, unknown>>
   }
 
   async postEphemeral(
+    user: string | Author,
+    message: AdapterPostableMessage | ChatElement,
+    options: PostEphemeralOptions
+  ): Promise<EphemeralMessage | null> {
+    const telemetry = this.resolveTelemetry();
+    if (!telemetry) {
+      return this.postEphemeralMessage(user, message, options);
+    }
+    return traceOperation(
+      telemetry,
+      "chat.channel.postEphemeral",
+      { "chat.platform": this.adapter.name },
+      () => this.postEphemeralMessage(user, message, options)
+    );
+  }
+
+  private async postEphemeralMessage(
     user: string | Author,
     message: AdapterPostableMessage | ChatElement,
     options: PostEphemeralOptions
