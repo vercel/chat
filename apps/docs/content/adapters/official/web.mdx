@@ -186,19 +186,41 @@ The resolved `user.id` is embedded in the Chat SDK thread ID. IDs containing `:`
 
 ## Streaming
 
-`thread.post` accepts an `AsyncIterable<string | StreamChunk>` and writes deltas directly to the SSE response, without the post-and-edit loop or rate limiting other adapters need. The handler can use any model library. For example, you can pass `streamText` output from the AI SDK:
+`thread.post` accepts an `AsyncIterable<string | StreamChunk>` and writes deltas directly to the SSE response, without the post-and-edit loop or rate limiting other adapters need. The handler can use any model library. Pass the model stream directly to `thread.post()`:
 
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
 ```typescript
 import { streamText } from "ai";
 
 bot.onDirectMessage(async (thread, message) => {
   const result = streamText({
-    model: "openai/gpt-6.3-astra",
+    model: "openai/gpt-6-astra",
     prompt: message.text,
   });
   await thread.post(result.textStream);
 });
 ```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript
+import { chat } from "@tanstack/ai";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+
+bot.onDirectMessage(async (thread, message) => {
+  const stream = chat({
+    adapter: vercelGatewayText("openai/gpt-6-astra"),
+    messages: [{ role: "user", content: message.text }],
+  });
+  await thread.post(stream);
+});
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
 
 The adapter honors `request.signal`, so calling `stop()` from the client short-circuits the iterator on the server.
 
