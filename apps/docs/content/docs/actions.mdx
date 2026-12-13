@@ -44,7 +44,7 @@ The `event` object passed to action handlers:
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `actionId` | `string` | The `id` from the Button or Select component |
+| `actionId` | `string` | The `id` of the component that triggered the action |
 | `value` | `string` (optional) | The `value` from the Button or selected option |
 | `user` | `Author` | The user who clicked |
 | `thread` | `Thread \| null` | The thread containing the card (null for view-based actions like home tab buttons) |
@@ -53,7 +53,8 @@ The `event` object passed to action handlers:
 | `adapter` | `Adapter` | The platform adapter |
 | `triggerId` | `string` (optional) | Platform trigger ID (used for opening modals) |
 | `openModal` | `(modal) => Promise<{ viewId: string } \| undefined>` | Open a modal dialog. Resolves to `undefined` if the adapter doesn't support modals |
-| `values` | `Record<string, string>` (optional) | The card's own input values, keyed by input ID |
+| `values` | `Record<string, string>` (optional) | Single-value inputs keyed by input ID |
+| `multiValues` | `Record<string, string[]>` (optional) | Selected values keyed by input ID for [Slack modal multi-selects and checkboxes](/docs/modals#multiselect-and-checkboxes) |
 | `raw` | `unknown` | Platform-specific event payload |
 
 ## Pass data with buttons

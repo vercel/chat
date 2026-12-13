@@ -111,6 +111,7 @@ import {
 } from "./modals";
 import { richTextBody } from "./rich-text";
 import { verifySlackRequest } from "./webhook/index";
+import { selectedOptionValues } from "./webhook/utils";
 
 // Enterprise Grid users can have W-prefixed IDs anywhere a U-prefixed ID appears
 const SLACK_USER_ID_EXACT_PATTERN = /^[UW][A-Z0-9]+$/;
@@ -1008,6 +1009,7 @@ const RESERVED_STATE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 interface SlackBlockStateInput {
   selected_date?: string | null;
   selected_option?: { value?: string } | null;
+  selected_options?: { value: string }[] | null;
   type?: string;
   value?: string | null;
 }
@@ -1027,31 +1029,25 @@ function readSlackStateInputValue(
   return undefined;
 }
 
-/**
- * Flatten Slack's nested `state.values[blockId][actionId]` from a
- * `block_actions` payload into a `Record<string, string>` matching
- * `ActionEvent.values`, or `undefined` when no stateful inputs have values.
- *
- * Slack scopes `action_id` uniqueness to a block; if multiple blocks populate
- * the same `action_id`, that key is omitted rather than letting the last block
- * silently overwrite an earlier one.
- */
-function extractBlockActionStateValues(
-  payload: SlackBlockActionsPayload
-): Record<string, string> | undefined {
-  const stateValues = payload.state?.values;
+type SlackStateValues = Record<string, Record<string, SlackBlockStateInput>>;
+
+/** Flatten state by action ID without coercing multiple selections to strings. */
+function extractSlackStateValues(
+  stateValues: SlackStateValues | undefined,
+  mode: "action" | "submit"
+) {
+  const values: Record<string, string> = {};
+  const multiValues: Record<string, string[]> = {};
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+
   if (
     !stateValues ||
     typeof stateValues !== "object" ||
     Array.isArray(stateValues)
   ) {
-    return undefined;
+    return { values, multiValues, ambiguous };
   }
-
-  const values: Record<string, string> = {};
-  const seen = new Set<string>();
-  const ambiguous = new Set<string>();
-
   for (const blockValues of Object.values(stateValues)) {
     if (
       !blockValues ||
@@ -1068,23 +1064,28 @@ function extractBlockActionStateValues(
       ) {
         continue;
       }
-      const extracted = readSlackStateInputValue(input);
-      if (extracted === undefined) {
+      const selected = selectedOptionValues(input.selected_options);
+      const value = readSlackStateInputValue(input);
+      if (mode === "action" && selected === undefined && value === undefined) {
         continue;
       }
-      if (seen.has(actionId)) {
+      // Action IDs are unique only within a block. Don't guess which block
+      // an action handler meant when the same ID appears in multiple blocks.
+      if (mode === "action" && seen.has(actionId)) {
         ambiguous.add(actionId);
         delete values[actionId];
+        delete multiValues[actionId];
         continue;
       }
       seen.add(actionId);
-      if (!ambiguous.has(actionId)) {
-        values[actionId] = extracted;
+      if (selected !== undefined) {
+        multiValues[actionId] = selected;
+      } else {
+        values[actionId] = value ?? "";
       }
     }
   }
-
-  return Object.keys(values).length > 0 ? values : undefined;
+  return { values, multiValues, ambiguous };
 }
 
 /** Slack interactive payload (block_actions) for button clicks */
@@ -1096,6 +1097,7 @@ interface SlackBlockActionsPayload {
     value?: string;
     action_ts?: string;
     selected_option?: { value: string };
+    selected_options?: { value: string }[];
   }>;
   channel: {
     id: string;
@@ -1114,7 +1116,7 @@ interface SlackBlockActionsPayload {
   };
   response_url?: string;
   state?: {
-    values?: Record<string, Record<string, SlackBlockStateInput>>;
+    values?: SlackStateValues;
   };
   trigger_id: string;
   type: "block_actions";
@@ -1123,6 +1125,7 @@ interface SlackBlockActionsPayload {
     username: string;
     name?: string;
   };
+  view?: { state?: { values?: SlackStateValues } };
 }
 
 interface SlackViewSubmissionPayload {
@@ -1138,17 +1141,7 @@ interface SlackViewSubmissionPayload {
     callback_id: string;
     private_metadata?: string;
     state: {
-      values: Record<
-        string,
-        Record<
-          string,
-          {
-            value?: string;
-            selected_date?: string;
-            selected_option?: { value: string };
-          }
-        >
-      >;
+      values: SlackStateValues;
     };
   };
 }
@@ -2783,17 +2776,33 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         ? this.encodeEphemeralMessageId(messageTs, responseUrl, payload.user.id)
         : messageTs || "";
 
-    const stateValues = extractBlockActionStateValues(payload);
+    const state = extractSlackStateValues(
+      payload.state?.values ?? payload.view?.state?.values,
+      "action"
+    );
 
     // Process each action (usually just one, but can be multiple)
     for (const action of payload.actions) {
       const actionValue = action.selected_option?.value ?? action.value;
+      const multiValues = { ...state.multiValues };
+      // Some payloads only carry the changed selection on the action itself.
+      const selected = selectedOptionValues(action.selected_options);
+      if (
+        selected !== undefined &&
+        !RESERVED_STATE_KEYS.has(action.action_id) &&
+        !state.ambiguous.has(action.action_id)
+      ) {
+        multiValues[action.action_id] = selected;
+      }
       const actionEvent: Omit<ActionEvent, "thread" | "openModal"> & {
         adapter: SlackAdapter;
       } = {
         actionId: action.action_id,
         value: actionValue,
-        ...(stateValues ? { values: { ...stateValues } } : {}),
+        ...(Object.keys(state.values).length > 0 && {
+          values: { ...state.values },
+        }),
+        ...(Object.keys(multiValues).length > 0 && { multiValues }),
         user: {
           userId: payload.user.id,
           userName: payload.user.username || payload.user.name || "unknown",
@@ -2927,17 +2936,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return new Response("", { status: 200 });
     }
 
-    // Flatten values from Slack's nested structure
-    const values: Record<string, string> = {};
-    for (const blockValues of Object.values(payload.view.state.values)) {
-      for (const [actionId, input] of Object.entries(blockValues)) {
-        values[actionId] =
-          input.value ??
-          input.selected_date ??
-          input.selected_option?.value ??
-          "";
-      }
-    }
+    const { values, multiValues } = extractSlackStateValues(
+      payload.view.state.values,
+      "submit"
+    );
 
     // Decode contextId and user privateMetadata from private_metadata
     const { contextId, privateMetadata } = decodeModalMetadata(
@@ -2948,6 +2950,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       callbackId: payload.view.callback_id,
       viewId: payload.view.id,
       values,
+      ...(Object.keys(multiValues).length > 0 && { multiValues }),
       privateMetadata,
       user: {
         userId: payload.user.id,

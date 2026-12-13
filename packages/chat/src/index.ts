@@ -103,6 +103,7 @@ import type {
   CardComponent,
   CardLinkComponent,
   ChartComponent,
+  CheckboxesComponent,
   DateInputComponent,
   DividerComponent,
   ExternalSelectComponent,
@@ -111,6 +112,7 @@ import type {
   ImageComponent,
   LinkButtonComponent,
   ModalComponent,
+  MultiSelectComponent,
   NumberInputComponent,
   RadioSelectComponent,
   SectionComponent,
@@ -149,11 +151,13 @@ export const toModalElement = _toModalElement;
 
 // Modal builders
 import {
+  Checkboxes as _Checkboxes,
   DateInput as _DateInput,
   ExternalSelect as _ExternalSelect,
   fromReactModalElement as _fromReactModalElement,
   isModalElement as _isModalElement,
   Modal as _Modal,
+  MultiSelect as _MultiSelect,
   NumberInput as _NumberInput,
   RadioSelect as _RadioSelect,
   Select as _Select,
@@ -162,10 +166,12 @@ import {
 } from "./modals";
 export const fromReactModalElement = _fromReactModalElement;
 export const isModalElement = _isModalElement;
+export const Checkboxes = _Checkboxes as unknown as CheckboxesComponent;
 export const DateInput = _DateInput as unknown as DateInputComponent;
 export const ExternalSelect =
   _ExternalSelect as unknown as ExternalSelectComponent;
 export const Modal = _Modal as unknown as ModalComponent;
+export const MultiSelect = _MultiSelect as unknown as MultiSelectComponent;
 export const NumberInput = _NumberInput as unknown as NumberInputComponent;
 export const RadioSelect = _RadioSelect as unknown as RadioSelectComponent;
 export const Select = _Select as unknown as SelectComponent;
@@ -229,6 +235,8 @@ export type {
   CardLinkProps,
   CardProps,
   ChatElement,
+  CheckboxesComponent,
+  CheckboxesProps,
   ContainerProps,
   DateInputComponent,
   DateInputProps,
@@ -245,6 +253,8 @@ export type {
   LinkButtonProps,
   ModalComponent,
   ModalProps,
+  MultiSelectComponent,
+  MultiSelectProps,
   NumberInputComponent,
   NumberInputProps,
   RadioSelectComponent,
@@ -326,6 +336,8 @@ export {
 } from "./markdown";
 // Modal types
 export type {
+  CheckboxesElement,
+  CheckboxesOptions,
   DateInputElement,
   DateInputOptions,
   ExternalSelectElement,
@@ -333,6 +345,8 @@ export type {
   ModalChild,
   ModalElement,
   ModalOptions,
+  MultiSelectElement,
+  MultiSelectOptions,
   NumberInputElement,
   NumberInputOptions,
   RadioSelectElement,

@@ -3818,6 +3818,7 @@ describe("Chat", () => {
             callbackId: "feedback_modal",
             viewId: "V789",
             values: { message: "Great!" },
+            multiValues: { projects: ["web", "api"], options: [] },
             user: {
               userId: "U123",
               userName: "user",
@@ -3837,7 +3838,11 @@ describe("Chat", () => {
         );
         await Promise.all(tasks);
 
-        expect(modalHandler).toHaveBeenCalled();
+        expect(modalHandler).toHaveBeenCalledWith(
+          expect.objectContaining({
+            multiValues: { projects: ["web", "api"], options: [] },
+          })
+        );
         expect(mockFetch).toHaveBeenCalledWith(
           "https://example.com/webhook/modal-hook",
           expect.objectContaining({ method: "POST" })
@@ -3848,6 +3853,7 @@ describe("Chat", () => {
           type: "modal_submit",
           callbackId: "feedback_modal",
           values: { message: "Great!" },
+          multiValues: { projects: ["web", "api"], options: [] },
         });
       } finally {
         vi.unstubAllGlobals();

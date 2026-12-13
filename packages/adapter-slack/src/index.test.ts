@@ -906,6 +906,46 @@ describe("handleWebhook - interactive payloads", () => {
     });
   });
 
+  it("keeps selections and cleared fields separate from scalar modal values", async () => {
+    const payload = {
+      type: "view_submission",
+      user: { id: "U123", username: "alice" },
+      view: {
+        id: "V123",
+        callback_id: "deploy",
+        state: {
+          values: {
+            a: {
+              projects: {
+                type: "multi_static_select",
+                selected_options: [{ value: "web,docs" }, { value: "api" }],
+              },
+            },
+            b: { options: { type: "checkboxes", selected_options: [] } },
+            c: { notes: { type: "plain_text_input", value: null } },
+            d: {
+              region: {
+                type: "static_select",
+                selected_option: { value: "iad1" },
+              },
+            },
+          },
+        },
+      },
+    };
+    const { chat } = await dispatchWebhook(
+      new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+      secret,
+      "application/x-www-form-urlencoded"
+    );
+    const [event] = vi.mocked(chat.processModalSubmit).mock.calls[0];
+    expect(event.values).toEqual({ notes: "", region: "iad1" });
+    expect(event.multiValues).toEqual({
+      projects: ["web,docs", "api"],
+      options: [],
+    });
+  });
+
   it("flattens datepicker and number_input state into submitted values", async () => {
     const state = createMockState();
     const chatInstance = createMockChatInstance({ state });
@@ -1209,6 +1249,70 @@ describe("handleWebhook - interactive payloads", () => {
     });
   });
 
+  it("preserves multi-value state and a cleared action even without its state entry", async () => {
+    const payload = {
+      type: "block_actions",
+      user: { id: "U123", username: "alice" },
+      container: { type: "view", view_id: "V123" },
+      view: {
+        state: {
+          values: {
+            a: {
+              options: {
+                type: "checkboxes",
+                selected_options: [{ value: "notify" }],
+              },
+            },
+            b: { notes: { type: "plain_text_input", value: "ship" } },
+          },
+        },
+      },
+      actions: [
+        {
+          action_id: "projects",
+          type: "multi_static_select",
+          selected_options: [],
+        },
+      ],
+    };
+    const { chat } = await dispatchWebhook(
+      new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+      secret,
+      "application/x-www-form-urlencoded"
+    );
+    const [event] = vi.mocked(chat.processAction).mock.calls[0];
+    expect(event.value).toBeUndefined();
+    expect(event.values).toEqual({ notes: "ship" });
+    expect(event.multiValues).toEqual({ projects: [], options: ["notify"] });
+  });
+
+  it("omits duplicate and reserved multi-value IDs even on the triggering action", async () => {
+    const selection = {
+      type: "checkboxes",
+      selected_options: [{ value: "web" }],
+    };
+    const payload = {
+      type: "block_actions",
+      user: { id: "U123", username: "alice" },
+      container: { type: "view", view_id: "V123" },
+      state: {
+        values: {
+          a: { projects: selection, constructor: selection },
+          b: { projects: selection },
+        },
+      },
+      actions: [{ action_id: "projects", ...selection }],
+    };
+    const { chat } = await dispatchWebhook(
+      new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+      secret,
+      "application/x-www-form-urlencoded"
+    );
+    const [event] = vi.mocked(chat.processAction).mock.calls[0];
+    expect(event).not.toHaveProperty("multiValues");
+    expect(event).not.toHaveProperty("values");
+  });
+
   it("extracts payload.state.values into ActionEvent.values on block_actions", async () => {
     const slackAdapter = createSlackAdapter({
       botToken: "xoxb-test-token",
@@ -1393,6 +1497,7 @@ describe("handleWebhook - interactive payloads", () => {
     const dispatched = (mockChat.processAction as ReturnType<typeof vi.fn>).mock
       .calls[0]?.[0] as Record<string, unknown>;
     expect("values" in dispatched).toBe(false);
+    expect("multiValues" in dispatched).toBe(false);
   });
 });
 

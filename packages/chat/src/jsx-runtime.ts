@@ -68,6 +68,9 @@ import {
 } from "./cards";
 
 import {
+  Checkboxes,
+  type CheckboxesElement,
+  type CheckboxesOptions,
   DateInput,
   type DateInputElement,
   type DateInputOptions,
@@ -76,10 +79,14 @@ import {
   type ExternalSelectOptions,
   filterModalChildren,
   isModalElement,
+  isSelectOptionElement,
   Modal,
   type ModalChild,
   type ModalElement,
   type ModalOptions,
+  MultiSelect,
+  type MultiSelectElement,
+  type MultiSelectOptions,
   NumberInput,
   type NumberInputElement,
   type NumberInputOptions,
@@ -239,6 +246,11 @@ export interface ExternalSelectProps {
   placeholder?: string;
 }
 
+export type CheckboxesProps = Omit<CheckboxesOptions, "options"> &
+  ContainerProps;
+export type MultiSelectProps = Omit<MultiSelectOptions, "options"> &
+  ContainerProps;
+
 /** Props for SelectOption component in JSX */
 export interface SelectOptionProps {
   description?: string;
@@ -272,6 +284,8 @@ export type CardJSXProps =
   | NumberInputProps
   | SelectProps
   | ExternalSelectProps
+  | CheckboxesProps
+  | MultiSelectProps
   | SelectOptionProps
   | TableProps
   | ChartProps;
@@ -296,6 +310,8 @@ type CardComponentFunction =
   | typeof Select
   | typeof ExternalSelect
   | typeof RadioSelect
+  | typeof Checkboxes
+  | typeof MultiSelect
   | typeof SelectOption
   | typeof Table
   | typeof Chart;
@@ -333,6 +349,8 @@ export type ChatElement =
   | ExternalSelectElement
   | SelectOptionElement
   | RadioSelectElement
+  | CheckboxesElement
+  | MultiSelectElement
   | TableElement
   | ChartElement;
 
@@ -446,6 +464,16 @@ export interface RadioSelectComponent {
   (props: SelectProps): ChatElement;
 }
 
+export interface CheckboxesComponent {
+  (options: CheckboxesOptions): CheckboxesElement;
+  (props: CheckboxesProps): ChatElement;
+}
+
+export interface MultiSelectComponent {
+  (options: MultiSelectOptions): MultiSelectElement;
+  (props: MultiSelectProps): ChatElement;
+}
+
 export interface TableComponent {
   (options: TableOptions): TableElement;
   (props: TableProps): ChatElement;
@@ -480,7 +508,9 @@ type CardChildOrNested =
   | SelectElement
   | ExternalSelectElement
   | SelectOptionElement
-  | RadioSelectElement;
+  | RadioSelectElement
+  | CheckboxesElement
+  | MultiSelectElement;
 
 /**
  * Process children, converting JSX elements to card elements.
@@ -662,6 +692,17 @@ function resolveJSXElement(element: JSXElement): AnyCardElement {
 
   // Process children first
   const processedChildren = processChildren(children);
+  if (
+    type !== Modal &&
+    processedChildren.some(
+      (child) =>
+        typeof child === "object" &&
+        "type" in child &&
+        (child.type === "checkboxes" || child.type === "multi_select")
+    )
+  ) {
+    throw new Error("Checkboxes and MultiSelect must be children of Modal");
+  }
 
   // Use identity comparison to determine which builder function this is
   // This is necessary because function names get minified in production builds
@@ -882,6 +923,17 @@ function resolveJSXElement(element: JSXElement): AnyCardElement {
       initialOption: props.initialOption,
       optional: props.optional,
       options: processedChildren as SelectOptionElement[],
+    });
+  }
+
+  if (type === Checkboxes || type === MultiSelect) {
+    if (!hasIdAndLabel(props)) {
+      const name = type === Checkboxes ? "Checkboxes" : "MultiSelect";
+      throw new Error(`${name} requires 'id' and 'label' props`);
+    }
+    return type({
+      ...(props as MultiSelectProps),
+      options: processedChildren.filter(isSelectOptionElement),
     });
   }
 
