@@ -2,6 +2,7 @@ import { AdapterRateLimitError } from "@chat-adapter/shared";
 import {
   createMockChatInstance,
   createMockLogger,
+  inboundMarkdownContract,
   mockLogger,
   threadIdContract,
 } from "@chat-adapter/tests";
@@ -12,20 +13,9 @@ import {
   type Lock,
   type Logger,
   type Message,
-  paragraph,
-  root,
   type StateAdapter,
-  text,
 } from "chat";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  type MockInstance,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createGoogleChatAdapter,
   GoogleChatAdapter,
@@ -42,9 +32,6 @@ import type {
 
 const FOREIGN_SPACE_REGEX = /does not belong to space/;
 const INVALID_MESSAGE_ID_REGEX = /Invalid Google Chat message id/;
-const MARKDOWN_BODY = "**bold** with [a link](https://example.com) and `code`";
-const MARKDOWN_PLAIN_TEXT = "bold with a link and code";
-const OVER_LIMIT_BODY = `**bold** ${"a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH)}`;
 
 const DM_SUFFIX_PATTERN = /:dm$/;
 const VERIFICATION_REQUIRED_PATTERN =
@@ -2132,16 +2119,6 @@ describe("GoogleChatAdapter", () => {
   });
 
   describe("inbound markdown parsing", () => {
-    let toAstSpy: MockInstance<GoogleChatFormatConverter["toAst"]>;
-
-    beforeEach(() => {
-      toAstSpy = vi.spyOn(GoogleChatFormatConverter.prototype, "toAst");
-    });
-
-    afterEach(() => {
-      toAstSpy.mockRestore();
-    });
-
     const receivers: [string, (body: string) => Promise<Message<unknown>>][] = [
       [
         "a webhook message",
@@ -2195,36 +2172,14 @@ describe("GoogleChatAdapter", () => {
       ],
     ];
 
-    it.each(
-      receivers
-    )("parses %s once into text and formatted", async (_, receive) => {
-      const message = await receive(MARKDOWN_BODY);
-
-      expect(message.text).toBe(MARKDOWN_PLAIN_TEXT);
-      expect(message.formatted).toMatchObject({
-        children: [
-          {
-            type: "paragraph",
-            children: expect.arrayContaining([
-              expect.objectContaining({ type: "strong" }),
-            ]),
-          },
-        ],
+    for (const [name, receive] of receivers) {
+      inboundMarkdownContract({
+        name: `gchat: ${name}`,
+        converter: GoogleChatFormatConverter.prototype,
+        maxLength: DEFAULT_MAX_INCOMING_PARSE_LENGTH,
+        receive,
       });
-      expect(toAstSpy).toHaveBeenCalledOnce();
-    });
-
-    it.each(
-      receivers
-    )("keeps %s over the limit verbatim without parsing", async (_, receive) => {
-      const message = await receive(OVER_LIMIT_BODY);
-
-      expect(message.text).toBe(OVER_LIMIT_BODY);
-      expect(message.formatted).toEqual(
-        root([paragraph([text(OVER_LIMIT_BODY)])])
-      );
-      expect(toAstSpy).not.toHaveBeenCalled();
-    });
+    }
   });
 
   describe("postMessage", () => {

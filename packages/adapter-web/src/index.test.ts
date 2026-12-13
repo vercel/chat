@@ -1,5 +1,6 @@
 import { ValidationError } from "@chat-adapter/shared";
 import { createMemoryState } from "@chat-adapter/state-memory";
+import { markdownFallbackCases } from "@chat-adapter/tests";
 import {
   DefaultChatTransport,
   readUIMessageStream,
@@ -1553,21 +1554,8 @@ describe("WebAdapter — AG-UI protocol", () => {
   });
 });
 
-function unparsed(value: string) {
-  return {
-    type: "root",
-    children: [{ type: "paragraph", children: [{ type: "text", value }] }],
-  };
-}
-
 const NORMAL_MARKDOWN =
   "**bold** text\n\n> quoted\n\n| a | b |\n| - | - |\n| 1 | 2 |";
-const UNPARSED_CASES = [
-  ["too many emphasis markers", "*a".repeat(8192)],
-  ["nesting too deep", ">".repeat(6000)],
-  ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-  ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-];
 
 describe("WebAdapter — inbound markdown parsing", () => {
   async function deliver(text: string) {
@@ -1596,16 +1584,14 @@ describe("WebAdapter — inbound markdown parsing", () => {
   });
 
   it.each(
-    UNPARSED_CASES
+    Object.values(markdownFallbackCases)
   )("keeps a user message with %s as plain text", async (_label, text) => {
     const { messages, status } = await deliver(text);
     expect(status).toBe(200);
     expect(messages).toHaveLength(1);
     const [message] = messages;
 
-    expect(message.text).toBe(text);
-    expect(message.formatted).toEqual(unparsed(text));
-    expect(() => JSON.stringify(message.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(text);
   });
 });
 
@@ -1623,13 +1609,11 @@ describe("WebAdapter.parseMessage — inbound markdown parsing", () => {
   });
 
   it.each(
-    UNPARSED_CASES
+    Object.values(markdownFallbackCases)
   )("keeps a user message with %s as plain text", (_label, text) => {
     const message = adapter.parseMessage(makeUserMessage(text));
 
-    expect(message.text).toBe(text);
-    expect(message.formatted).toEqual(unparsed(text));
-    expect(() => JSON.stringify(message.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(text);
   });
 });
 

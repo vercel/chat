@@ -11,6 +11,7 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  markdownFallbackCases,
   mockLogger,
   threadIdContract,
 } from "@chat-adapter/tests";
@@ -11218,24 +11219,14 @@ describe("inbound markdown parsing", () => {
     );
   });
 
-  it.each([
-    ["too many emphasis markers", "*a".repeat(8192)],
-    ["nesting too deep", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ])("keeps a webhook message with %s as plain text", async (_label, text) => {
+  it.each(
+    Object.values(markdownFallbackCases)
+  )("keeps a webhook message with %s as plain text", async (_label, text) => {
     const { messages, status } = await deliver({ text });
     expect(status).toBe(200);
     expect(messages).toHaveLength(1);
     const [message] = messages;
 
-    expect(message.text).toBe(text);
-    expect(message.formatted).toEqual({
-      type: "root",
-      children: [
-        { type: "paragraph", children: [{ type: "text", value: text }] },
-      ],
-    });
-    expect(() => JSON.stringify(message.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(text);
   });
 });

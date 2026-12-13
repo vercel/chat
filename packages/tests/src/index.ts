@@ -19,6 +19,12 @@ export {
   mockLogger,
 } from "./factories";
 export {
+  type InboundMarkdownContractDescriptor,
+  inboundMarkdownContract,
+  inboundMarkdownSample,
+  markdownFallbackCases,
+} from "./inbound-markdown";
+export {
   type MarkdownConverterContractDescriptor,
   type MarkdownParserContractDescriptor,
   markdownConverterContract,
