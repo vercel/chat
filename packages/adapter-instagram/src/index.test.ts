@@ -13,6 +13,7 @@ import {
 } from "@chat-adapter/tests";
 import { type ChatInstance, type Message, parseMarkdown } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import events from "../fixtures/events.json";
 import {
   createInstagramAdapter,
   InstagramAdapter,
@@ -302,6 +303,23 @@ describe("InstagramAdapter", () => {
       expect(message?.raw).toStrictEqual(storyEvent);
     });
 
+    it.each([
+      ["image", events.image, "https://cdn.example.com/product.jpg"],
+      [
+        "story_mention",
+        events.storyMention,
+        "https://cdn.example.com/mention.jpg",
+      ],
+    ] as const)("normalizes %s attachments as images", async (instagramType, payload, url) => {
+      const adapter = createAdapter();
+      const chat = await initialize(adapter);
+      await adapter.handleWebhook(signedRequest(payload));
+      const message = vi.mocked(chat.processMessage).mock.calls[0]?.[2];
+      expect(message).toMatchObject({
+        attachments: [{ type: "image", url, fetchMetadata: { instagramType } }],
+      });
+    });
+
     it("routes quick replies and postbacks as actions", async () => {
       const adapter = createAdapter();
       const chat = await initialize(adapter);
@@ -315,13 +333,7 @@ describe("InstagramAdapter", () => {
                 quick_reply: { payload: 'chat:{"a":"confirm","v":"yes"}' },
               },
             }),
-            event({
-              message: undefined,
-              postback: {
-                title: "Track",
-                payload: 'chat:{"a":"track"}',
-              },
-            }),
+            ...events.postback.entry[0].messaging,
           ])
         )
       );
@@ -333,7 +345,10 @@ describe("InstagramAdapter", () => {
       );
       expect(chat.processAction).toHaveBeenNthCalledWith(
         2,
-        expect.objectContaining({ actionId: "track" }),
+        expect.objectContaining({
+          actionId: "track",
+          messageId: "mid.postback.1",
+        }),
         undefined
       );
       expect(chat.processMessage).not.toHaveBeenCalled();

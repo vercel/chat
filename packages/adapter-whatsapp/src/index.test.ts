@@ -21,6 +21,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import events from "../fixtures/events.json";
 import {
   createWhatsAppAdapter,
   getWhatsAppMediaType,
@@ -815,7 +816,9 @@ function makeSignature(body: string, secret = "test-secret"): string {
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 }
 
-function webhook(payload: WhatsAppWebhookPayload): Request {
+function webhook(
+  payload: WhatsAppWebhookPayload | (typeof events)[keyof typeof events]
+): Request {
   const body = JSON.stringify(payload);
   return new Request("https://example.com/webhook", {
     method: "POST",
@@ -1104,20 +1107,11 @@ describe("handleWebhook - POST signature verification", () => {
 
   it("status update without messages array returns 200 without processing", async () => {
     const adapter = createTestAdapter();
-    const payload = makeWebhookPayload({ hasMessages: false });
-    const body = JSON.stringify(payload);
-    const sig = makeSignature(body);
-    const request = new Request("https://example.com/webhook", {
-      method: "POST",
-      headers: {
-        "x-hub-signature-256": sig,
-        "content-type": "application/json",
-      },
-      body,
-    });
-
-    const response = await adapter.handleWebhook(request);
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+    const response = await adapter.handleWebhook(webhook(events.delivered));
     expect(response.status).toBe(200);
+    expect(chat.processMessage).not.toHaveBeenCalled();
   });
 });
 
@@ -1152,6 +1146,33 @@ describe("handleWebhook - POST message processing", () => {
     const [, threadId, message] = mockChat.processMessage.mock.calls[0];
     expect(threadId).toBe("whatsapp:123456789:15551234567");
     expect(message.text).toBe("Hello");
+  });
+
+  it("routes reactions to the original message", async () => {
+    const adapter = createTestAdapter();
+    await adapter.initialize(mockChat);
+    await adapter.handleWebhook(webhook(events.reaction));
+    expect(mockChat.processReaction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        added: true,
+        rawEmoji: "👍",
+        messageId: "wamid.original",
+      }),
+      undefined
+    );
+  });
+
+  it("uses a plain button ID as the action and value", async () => {
+    const adapter = createTestAdapter();
+    await adapter.initialize(mockChat);
+    await adapter.handleWebhook(webhook(events.buttonReply));
+    expect(mockChat.processAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionId: "btn_approve",
+        value: "btn_approve",
+      }),
+      undefined
+    );
   });
 
   it("non-messages field change is skipped", async () => {
@@ -1996,24 +2017,7 @@ describe("handleWebhook - business-scoped user IDs", () => {
     );
     // Meta's system payload carries only the NEW identifiers; the old
     // number rides in the message-level `from`.
-    await adapter.handleWebhook(
-      webhook(
-        notification([
-          {
-            from: "15551234567",
-            id: "wamid.system",
-            timestamp: "1700000001",
-            type: "system",
-            system: {
-              body: "User A changed from 15551234567 to 15557654321",
-              wa_id: "15557654321",
-              user_id: "US.NEW",
-              type: "user_changed_number",
-            },
-          },
-        ])
-      )
-    );
+    await adapter.handleWebhook(webhook(events.numberChanged));
     await adapter.handleWebhook(
       webhook(
         notification(
@@ -2061,24 +2065,7 @@ describe("handleWebhook - business-scoped user IDs", () => {
         notification([inbound({ from: "15551234567", from_user_id: "US.OLD" })])
       )
     );
-    await adapter.handleWebhook(
-      webhook(
-        notification([
-          {
-            from: "15551234567",
-            id: "wamid.system",
-            timestamp: "1700000001",
-            type: "system",
-            system: {
-              body: "User changed from 15551234567 to 15557654321",
-              type: "user_changed_number",
-              user_id: "US.NEW",
-              wa_id: "15557654321",
-            },
-          },
-        ])
-      )
-    );
+    await adapter.handleWebhook(webhook(events.numberChanged));
     await adapter.handleWebhook(
       webhook(
         notification([inbound({ from: "15557654321", from_user_id: "US.NEW" })])
@@ -2088,6 +2075,26 @@ describe("handleWebhook - business-scoped user IDs", () => {
     expect(chat.processMessage).toHaveBeenCalledTimes(2);
     const [, threadId] = vi.mocked(chat.processMessage).mock.calls[1];
     expect(threadId).toBe("whatsapp:123456789:15551234567");
+  });
+
+  it("links the new phone number to a BSUID thread after a user_id_update", async () => {
+    const adapter = createTestAdapter();
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+
+    await adapter.handleWebhook(
+      webhook(notification([inbound({ from_user_id: "US.OLD" })]))
+    );
+    await adapter.handleWebhook(webhook(events.userIdChanged));
+    await adapter.handleWebhook(webhook(events.userIdUpdate));
+    await adapter.handleWebhook(
+      webhook(notification([inbound({ from: "15557654321" })]))
+    );
+
+    expect(chat.processMessage).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(chat.processMessage).mock.calls[1][1]).toBe(
+      "whatsapp:123456789:US.OLD"
+    );
   });
 
   it("clears a stale phone route after a user_id_update rotation", async () => {
@@ -2209,24 +2216,7 @@ describe("handleWebhook - business-scoped user IDs", () => {
 
     // System message first — e.g. a fresh deploy over an existing
     // conversation. The old number in `from` must stay canonical.
-    await adapter.handleWebhook(
-      webhook(
-        notification([
-          {
-            from: "15551234567",
-            id: "wamid.system",
-            timestamp: "1700000001",
-            type: "system",
-            system: {
-              body: "User A changed from 15551234567 to 15557654321",
-              wa_id: "15557654321",
-              user_id: "US.NEW",
-              type: "user_changed_number",
-            },
-          },
-        ])
-      )
-    );
+    await adapter.handleWebhook(webhook(events.numberChanged));
     await adapter.handleWebhook(
       webhook(
         notification([inbound({ from: "15557654321", from_user_id: "US.NEW" })])

@@ -45,17 +45,13 @@ packages/adapter-slack/
 │   ├── markdown.test.ts
 │   ├── modals.ts            # Modal element conversion + view metadata
 │   └── modals.test.ts
-├── sample-messages.md       # real webhook payloads used as fixtures
+├── fixtures/               # webhook payloads for regression tests
 ├── package.json
 ├── tsconfig.json
 ├── tsup.config.ts           # ESM bundle config
 ├── vitest.config.ts
 └── README.md                # user-facing quick start
 ```
-
-`sample-messages.md` is a curated set of real webhook payloads — extend
-it whenever you fix a parser bug or add support for a new event so the
-fixture corpus stays representative.
 
 ## Build, test, typecheck
 
@@ -347,8 +343,8 @@ falling back to `appToken`).
 - **Adapter contract tests** — exercise `Adapter` interface conformance
   via the shared test kit at `packages/tests`.
 
-When adding a feature, prefer extending an existing fixture in
-`sample-messages.md` rather than fabricating a payload from scratch.
+When you change mention detection, extend `fixtures/app-mentions.json`
+and the assertions in `src/mention.test.ts` together.
 
 ## Coding conventions
 
@@ -374,8 +370,7 @@ This package ships with the rest of the monorepo on a fixed Changesets
 schedule. Behavioural changes need a changeset (`pnpm changeset`,
 choose `@chat-adapter/slack`, plus `chat` if a public type exported from
 `chat` changed).
-README updates, sample-message additions, and AGENTS.md edits are
-docs-only — no changeset required.
+Changes to tests, fixtures, or documentation alone need no changeset.
 
 ## Resources
 
@@ -391,4 +386,4 @@ See all guides and templates at [chat-sdk.dev/resources](https://chat-sdk.dev/re
 - README: [`packages/adapter-slack/README.md`](README.md)
 - Shared error/utility helpers: [`packages/adapter-shared/src/index.ts`](../adapter-shared/src/index.ts)
 - Core Adapter contract: [`packages/chat/src/types.ts`](../chat/src/types.ts)
-- Sample webhook payloads: [`packages/adapter-slack/sample-messages.md`](sample-messages.md)
+- Webhook fixtures: [`fixtures/`](fixtures/)

@@ -161,8 +161,24 @@ describe("handleWebhook", () => {
 
 Cover the main message types: plain text, bot messages, DMs, edited messages, attachments, and formatted text.
 
+When you fix a parser bug or add an event type, add a regression test that uses a representative payload. Reuse an existing fixture or save one in your adapter's `fixtures/` directory. Remove credentials and replace personal data and identifiers with placeholders. Keep the fields that trigger the behavior you're testing.
+
+Import JSON directly in your test. For form-encoded webhooks, keep the original encoding and pass the sanitized request body to the parser. This keeps the example and the test in sync without a separate copy in the documentation.
+
+```json title="fixtures/text-message.json"
+{
+  "event_id": "$evt1",
+  "room_id": "!room1:matrix.org",
+  "body": "Hello world",
+  "sender": "@alice:matrix.org",
+  "sender_display_name": "Alice",
+  "origin_server_ts": 1700000000000
+}
+```
+
 ```typescript title="src/parse-message.test.ts" lineNumbers
 import { describe, it, expect } from "vitest";
+import textMessage from "../fixtures/text-message.json";
 import { MatrixAdapter } from "./adapter";
 
 const adapter = new MatrixAdapter({
@@ -172,16 +188,7 @@ const adapter = new MatrixAdapter({
 
 describe("parseMessage", () => {
   it("parses a plain text message", () => {
-    const raw = {
-      event_id: "$evt1",
-      room_id: "!room1:matrix.org",
-      body: "Hello world",
-      sender: "@alice:matrix.org",
-      sender_display_name: "Alice",
-      origin_server_ts: 1700000000000,
-    };
-
-    const message = adapter.parseMessage(raw);
+    const message = adapter.parseMessage(textMessage);
     expect(message.text).toBe("Hello world");
     expect(message.author.userId).toBe("@alice:matrix.org");
     expect(message.author.isBot).toBe(false);
@@ -461,7 +468,7 @@ pnpm recording:list
 pnpm recording:export session-<id>
 ```
 
-4. Create test fixtures by extracting webhook payloads from the exported recording and saving them as JSON:
+4. Extract the webhook payloads from the recording. Remove credentials and replace identifying data before saving the fixtures as JSON:
 
 ```json title="fixtures/replay/matrix-mention.json"
 {

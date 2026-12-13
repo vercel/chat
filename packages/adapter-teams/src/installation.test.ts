@@ -5,6 +5,7 @@ import {
 } from "@chat-adapter/tests";
 import { Chat, type ChatInstance, type InstallationEvent } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import teamInstallation from "../fixtures/team-installation.json";
 import {
   appId,
   botId,
@@ -14,8 +15,7 @@ import {
 } from "./test-utils";
 
 /**
- * Synthetic installationUpdate modeled on Microsoft's documented schema. No
- * captured tenant traffic exists for this activity type in sample-messages.md.
+ * Personal installation modeled on Microsoft's documented schema.
  * https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/conversations/subscribe-to-conversation-events#installation-update-event
  */
 function activity(action = "add") {
@@ -174,27 +174,13 @@ describe("Teams installation lifecycle", () => {
   });
 
   it("emits both a join and an install for a team installation", async () => {
-    const conversationId = "19:selected@thread.tacv2";
-    const body = {
-      ...activity(),
-      conversation: {
-        id: conversationId,
-        conversationType: "channel",
-        isGroup: true,
-      },
-      channelData: { tenant: { id: "tenant" }, team: { id: "19:team" } },
-    };
-    await adapter.receive(body);
-    await adapter.receive({
-      ...body,
-      type: "conversationUpdate",
-      id: "join",
-      membersAdded: [{ id: botId }],
-    });
+    const { install, join } = structuredClone(teamInstallation);
+    await adapter.receive(install);
+    await adapter.receive(join);
     const channelId = adapter.encodeThreadId({
-      conversationId,
+      conversationId: install.conversation.id,
       conversationType: "channel",
-      serviceUrl,
+      serviceUrl: install.serviceUrl,
     });
     expect(chat.processInstalled).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ channelId }),

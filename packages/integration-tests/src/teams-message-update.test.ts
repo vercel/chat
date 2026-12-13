@@ -2,6 +2,7 @@ import { createMemoryState } from "@chat-adapter/state-memory";
 import { createTeamsAdapter, type TeamsAdapter } from "@chat-adapter/teams";
 import { Chat, type Logger, type Message } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import channelMessage from "../../adapter-teams/fixtures/channel-mention.json";
 import {
   createMockTeamsApp,
   createTeamsWebhookRequest,
@@ -31,66 +32,9 @@ const APP_ID = "11111111-2222-3333-4444-555555555555";
 const BOT_ID = `28:${APP_ID}`;
 const BOT_NAME = "Chat SDK Demo";
 
-/** The captured channel mention from packages/adapter-teams/sample-messages.md. */
-const channelMessage = {
-  text: "<at>Chat SDK Demo</at> test",
-  textFormat: "plain",
-  attachments: [
-    {
-      contentType: "text/html",
-      content:
-        '<p><span itemtype="http://schema.skype.com/Mention" itemscope="" itemid="0">Chat SDK Demo</span>&nbsp;test</p>',
-    },
-  ],
-  type: "message",
-  timestamp: "2025-12-23T03:19:23.0597717Z",
-  localTimestamp: "2025-12-22T19:19:23.0597717-08:00",
-  id: "1766459963017",
-  channelId: "msteams",
-  serviceUrl:
-    "https://smba.trafficmanager.net/amer/a1b2c3d4-e5f6-7890-abcd-ef1234567890/",
-  from: {
-    id: "29:1xXxFakeUserBase64IdStringForTeamsPlatformAbcDeFgHiJkLmNoPqRsTuVwXyZ012345ABCDEF",
-    name: "Test User",
-    aadObjectId: "00000000-1111-2222-3333-444444444444",
-  },
-  conversation: {
-    isGroup: true,
-    conversationType: "channel",
-    tenantId: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-    id: "19:d441d38c655c47a085215b2726e76927@thread.tacv2;messageid=1766459963017",
-  },
-  recipient: { id: BOT_ID, name: BOT_NAME },
-  entities: [
-    {
-      mentioned: { id: BOT_ID, name: BOT_NAME },
-      text: "<at>Chat SDK Demo</at>",
-      type: "mention",
-    },
-    {
-      locale: "en-US",
-      country: "US",
-      platform: "Web",
-      timezone: "America/Los_Angeles",
-      type: "clientInfo",
-    },
-  ],
-  channelData: {
-    teamsChannelId: "19:d441d38c655c47a085215b2726e76927@thread.tacv2",
-    teamsTeamId: "19:8j-Mnacwmq2QFDbzykeQH5v55m6cN1X3QJ5viHvGIIQ1@thread.tacv2",
-    channel: { id: "19:d441d38c655c47a085215b2726e76927@thread.tacv2" },
-    team: {
-      id: "19:8j-Mnacwmq2QFDbzykeQH5v55m6cN1X3QJ5viHvGIIQ1@thread.tacv2",
-    },
-    tenant: { id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890" },
-  },
-  locale: "en-US",
-  localTimezone: "America/Los_Angeles",
-};
-
 /**
  * No messageUpdate has been captured. This shape is the captured message
- * activity above plus the fields Microsoft documents for edits and undeletes:
+ * activity plus the fields Microsoft documents for edits and undeletes:
  * `type: "messageUpdate"` and `channelData.eventType`.
  */
 function messageUpdate(
