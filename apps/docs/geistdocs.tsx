@@ -34,6 +34,10 @@ export const nav = [
     href: "/resources",
   },
   {
+    label: "Prompts",
+    href: "/prompts",
+  },
+  {
     label: "API",
     href: "/docs/api",
   },

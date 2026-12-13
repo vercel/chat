@@ -1,0 +1,104 @@
+/* CopyPrompt is hidden on small screens in documentation. Here it's the main content. */
+.prompt {
+  --paper: var(--ds-background-100);
+  --ink: var(--ds-gray-1000);
+  display: block;
+  margin: 0;
+}
+
+.prompt > div {
+  border-color: var(--ds-gray-alpha-400);
+  border-radius: 14px;
+  box-shadow: 0 2px 4px rgb(0 0 0 / 3%);
+}
+
+/* Geistdocs exposes a root class, but not separate slots for the toolbar and preview. */
+.prompt > div > :first-child {
+  height: 56px;
+  padding: 0 10px 0 48px;
+  border-color: inherit;
+  border-radius: 13px 13px 0 0;
+}
+
+.prompt > div > :first-child > div > :first-child {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.prompt > div > :first-child > div > :last-child {
+  color: var(--paper);
+  background: var(--ink);
+  border: none;
+  border-radius: 8px;
+}
+
+.prompt button {
+  letter-spacing: inherit;
+}
+
+.prompt button:focus-visible {
+  outline: 2px solid var(--ds-blue-700);
+  outline-offset: -3px;
+}
+
+.prompt > div > :first-child button {
+  height: 34px;
+  border-color: color-mix(in srgb, var(--paper) 30%, transparent);
+}
+
+.prompt button + button {
+  width: 32px;
+}
+
+.prompt > div > :first-child button:is(:hover, [data-state="open"]) {
+  color: var(--paper);
+  background: color-mix(in srgb, var(--paper) 17%, var(--ink));
+}
+
+.prompt > div > :last-child {
+  padding: 23px 24px 30px;
+  border-radius: 0 0 13px 13px;
+}
+
+.prompt div:has(> p):not(:last-child) {
+  -webkit-line-clamp: 4;
+}
+
+.prompt div:has(> p):not(:last-child) + div {
+  background: linear-gradient(transparent 48%, var(--paper));
+}
+
+.prompt > div > :last-child > :last-child {
+  bottom: 0;
+  translate: -50% 50%;
+}
+
+.prompt > div > :last-child button {
+  height: 32px;
+  padding-inline: 13px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+@media (width < 48rem) {
+  .prompt > div > :first-child {
+    padding-inline: 40px 8px;
+  }
+
+  .prompt > div > :first-child > div {
+    gap: 4px;
+  }
+
+  .prompt > div > :first-child > div > :first-child {
+    font-size: 13px;
+  }
+
+  .prompt > div > :last-child {
+    padding: 16px 17px 25px;
+  }
+
+  .prompt div:has(> p):not(:last-child) {
+    -webkit-line-clamp: 5;
+  }
+}
