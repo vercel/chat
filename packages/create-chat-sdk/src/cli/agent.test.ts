@@ -40,6 +40,18 @@ describe("determineAgent", () => {
     });
   });
 
+  it("normalizes GitHub Copilot CLI to GitHub Copilot", async () => {
+    await expect(
+      determineAgent(
+        { AI_AGENT: KNOWN_AGENTS.GITHUB_COPILOT_CLI },
+        async () => false
+      )
+    ).resolves.toEqual({
+      agent: { name: KNOWN_AGENTS.GITHUB_COPILOT },
+      isAgent: true,
+    });
+  });
+
   it("ignores empty AI_AGENT values", async () => {
     await expect(
       determineAgent({ AI_AGENT: " " }, async () => false)

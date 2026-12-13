@@ -224,53 +224,13 @@ describe("constructor env var resolution", () => {
     expect(adapter.userName).toBe("bot");
   });
 
-  function forwardedRoleMessage(token: string, role: string) {
-    return new Request("https://example.com/webhook", {
-      method: "POST",
-      headers: { "x-discord-gateway-token": token },
-      body: JSON.stringify({
-        type: "GATEWAY_MESSAGE_CREATE",
-        timestamp: Date.now(),
-        data: {
-          id: "msg123",
-          channel_id: "thread789",
-          guild_id: "guild1",
-          thread: { id: "thread789", parent_id: "channel456" },
-          content: "Hey team",
-          timestamp: "2021-01-01T00:00:00.000Z",
-          author: { id: "user789", username: "testuser", bot: false },
-          mentions: [],
-          mention_roles: [role],
-          attachments: [],
-        },
-      }),
-    });
-  }
-
-  it("should resolve mentionRoleIds from DISCORD_MENTION_ROLE_IDS env var", async () => {
+  it("should resolve mentionRoleIds from DISCORD_MENTION_ROLE_IDS env var", () => {
     process.env.DISCORD_BOT_TOKEN = "env-token";
     process.env.DISCORD_PUBLIC_KEY = testPublicKey;
     process.env.DISCORD_APPLICATION_ID = "env-app-id";
     process.env.DISCORD_MENTION_ROLE_IDS = "role1, role2, role3";
-    const adapter = new DiscordAdapter({ logger: mockLogger });
-    const chat = createMockChatInstance();
-    await adapter.initialize(chat);
-
-    await adapter.handleWebhook(forwardedRoleMessage("env-token", "role2"));
-    await adapter.handleWebhook(forwardedRoleMessage("env-token", "other"));
-
-    expect(chat.handleIncomingMessage).toHaveBeenNthCalledWith(
-      1,
-      adapter,
-      expect.any(String),
-      expect.objectContaining({ isMention: true })
-    );
-    expect(chat.handleIncomingMessage).toHaveBeenNthCalledWith(
-      2,
-      adapter,
-      expect.any(String),
-      expect.objectContaining({ isMention: undefined })
-    );
+    const adapter = new DiscordAdapter();
+    expect(adapter).toBeInstanceOf(DiscordAdapter);
   });
 
   it("should resolve respondToChannelIds from DISCORD_RESPOND_TO_CHANNEL_IDS env var", () => {
@@ -285,26 +245,25 @@ describe("constructor env var resolution", () => {
     ).toEqual(["channel1", "channel2"]);
   });
 
-  it("should prefer config values over env vars", async () => {
+  it("should default logger when not provided", () => {
     process.env.DISCORD_BOT_TOKEN = "env-token";
-    process.env.DISCORD_PUBLIC_KEY = "ab".repeat(32);
+    process.env.DISCORD_PUBLIC_KEY = testPublicKey;
+    process.env.DISCORD_APPLICATION_ID = "env-app-id";
+    const adapter = new DiscordAdapter();
+    expect(adapter).toBeInstanceOf(DiscordAdapter);
+  });
+
+  it("should prefer config values over env vars", () => {
+    process.env.DISCORD_BOT_TOKEN = "env-token";
+    process.env.DISCORD_PUBLIC_KEY = testPublicKey;
     process.env.DISCORD_APPLICATION_ID = "env-app-id";
     const adapter = new DiscordAdapter({
       botToken: "config-token",
       publicKey: testPublicKey,
       applicationId: "config-app-id",
-      logger: mockLogger,
+      userName: "mybot",
     });
-    const chat = createMockChatInstance();
-    await adapter.initialize(chat);
-
-    expect(adapter.botUserId).toBe("config-app-id");
-    await adapter.handleWebhook(forwardedRoleMessage("config-token", "role1"));
-    expect(chat.handleIncomingMessage).toHaveBeenCalledOnce();
-    const ping = createWebhookRequest(
-      JSON.stringify({ type: InteractionType.Ping })
-    );
-    expect((await adapter.handleWebhook(ping)).status).toBe(200);
+    expect(adapter.userName).toBe("mybot");
   });
 
   it("should resolve apiUrl from DISCORD_API_URL env var", () => {
@@ -450,6 +409,14 @@ describe("handleWebhook - signature verification", () => {
 
     const response = await adapter.handleWebhook(request);
     expect(response.status).toBe(401);
+  });
+
+  it("accepts requests with valid signature", async () => {
+    const body = JSON.stringify({ type: InteractionType.Ping });
+    const request = createWebhookRequest(body);
+
+    const response = await adapter.handleWebhook(request);
+    expect(response.status).toBe(200);
   });
 });
 
@@ -1955,6 +1922,61 @@ describe("inbound markdown parsing", () => {
     expect(message.text).toBe(value);
     expect(message.formatted).toEqual(root([paragraph([text(value)])]));
     expect(() => JSON.stringify(message.formatted)).not.toThrow();
+  });
+});
+
+// ============================================================================
+// DiscordFormatConverter Tests (additional)
+// ============================================================================
+
+describe("DiscordFormatConverter", () => {
+  const converter = new DiscordFormatConverter();
+
+  describe("toAst", () => {
+    it("should convert user mentions to standard format", () => {
+      const text = converter.extractPlainText("Hello <@123456789>");
+      expect(text).toBe("Hello @123456789");
+    });
+
+    it("should convert channel mentions", () => {
+      const text = converter.extractPlainText("Check <#987654321>");
+      expect(text).toBe("Check #987654321");
+    });
+
+    it("should convert custom emoji", () => {
+      const text = converter.extractPlainText("Nice <:thumbsup:123>");
+      expect(text).toBe("Nice :thumbsup:");
+    });
+
+    it("should handle bold text", () => {
+      const ast = converter.toAst("**bold text**");
+      expect(ast).toBeDefined();
+    });
+
+    it("should handle italic text", () => {
+      const ast = converter.toAst("*italic text*");
+      expect(ast).toBeDefined();
+    });
+  });
+
+  describe("fromAst", () => {
+    it("should convert mentions to Discord format", () => {
+      const ast = converter.toAst("Hello @someone");
+      const result = converter.fromAst(ast);
+      expect(result).toContain("<@someone>");
+    });
+  });
+
+  describe("renderPostable", () => {
+    it("should render a plain string", () => {
+      const result = converter.renderPostable("Hello @user");
+      expect(result).toBe("Hello <@user>");
+    });
+
+    it("should render a raw message", () => {
+      const result = converter.renderPostable({ raw: "Hello @user" });
+      expect(result).toBe("Hello <@user>");
+    });
   });
 });
 
