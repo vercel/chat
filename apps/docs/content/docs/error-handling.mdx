@@ -180,3 +180,5 @@ This option only exposes handler failures through the supplied promise. It does 
 Keep handlers short when awaiting them before responding. [Slack requires acknowledgement within three seconds](https://docs.slack.dev/apis/events-api/#responding-to-events), so move long-running work outside the webhook response path.
 
 Error propagation does not guarantee retries or durable delivery. SDK deduplication can skip redelivered events after a handler fails, so returning `500` alone does not ensure the handler runs again.
+
+If the platform received a successful response but the bot never replied, [check the background handler](/docs/observability/debugging#the-webhook-returns-200-but-the-bot-does-not-reply).

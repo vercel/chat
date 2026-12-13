@@ -19,6 +19,21 @@ const config: NextConfig = {
   async redirects() {
     return [
       {
+        source: "/observability/integrations",
+        destination: "/docs/observability/integrations",
+        permanent: true,
+      },
+      {
+        source: "/docs/tracing",
+        destination: "/docs/observability/opentelemetry",
+        permanent: true,
+      },
+      {
+        source: "/docs/tracing.md",
+        destination: "/docs/observability/opentelemetry.md",
+        permanent: true,
+      },
+      {
         source: "/docs/contributing",
         destination: "/docs/contributing/building",
         permanent: true,

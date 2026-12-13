@@ -38,6 +38,8 @@ Slack Agent messaging, clicking the native stop button aborts this signal even
 when the stop webhook is handled by another serverless instance using the same
 state adapter.
 
+To tell whether a slow stream is waiting for the model or the messaging platform, [compare the generation and post spans](/docs/observability/ai-sdk#read-the-combined-trace).
+
 ### Why `fullStream` over `textStream`?
 
 When AI SDK agents make tool calls between text steps, `textStream` concatenates all text without separators, producing `"hello.how are you?"` instead of `"hello.\n\nhow are you?"`. The `fullStream` contains explicit `finish-step` events that Chat SDK uses to inject paragraph breaks between steps automatically.

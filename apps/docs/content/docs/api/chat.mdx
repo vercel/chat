@@ -74,7 +74,7 @@ const bot = new Chat(config);
   }}
 />
 
-To trace requests and collect metrics, pass `new OpenTelemetry()` from `chat/otel` as `telemetry`. See [Tracing and metrics](/docs/tracing) for setup.
+Use [`logger`](/docs/observability/logging) for log output and [`telemetry`](/docs/observability/opentelemetry) for traces and metrics. See the [observability reference](/docs/observability/reference) for the provider interfaces and signal names.
 
 These options are deprecated but still read, so existing bots keep working:
 

@@ -1,0 +1,99 @@
+---
+title: PostHog
+description: Send Chat SDK traces, metrics, and optional structured logs from a Next.js server to PostHog.
+type: guide
+prerequisites:
+  - /docs/usage
+related:
+  - /docs/observability/opentelemetry
+  - /docs/observability/evlog
+  - /docs/observability/reference
+---
+
+Use PostHog to trace a single reply and measure handler latency across requests. Your Next.js server sends traces and metrics over the OpenTelemetry Protocol (OTLP) using HTTP. You can also send structured logs with evlog. None of these steps creates Product Analytics events.
+
+## Configure your PostHog project
+
+In PostHog, open **Metrics** and select **Enable metrics** if prompted. Copy the project token (`phc_…`) from **Project settings**, not a personal API key.
+
+Set these server-only variables in your bot project's `.env.local` and in your deployment environment. Replace the placeholder with your token. For EU Cloud, set `POSTHOG_HOST` to `https://eu.i.posthog.com`.
+
+```bash title=".env.local"
+POSTHOG_API_KEY=phc_your_project_token
+POSTHOG_HOST=https://us.i.posthog.com
+```
+
+## Export traces and metrics
+
+If your app already registers [OpenTelemetry](/docs/observability/opentelemetry) providers, configure the [trace exporter](https://posthog.com/docs/distributed-tracing/installation/nodejs) and [metric reader](https://posthog.com/docs/metrics/installation/other) below in that setup. Don't start a second `NodeSDK`.
+
+For a new setup, install these compatible versions of the Node.js SDK and OTLP HTTP/protobuf exporters. If you already have OpenTelemetry packages, match the versions your app uses.
+
+```bash
+pnpm add @opentelemetry/api@1.9.0 @opentelemetry/sdk-node@0.223.0 @opentelemetry/sdk-metrics@2.12.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.223.0 @opentelemetry/exporter-metrics-otlp-proto@0.223.0
+```
+
+Load the SDK only in the Node.js runtime. Put the [Next.js instrumentation file](https://nextjs.org/docs/app/guides/instrumentation) alongside `app`, not inside it.
+
+```typescript title="src/instrumentation.ts" lineNumbers
+export async function register() {
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    await import("./instrumentation-node");
+  }
+}
+```
+
+```typescript title="src/instrumentation-node.ts" lineNumbers
+import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
+import { PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { NodeSDK } from "@opentelemetry/sdk-node";
+
+const host = process.env.POSTHOG_HOST;
+const token = process.env.POSTHOG_API_KEY;
+if (!host || !token) {
+  throw new Error("Set POSTHOG_HOST and POSTHOG_API_KEY");
+}
+
+const headers = { Authorization: `Bearer ${token}` };
+new NodeSDK({
+  serviceName: "nextjs-chat",
+  traceExporter: new OTLPTraceExporter({ url: `${host}/i/v1/traces`, headers }),
+  metricReaders: [
+    new PeriodicExportingMetricReader({
+      exporter: new OTLPMetricExporter({ url: `${host}/i/v1/metrics`, headers }),
+    }),
+  ],
+  logRecordProcessors: [],
+}).start();
+```
+
+In your own app, [enable telemetry on the bot](/docs/observability/opentelemetry#enable-opentelemetry). The PostHog token and host belong in the exporter configuration, not in `new Chat()`. The [Next.js example](https://github.com/vercel/chat/tree/main/examples/nextjs-chat) already does this when you set `CHAT_OTEL_ENABLED=1`. Only the example needs this flag.
+
+## Send structured logs (optional)
+
+Install `evlog` with `pnpm add evlog` and [wrap your webhook route](/docs/observability/evlog). Add the [PostHog drain](https://www.evlog.dev/integrate/adapters/cloud/posthog) to the same `createEvlog` call. It reads `POSTHOG_API_KEY` and `POSTHOG_HOST` and sends request events to [PostHog Logs](https://posthog.com/docs/logs). Keep message text, credentials, and raw errors out of the events you forward.
+
+```typescript title="src/lib/evlog.ts" lineNumbers
+import { createEvlog } from "evlog/next";
+import { createPostHogDrain } from "evlog/posthog";
+
+export const { createError, useLogger, withEvlog } = createEvlog({
+  service: "nextjs-chat",
+  redact: { paths: ["error", "path", "requestId"] },
+  drain: createPostHogDrain({ recordShape: "compact" }),
+});
+```
+
+## Verify the export
+
+Restart your server and trigger a handler that posts a reply. In the Next.js example, open `/chat`, send `post-card`, and select **Say Hello**.
+
+1. In **Tracing**, filter by service `nextjs-chat`. The example's first request should show `chat.thread.post` inside `chat.onDirectMessage`. Look for `chat.onAction` in the button request.
+2. In **Metrics**, select `chat.webhook.count` or `chat.handler.duration`. Leave the server running for at least one export interval (60 seconds by default).
+3. If you added the drain, open **Logs** and filter by `nextjs-chat`. In the example, look for `dm` and `action.hello` in `eventType`.
+
+On a host that suspends work after the response, the periodic reader might not run before suspension. Use your host's supported telemetry export or flush mechanism. Don't shut down a shared provider after every request.
+
+If nothing appears, check that the token and ingestion host belong to the same PostHog region. A `200` from the traces endpoint alone doesn't confirm that the token is valid.
