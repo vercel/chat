@@ -15,13 +15,15 @@ This adapter uses whatsapp-web.js, which drives WhatsApp Web in a real browser. 
 
 ## Install
 
-<PackageInstall package="chat-adapter-wwebjs chat @chat-adapter/shared @chat-adapter/state-memory" />
+`chat-adapter-wwebjs` 0.4.0 is ESM only and requires Node.js 20 or later. Its peer dependencies are `chat` and `@chat-adapter/shared` 4.44.0 or later in the 4.x series, plus `whatsapp-web.js`.
 
-`chat`, `@chat-adapter/shared`, and whatsapp-web.js are peer dependencies, so you choose their versions. Around 2026-11-25, WhatsApp Web removed a module whatsapp-web.js waited on, so every release up to 1.34.8 times out with `auth timeout` before showing a QR code. Until a release carries the fix, install the commit the adapter is tested against, by its full SHA. npm resolves a short SHA over SSH and fails without a GitHub SSH key:
+WhatsApp Web removed a module that `whatsapp-web.js` versions through 1.34.8 depend on. These versions fail with `auth timeout` before displaying a QR code. Install the [fixed commit](https://github.com/pedroslopez/whatsapp-web.js/commit/38eb45b2759450cc6fccb6a7a3f2cbc3bdb87db2) alongside the adapter. Use the full commit SHA so npm can fetch it without a GitHub SSH key.
 
-<PackageInstall package="github:pedroslopez/whatsapp-web.js#38eb45b2759450cc6fccb6a7a3f2cbc3bdb87db2" />
+Before installing, check whether your package manager allows dependency scripts. The GitHub dependency runs a prepare script, and Puppeteer downloads Chromium during installation.
 
-pnpm 10 and later run dependency build scripts only when you allow them. Allow whatsapp-web.js, which builds when installed from GitHub, and Puppeteer, which downloads a Chromium build, in `pnpm-workspace.yaml`:
+- npm 11 runs dependency scripts by default.
+- With Bun, add `whatsapp-web.js` and `puppeteer` to `trustedDependencies` in `package.json`.
+- With pnpm 10, allow both packages in `pnpm-workspace.yaml` as shown below. For newer versions, follow pnpm's [build settings for Git dependencies](https://pnpm.io/settings/build#allowbuilds). Commit your lockfile to preserve the resolved commit.
 
 ```yaml title="pnpm-workspace.yaml"
 onlyBuiltDependencies:
@@ -29,15 +31,15 @@ onlyBuiltDependencies:
   - puppeteer
 ```
 
-pnpm pins the commit in the lockfile rather than in `package.json`, so commit the lockfile. npm 11 also skips these scripts until you run `npm approve-scripts puppeteer whatsapp-web.js`, and bun until both are listed under `trustedDependencies` in `package.json`. Without Puppeteer's download, run `npx puppeteer browsers install chrome`, or point `clientOptions.puppeteer.executablePath` at a Chromium you have.
+<PackageInstall package="chat-adapter-wwebjs@0.4.0 chat @chat-adapter/shared @chat-adapter/state-memory github:pedroslopez/whatsapp-web.js#38eb45b2759450cc6fccb6a7a3f2cbc3bdb87db2" />
+
+If Puppeteer didn't download Chromium, run `npx puppeteer browsers install chrome` or set `clientOptions.puppeteer.executablePath` to an existing Chromium executable.
 
 To print the QR code in the terminal, as the quick start does, also install `qrcode-terminal`:
 
 <PackageInstall package="qrcode-terminal" />
 
 ## Quick start
-
-The package is ESM only and needs Node.js 20 or newer and `chat` 4.40 or a later 4.x release.
 
 ```typescript title="bot.ts" lineNumbers
 import { Chat } from "chat";
@@ -107,7 +109,7 @@ The memory state adapter keeps subscriptions, locks, and the adapter's catch-up 
     manageClient: {
       type: "boolean",
       description:
-        "Forces who runs a `client` you passed. `true` has the adapter reconnect it and close it on `disconnect()` and on a signal, even if you started it, adopting its session without starting it again. `false` only bridges it, even if you didn't. When omitted, it depends on whether the client was already started.",
+        "Set to `true` to let the adapter manage a client you provide, including reconnects and shutdown. If the client is already running, the adapter adopts its session without restarting it. Set to `false` to manage the client yourself. By default, the adapter manages only clients you haven't started.",
     },
     onQR: {
       type: "(qr: string) => unknown",
@@ -164,6 +166,12 @@ The memory state adapter keeps subscriptions, locks, and the adapter's catch-up 
       description:
         "How a streamed reply goes out. See [Streaming](#streaming).",
     },
+    stickers: {
+      type: "boolean",
+      default: "true",
+      description:
+        "Sends WebP images as stickers. Set to `false` to send them as images that can carry captions.",
+    },
     voiceNotes: {
       type: "boolean | \"ogg\"",
       default: "true",
@@ -186,7 +194,7 @@ The memory state adapter keeps subscriptions, locks, and the adapter's catch-up 
       type: "boolean",
       default: "false",
       description:
-        "Delivers what the account's owner does on the phone or another linked device, such as messages, edits, deletes, and reactions, as a person's, from the bot's own account. What the adapter itself sends stays the bot's own. See [Messages from the phone](#messages-from-the-phone).",
+        "Passes messages, edits, deletes, and reactions from the paired account to Chat SDK. Chat SDK skips messages sent by the adapter but delivers messages the account owner sends from another device. See [Messages from the phone](#messages-from-the-phone).",
     },
     catchUpMs: {
       type: "number | false",
@@ -330,7 +338,7 @@ WhatsApp can't stream, so `streaming` sets how `thread.post(textStream)` reaches
 
 ## Attachments
 
-Send files with `files`, or with postable `attachments` that carry `data`, `fetchData`, or a `url`. Each file goes out as its own WhatsApp message, and the text becomes the caption of the first one that can hold it. Audio can't, so with only audio the text is sent as a separate message. Audio goes out as a voice note unless `voiceNotes` says otherwise. An attachment given only by `url` is fetched over HTTPS, never from a private or internal address, with a 30-second timeout and `maxMediaBytes` as its limit.
+Send files with `files`, or with postable `attachments` that carry `data`, `fetchData`, or a `url`. Each file goes out as its own WhatsApp message, and the text becomes the caption of the first file that supports one. Audio and stickers can't carry captions, so if you send only those, the adapter sends the text separately first. By default, the adapter sends audio as voice notes and WebP images as stickers. Use `voiceNotes` and `stickers` to change these defaults. An attachment given only by `url` is fetched over HTTPS, never from a private or internal address, with a 30-second timeout and `maxMediaBytes` as its limit.
 
 Incoming `message.attachments` carry `type`, `name`, `mimeType`, `size`, and image or video dimensions, and `fetchData()` downloads the media, refusing anything over `maxMediaBytes`. Stickers arrive as images, and a location arrives as text with the place, its address, and a map link. The adapter implements `rehydrateAttachment()`, so `fetchData()` keeps working under the `queue` and `debounce` concurrency strategies.
 
@@ -350,21 +358,25 @@ Incoming `message.attachments` carry `type`, `name`, `mimeType`, `size`, and ima
 
 ## Messages from the phone
 
-The paired account is someone's WhatsApp, and they may keep using it. By default nothing the account sends reaches your handlers. With `receiveOwnMessages`, what its owner does on the phone or another linked device arrives as a person's, with `message.author.userId` set to the bot's own account, so a bot can step back when a person takes over:
+By default, the adapter ignores messages from the paired account. Set `receiveOwnMessages: true` in the [quick start](#quick-start) to receive messages the account owner sends from their phone or another linked device. For these messages, `message.author.userId` matches `whatsapp.botUserId`, but `message.author.isMe` and `message.author.isBot` are both `false`.
+
+To stop replying in a subscribed group when the owner takes over, register this handler before `bot.initialize()`:
 
 ```typescript
-const whatsapp = createWWebJSAdapter({
-  adapterName: "whatsapp",
-  receiveOwnMessages: true,
-});
-
 bot.onSubscribedMessage(async (thread, message) => {
-  if (message.author.userId === whatsapp.botUserId) return thread.unsubscribe();
+  if (message.author.userId === whatsapp.botUserId) {
+    await thread.unsubscribe();
+    return;
+  }
   await thread.post(`You said: ${message.text}`);
 });
 ```
 
-What the adapter itself sends stays the bot's own, and Chat SDK skips it, even when WhatsApp echoes a message back before the send returns. The adapter records each message it sent in the state adapter for as long as `catchUpMs` reaches back, so a restart that catches up on the account's messages still skips its own. Catching up from a position recorded without that record, before 0.2.0 or with the option off, skips the account's messages altogether. The owner answers a modal opened for them and runs slash commands like anyone, while the adapter's own echoes never do, and nothing the account sends picks a card's numbered option.
+The quick start's `onDirectMessage` handler receives DMs even when the thread is subscribed. To avoid replying to the owner's DMs, add `if (message.author.userId === whatsapp.botUserId) return;` at the start of that handler. Unsubscribing doesn't pause DM replies.
+
+Chat SDK skips messages sent by the adapter, even if WhatsApp echoes a message before the send completes. The adapter stores sent message IDs in the state adapter for the `catchUpMs` window so it can recognize its own messages after a restart. If the last catch-up position predates version 0.2.0 or was saved with `receiveOwnMessages` off, the adapter skips all messages from the paired account during that catch-up.
+
+The owner can answer modals opened for them and run slash commands. The adapter's own messages can't do either. Neither the owner nor the adapter can select a card's numbered option.
 
 ## Using an existing client
 
