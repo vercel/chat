@@ -1,4 +1,5 @@
 import { VerifiedIcon } from "lucide-react";
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -81,7 +82,7 @@ export const AdapterCard = ({
   const Icon = icon ? iconMap[icon] : undefined;
 
   return (
-    <a className="no-underline" href={href}>
+    <Link className="no-underline" href={href} prefetch={true}>
       <Card className="group h-full gap-0 overflow-hidden py-0 shadow-none transition-colors hover:bg-accent/50">
         <CardHeader className="flex h-full flex-col gap-4 p-6!">
           <div className="flex w-full items-center justify-between">
@@ -106,6 +107,6 @@ export const AdapterCard = ({
           <code className="text-muted-foreground text-xs">{packageName}</code>
         </CardFooter>
       </Card>
-    </a>
+    </Link>
   );
 };
