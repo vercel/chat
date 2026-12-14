@@ -37,10 +37,6 @@ export const nav = [
     label: "Prompts",
     href: "/prompts",
   },
-  {
-    label: "API",
-    href: "/docs/api",
-  },
 ];
 
 export const title = "Chat SDK Documentation";
