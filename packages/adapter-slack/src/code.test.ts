@@ -1445,4 +1445,129 @@ describe("Slack Code", () => {
       { channel_id: origin.channel, thread_ts: root, status: "active" },
     ]);
   });
+
+  describe("when Stop arrives while the bot token is resolving", () => {
+    type Session = NonNullable<
+      Awaited<ReturnType<SlackAdapter["code"]["from"]>>
+    >;
+    interface Turn {
+      message: Parameters<Parameters<Chat["onNewMention"]>[0]>[1];
+      session: Session;
+      slack: SlackAdapter;
+      thread: Parameters<Parameters<Chat["onNewMention"]>[0]>[0];
+    }
+
+    /** Start `output` in a code channel turn, deliver Stop, then let the token resolve. */
+    async function race(output: (turn: Turn) => Promise<unknown>) {
+      let resolving: Promise<void> | undefined;
+      const { bot, deliver, slack } = worker(createState(), {
+        code: true,
+        botToken: async () => {
+          await resolving;
+          return "xoxb-test-token";
+        },
+      });
+      for (const method of ["reactions.remove", "chat.update"]) {
+        respond(method, () => ({ ok: true }));
+      }
+      respond("chat.postEphemeral", () => ({ ok: true, message_ts: SUMMARY }));
+      respond("chat.scheduleMessage", () => ({
+        ok: true,
+        scheduled_message_id: "Q00FAKE0001",
+      }));
+      respondToStreams();
+      let outcome: unknown;
+      let stopped = false;
+      bot.onNewMention(async (thread, message) => {
+        const session = await slack.code.from(thread);
+        if (!session) {
+          throw new Error("Expected a code channel session");
+        }
+        let resolved!: () => void;
+        resolving = new Promise<void>((resolve) => {
+          resolved = resolve;
+        });
+        const pending = output({ message, session, slack, thread }).then(
+          () => "sent",
+          (error) => error
+        );
+        await deliver(stop);
+        stopped = thread.signal.aborted;
+        resolving = undefined;
+        resolved();
+        outcome = await pending;
+      });
+      await deliver(mention);
+      return { outcome, stopped };
+    }
+
+    it.each<[string, string, (turn: Turn) => Promise<unknown>]>([
+      ["a post", "chat.postMessage", ({ thread }) => thread.post("late")],
+      [
+        "a stream",
+        "chat.startStream",
+        ({ thread }) => thread.post(text("late")),
+      ],
+      [
+        "an ephemeral message",
+        "chat.postEphemeral",
+        ({ thread, message }) =>
+          thread.postEphemeral(message.author, "late", { fallbackToDM: false }),
+      ],
+      [
+        "a scheduled message",
+        "chat.scheduleMessage",
+        ({ thread }) =>
+          thread.schedule("late", { postAt: new Date(Date.now() + 60_000) }),
+      ],
+      [
+        "an edit",
+        "chat.update",
+        ({ slack, thread }) => slack.editMessage(thread.id, SUMMARY, "late"),
+      ],
+      [
+        "a session status",
+        "agents.sessions.setStatus",
+        ({ session }) => session.setStatus("active"),
+      ],
+      [
+        "an adapter status call",
+        "agents.sessions.setStatus",
+        ({ slack }) => slack.setSessionStatus(CODE, "", "active"),
+      ],
+      [
+        "a rename",
+        "agents.sessions.rename",
+        ({ session }) => session.rename("late"),
+      ],
+      [
+        "an archive",
+        "agents.conversations.archive",
+        ({ session }) => session.archive(),
+      ],
+    ])("does not send %s", async (_name, method, output) => {
+      expect(await race(output)).toMatchObject({
+        outcome: { name: "AbortError" },
+        stopped: true,
+      });
+      expect(calls(method)).toHaveLength(0);
+    });
+
+    it.each<[string, string, (turn: Turn) => Promise<unknown>]>([
+      [
+        "removes a reaction",
+        "reactions.remove",
+        ({ slack, thread, message }) =>
+          slack.removeReaction(thread.id, message.id, "eyes"),
+      ],
+      [
+        "reads history",
+        "conversations.history",
+        ({ slack, thread }) => slack.fetchMessages(thread.id),
+      ],
+    ])("still %s", async (_name, method, output) => {
+      expect(await race(output)).toEqual({ outcome: "sent", stopped: true });
+      expect(calls(method)).toHaveLength(1);
+    });
+  });
 });

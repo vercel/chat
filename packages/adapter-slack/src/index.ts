@@ -1540,7 +1540,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           }
         },
         call: async (method, args, signal) => {
-          const payload = await this.withToken(args);
+          const payload = await this.withWriteToken(args);
           signal.throwIfAborted();
           try {
             return await this._client.apiCall(method, payload);
@@ -1671,6 +1671,21 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    */
   private assertCodeTurnRunning(channel: string): void {
     this.codeChannels?.assertRunning(channel);
+  }
+
+  /**
+   * `withToken` for a write. Stop can arrive while the token resolves, so the
+   * turn is checked again before the caller sends anything.
+   */
+  private async withWriteToken<T extends Record<string, unknown>>(
+    options: T
+  ): Promise<T & { token: string }> {
+    const payload = await this.withToken(options);
+    const channel = options.channel ?? options.channel_id;
+    if (typeof channel === "string") {
+      this.assertCodeTurnRunning(channel);
+    }
+    return payload;
   }
 
   async initialize(chat: ChatInstance): Promise<void> {
@@ -4887,7 +4902,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     // compatibility bridge renders the text in the agent-session loading UX,
     // while `agents.sessions.setStatus` only supports lifecycle states.
     await this._client.assistant.threads.setStatus(
-      await this.withToken({
+      await this.withWriteToken({
         channel_id: channelId,
         thread_ts: threadTs,
         status,
@@ -4912,7 +4927,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     options?: { initiatorUserId?: string; title?: string }
   ): Promise<void> {
     this.assertCodeTurnRunning(channelId);
-    await this.sendSessionStatus(channelId, threadTs, status, options);
+    await this.sendSessionStatus(channelId, threadTs, status, options, true);
     if (threadTs) {
       this.codeChannels?.trackProcessing(
         channelId,
@@ -4926,21 +4941,25 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     channelId: string,
     threadTs: string,
     status: AgentSessionStatus,
-    options?: { initiatorUserId?: string; title?: string }
+    options?: { initiatorUserId?: string; title?: string },
+    handlerOutput = false
   ): Promise<void> {
+    const payload = {
+      channel_id: channelId,
+      ...(threadTs && !this.codeChannels?.isActive(channelId)
+        ? { thread_ts: threadTs }
+        : {}),
+      status,
+      ...(options?.initiatorUserId
+        ? { initiator_user_id: options.initiatorUserId }
+        : {}),
+      ...(options?.title ? { title: options.title } : {}),
+    };
     await this._client.apiCall(
       "agents.sessions.setStatus",
-      await this.withToken({
-        channel_id: channelId,
-        ...(threadTs && !this.codeChannels?.isActive(channelId)
-          ? { thread_ts: threadTs }
-          : {}),
-        status,
-        ...(options?.initiatorUserId
-          ? { initiator_user_id: options.initiatorUserId }
-          : {}),
-        ...(options?.title ? { title: options.title } : {}),
-      })
+      handlerOutput
+        ? await this.withWriteToken(payload)
+        : await this.withToken(payload)
     );
   }
 
@@ -4952,7 +4971,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     this.assertCodeTurnRunning(channelId);
     await this._client.apiCall(
       "agents.sessions.rename",
-      await this.withToken({
+      await this.withWriteToken({
         channel_id: channelId,
         ...(threadTs && !this.codeChannels?.isActive(channelId)
           ? { thread_ts: threadTs }
@@ -4977,7 +4996,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
     this.assertCodeTurnRunning(channelId);
     await this._client.assistant.threads.setTitle(
-      await this.withToken({
+      await this.withWriteToken({
         channel_id: channelId,
         thread_ts: threadTs,
         title,
@@ -5697,7 +5716,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         let result: Awaited<ReturnType<typeof this._client.chat.postMessage>>;
         try {
           result = await this._client.chat.postMessage(
-            await this.withToken({
+            await this.withWriteToken({
               channel,
               thread_ts: threadTs,
               text: fallbackText, // Fallback for notifications
@@ -5734,7 +5753,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       });
 
       const result = await this._client.chat.postMessage(
-        await this.withToken({
+        await this.withWriteToken({
           channel,
           thread_ts: threadTs,
           ...payload,
@@ -5789,7 +5808,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         });
 
         const result = await this._client.chat.postEphemeral(
-          await this.withToken({
+          await this.withWriteToken({
             channel,
             thread_ts: threadTs,
             user: userId,
@@ -5821,7 +5840,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       });
 
       const result = await this._client.chat.postEphemeral(
-        await this.withToken({
+        await this.withWriteToken({
           channel,
           thread_ts: threadTs,
           user: userId,
@@ -5879,6 +5898,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       ? () => Promise.resolve(ctxToken)
       : () => this.getToken();
     const token = ctxToken ?? (await this.getToken());
+    this.assertCodeTurnRunning(channel);
 
     try {
       const card = extractCard(message);
@@ -6135,7 +6155,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         });
 
         const result = await this._client.chat.update(
-          await this.withToken({
+          await this.withWriteToken({
             channel,
             ts: messageId,
             text: fallbackText,
@@ -6164,7 +6184,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       });
 
       const result = await this._client.chat.update(
-        await this.withToken({
+        await this.withWriteToken({
           channel,
           ts: messageId,
           ...payload,
@@ -6215,7 +6235,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         blockCount: blocks.length,
       });
       const result = await this._client.chat.postMessage(
-        await this.withToken({
+        await this.withWriteToken({
           channel,
           thread_ts: threadTs,
           text,
@@ -6255,7 +6275,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         blockCount: blocks.length,
       });
       const result = await this._client.chat.update(
-        await this.withToken({
+        await this.withWriteToken({
           channel,
           ts: messageId,
           text,
@@ -6512,7 +6532,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         ? [status]
         : (this.loadingMessages ?? ["Typing..."]);
       await this._client.assistant.threads.setStatus(
-        await this.withToken({
+        await this.withWriteToken({
           channel_id: channel,
           thread_ts: threadTs,
           status: status ?? this.loadingMessages?.[0] ?? "Typing...",
