@@ -1223,7 +1223,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   readonly name = "slack";
   readonly userName: string;
   readonly supportsTurnCancellation: boolean;
-  readonly runMessageTurn?: Adapter["runMessageTurn"];
+  declare readonly runMessageTurn?: NonNullable<Adapter["runMessageTurn"]>;
   private readonly codeChannels?: SlackCodeChannels;
 
   /** Access Slack Code inside a message handler when code: true is configured. */
