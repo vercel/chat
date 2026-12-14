@@ -1,0 +1,32 @@
+---
+title: Integrations
+description: Choose where to inspect Chat SDK traces and metrics, then add model spans or structured logs to explain a reply.
+type: overview
+related:
+  - /docs/observability/opentelemetry
+  - /docs/observability/debugging
+  - /docs/observability/reference
+---
+
+Choose an integration based on what you want to observe and where you already collect telemetry.
+
+## Choose a guide
+
+| Integration | What you'll see | How to verify it |
+|---|---|---|
+| [AI SDK](/docs/observability/ai-sdk) | Model calls and tool executions in the same trace as the handler and outgoing post. | Compare the model span with `chat.thread.post` in the local example. |
+| [Axiom](/docs/observability/axiom) | Traces, metrics, and optional logs in separate datasets. | Find a post in `chat-traces` and handler duration in `chat-metrics`. |
+| [evlog](/docs/observability/evlog) | Structured logs for the webhook acknowledgment and background work. | Match the two events by `deliveryId` in the example apps. |
+| [Grafana](/docs/observability/grafana) | A local trace timeline in Tempo. | Query `chat-demo` and expand the handler to see the post. |
+| [Langfuse](/docs/observability/langfuse) | Model generation and message delivery in one trace. | Find the model call and post under the same handler. |
+| [PostHog](/docs/observability/posthog) | Traces and metrics sent over OTLP, plus optional structured logs. | Find `chat.webhook.count` and `chat.handler.duration` in **Metrics**. |
+| [Sentry](/docs/observability/sentry) | A captured exception linked to the handler that failed. | Follow the test error to `chat.onDirectMessage`. |
+| [Vercel Observability](/docs/observability/vercel) | Chat SDK spans alongside a deployed function's request and runtime logs. | Open **Traces → Spans** and search for `span.name:chat.webhook`. |
+
+## Combine integrations
+
+If a bot replies slowly on Vercel, open the request trace and find `chat.thread.post`. For a streaming reply, that span includes time waiting for the model. Add AI SDK telemetry to see when the first chunk arrived and how long generation took. The spans can overlap, so don't add their durations.
+
+If a webhook returned `200` but the bot never replied, use evlog to find the background operation that failed. You can forward those logs to PostHog and look up the same `traceId` when a span was recorded.
+
+Configure [OpenTelemetry](/docs/observability/opentelemetry) once in your server process. Share the tracer provider across integrations and configure a meter provider and reader for metrics. If you only need logs, you can use evlog without OpenTelemetry.

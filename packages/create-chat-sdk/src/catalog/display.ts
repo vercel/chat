@@ -46,3 +46,12 @@ export function listCliStateAdapters(): CatalogAdapter[] {
     isCliCompatibleAdapter(adapter.slug)
   );
 }
+
+/** Names for the --connect help text and unsupported selection warning. */
+export const connectAdapterNames = new Intl.ListFormat("en").format(
+  listPlatformAdapters()
+    .filter(
+      (adapter) => adapter.vercelConnect && isCliCompatibleAdapter(adapter.slug)
+    )
+    .map((adapter) => adapter.name)
+);

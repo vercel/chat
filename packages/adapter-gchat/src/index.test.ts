@@ -2,6 +2,7 @@ import { AdapterRateLimitError } from "@chat-adapter/shared";
 import {
   createMockChatInstance,
   createMockLogger,
+  inboundMarkdownContract,
   mockLogger,
   threadIdContract,
 } from "@chat-adapter/tests";
@@ -12,20 +13,9 @@ import {
   type Lock,
   type Logger,
   type Message,
-  paragraph,
-  root,
   type StateAdapter,
-  text,
 } from "chat";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  type MockInstance,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createGoogleChatAdapter,
   GoogleChatAdapter,
@@ -42,9 +32,6 @@ import type {
 
 const FOREIGN_SPACE_REGEX = /does not belong to space/;
 const INVALID_MESSAGE_ID_REGEX = /Invalid Google Chat message id/;
-const MARKDOWN_BODY = "**bold** with [a link](https://example.com) and `code`";
-const MARKDOWN_PLAIN_TEXT = "bold with a link and code";
-const OVER_LIMIT_BODY = `**bold** ${"a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH)}`;
 
 const DM_SUFFIX_PATTERN = /:dm$/;
 const VERIFICATION_REQUIRED_PATTERN =
@@ -222,6 +209,21 @@ async function lastDispatchedMessage(
     : messageOrFactory;
 }
 
+function stubChatApi(adapter: GoogleChatAdapter, list?: unknown[]) {
+  const get = vi.fn().mockResolvedValue({
+    data: { thread: { name: "spaces/ABC123/threads/T1" } },
+  });
+  (adapter as unknown as { chatApi: unknown }).chatApi = {
+    spaces: {
+      messages: {
+        get,
+        list: vi.fn().mockResolvedValue({ data: { messages: list ?? [] } }),
+      },
+    },
+  };
+  return get;
+}
+
 /** Helper: create an initialized adapter with mocks */
 async function createInitializedAdapter(opts?: {
   botUserId?: string;
@@ -290,10 +292,6 @@ threadIdContract<GoogleChatThreadId>({
 });
 
 describe("GoogleChatAdapter", () => {
-  it("should export createGoogleChatAdapter function", () => {
-    expect(typeof createGoogleChatAdapter).toBe("function");
-  });
-
   it("should create an adapter instance", () => {
     const adapter = createGoogleChatAdapter({
       credentials: TEST_CREDENTIALS,
@@ -463,11 +461,22 @@ describe("GoogleChatAdapter", () => {
     });
 
     it("should prefer config credentials over env vars", () => {
-      process.env.GOOGLE_CHAT_USE_ADC = "true";
-      const adapter = new GoogleChatAdapter({
-        credentials: TEST_CREDENTIALS,
+      process.env.GOOGLE_CHAT_CREDENTIALS = JSON.stringify({
+        client_email: "env@example.com",
+        private_key: "env-key",
       });
-      expect(adapter).toBeInstanceOf(GoogleChatAdapter);
+      const jwt = vi.spyOn(auth, "JWT");
+      try {
+        new GoogleChatAdapter({ credentials: TEST_CREDENTIALS });
+        expect(jwt).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            email: TEST_CREDENTIALS.client_email,
+            key: TEST_CREDENTIALS.private_key,
+          })
+        );
+      } finally {
+        jwt.mockRestore();
+      }
     });
 
     it("should resolve apiUrl from GOOGLE_CHAT_API_URL env var", () => {
@@ -1970,62 +1979,50 @@ describe("GoogleChatAdapter", () => {
   });
 
   describe("Pub/Sub message handling", () => {
-    it("should handle Pub/Sub reaction.created events", async () => {
-      const { adapter } = await createInitializedAdapter();
-
-      // Mock the chatApi.spaces.messages.get call for reaction thread lookup
-      (adapter as any).chatApi = {
-        spaces: {
-          messages: {
-            get: vi.fn().mockResolvedValue({
-              data: { thread: { name: "spaces/ABC123/threads/T1" } },
-            }),
-          },
-        },
-      };
-
+    it.each([
+      { action: "created", added: true },
+      { action: "deleted", added: false },
+    ])("should handle Pub/Sub reaction.$action events", async ({
+      action,
+      added,
+    }) => {
+      const { adapter, mockChat } = await createInitializedAdapter();
+      const get = stubChatApi(adapter);
+      const messageId = "spaces/ABC123/messages/msg1";
       const pubsubMessage = makePubSubPushMessage(
         {
           reaction: {
-            name: "spaces/ABC123/messages/msg1/reactions/react1",
+            name: `${messageId}/reactions/react1`,
             emoji: { unicode: "\u{1f44d}" },
             user: { name: "users/100", displayName: "Reactor", type: "HUMAN" },
           },
         },
-        "google.workspace.chat.reaction.v1.created",
-        "//chat.googleapis.com/spaces/ABC123"
+        `google.workspace.chat.reaction.v1.${action}`
       );
-      const request = new Request("https://example.com/webhook", {
-        method: "POST",
-        body: JSON.stringify(pubsubMessage),
-      });
-
-      const response = await adapter.handleWebhook(request);
-
-      expect(response.status).toBe(200);
-      // processReaction is called async via the buildReactionEvent -> processTask chain
-    });
-
-    it("should handle Pub/Sub reaction.deleted events", async () => {
-      const { adapter } = await createInitializedAdapter();
-      const pubsubMessage = makePubSubPushMessage(
+      const tasks: Promise<unknown>[] = [];
+      const response = await adapter.handleWebhook(
+        makeWebhookRequest(pubsubMessage),
         {
-          reaction: {
-            name: "spaces/ABC123/messages/msg1/reactions/react1",
-            emoji: { unicode: "\u{1f44d}" },
-            user: { name: "users/100", type: "HUMAN" },
-          },
-        },
-        "google.workspace.chat.reaction.v1.deleted",
-        "//chat.googleapis.com/spaces/ABC123"
+          waitUntil: (task) => tasks.push(task),
+        }
       );
-      const request = new Request("https://example.com/webhook", {
-        method: "POST",
-        body: JSON.stringify(pubsubMessage),
-      });
+      await Promise.all(tasks);
 
-      const response = await adapter.handleWebhook(request);
       expect(response.status).toBe(200);
+      expect(get).toHaveBeenCalledWith({ name: messageId });
+      expect(mockChat.processReaction).toHaveBeenCalledOnce();
+      expect(
+        vi.mocked(mockChat.processReaction).mock.calls[0][0]
+      ).toMatchObject({
+        added,
+        messageId,
+        rawEmoji: "\u{1f44d}",
+        user: { userId: "users/100" },
+        threadId: adapter.encodeThreadId({
+          spaceName: "spaces/ABC123",
+          threadName: "spaces/ABC123/threads/T1",
+        }),
+      });
     });
   });
 
@@ -2122,16 +2119,6 @@ describe("GoogleChatAdapter", () => {
   });
 
   describe("inbound markdown parsing", () => {
-    let toAstSpy: MockInstance<GoogleChatFormatConverter["toAst"]>;
-
-    beforeEach(() => {
-      toAstSpy = vi.spyOn(GoogleChatFormatConverter.prototype, "toAst");
-    });
-
-    afterEach(() => {
-      toAstSpy.mockRestore();
-    });
-
     const receivers: [string, (body: string) => Promise<Message<unknown>>][] = [
       [
         "a webhook message",
@@ -2185,36 +2172,14 @@ describe("GoogleChatAdapter", () => {
       ],
     ];
 
-    it.each(
-      receivers
-    )("parses %s once into text and formatted", async (_, receive) => {
-      const message = await receive(MARKDOWN_BODY);
-
-      expect(message.text).toBe(MARKDOWN_PLAIN_TEXT);
-      expect(message.formatted).toMatchObject({
-        children: [
-          {
-            type: "paragraph",
-            children: expect.arrayContaining([
-              expect.objectContaining({ type: "strong" }),
-            ]),
-          },
-        ],
+    for (const [name, receive] of receivers) {
+      inboundMarkdownContract({
+        name: `gchat: ${name}`,
+        converter: GoogleChatFormatConverter.prototype,
+        maxLength: DEFAULT_MAX_INCOMING_PARSE_LENGTH,
+        receive,
       });
-      expect(toAstSpy).toHaveBeenCalledOnce();
-    });
-
-    it.each(
-      receivers
-    )("keeps %s over the limit verbatim without parsing", async (_, receive) => {
-      const message = await receive(OVER_LIMIT_BODY);
-
-      expect(message.text).toBe(OVER_LIMIT_BODY);
-      expect(message.formatted).toEqual(
-        root([paragraph([text(OVER_LIMIT_BODY)])])
-      );
-      expect(toAstSpy).not.toHaveBeenCalled();
-    });
+    }
   });
 
   describe("postMessage", () => {
@@ -2724,6 +2689,29 @@ describe("GoogleChatAdapter", () => {
   });
 
   describe("ensureSpaceSubscription", () => {
+    const pubsubTopic = "projects/test/topics/test";
+    const spaceName = "spaces/ABC123";
+    const cacheKey = `gchat:space-sub:${spaceName}`;
+
+    async function mockSubscriptions() {
+      const workspaceEvents = await import("./workspace-events");
+      const list = vi
+        .spyOn(workspaceEvents, "listSpaceSubscriptions")
+        .mockResolvedValue([]);
+      const subscription = {
+        name: "subscriptions/new",
+        expireTime: new Date(Date.now() + 86_400_000).toISOString(),
+      };
+      const create = vi
+        .spyOn(workspaceEvents, "createSpaceSubscription")
+        .mockResolvedValue(subscription);
+      return { list, create, subscription };
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
     it("should skip when no pubsubTopic configured", async () => {
       const { adapter, mockState } = await createInitializedAdapter();
       // No pubsubTopic
@@ -2735,45 +2723,83 @@ describe("GoogleChatAdapter", () => {
     });
 
     it("should skip when no state configured", async () => {
+      const { list, create } = await mockSubscriptions();
       const adapter = createGoogleChatAdapter({
         credentials: TEST_CREDENTIALS,
         logger: mockLogger,
-        pubsubTopic: "projects/test/topics/test",
+        pubsubTopic,
       });
-      // Not initialized, so state is null
-      await (adapter as any).ensureSpaceSubscription("spaces/ABC123");
-      // Should not throw
+      await adapter.onThreadSubscribe(adapter.encodeThreadId({ spaceName }));
+
+      expect(list).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
     });
 
     it("should skip when cached subscription is still valid", async () => {
+      const { list, create } = await mockSubscriptions();
       const { adapter, mockState } = await createInitializedAdapter({
-        pubsubTopic: "projects/test/topics/test",
+        pubsubTopic,
       });
-
-      // Cache a valid subscription (expires far in the future)
-      const futureExpiry = Date.now() + 24 * 60 * 60 * 1000; // 24h from now
-      mockState.storage.set("gchat:space-sub:spaces/ABC123", {
+      mockState.storage.set(cacheKey, {
         subscriptionName: "subscriptions/existing",
-        expireTime: futureExpiry,
+        expireTime: Date.now() + 86_400_000,
       });
 
-      await (adapter as any).ensureSpaceSubscription("spaces/ABC123");
+      await adapter.onThreadSubscribe(adapter.encodeThreadId({ spaceName }));
 
-      // Should have checked cache but not tried to create
-      expect(mockState.get).toHaveBeenCalled();
+      expect(mockState.get).toHaveBeenCalledWith(cacheKey);
+      expect(list).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it("should replace an expired cached subscription", async () => {
+      const { create, subscription } = await mockSubscriptions();
+      const { adapter, mockState } = await createInitializedAdapter({
+        pubsubTopic,
+      });
+      mockState.storage.set(cacheKey, {
+        subscriptionName: "subscriptions/expired",
+        expireTime: Date.now() - 1,
+      });
+
+      await adapter.onThreadSubscribe(adapter.encodeThreadId({ spaceName }));
+
+      expect(create).toHaveBeenCalledExactlyOnceWith(
+        { spaceName, pubsubTopic },
+        expect.anything()
+      );
+      expect(mockState.storage.get(cacheKey)).toEqual({
+        subscriptionName: subscription.name,
+        expireTime: Date.parse(subscription.expireTime),
+      });
     });
 
     it("should deduplicate concurrent subscription requests", async () => {
-      const { adapter } = await createInitializedAdapter({
-        pubsubTopic: "projects/test/topics/test",
+      const { create, subscription } = await mockSubscriptions();
+      const { adapter } = await createInitializedAdapter({ pubsubTopic });
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      create.mockImplementation(async () => {
+        await gate;
+        return subscription;
       });
 
-      // The first call will start creating, second should reuse
-      const promise1 = (adapter as any).ensureSpaceSubscription("spaces/DEDUP");
-      const promise2 = (adapter as any).ensureSpaceSubscription("spaces/DEDUP");
-
-      // Both should resolve (possibly with errors from actual API, but not crash)
-      await Promise.allSettled([promise1, promise2]);
+      const threadId = adapter.encodeThreadId({ spaceName });
+      const completed = vi.fn();
+      const first = adapter.onThreadSubscribe(threadId).then(completed);
+      const second = adapter.onThreadSubscribe(threadId).then(completed);
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(create).toHaveBeenCalledOnce();
+        expect(completed).not.toHaveBeenCalled();
+      } finally {
+        release();
+        await Promise.all([first, second]);
+      }
+      expect(create).toHaveBeenCalledOnce();
+      expect(completed).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -4678,19 +4704,6 @@ describe("GoogleChatAdapter", () => {
         },
         "google.workspace.chat.reaction.v1.created"
       );
-    }
-
-    function stubChatApi(adapter: GoogleChatAdapter, list?: unknown[]) {
-      (adapter as unknown as { chatApi: unknown }).chatApi = {
-        spaces: {
-          messages: {
-            get: vi.fn().mockResolvedValue({
-              data: { thread: { name: "spaces/ABC123/threads/T1" } },
-            }),
-            list: vi.fn().mockResolvedValue({ data: { messages: list ?? [] } }),
-          },
-        },
-      };
     }
 
     const LISTED_MESSAGE = {

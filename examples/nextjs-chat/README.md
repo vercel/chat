@@ -48,6 +48,22 @@ The app runs at `http://localhost:3000`. Platform webhooks should point to `/api
 - **File uploads** — attachment detection and display
 - **Multi-platform** — same bot logic across all six platforms
 
+## Test multiple selections in Slack
+
+Mention the bot in a new Slack thread or send `post-card` in a DM. Select **Multi-select & Checkboxes**, choose up to two projects, and clear all the alert checkboxes. Select **Show choices**. The bot posts the selected projects and **None** for alert types in the original thread. The demo doesn't change any alert settings.
+
+## Inspect chat logs
+
+The [evlog integration for Next.js](https://www.evlog.dev/integrate/frameworks/nextjs) writes structured events to the server console. You don't need a logging service. Open `/chat`, send `post-card`, and select **Say Hello**. Look for `dm` and `action.hello` in the `eventType` field.
+
+When an adapter calls `waitUntil`, match the request to the `chat.background` event by `deliveryId`. A `200` response confirms the webhook acknowledgment. Check the background event's `level` and `failedOperation` to see whether processing failed after the acknowledgment.
+
+To try a [structured error](https://www.evlog.dev/learn/structured-errors), open `/api/webhooks/missing`. The app returns HTTP 404 with `data.code` set to `UNKNOWN_PLATFORM`. Read `data.why` and `data.fix` for guidance, or search the server logs for `errorCode`. The app passes responses from configured adapters through unchanged.
+
+To correlate these logs with traces, [initialize OpenTelemetry](https://opentelemetry.io/docs/languages/js/instrumentation) with a tracer provider, context manager, and exporter in the server process. Set `CHAT_OTEL_ENABLED=1` and restart the app. Send `post-card` again and look up the log's `traceId` in your tracing backend. The `chat.onDirectMessage` span contains the `chat.thread.post` span. Without a provider, the app doesn't export traces.
+
+To also collect metrics, configure an OpenTelemetry meter provider and metric reader in the server process. Send `post-card` and look for `chat.webhook.count` and `chat.handler.duration` on the `chat` meter. Metrics work without a tracer provider.
+
 ## Project structure
 
 ```

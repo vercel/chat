@@ -35,9 +35,9 @@ describe("toBuffer", () => {
   });
 
   it("throws ValidationError for unsupported type by default", async () => {
-    await expect(toBuffer("string", { platform: "slack" })).rejects.toThrow(
-      ValidationError
-    );
+    const unsupported = toBuffer("invalid", { platform: "slack" });
+    await expect(unsupported).rejects.toBeInstanceOf(ValidationError);
+    await expect(unsupported).rejects.toMatchObject({ adapter: "slack" });
     await expect(toBuffer(123, { platform: "slack" })).rejects.toThrow(
       ValidationError
     );
@@ -55,15 +55,6 @@ describe("toBuffer", () => {
       throwOnUnsupported: false,
     });
     expect(result).toBeNull();
-  });
-
-  it("includes platform in error message", async () => {
-    try {
-      await toBuffer("invalid", { platform: "slack" });
-    } catch (error) {
-      expect(error).toBeInstanceOf(ValidationError);
-      expect((error as ValidationError).adapter).toBe("slack");
-    }
   });
 });
 

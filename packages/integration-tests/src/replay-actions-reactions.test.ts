@@ -143,12 +143,12 @@ describe("Replay Tests - Actions & Reactions", () => {
     let capturedAction: ActionEvent | null = null;
     let capturedReaction: ReactionEvent | null = null;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.clearAllMocks();
       capturedAction = null;
       capturedReaction = null;
 
-      ctx = createTeamsTestContext(
+      ctx = await createTeamsTestContext(
         { botName: teamsFixtures.botName, appId: teamsFixtures.appId },
         {
           onMention: async (thread) => {
@@ -219,12 +219,12 @@ describe("Replay Tests - Actions & Reactions", () => {
     let capturedAction: ActionEvent | null = null;
     let capturedReaction: ReactionEvent | null = null;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.clearAllMocks();
       capturedAction = null;
       capturedReaction = null;
 
-      ctx = createGchatTestContext(
+      ctx = await createGchatTestContext(
         { botName: gchatFixtures.botName, botUserId: gchatFixtures.botUserId },
         {
           onMention: async (thread) => {

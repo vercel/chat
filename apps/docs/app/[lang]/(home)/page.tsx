@@ -86,7 +86,7 @@ const savoir = createSavoir({
 });
 
 const { text } = await generateText({
-  model,
+  model: "openai/gpt-6.3-astra",
   tools: savoir.tools,
   prompt: "How do I configure auth?",
 });`,

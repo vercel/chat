@@ -4,6 +4,7 @@ import {
   claimAutoSubmit,
   hasContentAfterButtons,
 } from "./action-placement";
+import { textBlockStyle } from "./text-color";
 import type {
   TeamsActionsElement,
   TeamsAdaptiveCard,
@@ -116,10 +117,7 @@ function convertChild(
 }
 
 function convertText(element: TeamsTextElement): unknown {
-  return textBlock(element.content, {
-    ...(element.style === "bold" ? { weight: "Bolder" } : {}),
-    ...(element.style === "muted" ? { isSubtle: true } : {}),
-  });
+  return textBlock(element.content, textBlockStyle(element));
 }
 
 function convertImage(element: TeamsImageElement): unknown {

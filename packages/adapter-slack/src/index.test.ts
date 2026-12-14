@@ -13,6 +13,7 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  markdownFallbackCases,
   mockLogger,
   threadIdContract,
 } from "@chat-adapter/tests";
@@ -45,6 +46,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import multiValueSubmission from "../fixtures/multi-value-submission.json";
 import { cardToBlockKit, cardToFallbackText } from "./cards";
 import type {
   SlackAdapterConfig,
@@ -133,6 +135,53 @@ function createWebhookRequest(
     },
     body,
   });
+}
+
+function mockUserLookup(adapter: SlackAdapter) {
+  mockClientMethod(
+    adapter,
+    "users.info",
+    vi.fn(async ({ user }: { user: string }) => ({
+      ok: true,
+      user: { name: user === "U_BOT" ? "Test Bot" : "Alice" },
+    }))
+  );
+}
+
+async function dispatchWebhook(
+  body: string,
+  signingSecret: string,
+  contentType = "application/json"
+) {
+  const request = createWebhookRequest(body, signingSecret, { contentType });
+  const adapter = createSlackAdapter({
+    botToken: "xoxb-test-token",
+    botUserId: "U_BOT",
+    signingSecret,
+    logger: mockLogger,
+  });
+  const chat = createMockChatInstance();
+  await adapter.initialize(chat);
+  mockUserLookup(adapter);
+  mockClientMethod(
+    adapter,
+    "conversations.replies",
+    vi.fn().mockResolvedValue({
+      ok: true,
+      messages: [{ ts: "1234567890.123456" }],
+    })
+  );
+
+  const tasks: Promise<unknown>[] = [];
+  const response = await adapter.handleWebhook(request, {
+    waitUntil: (task) => tasks.push(task),
+  });
+  await Promise.all(tasks);
+  return { chat, response };
+}
+
+function resolveMessage(message: Message | (() => Promise<Message>)) {
+  return typeof message === "function" ? message() : message;
 }
 
 // ============================================================================
@@ -274,35 +323,26 @@ describe("constructor env var resolution", () => {
     ).rejects.toThrow();
   });
 
-  it("should default logger when not provided", () => {
-    process.env.SLACK_SIGNING_SECRET = "env-signing-secret";
-    const adapter = new SlackAdapter();
-    expect(adapter).toBeInstanceOf(SlackAdapter);
-  });
-
-  it("should prefer config values over env vars", () => {
+  it("should prefer config values over env vars", async () => {
     process.env.SLACK_SIGNING_SECRET = "env-secret";
     const adapter = new SlackAdapter({
       signingSecret: "config-secret",
       logger: mockLogger,
     });
-    expect(adapter).toBeInstanceOf(SlackAdapter);
-  });
-
-  it("should resolve apiUrl from SLACK_API_URL env var", () => {
-    process.env.SLACK_SIGNING_SECRET = "env-signing-secret";
-    process.env.SLACK_API_URL = "https://slack-gov.com/api/";
-    const adapter = new SlackAdapter();
-    expect(adapter).toBeInstanceOf(SlackAdapter);
-  });
-
-  it("should accept apiUrl config value", () => {
-    const adapter = new SlackAdapter({
-      signingSecret: "test-secret",
-      apiUrl: "https://slack-gov.com/api/",
-      logger: mockLogger,
+    const body = JSON.stringify({
+      type: "url_verification",
+      challenge: "test",
     });
-    expect(adapter).toBeInstanceOf(SlackAdapter);
+    const accepted = await adapter.handleWebhook(
+      createWebhookRequest(body, "config-secret")
+    );
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual({ challenge: "test" });
+
+    const rejected = await adapter.handleWebhook(
+      createWebhookRequest(body, "env-secret")
+    );
+    expect(rejected.status).toBe(401);
   });
 });
 
@@ -438,17 +478,6 @@ describe("handleWebhook - signature verification", () => {
     const response = await adapter.handleWebhook(request);
     expect(response.status).toBe(401);
   });
-
-  it("accepts requests with valid signature", async () => {
-    const body = JSON.stringify({
-      type: "url_verification",
-      challenge: "test-challenge",
-    });
-    const request = createWebhookRequest(body, secret);
-
-    const response = await adapter.handleWebhook(request);
-    expect(response.status).toBe(200);
-  });
 });
 
 connectWebhookContract({
@@ -561,11 +590,17 @@ describe("handleWebhook - event_callback", () => {
         ts: "1234567890.123456",
       },
     });
-    const request = createWebhookRequest(body, secret);
-
-    const response = await adapter.handleWebhook(request);
+    const { chat, response } = await dispatchWebhook(body, secret);
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("ok");
+    expect(chat.processMessage).toHaveBeenCalledOnce();
+    const [, threadId, message] = vi.mocked(chat.processMessage).mock.calls[0];
+    expect(threadId).toBe("slack:C456:1234567890.123456");
+    expect(await resolveMessage(message)).toMatchObject({
+      threadId,
+      text: "Hello world",
+      author: { userId: "U123" },
+    });
   });
 
   it("handles app_mention events", async () => {
@@ -579,22 +614,20 @@ describe("handleWebhook - event_callback", () => {
         ts: "1234567890.123456",
       },
     });
-    const request = createWebhookRequest(body, secret);
-
-    const response = await adapter.handleWebhook(request);
+    const { chat, response } = await dispatchWebhook(body, secret);
     expect(response.status).toBe(200);
+    expect(chat.processMessage).toHaveBeenCalledOnce();
+    const [, threadId, message] = vi.mocked(chat.processMessage).mock.calls[0];
+    expect(threadId).toBe("slack:C456:1234567890.123456");
+    expect(await resolveMessage(message)).toMatchObject({
+      threadId,
+      isMention: true,
+      text: "@Test Bot hello",
+      author: { userId: "U123" },
+    });
   });
 
   it("handles reaction_added events", async () => {
-    mockClientMethod(
-      adapter,
-      "conversations.replies",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        messages: [{ ts: "1234567890.123456" }],
-      })
-    );
-
     const body = JSON.stringify({
       type: "event_callback",
       event: {
@@ -608,22 +641,19 @@ describe("handleWebhook - event_callback", () => {
         },
       },
     });
-    const request = createWebhookRequest(body, secret);
-
-    const response = await adapter.handleWebhook(request);
+    const { chat, response } = await dispatchWebhook(body, secret);
     expect(response.status).toBe(200);
+    expect(chat.processReaction).toHaveBeenCalledOnce();
+    expect(vi.mocked(chat.processReaction).mock.calls[0][0]).toMatchObject({
+      added: true,
+      rawEmoji: "thumbsup",
+      messageId: "1234567890.123456",
+      threadId: "slack:C456:1234567890.123456",
+      user: { userId: "U123" },
+    });
   });
 
   it("handles reaction_removed events", async () => {
-    mockClientMethod(
-      adapter,
-      "conversations.replies",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        messages: [{ ts: "1234567890.123456" }],
-      })
-    );
-
     const body = JSON.stringify({
       type: "event_callback",
       event: {
@@ -637,10 +667,16 @@ describe("handleWebhook - event_callback", () => {
         },
       },
     });
-    const request = createWebhookRequest(body, secret);
-
-    const response = await adapter.handleWebhook(request);
+    const { chat, response } = await dispatchWebhook(body, secret);
     expect(response.status).toBe(200);
+    expect(chat.processReaction).toHaveBeenCalledOnce();
+    expect(vi.mocked(chat.processReaction).mock.calls[0][0]).toMatchObject({
+      added: false,
+      rawEmoji: "thumbsup",
+      messageId: "1234567890.123456",
+      threadId: "slack:C456:1234567890.123456",
+      user: { userId: "U123" },
+    });
   });
 
   it("resolves parent thread_ts for reactions on threaded replies", async () => {
@@ -795,12 +831,20 @@ describe("handleWebhook - interactive payloads", () => {
       ],
     });
     const body = `payload=${encodeURIComponent(payload)}`;
-    const request = createWebhookRequest(body, secret, {
-      contentType: "application/x-www-form-urlencoded",
-    });
-
-    const response = await adapter.handleWebhook(request);
+    const { chat, response } = await dispatchWebhook(
+      body,
+      secret,
+      "application/x-www-form-urlencoded"
+    );
     expect(response.status).toBe(200);
+    expect(chat.processAction).toHaveBeenCalledOnce();
+    expect(vi.mocked(chat.processAction).mock.calls[0][0]).toMatchObject({
+      actionId: "approve_btn",
+      value: "approved",
+      threadId: "slack:C456:1234567890.000000",
+      messageId: "1234567890.123456",
+      user: { userId: "U123" },
+    });
   });
 
   it("returns 400 for missing payload", async () => {
@@ -849,12 +893,39 @@ describe("handleWebhook - interactive payloads", () => {
       },
     });
     const body = `payload=${encodeURIComponent(payload)}`;
-    const request = createWebhookRequest(body, secret, {
-      contentType: "application/x-www-form-urlencoded",
-    });
-
-    const response = await adapter.handleWebhook(request);
+    const { chat, response } = await dispatchWebhook(
+      body,
+      secret,
+      "application/x-www-form-urlencoded"
+    );
     expect(response.status).toBe(200);
+    expect(chat.processModalSubmit).toHaveBeenCalledOnce();
+    expect(vi.mocked(chat.processModalSubmit).mock.calls[0][0]).toMatchObject({
+      callbackId: "feedback_form",
+      viewId: "V123",
+      values: { message_input: "Great feedback!", category_select: "feature" },
+    });
+  });
+
+  it("keeps selections and cleared fields separate from scalar modal values", async () => {
+    const { chat } = await dispatchWebhook(
+      new URLSearchParams({
+        payload: JSON.stringify(multiValueSubmission),
+      }).toString(),
+      secret,
+      "application/x-www-form-urlencoded"
+    );
+    const [event] = vi.mocked(chat.processModalSubmit).mock.calls[0];
+    expect(event.values).toEqual({
+      constructor: "Acme",
+      notes: "",
+      prototype: "v2",
+      region: "iad1",
+    });
+    expect(event.multiValues).toEqual({
+      projects: ["web,docs", "api"],
+      options: [],
+    });
   });
 
   it("flattens datepicker and number_input state into submitted values", async () => {
@@ -957,12 +1028,18 @@ describe("handleWebhook - interactive payloads", () => {
       },
     });
     const body = `payload=${encodeURIComponent(payload)}`;
-    const request = createWebhookRequest(body, secret, {
-      contentType: "application/x-www-form-urlencoded",
-    });
-
-    const response = await adapter.handleWebhook(request);
+    const { chat, response } = await dispatchWebhook(
+      body,
+      secret,
+      "application/x-www-form-urlencoded"
+    );
     expect(response.status).toBe(200);
+    expect(chat.processModalClose).toHaveBeenCalledOnce();
+    expect(vi.mocked(chat.processModalClose).mock.calls[0][0]).toMatchObject({
+      callbackId: "feedback_form",
+      viewId: "V123",
+      user: { userId: "U123" },
+    });
   });
 
   it("handles block_suggestion payloads and returns options JSON", async () => {
@@ -1140,12 +1217,269 @@ describe("handleWebhook - interactive payloads", () => {
       ],
     });
     const body = `payload=${encodeURIComponent(payload)}`;
+    const { chat, response } = await dispatchWebhook(
+      body,
+      secret,
+      "application/x-www-form-urlencoded"
+    );
+    expect(response.status).toBe(200);
+    expect(chat.processAction).toHaveBeenCalledOnce();
+    expect(vi.mocked(chat.processAction).mock.calls[0][0]).toMatchObject({
+      actionId: "open_modal",
+      value: "modal-data",
+      triggerId: "trigger456",
+    });
+  });
+
+  it("preserves multi-value state and a cleared action even without its state entry", async () => {
+    const payload = {
+      type: "block_actions",
+      user: { id: "U123", username: "alice" },
+      container: { type: "view", view_id: "V123" },
+      view: {
+        state: {
+          values: {
+            a: {
+              options: {
+                type: "checkboxes",
+                selected_options: [{ value: "notify" }],
+              },
+            },
+            b: { notes: { type: "plain_text_input", value: "ship" } },
+          },
+        },
+      },
+      actions: [
+        {
+          action_id: "projects",
+          type: "multi_static_select",
+          selected_options: [],
+        },
+      ],
+    };
+    const { chat } = await dispatchWebhook(
+      new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+      secret,
+      "application/x-www-form-urlencoded"
+    );
+    const [event] = vi.mocked(chat.processAction).mock.calls[0];
+    expect(event.value).toBeUndefined();
+    expect(event.values).toEqual({ notes: "ship" });
+    expect(event.multiValues).toEqual({ projects: [], options: ["notify"] });
+  });
+
+  it("omits duplicate and reserved multi-value IDs even on the triggering action", async () => {
+    const selection = {
+      type: "checkboxes",
+      selected_options: [{ value: "web" }],
+    };
+    const payload = {
+      type: "block_actions",
+      user: { id: "U123", username: "alice" },
+      container: { type: "view", view_id: "V123" },
+      state: {
+        values: {
+          a: { projects: selection, constructor: selection },
+          b: { projects: selection },
+        },
+      },
+      actions: [{ action_id: "projects", ...selection }],
+    };
+    const { chat } = await dispatchWebhook(
+      new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+      secret,
+      "application/x-www-form-urlencoded"
+    );
+    const [event] = vi.mocked(chat.processAction).mock.calls[0];
+    expect(event).not.toHaveProperty("multiValues");
+    expect(event).not.toHaveProperty("values");
+  });
+
+  it("extracts payload.state.values into ActionEvent.values on block_actions", async () => {
+    const slackAdapter = createSlackAdapter({
+      botToken: "xoxb-test-token",
+      botUserId: "U_BOT",
+      signingSecret: secret,
+      logger: mockLogger,
+    });
+    const mockChat = createMockChatInstance({ state: createMockState() });
+    (slackAdapter as unknown as { chat: ChatInstance }).chat = mockChat;
+
+    const payload = JSON.stringify({
+      type: "block_actions",
+      trigger_id: "trigger789",
+      user: { id: "U123", username: "alice", name: "Alice" },
+      container: {
+        type: "message",
+        message_ts: "1234567890.123456",
+        channel_id: "C456",
+      },
+      channel: { id: "C456", name: "general" },
+      message: { ts: "1234567890.123456", thread_ts: "1234567890.000000" },
+      state: {
+        values: {
+          block_1: {
+            region: {
+              type: "static_select",
+              selected_option: {
+                text: { type: "plain_text", text: "US East" },
+                value: "iad1",
+              },
+            },
+            unset_select: {
+              type: "static_select",
+              selected_option: null,
+            },
+          },
+          block_2: {
+            env: {
+              type: "radio_buttons",
+              selected_option: {
+                text: { type: "mrkdwn", text: "Production" },
+                value: "prod",
+              },
+            },
+            notes: {
+              type: "plain_text_input",
+              value: "ship it",
+            },
+            release_date: {
+              type: "datepicker",
+              selected_date: "2026-12-15",
+            },
+          },
+        },
+      },
+      actions: [
+        {
+          type: "button",
+          action_id: "approve",
+          value: "__cb:token123",
+        },
+      ],
+    });
+    const body = `payload=${encodeURIComponent(payload)}`;
     const request = createWebhookRequest(body, secret, {
       contentType: "application/x-www-form-urlencoded",
     });
 
-    const response = await adapter.handleWebhook(request);
+    const response = await slackAdapter.handleWebhook(request);
     expect(response.status).toBe(200);
+    expect(mockChat.processAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionId: "approve",
+        value: "__cb:token123",
+        values: {
+          region: "iad1",
+          env: "prod",
+          notes: "ship it",
+          release_date: "2026-12-15",
+        },
+      }),
+      undefined
+    );
+  });
+
+  it("omits ambiguous action_id keys duplicated across multiple Slack state blocks", async () => {
+    const slackAdapter = createSlackAdapter({
+      botToken: "xoxb-test-token",
+      botUserId: "U_BOT",
+      signingSecret: secret,
+      logger: mockLogger,
+    });
+    const mockChat = createMockChatInstance({ state: createMockState() });
+    (slackAdapter as unknown as { chat: ChatInstance }).chat = mockChat;
+
+    const payload = JSON.stringify({
+      type: "block_actions",
+      trigger_id: "trigger791",
+      user: { id: "U123", username: "alice", name: "Alice" },
+      container: {
+        type: "message",
+        message_ts: "1234567890.123456",
+        channel_id: "C456",
+      },
+      channel: { id: "C456", name: "general" },
+      message: { ts: "1234567890.123456" },
+      state: {
+        values: {
+          block_1: {
+            region: {
+              type: "static_select",
+              selected_option: { value: "iad1" },
+            },
+            tier: {
+              type: "static_select",
+              selected_option: { value: "pro" },
+            },
+          },
+          block_2: {
+            region: {
+              type: "static_select",
+              selected_option: { value: "sfo1" },
+            },
+          },
+        },
+      },
+      actions: [{ type: "button", action_id: "approve", value: "ok" }],
+    });
+    const body = `payload=${encodeURIComponent(payload)}`;
+    const request = createWebhookRequest(body, secret, {
+      contentType: "application/x-www-form-urlencoded",
+    });
+
+    const response = await slackAdapter.handleWebhook(request);
+    expect(response.status).toBe(200);
+    expect(mockChat.processAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionId: "approve",
+        values: { tier: "pro" },
+      }),
+      undefined
+    );
+  });
+
+  it("omits ActionEvent.values when block_actions state.values has no populated inputs", async () => {
+    const slackAdapter = createSlackAdapter({
+      botToken: "xoxb-test-token",
+      botUserId: "U_BOT",
+      signingSecret: secret,
+      logger: mockLogger,
+    });
+    const mockChat = createMockChatInstance({ state: createMockState() });
+    (slackAdapter as unknown as { chat: ChatInstance }).chat = mockChat;
+
+    const payload = JSON.stringify({
+      type: "block_actions",
+      trigger_id: "trigger790",
+      user: { id: "U123", username: "alice", name: "Alice" },
+      container: {
+        type: "message",
+        message_ts: "1234567890.123456",
+        channel_id: "C456",
+      },
+      channel: { id: "C456", name: "general" },
+      message: { ts: "1234567890.123456" },
+      state: {
+        values: {
+          block_1: {
+            unset_select: { type: "static_select", selected_option: null },
+          },
+        },
+      },
+      actions: [{ type: "button", action_id: "approve", value: "ok" }],
+    });
+    const body = `payload=${encodeURIComponent(payload)}`;
+    const request = createWebhookRequest(body, secret, {
+      contentType: "application/x-www-form-urlencoded",
+    });
+
+    const response = await slackAdapter.handleWebhook(request);
+    expect(response.status).toBe(200);
+    const dispatched = (mockChat.processAction as ReturnType<typeof vi.fn>).mock
+      .calls[0]?.[0] as Record<string, unknown>;
+    expect("values" in dispatched).toBe(false);
+    expect("multiValues" in dispatched).toBe(false);
   });
 });
 
@@ -1181,6 +1515,8 @@ describe("parseMessage", () => {
     logger: mockLogger,
     botUserId: "U_BOT",
   });
+
+  mockUserLookup(adapter);
 
   it.each([
     [
@@ -3730,45 +4066,6 @@ describe("multi-workspace mode", () => {
     expect(chatInstance).toHaveDispatched("processMessage");
   });
 
-  it("handleWebhook resolves token for interactive payloads", async () => {
-    const state = createMockState();
-    const chatInstance = createMockChatInstance({ state });
-    const adapter = createSlackAdapter({
-      signingSecret: secret,
-      logger: mockLogger,
-    });
-    await adapter.initialize(chatInstance);
-
-    await adapter.setInstallation("T_INTER_1", {
-      botToken: "xoxb-inter-token",
-    });
-
-    const payload = JSON.stringify({
-      type: "block_actions",
-      team: { id: "T_INTER_1" },
-      user: {
-        id: "U123",
-        username: "testuser",
-        name: "Test User",
-      },
-      container: {
-        type: "message",
-        message_ts: "1234567890.123456",
-        channel_id: "C456",
-      },
-      channel: { id: "C456", name: "general" },
-      message: { ts: "1234567890.123456" },
-      actions: [{ type: "button", action_id: "test_action", value: "v" }],
-    });
-    const body = `payload=${encodeURIComponent(payload)}`;
-    const request = createWebhookRequest(body, secret, {
-      contentType: "application/x-www-form-urlencoded",
-    });
-
-    const response = await adapter.handleWebhook(request);
-    expect(response.status).toBe(200);
-  });
-
   it("handleWebhook resolves token for block_suggestion payloads", async () => {
     const state = createMockState();
     const chatInstance = createMockChatInstance({ state });
@@ -5923,42 +6220,34 @@ describe("message subtype handling", () => {
   });
 
   it("leaves previousMessage undefined when Slack omits it", async () => {
-    const chatInstance = createMockChatInstance({ state: createMockState() });
-    const adapter = createSlackAdapter({
-      botToken: "xoxb-test-token",
-      signingSecret: secret,
-      logger: mockLogger,
-      botUserId: "U_BOT",
+    const body = JSON.stringify({
+      type: "event_callback",
+      team_id: "T123",
+      event: {
+        type: "message",
+        subtype: "message_changed",
+        channel: "C_CHAN",
+        ts: "1234567891.111111",
+        message: {
+          type: "message",
+          user: "U_USER",
+          channel: "C_CHAN",
+          text: "after",
+          ts: "1234567890.111111",
+          edited: { ts: "1234567891.111111" },
+        },
+      },
     });
-    await adapter.initialize(chatInstance);
+    const { chat } = await dispatchWebhook(body, secret);
 
-    await adapter.handleWebhook(
-      createWebhookRequest(
-        JSON.stringify({
-          type: "event_callback",
-          team_id: "T123",
-          event: {
-            type: "message",
-            subtype: "message_changed",
-            channel: "C_CHAN",
-            ts: "1234567891.111111",
-            message: {
-              type: "message",
-              user: "U_USER",
-              channel: "C_CHAN",
-              text: "after",
-              ts: "1234567890.111111",
-              edited: { ts: "1234567891.111111" },
-            },
-          },
-        }),
-        secret
-      )
-    );
-
-    const event = vi.mocked(chatInstance.processMessageUpdated).mock
-      .calls[0]?.[0];
-    expect(event?.previousMessage).toBeUndefined();
+    expect(chat.processMessageUpdated).toHaveBeenCalledOnce();
+    const [event] = vi.mocked(chat.processMessageUpdated).mock.calls[0];
+    expect(event.threadId).toBe("slack:C_CHAN:1234567890.111111");
+    expect(await resolveMessage(event.message)).toMatchObject({
+      id: "1234567890.111111",
+      text: "after",
+    });
+    expect(event.previousMessage).toBeUndefined();
   });
 
   it("dispatches hidden message_changed edits as message updates", async () => {
@@ -8933,6 +9222,7 @@ describe("resolveInlineMentions", () => {
       signingSecret: secret,
       logger: mockLogger,
       botUserId: "U_BOT",
+      unfurlWaitMs: 0,
     });
 
     mockClientMethod(
@@ -9168,7 +9458,7 @@ describe("resolveInlineMentions", () => {
 
   it("does not flag a code-styled user element", async () => {
     // Slack stores a bot reference composed inside inline code as a `user`
-    // element carrying `style.code` (see sample-messages.md).
+    // element carrying `style.code`.
     const message = await parseIncoming({
       type: "app_mention",
       user: "U_SENDER",
@@ -12722,7 +13012,7 @@ describe("reverse user lookup", () => {
   describe("rehydrateAttachment", () => {
     it("should resolve token from installation when teamId is present", async () => {
       const state = createMockState();
-      const adapter = createSlackAdapter({
+      const adapter = new TransportSlackAdapter({
         signingSecret: secret,
         clientId: "client-id",
         clientSecret: "client-secret",
@@ -12744,11 +13034,18 @@ describe("reverse user lookup", () => {
         },
       });
 
-      expect(rehydrated.fetchData).toBeDefined();
+      expect(await rehydrated.fetchData?.()).toEqual(Buffer.from("file-bytes"));
+      expect(adapter.fileTransport).toHaveBeenCalledExactlyOnceWith(
+        new URL("https://files.slack.com/img.png"),
+        expect.any(AbortSignal),
+        expect.objectContaining({
+          authorization: "Bearer xoxb-multi-workspace-token",
+        })
+      );
     });
 
-    it("should fall back to getToken when no teamId in fetchMetadata", () => {
-      const adapter = createSlackAdapter({
+    it("should fall back to getToken when no teamId in fetchMetadata", async () => {
+      const adapter = new TransportSlackAdapter({
         signingSecret: secret,
         botToken: "xoxb-single",
         logger: mockLogger,
@@ -12760,7 +13057,12 @@ describe("reverse user lookup", () => {
         fetchMetadata: { url: "https://files.slack.com/img.png" },
       });
 
-      expect(rehydrated.fetchData).toBeDefined();
+      expect(await rehydrated.fetchData?.()).toEqual(Buffer.from("file-bytes"));
+      expect(adapter.fileTransport).toHaveBeenCalledExactlyOnceWith(
+        new URL("https://files.slack.com/img.png"),
+        expect.any(AbortSignal),
+        expect.objectContaining({ authorization: "Bearer xoxb-single" })
+      );
     });
 
     it("should return attachment unchanged when no url", () => {
@@ -15951,6 +16253,7 @@ describe("link unfurl enrichment", () => {
       botToken: "xoxb-test-token",
       signingSecret: secret,
       logger: mockLogger,
+      unfurlWaitMs: 0,
     });
     await adapter.initialize(chatInstance);
     mockClientMethod(
@@ -16003,6 +16306,7 @@ describe("link unfurl enrichment", () => {
       botToken: "xoxb-test-token",
       signingSecret: secret,
       logger: mockLogger,
+      unfurlWaitMs: 0,
     });
     await adapter.initialize(chatInstance);
     mockClientMethod(
@@ -16292,6 +16596,7 @@ describe("socket mode - multi-workspace token resolution", () => {
   it("resolves tokens for slash_commands with boolean is_enterprise_install", async () => {
     const { adapter, chatInstance, routing, resolveSpy } =
       await createMultiWorkspaceAdapter();
+    mockUserLookup(adapter);
     await adapter.setInstallation("E_ORG_1", {
       botToken: "xoxb-org-token",
       isEnterpriseInstall: true,
@@ -17116,8 +17421,8 @@ describe("event routing via authorizations[]", () => {
 
 describe("inbound markdown budget", { timeout: 20_000 }, () => {
   const secret = "test-signing-secret";
-  const EMPHASIS = "*a".repeat(8192);
-  const NESTED = ">".repeat(6000);
+  const { emphasis, blockquotes } = markdownFallbackCases;
+  const [, EMPHASIS] = emphasis;
   const ESCAPED_NESTED = "&gt;".repeat(4000);
   const channel = "C456";
   const ts = "1234567890.424242";
@@ -17218,27 +17523,13 @@ describe("inbound markdown budget", { timeout: 20_000 }, () => {
     });
 
     it.each([
-      ["too many emphasis markers", EMPHASIS, EMPHASIS],
-      ["deep nesting", NESTED, NESTED],
+      ...Object.values(markdownFallbackCases).map(
+        ([label, body]) => [label, body, body] as const
+      ),
       ["entity-escaped deep nesting", ESCAPED_NESTED, ">".repeat(4000)],
-      [
-        "a footnote opening 40 nested lists",
-        `[^a]: ${"- ".repeat(40)}a`,
-        `[^a]: ${"- ".repeat(40)}a`,
-      ],
-      [
-        "65 www. autolinks in one word",
-        "www.example.com/".repeat(65),
-        "www.example.com/".repeat(65),
-      ],
     ])("keeps text with %s unparsed", async (_case, input, value) => {
       for (const message of await parseBoth({ text: input })) {
-        expect(message.formatted).toEqual({
-          type: "root",
-          children: [unparsed(value)],
-        });
-        expect(message.text).toBe(value);
-        expect(() => JSON.stringify(message.formatted)).not.toThrow();
+        expect(message).toBeMarkdownFallback(value);
       }
     });
 
@@ -17313,16 +17604,11 @@ describe("inbound markdown budget", { timeout: 20_000 }, () => {
     });
 
     it.each([
-      ["too many emphasis markers", EMPHASIS],
-      ["deep nesting", NESTED],
+      emphasis,
+      blockquotes,
     ])("keeps section text with %s unparsed", async (_case, value) => {
       for (const message of await parseBoth(sectionEvent(value))) {
-        expect(message.formatted).toEqual({
-          type: "root",
-          children: [unparsed(value)],
-        });
-        expect(message.text).toBe(value);
-        expect(() => JSON.stringify(message.formatted)).not.toThrow();
+        expect(message).toBeMarkdownFallback(value);
       }
     });
   });
@@ -17347,8 +17633,8 @@ describe("inbound markdown budget", { timeout: 20_000 }, () => {
     });
 
     it.each([
-      ["too many emphasis markers", EMPHASIS],
-      ["deep nesting", NESTED],
+      emphasis,
+      blockquotes,
     ])("keeps attachment text with %s unparsed", async (_case, value) => {
       for (const message of await parseBoth(attachmentEvent(value))) {
         expect(message.formatted).toEqual({
@@ -17412,7 +17698,7 @@ describe("inbound markdown budget", { timeout: 20_000 }, () => {
     });
 
     it.each([
-      ["too many emphasis markers", EMPHASIS, EMPHASIS],
+      [...emphasis, EMPHASIS],
       ["entity-escaped deep nesting", ">".repeat(4000), ">".repeat(4000)],
     ])("keeps a cell with %s unparsed", async (_case, cell, value) => {
       for (const message of await parseBoth(

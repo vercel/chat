@@ -34,26 +34,16 @@ export const nav = [
     href: "/resources",
   },
   {
+    label: "Prompts",
+    href: "/prompts",
+  },
+  {
     label: "API",
     href: "/docs/api",
   },
-  {
-    label: "GitHub",
-    href: `https://github.com/${github.owner}/${github.repo}/`,
-  },
-];
-
-export const suggestions = [
-  "What platforms does Chat SDK support?",
-  "How do I set up a Slack bot with Next.js?",
-  "How do I send cards and interactive messages?",
-  "How do I stream AI responses in real-time?",
 ];
 
 export const title = "Chat SDK Documentation";
-
-export const prompt =
-  "You are a helpful assistant specializing in answering questions about Chat SDK, a unified SDK for building chat bots across Slack, Microsoft Teams, Google Chat, Discord, and more.";
 
 export const agent: GeistdocsAgentReadinessConfig = {
   product: {
@@ -68,11 +58,21 @@ export const agent: GeistdocsAgentReadinessConfig = {
       "Stream AI responses into chat threads in real time",
     ],
   },
+  mcp: {
+    servers: [
+      {
+        name: "Chat SDK docs",
+        url: "/api/mcp",
+        description: "Use search_docs to search Chat SDK docs and adapters.",
+      },
+    ],
+  },
   instructions: [
     "See /adapters for the catalog of official, vendor-official, and community platform and state adapters; each adapter page is available as Markdown with a .md extension.",
     "Use /sitemap.md to identify the most relevant documentation pages before answering broad questions.",
     "Use /llms.txt for an index of every documentation page, or /llms-full.txt for the complete documentation corpus as Markdown context.",
     "Fetch individual documentation pages with a .md or .mdx extension for focused page-level context.",
+    "In browsers that support WebMCP, use search_docs to search the docs and adapters or read_current_page to read the current page as Markdown.",
     "Do not assume API, authentication, OpenAPI, or MCP support unless it is listed in this file.",
   ],
   links: [

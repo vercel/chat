@@ -6,6 +6,7 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  markdownFallbackCases,
   threadIdContract,
 } from "@chat-adapter/tests";
 import {
@@ -4917,7 +4918,7 @@ describe("createLinearAdapter", () => {
     expect(adapter).toBeInstanceOf(LinearAdapter);
   });
 
-  it("should use LINEAR_CLIENT_CREDENTIALS env vars before LINEAR_CLIENT_ID/SECRET", () => {
+  it("should use LINEAR_CLIENT_CREDENTIALS env vars before LINEAR_CLIENT_ID/SECRET", async () => {
     process.env.LINEAR_WEBHOOK_SECRET = "env-secret";
     process.env.LINEAR_CLIENT_CREDENTIALS_CLIENT_ID = "env-cc-client-id";
     process.env.LINEAR_CLIENT_CREDENTIALS_CLIENT_SECRET =
@@ -4925,9 +4926,26 @@ describe("createLinearAdapter", () => {
     process.env.LINEAR_CLIENT_ID = "env-oauth-client-id";
     process.env.LINEAR_CLIENT_SECRET = "env-oauth-client-secret";
 
-    const adapter = createLinearAdapter();
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("test rejection", { status: 401 }));
+    vi.stubGlobal("fetch", request);
+    const adapter = createLinearAdapter({ logger: createMockLogger() });
 
-    expect(adapter).toBeInstanceOf(LinearAdapter);
+    await expect(adapter.initialize(createMockChatInstance())).rejects.toThrow(
+      "Failed to fetch Linear client credentials token"
+    );
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "https://api.linear.app/oauth/token",
+      expect.objectContaining({ method: "POST" })
+    );
+    const body = request.mock.calls[0][1]?.body;
+    expect(body).toBeInstanceOf(URLSearchParams);
+    expect(Object.fromEntries(body as URLSearchParams)).toMatchObject({
+      grant_type: "client_credentials",
+      client_id: "env-cc-client-id",
+      client_secret: "env-cc-client-secret",
+    });
   });
 
   it("should throw when no auth is available", () => {
@@ -5251,13 +5269,6 @@ describe("fetchSubject", () => {
 });
 
 describe("inbound markdown parsing", () => {
-  const pathologicalBodies = [
-    ["unmatched emphasis markers", "*a".repeat(8192)],
-    ["deeply nested blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ] as const;
-
   async function dispatchComment(body: string) {
     const logger = createMockLogger();
     const adapter = createWebhookAdapter(logger);
@@ -5287,18 +5298,11 @@ describe("inbound markdown parsing", () => {
   });
 
   it.each(
-    pathologicalBodies
+    Object.values(markdownFallbackCases)
   )("keeps a comment with %s as one text node", async (_name, body) => {
     const { status, message } = await dispatchComment(body);
 
     expect(status).toBe(200);
-    expect(message?.text).toBe(body);
-    expect(message?.formatted).toStrictEqual({
-      type: "root",
-      children: [
-        { type: "paragraph", children: [{ type: "text", value: body }] },
-      ],
-    });
-    expect(() => JSON.stringify(message?.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(body);
   });
 });

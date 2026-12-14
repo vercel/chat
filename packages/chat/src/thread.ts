@@ -17,6 +17,7 @@ import {
 import { Message, type SerializedMessage, setMessageAdapter } from "./message";
 import { isPostableObject, postPostableObject } from "./postable-object";
 import { StreamingMarkdownRenderer } from "./streaming-markdown";
+import { type ChatTelemetry, traceOperation } from "./telemetry";
 import type { ThreadHistoryCache } from "./thread-history";
 import type {
   Adapter,
@@ -72,6 +73,7 @@ interface ThreadImplConfigWithAdapter {
   signal?: AbortSignal;
   stateAdapter: StateAdapter;
   streamingUpdateIntervalMs?: number;
+  telemetry?: ChatTelemetry | undefined;
   threadHistory?: ThreadHistoryCache;
 }
 
@@ -277,6 +279,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
   private _channel?: Channel<TState>;
   /** Thread history cache (set only for adapters with persistThreadHistory) */
   private readonly _threadHistory?: ThreadHistoryCache;
+  private readonly _telemetry?: ChatTelemetry;
   private readonly _logger?: Logger;
   private _typingStarted = false;
 
@@ -302,6 +305,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
       this._adapter = config.adapter;
       this._stateAdapterInstance = config.stateAdapter;
       this._threadHistory = config.threadHistory;
+      this._telemetry = config.telemetry;
     }
 
     if (config.initialMessage) {
@@ -396,6 +400,12 @@ export class ThreadImpl<TState = Record<string, unknown>>
     }
   }
 
+  private resolveTelemetry(): ChatTelemetry | undefined {
+    return (
+      this._telemetry ?? this._binding?.resolveOwner(this.adapter)?.telemetry
+    );
+  }
+
   /**
    * Get the Channel containing this thread.
    * Lazy-created and cached.
@@ -404,6 +414,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
     if (!this._channel) {
       const channelId = deriveChannelId(this.adapter, this.id);
       this._channel = new ChannelImpl<TState>({
+        telemetry: this.resolveTelemetry(),
         id: channelId,
         adapter: this.adapter,
         stateAdapter: this._stateAdapter,
@@ -562,6 +573,21 @@ export class ThreadImpl<TState = Record<string, unknown>>
   async post(
     message: string | PostableMessage | ChatElement
   ): Promise<SentMessage | PostableObject> {
+    const telemetry = this.resolveTelemetry();
+    if (!telemetry) {
+      return await this.postMessage(message);
+    }
+    return await traceOperation(
+      telemetry,
+      "chat.thread.post",
+      { "chat.platform": this.adapter.name },
+      () => this.postMessage(message)
+    );
+  }
+
+  private async postMessage(
+    message: string | PostableMessage | ChatElement
+  ): Promise<SentMessage | PostableObject> {
     if (isPostableObject(message)) {
       // StreamingPlan PostableObject - route to streaming with options
       if (message.kind === "stream") {
@@ -658,6 +684,23 @@ export class ThreadImpl<TState = Record<string, unknown>>
     message: AdapterPostableMessage | ChatElement,
     options: PostEphemeralOptions
   ): Promise<EphemeralMessage | null> {
+    const telemetry = this.resolveTelemetry();
+    if (!telemetry) {
+      return await this.postEphemeralMessage(user, message, options);
+    }
+    return await traceOperation(
+      telemetry,
+      "chat.thread.postEphemeral",
+      { "chat.platform": this.adapter.name },
+      () => this.postEphemeralMessage(user, message, options)
+    );
+  }
+
+  private async postEphemeralMessage(
+    user: string | Author,
+    message: AdapterPostableMessage | ChatElement,
+    options: PostEphemeralOptions
+  ): Promise<EphemeralMessage | null> {
     const { fallbackToDM } = options;
     const userId = typeof user === "string" ? user : user.userId;
 
@@ -706,6 +749,25 @@ export class ThreadImpl<TState = Record<string, unknown>>
   }
 
   async reply(
+    target: string | Message,
+    message:
+      | AdapterPostableMessage
+      | AsyncIterable<string | StreamChunk | StreamEvent>
+      | ChatElement
+  ): Promise<SentMessage> {
+    const telemetry = this.resolveTelemetry();
+    if (!telemetry) {
+      return await this.replyToMessage(target, message);
+    }
+    return await traceOperation(
+      telemetry,
+      "chat.thread.reply",
+      { "chat.platform": this.adapter.name },
+      () => this.replyToMessage(target, message)
+    );
+  }
+
+  private async replyToMessage(
     target: string | Message,
     message:
       | AdapterPostableMessage

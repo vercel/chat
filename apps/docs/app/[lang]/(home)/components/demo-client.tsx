@@ -2,7 +2,6 @@
 
 import { IconArrowUpRightSmall } from "@vercel/geistdocs/assets/icons/icon-arrow-up-right-small";
 import { LogoIconMicrosoftTeamsSvg as teams } from "@vercel/geistdocs/assets/logos/logo-icon-microsoft-teams-svg";
-import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import Link from "next/link";
 import { type ComponentProps, useEffect, useState } from "react";
 import type { ThemedToken } from "shiki";
@@ -97,13 +96,13 @@ const PlatformTabs = ({
           onClick={() => onSelect(platform.slug)}
           type="button"
         >
-          {isActive ? (
-            <motion.span
-              className="absolute inset-0 rounded-md border border-gray-400 bg-background-100 shadow-sm"
-              layoutId="hero-platform-tab"
-              transition={{ type: "spring", bounce: 0.15, duration: 0.4 }}
-            />
-          ) : null}
+          <span
+            aria-hidden="true"
+            className={cn(
+              "absolute inset-0 rounded-md border border-gray-400 bg-background-100 shadow-sm motion-safe:transition-opacity",
+              !isActive && "opacity-0"
+            )}
+          />
           <Logo aria-hidden="true" className="relative z-10 size-4" />
           <span className="relative z-10 max-lg:hidden">{platform.name}</span>
         </button>
@@ -176,73 +175,63 @@ export const DemoClient = ({
   const Preview = PLATFORM_PREVIEWS[platform.slug];
 
   return (
-    <MotionConfig reducedMotion="user">
-      <div className="flex flex-col gap-4">
-        <PlatformTabs
-          active={platform.slug}
-          onSelect={selectPlatform}
-          platforms={platforms}
+    <div className="flex flex-col gap-4">
+      <PlatformTabs
+        active={platform.slug}
+        onSelect={selectPlatform}
+        platforms={platforms}
+      />
+      <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
+        <CodeWindow
+          className={PANEL_CLASS}
+          codeClassName="h-[472px] [&_pre]:min-h-[472px]"
+          filename="bot.tsx"
+          tokens={tokens}
         />
-        <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
-          <CodeWindow
-            className={PANEL_CLASS}
-            codeClassName="h-[472px] [&_pre]:min-h-[472px]"
-            filename="bot.tsx"
-            tokens={tokens}
-          />
-          <section
-            aria-label={`${platform.name} preview`}
-            className={cn(
-              PANEL_CLASS,
-              "relative min-h-[440px] overflow-hidden rounded-lg border border-gray-200 bg-background-100 shadow-sm max-lg:order-first"
-            )}
+        <section
+          aria-label={`${platform.name} preview`}
+          className={cn(
+            PANEL_CLASS,
+            "relative min-h-[440px] overflow-hidden rounded-lg border border-gray-200 bg-background-100 shadow-sm max-lg:order-first"
+          )}
+        >
+          <div
+            className="motion-safe:fade-in motion-safe:slide-in-from-bottom-1 absolute inset-x-0 top-0 flex flex-col gap-4 p-6 motion-safe:animate-in motion-safe:duration-200"
+            key={platform.slug}
           >
-            {/* Outgoing and incoming previews overlap and crossfade, so the
-                panel is never empty mid-switch. */}
-            <AnimatePresence initial={false}>
-              <motion.div
-                animate={{ opacity: 1, y: 0 }}
-                className="absolute inset-x-0 top-0 flex flex-col gap-4 p-6"
-                exit={{ opacity: 0 }}
-                initial={{ opacity: 0, y: 4 }}
-                key={platform.slug}
-                transition={{ duration: 0.2, ease: "easeOut" }}
-              >
-                <PreviewContext.Provider
-                  value={{
-                    action,
-                    onAction: setAction,
-                    reply,
-                    typing: action !== null && !reply,
-                  }}
-                >
-                  <Preview />
-                </PreviewContext.Provider>
-              </motion.div>
-            </AnimatePresence>
-            {isDone ? (
-              <button
-                className="absolute right-4 bottom-4 cursor-pointer rounded-md px-2 py-1 font-medium text-gray-900 text-label-12 outline-none transition-colors hover:text-gray-1000 focus-visible:ring-2 focus-visible:ring-blue-700"
-                onClick={reset}
-                type="button"
-              >
-                Reset
-              </button>
-            ) : null}
-          </section>
-        </div>
-        <p className="mx-auto text-copy-14 text-gray-900">
-          Same code on every platform.{" "}
-          <Link
-            className="inline-flex items-center font-medium text-gray-1000 hover:underline hover:underline-offset-4"
-            href="/adapters"
-            prefetch={true}
-          >
-            See all adapters
-            <IconArrowUpRightSmall aria-hidden="true" />
-          </Link>
-        </p>
+            <PreviewContext.Provider
+              value={{
+                action,
+                onAction: setAction,
+                reply,
+                typing: action !== null && !reply,
+              }}
+            >
+              <Preview />
+            </PreviewContext.Provider>
+          </div>
+          {isDone ? (
+            <button
+              className="absolute right-4 bottom-4 cursor-pointer rounded-md px-2 py-1 font-medium text-gray-900 text-label-12 outline-none transition-colors hover:text-gray-1000 focus-visible:ring-2 focus-visible:ring-blue-700"
+              onClick={reset}
+              type="button"
+            >
+              Reset
+            </button>
+          ) : null}
+        </section>
       </div>
-    </MotionConfig>
+      <p className="mx-auto text-copy-14 text-gray-900">
+        Same code on every platform.{" "}
+        <Link
+          className="inline-flex items-center font-medium text-gray-1000 hover:underline hover:underline-offset-4"
+          href="/adapters"
+          prefetch={true}
+        >
+          See all adapters
+          <IconArrowUpRightSmall aria-hidden="true" />
+        </Link>
+      </p>
+    </div>
   );
 };

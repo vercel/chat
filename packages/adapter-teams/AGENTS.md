@@ -55,7 +55,7 @@ packages/adapter-teams/
 │   ├── thread-id.ts         # encode/decode/isDM helpers
 │   ├── types.ts             # internal Teams payload typings
 │   └── webhook/             # parse-only Activity webhook primitives
-├── sample-messages.md       # captured Bot Framework activities
+├── fixtures/               # webhook payloads for regression tests
 ├── package.json
 ├── tsconfig.json
 ├── tsup.config.ts
@@ -244,6 +244,11 @@ Adaptive Card v1.5 JSON. Notable mappings:
 
 - `<Section>` → `Container`; `<Header>` → `TextBlock` with
   `size: large weight: bolder`.
+- `<CardText color>` → `TextBlock` `color`, capitalized the way
+  `@microsoft/teams.cards` types it (`good` → `Good`). One map in
+  `cards-primitives/text-color.ts` serves cards and modals on both subpaths
+  (the primitives through `textBlockStyle`), and `modals.ts` renders text
+  through `textToAdaptive` from `cards.ts`.
 - `<Field>` → `FactSet`.
 - `<Image>` → `Image` (data URLs and http(s) URLs both supported).
 - `<Actions>` / `<Button>` → `Action.Submit` (with `data` carrying the
@@ -307,30 +312,26 @@ between edits avoids hitting the per-conversation rate limit (default
 ## Testing approach
 
 - **Unit tests** colocated with each module (`*.test.ts`). Use the
-  fixtures in `sample-messages.md` rather than fabricating Bot
-  Framework payloads.
+  Bot Framework activities in `fixtures/` for parser regressions.
 - **Replay tests** at `packages/integration-tests/src/replay-teams*.test.ts`
   feed recorded webhook traffic through the full adapter.
 - **Graph API tests** stub the HTTP transport with `vi.fn()` (see
   `graph-api.test.ts`) — never call the real Graph API in unit tests.
 
-When you add support for a new Activity type, capture a fresh fixture
-in `sample-messages.md` so the parser tests stay grounded. The
-`installationUpdate` tests use a synthetic payload modeled on Microsoft's
-documented schema because no captured traffic exists yet; replace it with
-a real capture when one is available. The `message/submitAction`
-feedback tests also use a synthetic activity, because Microsoft documents
-only the invoke's `value` (recorded in `sample-messages.md`). Add captures
-from a personal chat, a channel thread, and a streamed reply when they are
-available, and check that `replyToId` is the rated message's ID and that a
-channel invoke's `conversation.id` carries `;messageid=<root>`. The `messageUpdate` tests in
-`edits.test.ts` read Microsoft's documented personal-chat edit from
-`sample-messages.md` and derive channel edits from the captured channel
-post. Add a captured channel edit (a top-level post and a thread reply)
-when one is available, and check that its `conversation.id` still carries
-`;messageid=<root>`. The `application/search` tests read a synthetic
-activity in `sample-messages.md` modeled on Microsoft's documented
-dynamic search payload; replace it with a real capture when available.
+Add a sanitized fixture and a parser test for each new activity type.
+`team-installation.json` pairs the captured install and join activities.
+The personal installation tests use a synthetic activity.
+
+- The `message/submitAction` feedback tests use a synthetic activity because
+  Microsoft documents only the invoke's `value`. When you capture feedback
+  from a personal chat, a channel thread, or a streamed reply, check that
+  `replyToId` identifies the rated message and that the channel invoke's
+  `conversation.id` carries `;messageid=<root>`.
+- `edits.test.ts` uses [Microsoft's personal-chat edit example](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/build-conversational-capability#receive-edit-message-activity)
+  in `personal-edit.json` and derives channel edits from `channel-mention.json`.
+  Check `conversation.id` against a captured channel edit when available.
+- `search-invoke.json` follows [Microsoft's dynamic search example](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/dynamic-search).
+  Replace it with a sanitized capture when available.
 
 ## Coding conventions
 
@@ -355,4 +356,4 @@ refactors and AGENTS.md edits don't.
 - README: [`packages/adapter-teams/README.md`](README.md)
 - Shared error/utility helpers: [`packages/adapter-shared/src/index.ts`](../adapter-shared/src/index.ts)
 - Core Adapter contract: [`packages/chat/src/types.ts`](../chat/src/types.ts)
-- Sample webhook payloads: [`packages/adapter-teams/sample-messages.md`](sample-messages.md)
+- Webhook fixtures: [`fixtures/`](fixtures/)

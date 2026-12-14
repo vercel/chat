@@ -962,17 +962,26 @@ describe("StreamingMarkdownRenderer", () => {
     });
 
     it("finish() always produces the full text", () => {
-      // Test at various cut points that finish() returns everything
-      const cutPoints = [0, 10, 50, 100, 150, COMPLEX_MARKDOWN.length];
-      for (const cut of cutPoints) {
-        if (cut > COMPLEX_MARKDOWN.length) {
-          continue;
-        }
+      for (const [input, expected] of [
+        ["", ""],
+        ["Some **bo", "Some **bo**"],
+        ["Text with `i", "Text with `i`"],
+        ["Text\n\n| A | B |\n", "Text\n\n| A | B |\n"],
+        [COMPLEX_MARKDOWN, COMPLEX_MARKDOWN],
+      ]) {
         const r = new StreamingMarkdownRenderer();
-        r.push(COMPLEX_MARKDOWN.slice(0, cut));
+        r.push(input);
+        expect(r.finish()).toBe(expected);
+      }
+    });
+
+    it("getText() preserves the raw prefix after finish()", () => {
+      for (const cut of [0, 10, 50, 100, 150, COMPLEX_MARKDOWN.length]) {
+        const input = COMPLEX_MARKDOWN.slice(0, cut);
+        const r = new StreamingMarkdownRenderer();
+        r.push(input);
         r.finish();
-        const finished = r.getText();
-        expect(finished).toBe(COMPLEX_MARKDOWN.slice(0, cut));
+        expect(r.getText()).toBe(input);
       }
     });
 

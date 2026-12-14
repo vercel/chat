@@ -86,12 +86,13 @@ index.ts ──► cli/program.ts
 - package name
 - display metadata
 - env specs
+- `vercelConnect` metadata, including the helper, connector UID variable, and webhook delivery mode
 - peer dependencies
 - `factoryExport`
 
 `create-chat-sdk` owns scaffold policy in `CLI_SCAFFOLD_SPEC`:
 
-- factory invocation shape
+- factory invocation shape and extra options to emit after the Connect helper, such as Resend's `fromAddress`
 - extra dependencies
 - Next.js `serverExternalPackages`
 - state adapter prompt hints

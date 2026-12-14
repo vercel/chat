@@ -56,6 +56,7 @@ import type {
   ActionEvent,
   Adapter,
   Lock,
+  MentionHandler,
   ModalSubmitEvent,
   ReactionEvent,
   StateAdapter,
@@ -94,20 +95,25 @@ describe("Chat", () => {
   });
 
   it("should wire adapter on message for subject access", async () => {
-    const handler = vi.fn().mockResolvedValue(undefined);
+    const subject = { type: "issue", id: "ENG-123", raw: {} };
+    mockAdapter.fetchSubject = vi.fn().mockResolvedValue(subject);
+    const handler = vi.fn<MentionHandler>();
     chat.onNewMention(handler);
 
-    const message = createTestMessage("msg-subject", "Hey @slack-bot test");
+    const raw = { issueId: "ENG-123" };
+    const message = createTestMessage("msg-subject", "Hey @slack-bot test", {
+      raw,
+    });
     await chat.handleIncomingMessage(
       mockAdapter,
       "slack:C123:1234.5678",
       message
     );
 
-    expect(handler).toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledOnce();
     const receivedMessage = handler.mock.calls[0][1];
-    expect(receivedMessage.subject).toBeDefined();
-    expect(await receivedMessage.subject).toBeNull();
+    await expect(receivedMessage.subject).resolves.toEqual(subject);
+    expect(mockAdapter.fetchSubject).toHaveBeenCalledExactlyOnceWith(raw);
   });
 
   it("should disconnect adapters during shutdown", async () => {
@@ -2251,6 +2257,7 @@ describe("Chat", () => {
         const expectedReceipt = {
           url: "https://example.com/webhook/hook1",
           actionId: "approve",
+          value: "order-789",
           user: { id: "U123", name: "user" },
           threadId: "slack:C123:1234.5678",
           messageId: "msg-1",
@@ -3811,6 +3818,7 @@ describe("Chat", () => {
             callbackId: "feedback_modal",
             viewId: "V789",
             values: { message: "Great!" },
+            multiValues: { projects: ["web", "api"], options: [] },
             user: {
               userId: "U123",
               userName: "user",
@@ -3830,7 +3838,11 @@ describe("Chat", () => {
         );
         await Promise.all(tasks);
 
-        expect(modalHandler).toHaveBeenCalled();
+        expect(modalHandler).toHaveBeenCalledWith(
+          expect.objectContaining({
+            multiValues: { projects: ["web", "api"], options: [] },
+          })
+        );
         expect(mockFetch).toHaveBeenCalledWith(
           "https://example.com/webhook/modal-hook",
           expect.objectContaining({ method: "POST" })
@@ -3841,6 +3853,7 @@ describe("Chat", () => {
           type: "modal_submit",
           callbackId: "feedback_modal",
           values: { message: "Great!" },
+          multiValues: { projects: ["web", "api"], options: [] },
         });
       } finally {
         vi.unstubAllGlobals();

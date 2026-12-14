@@ -1,0 +1,60 @@
+---
+title: Debugging
+description: Diagnose missing bot replies, duplicate deliveries, slow handlers, and lock contention using logs, traces, and metrics.
+type: guide
+related:
+  - /docs/observability/reference
+  - /docs/error-handling
+  - /docs/concurrency
+---
+
+Start with one delivery. Note its time, platform, deployment, and request path. Use a fresh message for each test so deduplication doesn't hide the behavior you're trying to reproduce.
+
+## The webhook never arrives
+
+Check the platform's delivery history and the server's HTTP logs before looking for a handler span.
+
+- **No request in the server logs:** Compare the configured URL with the current deployment and [webhook route](/docs/usage#webhook-routing). A successful health check doesn't prove that the platform can deliver a signed `POST`.
+- **The route returns 404:** Check the platform key against the keys in `bot.webhooks`. An application can reject an unknown platform before it calls Chat SDK. In that case, there's no `chat.webhook` span or webhook count from the SDK.
+- **The adapter rejects the request:** Check the signing configuration for that deployment. Pass the original `Request` to the adapter without consuming the body first. Don't log signing secrets, raw headers, or request bodies.
+
+## The webhook returns 200 but the bot does not reply
+
+A webhook acknowledgment and a bot reply are separate operations. Follow them in this order:
+
+1. Look for `chat.processMessage` in a sampled trace. Verification challenges and other platform events may not deliver a message at all. For a button click, look for `chat.processAction` instead.
+2. If processing started but no handler ran, check `chat.duplicate`, the lock result, and [routing order](/docs/handling-events#how-routing-works). A subscribed thread routes to `onSubscribedMessage` before mention or pattern matching. The SDK skips the bot's own messages.
+3. If a handler ran, check its outcome and look for an outgoing span such as `chat.thread.post` or `chat.thread.reply`. No post can mean the handler returned early. An error on a post points to the send operation. Check [adapter errors](/docs/error-handling#adapter-errors) for the cause.
+4. If work stops when the HTTP response returns, confirm the route passes `waitUntil` to the adapter and the host keeps the task alive. With [evlog](/docs/observability/evlog), match the request and background records by `deliveryId` in the examples.
+
+By default, message, action, and slash command errors are logged but the task passed to `waitUntil` fulfills. [Error propagation](/docs/error-handling#propagating-webhook-handler-errors) lets the host observe rejection. It can't change a response that's already gone out.
+
+## A message produces two replies
+
+Compare `chat.webhook.count`, `chat.message.duplicate`, and `chat.message.processed` for the same platform and time window. They count different things:
+
+- If duplicate deliveries rise but only one handler runs, deduplication is working. Check whether that handler calls `post()` twice.
+- If one dispatch runs two `chat.onNewMessage` spans, check for overlapping patterns or a catch-all handler. Multiple matching handlers can run for a single message.
+- If two deliveries both run handlers, check that instances share a [state backend](/docs/state-adapters), the message IDs are stable, and the retry falls within `dedupeTtlMs`. The Web adapter deliberately skips deduplication so a user can regenerate a response.
+
+## Replies are slow
+
+Compare `chat.webhook.duration`, `chat.handler.duration`, and `chat.thread.post.duration` for the affected platform. Inspect a slow trace before changing timeouts. A handler's duration includes the operations it awaits, so don't add the handler and post durations together.
+
+A long streaming post includes time waiting for the generator. Compare it with [model spans](/docs/observability/ai-sdk#read-the-combined-trace) before attributing the delay to the messaging platform. A slow first HTTP request with a short `chat.webhook` span can also indicate startup work: state connection and adapter initialization happen before that span starts.
+
+## Messages are dropped or delayed
+
+`chat.lock.contention` counts busy lock attempts, not lost messages. Check `chat.message.dropped` by `chat.reason` before changing the [concurrency strategy](/docs/concurrency#strategies).
+
+- `lock_conflict`: A competing message held the lock. Check whether the [lock scope](/docs/concurrency#lock-scope) covers a whole channel or just one thread.
+- `queue_full`: The queue reached its limit and `drop-newest` rejected the delivery. Check handler latency and the [queue depth histogram](/docs/observability/reference#metrics) before increasing the limit.
+- **No explicit drops:** Queue, debounce, and burst strategies can combine messages. Inspect `context.skipped` and `context.totalSinceLastHandler` in the [message context](/docs/concurrency#messagecontext). Check the queue logs for expiration.
+
+## No traces or metrics appear
+
+Run the [local console example](/docs/observability/opentelemetry#try-it-locally). If that works, compare your server setup:
+
+- **No signals:** Confirm `telemetry` is set on the bot instance serving the request. Register providers in the server process, not the browser.
+- **Metrics but no traces:** Check the tracer provider and sampling policy. A dropped trace doesn't suppress metrics.
+- **Traces but no metrics:** Check the meter provider, reader, and export interval. A short-lived process can exit before its first periodic export.

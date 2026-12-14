@@ -6,17 +6,11 @@
  */
 
 import { createHmac } from "node:crypto";
-import {
-  createDiscordAdapter,
-  type DiscordAdapter,
-} from "@chat-adapter/discord";
-import {
-  createGoogleChatAdapter,
-  type GoogleChatAdapter,
-} from "@chat-adapter/gchat";
+import type { DiscordAdapter } from "@chat-adapter/discord";
+import type { GoogleChatAdapter } from "@chat-adapter/gchat";
 import { createSlackAdapter, type SlackAdapter } from "@chat-adapter/slack";
 import { createMemoryState } from "@chat-adapter/state-memory";
-import { createTeamsAdapter, type TeamsAdapter } from "@chat-adapter/teams";
+import type { TeamsAdapter } from "@chat-adapter/teams";
 import {
   type ActionEvent,
   type AppContextChangedEvent,
@@ -33,22 +27,8 @@ import {
   type Thread,
 } from "chat";
 import type { Mock } from "vitest";
-import {
-  createMockDiscordApi,
-  DISCORD_APPLICATION_ID,
-  DISCORD_BOT_TOKEN,
-  DISCORD_BOT_USERNAME,
-  DISCORD_PUBLIC_KEY,
-  type MockDiscordApi,
-  restoreDiscordFetchMock,
-  setupDiscordFetchMock,
-} from "./discord-utils";
-import {
-  createMockGoogleChatApi,
-  GCHAT_TEST_CREDENTIALS,
-  injectMockGoogleChatApi,
-  type MockGoogleChatApi,
-} from "./gchat-utils";
+import type { MockDiscordApi } from "./discord-utils";
+import type { MockGoogleChatApi } from "./gchat-utils";
 import {
   createMockSlackClient,
   injectMockSlackClient,
@@ -56,12 +36,7 @@ import {
   SLACK_BOT_TOKEN,
   SLACK_SIGNING_SECRET,
 } from "./slack-utils";
-import {
-  createMockTeamsApp,
-  injectMockTeamsApp,
-  type MockTeamsApp,
-  TEAMS_APP_PASSWORD,
-} from "./teams-utils";
+import type { MockTeamsApp } from "./teams-utils";
 import { createWaitUntilTracker } from "./test-scenarios";
 
 const mockLogger: Logger = {
@@ -325,7 +300,7 @@ export interface TeamsTestContext {
 /**
  * Create a Teams test context with standard setup.
  */
-export function createTeamsTestContext(
+export async function createTeamsTestContext(
   fixtures: { botName: string; appId?: string; appTenantId?: string },
   handlers: {
     onMention?: (thread: Thread, message: Message) => void | Promise<void>;
@@ -333,7 +308,11 @@ export function createTeamsTestContext(
     onAction?: (event: ActionEvent) => void | Promise<void>;
     onReaction?: (event: ReactionEvent) => void | Promise<void>;
   }
-): TeamsTestContext {
+): Promise<TeamsTestContext> {
+  // Most replays only need Slack. Loading teams-utils also loads the Teams SDK.
+  const { createTeamsAdapter } = await import("@chat-adapter/teams");
+  const { createMockTeamsApp, injectMockTeamsApp, TEAMS_APP_PASSWORD } =
+    await import("./teams-utils");
   const appId = fixtures.appId || "test-app-id";
   const adapter = createTeamsAdapter({
     appId,
@@ -437,7 +416,7 @@ export interface GchatTestContext {
 /**
  * Create a Google Chat test context with standard setup.
  */
-export function createGchatTestContext(
+export async function createGchatTestContext(
   fixtures: { botName: string; botUserId: string },
   handlers: {
     onMention?: (thread: Thread, message: Message) => void | Promise<void>;
@@ -445,7 +424,13 @@ export function createGchatTestContext(
     onAction?: (event: ActionEvent) => void | Promise<void>;
     onReaction?: (event: ReactionEvent) => void | Promise<void>;
   }
-): GchatTestContext {
+): Promise<GchatTestContext> {
+  const { createGoogleChatAdapter } = await import("@chat-adapter/gchat");
+  const {
+    createMockGoogleChatApi,
+    GCHAT_TEST_CREDENTIALS,
+    injectMockGoogleChatApi,
+  } = await import("./gchat-utils");
   const adapter = createGoogleChatAdapter({
     credentials: GCHAT_TEST_CREDENTIALS,
     userName: fixtures.botName,
@@ -898,6 +883,18 @@ export async function createDiscordTestContext(
     onReaction?: (event: ReactionEvent) => void | Promise<void>;
   }
 ): Promise<DiscordTestContext> {
+  const { createDiscordAdapter } = await import("@chat-adapter/discord");
+  const {
+    createDiscordGatewayRequest,
+    createDiscordWebhookRequest,
+    createMockDiscordApi,
+    DISCORD_APPLICATION_ID,
+    DISCORD_BOT_TOKEN,
+    DISCORD_BOT_USERNAME,
+    DISCORD_PUBLIC_KEY,
+    restoreDiscordFetchMock,
+    setupDiscordFetchMock,
+  } = await import("./discord-utils");
   const applicationId = fixtures.applicationId || DISCORD_APPLICATION_ID;
   const botName = fixtures.botName || DISCORD_BOT_USERNAME;
 
@@ -966,7 +963,6 @@ export async function createDiscordTestContext(
     captured,
     state: stateAdapter,
     sendWebhook: async (fixture: unknown) => {
-      const { createDiscordWebhookRequest } = await import("./discord-utils");
       const response = await chat.webhooks.discord(
         createDiscordWebhookRequest(fixture as Record<string, unknown>),
         { waitUntil: tracker.waitUntil }
@@ -975,7 +971,6 @@ export async function createDiscordTestContext(
       return response;
     },
     sendGatewayEvent: async (fixture: unknown) => {
-      const { createDiscordGatewayRequest } = await import("./discord-utils");
       const response = await chat.webhooks.discord(
         createDiscordGatewayRequest(fixture as Record<string, unknown>),
         { waitUntil: tracker.waitUntil }

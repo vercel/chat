@@ -239,17 +239,27 @@ You can yield structured `StreamChunk` objects for rich content like task progre
 
 Both AI SDK stream types and TanStack AI streams are supported:
 
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
 ```typescript
 // fullStream (recommended): preserves step boundaries in multi-step agents
 const result = await agent.stream({ prompt: message.text });
 await thread.post(result.fullStream);
 
-// textStream: plain string chunks
-await thread.post(result.textStream);
-
-// TanStack AI: the stream returned by chat()
+// For plain string chunks, use this instead:
+// await thread.post(result.textStream);
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript
 await thread.post(chat({ adapter, messages }));
 ```
+  </CodeBlockTab>
+</CodeBlockTabs>
 
 When using `fullStream`, the SDK auto-detects `text-delta` and `finish-step` events, extracting text and inserting paragraph breaks between agent steps. AG-UI `TEXT_MESSAGE_CONTENT` and `TEXT_MESSAGE_END` events from TanStack AI are handled the same way: deltas become text and each message end becomes a paragraph break between tool-loop turns.
 

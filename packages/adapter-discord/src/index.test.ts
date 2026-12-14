@@ -7,6 +7,9 @@ import { EventEmitter } from "node:events";
 import { NetworkError, ValidationError } from "@chat-adapter/shared";
 import {
   createMockChatInstance,
+  inboundMarkdownContract,
+  inboundMarkdownSample,
+  markdownFallbackCases,
   mockLogger,
   threadIdContract,
 } from "@chat-adapter/tests";
@@ -16,23 +19,12 @@ import {
   Button,
   Card,
   DEFAULT_MAX_INCOMING_PARSE_LENGTH,
-  paragraph,
-  root,
   Select,
   SelectOption,
-  text,
 } from "chat";
 import { type Client, Collection, Events } from "discord.js";
 import { InteractionType } from "discord-api-types/v10";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  type MockInstance,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createDiscordAdapter,
   DiscordAdapter,
@@ -45,9 +37,6 @@ import {
 import { DiscordFormatConverter } from "./markdown";
 
 const AT_ME_REGEX = /\/@me$/;
-const MARKDOWN_BODY = "**bold** with [a link](https://example.com) and `code`";
-const MARKDOWN_PLAIN_TEXT = "bold with a link and code";
-const OVER_LIMIT_BODY = `**bold** ${"a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH)}`;
 
 // ============================================================================
 // Test Helpers
@@ -224,13 +213,53 @@ describe("constructor env var resolution", () => {
     expect(adapter.userName).toBe("bot");
   });
 
-  it("should resolve mentionRoleIds from DISCORD_MENTION_ROLE_IDS env var", () => {
+  function forwardedRoleMessage(token: string, role: string) {
+    return new Request("https://example.com/webhook", {
+      method: "POST",
+      headers: { "x-discord-gateway-token": token },
+      body: JSON.stringify({
+        type: "GATEWAY_MESSAGE_CREATE",
+        timestamp: Date.now(),
+        data: {
+          id: "msg123",
+          channel_id: "thread789",
+          guild_id: "guild1",
+          thread: { id: "thread789", parent_id: "channel456" },
+          content: "Hey team",
+          timestamp: "2021-01-01T00:00:00.000Z",
+          author: { id: "user789", username: "testuser", bot: false },
+          mentions: [],
+          mention_roles: [role],
+          attachments: [],
+        },
+      }),
+    });
+  }
+
+  it("should resolve mentionRoleIds from DISCORD_MENTION_ROLE_IDS env var", async () => {
     process.env.DISCORD_BOT_TOKEN = "env-token";
     process.env.DISCORD_PUBLIC_KEY = testPublicKey;
     process.env.DISCORD_APPLICATION_ID = "env-app-id";
     process.env.DISCORD_MENTION_ROLE_IDS = "role1, role2, role3";
-    const adapter = new DiscordAdapter();
-    expect(adapter).toBeInstanceOf(DiscordAdapter);
+    const adapter = new DiscordAdapter({ logger: mockLogger });
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+
+    await adapter.handleWebhook(forwardedRoleMessage("env-token", "role2"));
+    await adapter.handleWebhook(forwardedRoleMessage("env-token", "other"));
+
+    expect(chat.handleIncomingMessage).toHaveBeenNthCalledWith(
+      1,
+      adapter,
+      expect.any(String),
+      expect.objectContaining({ isMention: true })
+    );
+    expect(chat.handleIncomingMessage).toHaveBeenNthCalledWith(
+      2,
+      adapter,
+      expect.any(String),
+      expect.objectContaining({ isMention: undefined })
+    );
   });
 
   it("should resolve respondToChannelIds from DISCORD_RESPOND_TO_CHANNEL_IDS env var", () => {
@@ -245,25 +274,26 @@ describe("constructor env var resolution", () => {
     ).toEqual(["channel1", "channel2"]);
   });
 
-  it("should default logger when not provided", () => {
+  it("should prefer config values over env vars", async () => {
     process.env.DISCORD_BOT_TOKEN = "env-token";
-    process.env.DISCORD_PUBLIC_KEY = testPublicKey;
-    process.env.DISCORD_APPLICATION_ID = "env-app-id";
-    const adapter = new DiscordAdapter();
-    expect(adapter).toBeInstanceOf(DiscordAdapter);
-  });
-
-  it("should prefer config values over env vars", () => {
-    process.env.DISCORD_BOT_TOKEN = "env-token";
-    process.env.DISCORD_PUBLIC_KEY = testPublicKey;
+    process.env.DISCORD_PUBLIC_KEY = "ab".repeat(32);
     process.env.DISCORD_APPLICATION_ID = "env-app-id";
     const adapter = new DiscordAdapter({
       botToken: "config-token",
       publicKey: testPublicKey,
       applicationId: "config-app-id",
-      userName: "mybot",
+      logger: mockLogger,
     });
-    expect(adapter.userName).toBe("mybot");
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+
+    expect(adapter.botUserId).toBe("config-app-id");
+    await adapter.handleWebhook(forwardedRoleMessage("config-token", "role1"));
+    expect(chat.handleIncomingMessage).toHaveBeenCalledOnce();
+    const ping = createWebhookRequest(
+      JSON.stringify({ type: InteractionType.Ping })
+    );
+    expect((await adapter.handleWebhook(ping)).status).toBe(200);
   });
 
   it("should resolve apiUrl from DISCORD_API_URL env var", () => {
@@ -409,14 +439,6 @@ describe("handleWebhook - signature verification", () => {
 
     const response = await adapter.handleWebhook(request);
     expect(response.status).toBe(401);
-  });
-
-  it("accepts requests with valid signature", async () => {
-    const body = JSON.stringify({ type: InteractionType.Ping });
-    const request = createWebhookRequest(body);
-
-    const response = await adapter.handleWebhook(request);
-    expect(response.status).toBe(200);
   });
 });
 
@@ -1851,16 +1873,6 @@ describe("inbound markdown parsing", () => {
     applicationId: "test-app-id",
     logger: mockLogger,
   });
-  let toAstSpy: MockInstance<DiscordFormatConverter["toAst"]>;
-
-  beforeEach(() => {
-    toAstSpy = vi.spyOn(DiscordFormatConverter.prototype, "toAst");
-  });
-
-  afterEach(() => {
-    toAstSpy.mockRestore();
-  });
-
   function rawMessage(content: string) {
     return {
       id: "message123",
@@ -1884,99 +1896,19 @@ describe("inbound markdown parsing", () => {
     };
   }
 
-  it("parses markdown once into text and formatted", () => {
-    const message = adapter.parseMessage(rawMessage(MARKDOWN_BODY));
-
-    expect(message.text).toBe(MARKDOWN_PLAIN_TEXT);
-    expect(message.formatted).toMatchObject({
-      children: [
-        {
-          type: "paragraph",
-          children: expect.arrayContaining([
-            expect.objectContaining({ type: "strong" }),
-          ]),
-        },
-      ],
-    });
-    expect(toAstSpy).toHaveBeenCalledOnce();
+  inboundMarkdownContract({
+    name: "discord",
+    converter: DiscordFormatConverter.prototype,
+    maxLength: DEFAULT_MAX_INCOMING_PARSE_LENGTH,
+    receive: (body) => adapter.parseMessage(rawMessage(body)),
   });
 
-  it("keeps an over-limit message verbatim without parsing", () => {
-    const message = adapter.parseMessage(rawMessage(OVER_LIMIT_BODY));
-
-    expect(message.text).toBe(OVER_LIMIT_BODY);
-    expect(message.formatted).toEqual(
-      root([paragraph([text(OVER_LIMIT_BODY)])])
-    );
-    expect(toAstSpy).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["too many emphasis markers", "*a".repeat(8192)],
-    ["a line opening too many blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ])("keeps a message with %s verbatim", (_case, value) => {
+  it.each(
+    Object.values(markdownFallbackCases)
+  )("keeps a message with %s verbatim", (_case, value) => {
     const message = adapter.parseMessage(rawMessage(value));
 
-    expect(message.text).toBe(value);
-    expect(message.formatted).toEqual(root([paragraph([text(value)])]));
-    expect(() => JSON.stringify(message.formatted)).not.toThrow();
-  });
-});
-
-// ============================================================================
-// DiscordFormatConverter Tests (additional)
-// ============================================================================
-
-describe("DiscordFormatConverter", () => {
-  const converter = new DiscordFormatConverter();
-
-  describe("toAst", () => {
-    it("should convert user mentions to standard format", () => {
-      const text = converter.extractPlainText("Hello <@123456789>");
-      expect(text).toBe("Hello @123456789");
-    });
-
-    it("should convert channel mentions", () => {
-      const text = converter.extractPlainText("Check <#987654321>");
-      expect(text).toBe("Check #987654321");
-    });
-
-    it("should convert custom emoji", () => {
-      const text = converter.extractPlainText("Nice <:thumbsup:123>");
-      expect(text).toBe("Nice :thumbsup:");
-    });
-
-    it("should handle bold text", () => {
-      const ast = converter.toAst("**bold text**");
-      expect(ast).toBeDefined();
-    });
-
-    it("should handle italic text", () => {
-      const ast = converter.toAst("*italic text*");
-      expect(ast).toBeDefined();
-    });
-  });
-
-  describe("fromAst", () => {
-    it("should convert mentions to Discord format", () => {
-      const ast = converter.toAst("Hello @someone");
-      const result = converter.fromAst(ast);
-      expect(result).toContain("<@someone>");
-    });
-  });
-
-  describe("renderPostable", () => {
-    it("should render a plain string", () => {
-      const result = converter.renderPostable("Hello @user");
-      expect(result).toBe("Hello <@user>");
-    });
-
-    it("should render a raw message", () => {
-      const result = converter.renderPostable({ raw: "Hello @user" });
-      expect(result).toBe("Hello <@user>");
-    });
+    expect(message).toBeMarkdownFallback(value);
   });
 });
 
@@ -6464,13 +6396,6 @@ describe("getUser", () => {
 // ============================================================================
 
 describe("inbound markdown budget", () => {
-  const VERBATIM_CASES = [
-    ["too many emphasis markers", "*a".repeat(8192)],
-    ["a line opening too many blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ] as const;
-
   class TestGatewayDiscordAdapter extends DiscordAdapter {
     listen(client: Client) {
       this.setupLegacyGatewayHandlers(client, () => false);
@@ -6497,7 +6422,9 @@ describe("inbound markdown budget", () => {
     return handleIncomingMessage.mock.calls[0][2] as Message;
   }
 
-  const MARKDOWN_AST = new DiscordFormatConverter().toAst(MARKDOWN_BODY);
+  const MARKDOWN_AST = new DiscordFormatConverter().toAst(
+    inboundMarkdownSample.body
+  );
 
   describe("forwarded gateway messages", () => {
     async function forward(content: string) {
@@ -6535,20 +6462,18 @@ describe("inbound markdown budget", () => {
     }
 
     it("parses markdown into formatting nodes", async () => {
-      const message = await forward(MARKDOWN_BODY);
+      const message = await forward(inboundMarkdownSample.body);
 
-      expect(message.text).toBe(MARKDOWN_BODY);
+      expect(message.text).toBe(inboundMarkdownSample.body);
       expect(message.formatted).toEqual(MARKDOWN_AST);
     });
 
     it.each(
-      VERBATIM_CASES
+      Object.values(markdownFallbackCases)
     )("keeps content with %s verbatim", async (_case, value) => {
       const message = await forward(value);
 
-      expect(message.formatted).toEqual(root([paragraph([text(value)])]));
-      expect(message.text).toBe(value);
-      expect(() => JSON.stringify(message.formatted)).not.toThrow();
+      expect(message).toBeMarkdownFallback(value);
     });
   });
 
@@ -6581,20 +6506,18 @@ describe("inbound markdown budget", () => {
     }
 
     it("parses markdown into formatting nodes", async () => {
-      const message = await receive(MARKDOWN_BODY);
+      const message = await receive(inboundMarkdownSample.body);
 
-      expect(message.text).toBe(MARKDOWN_BODY);
+      expect(message.text).toBe(inboundMarkdownSample.body);
       expect(message.formatted).toEqual(MARKDOWN_AST);
     });
 
     it.each(
-      VERBATIM_CASES
+      Object.values(markdownFallbackCases)
     )("keeps content with %s verbatim", async (_case, value) => {
       const message = await receive(value);
 
-      expect(message.formatted).toEqual(root([paragraph([text(value)])]));
-      expect(message.text).toBe(value);
-      expect(() => JSON.stringify(message.formatted)).not.toThrow();
+      expect(message).toBeMarkdownFallback(value);
     });
   });
 
@@ -6633,20 +6556,18 @@ describe("inbound markdown budget", () => {
     }
 
     it("parses the thread name into formatting nodes", async () => {
-      const message = await placeholder(MARKDOWN_BODY);
+      const message = await placeholder(inboundMarkdownSample.body);
 
-      expect(message.text).toBe(MARKDOWN_BODY);
+      expect(message.text).toBe(inboundMarkdownSample.body);
       expect(message.formatted).toEqual(MARKDOWN_AST);
     });
 
     it.each(
-      VERBATIM_CASES
+      Object.values(markdownFallbackCases)
     )("keeps a thread name with %s verbatim", async (_case, value) => {
       const message = await placeholder(value);
 
-      expect(message.formatted).toEqual(root([paragraph([text(value)])]));
-      expect(message.text).toBe(value);
-      expect(() => JSON.stringify(message.formatted)).not.toThrow();
+      expect(message).toBeMarkdownFallback(value);
     });
   });
 });

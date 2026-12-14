@@ -6,8 +6,11 @@ import type { WebAdapterConfig } from "./types";
 export { WebAdapter, type WebThreadIdData } from "./adapter";
 export { WebFormatConverter } from "./format-converter";
 export type {
+  WebActionInput,
+  WebActionRequest,
   WebAdapterConfig,
   WebAdapterOptions,
+  WebCardData,
   WebDataParts,
   WebMessage,
   WebMessagePart,

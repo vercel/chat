@@ -4,9 +4,10 @@ import {
   createMockLogger,
   createMockState,
   createTestMessage,
+  markdownFallbackCases,
   threadIdContract,
 } from "@chat-adapter/tests";
-import { Chat, Message, paragraph, parseMarkdown, root, text } from "chat";
+import { Chat, Message, parseMarkdown } from "chat";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resetTwilioContentCacheForTests } from "./api/content";
 import {
@@ -1486,8 +1487,6 @@ describe("TwilioAdapter", () => {
   });
 
   describe("inbound markdown bounds", () => {
-    const fallback = (value: string) => root([paragraph([text(value)])]);
-
     async function dispatchSignedSms(body: string): Promise<Message> {
       const chat = createMockChatInstance();
       const adapter = createTwilioAdapter({ authToken: AUTH_TOKEN });
@@ -1545,13 +1544,6 @@ describe("TwilioAdapter", () => {
       expect(message.formatted).toEqual(parseMarkdown("**bold** and _soft_"));
     });
 
-    const verbatimBodies = [
-      ["an emphasis run", "*a".repeat(8192)],
-      ["6,000 nested blockquotes", ">".repeat(6000)],
-      ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-      ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-    ] as const;
-
     it.each(
       (
         [
@@ -1559,16 +1551,14 @@ describe("TwilioAdapter", () => {
           ["fetchMessage", fetchStoredMessage],
         ] as const
       ).flatMap(([source, load]) =>
-        verbatimBodies.map(
+        Object.values(markdownFallbackCases).map(
           ([label, body]) => [source, label, load, body] as const
         )
       )
     )("keeps text from %s with %s verbatim", async (_, __, load, body) => {
       const message = await load(body);
 
-      expect(message.text).toBe(body);
-      expect(message.formatted).toEqual(fallback(body));
-      expect(() => JSON.stringify(message.formatted)).not.toThrow();
+      expect(message).toBeMarkdownFallback(body);
       expect(() => JSON.stringify(message.toJSON())).not.toThrow();
     });
   });

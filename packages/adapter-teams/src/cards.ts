@@ -69,6 +69,7 @@ import {
   claimAutoSubmit,
   hasContentAfterButtons,
 } from "./cards-primitives/action-placement";
+import { adaptiveTextColor } from "./cards-primitives/text-color";
 import type { TeamsPostableMessage } from "./types";
 
 /**
@@ -296,7 +297,7 @@ function convertChildToAdaptive(
 ): ConvertResult {
   switch (child.type) {
     case "text":
-      return { elements: [convertTextToElement(child)], actions: [] };
+      return { elements: [textToAdaptive(child)], actions: [] };
     case "image":
       return { elements: [convertImageToElement(child)], actions: [] };
     case "divider":
@@ -340,8 +341,14 @@ function convertChildToAdaptive(
   }
 }
 
-function convertTextToElement(element: TextElement): TextBlock {
-  const options: { wrap: boolean; weight?: "Bolder"; isSubtle?: boolean } = {
+/**
+ * Map a Chat SDK `Text` onto an Adaptive Card `TextBlock`.
+ *
+ * Exported because `modals.ts` renders the same element into a Task Module,
+ * and text should look the same on a card and in a dialog.
+ */
+export function textToAdaptive(element: TextElement): TextBlock {
+  const options: TextBlockOptions = {
     wrap: true,
   };
 
@@ -349,6 +356,10 @@ function convertTextToElement(element: TextElement): TextBlock {
     options.weight = "Bolder";
   } else if (element.style === "muted") {
     options.isSubtle = true;
+  }
+  const color = adaptiveTextColor(element.color);
+  if (color) {
+    options.color = color;
   }
 
   return new TextBlock(convertEmoji(element.content), options);

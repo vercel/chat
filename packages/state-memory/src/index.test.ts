@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryState, type MemoryStateAdapter } from "./index";
 
 describe("MemoryStateAdapter", () => {
@@ -78,19 +78,25 @@ describe("MemoryStateAdapter", () => {
     });
 
     it("should extend a lock", async () => {
-      const lock = await adapter.acquireLock("thread1", 100);
-      expect(lock).not.toBeNull();
+      vi.useFakeTimers({ now: 0 });
+      try {
+        const lock = await adapter.acquireLock("thread1", 100);
+        assert.isNotNull(lock);
 
-      // Extend the lock
-      const extended = await adapter.extendLock(
-        lock as NonNullable<typeof lock>,
-        5000
-      );
-      expect(extended).toBe(true);
+        vi.setSystemTime(50);
+        expect(await adapter.extendLock(lock, 5000)).toBe(true);
 
-      // Should still be locked
-      const lock2 = await adapter.acquireLock("thread1", 5000);
-      expect(lock2).toBeNull();
+        vi.setSystemTime(101);
+        expect(await adapter.acquireLock("thread1", 5000)).toBeNull();
+        vi.setSystemTime(5049);
+        expect(await adapter.acquireLock("thread1", 5000)).toBeNull();
+        vi.setSystemTime(5051);
+        const next = await adapter.acquireLock("thread1", 5000);
+        assert.isNotNull(next);
+        expect(next.token).not.toBe(lock.token);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("should force-release a lock regardless of token", async () => {
@@ -237,11 +243,6 @@ describe("MemoryStateAdapter", () => {
 
       const result = await adapter.dequeue("thread1");
       expect(result).toEqual(entry);
-    });
-
-    it("should return null when dequeuing from empty queue", async () => {
-      const result = await adapter.dequeue("thread1");
-      expect(result).toBeNull();
     });
 
     it("should return null when dequeuing from nonexistent thread", async () => {

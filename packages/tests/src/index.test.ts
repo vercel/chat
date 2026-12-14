@@ -219,14 +219,19 @@ describe("matcher: toHaveDispatched", () => {
   });
 
   it("recognizes every process* handler on the mock chat instance", () => {
-    const chat = createMockChatInstance();
-    const handlers = Object.keys(chat).filter((key) =>
-      key.startsWith("process")
+    const handlers = Object.keys(createMockChatInstance()).filter(
+      (key): key is ChatHandler => key.startsWith("process")
     );
-    expect(handlers.length).toBeGreaterThan(0);
+    expect(handlers).toContain("processMessage");
+    expect(handlers).toContain("processReaction");
     for (const handler of handlers) {
-      (chat as unknown as Record<string, () => unknown>)[handler]();
-      expect(chat).toHaveDispatched(handler as ChatHandler);
+      const chat = createMockChatInstance();
+      const other =
+        handler === "processMessage" ? "processReaction" : "processMessage";
+      const dispatch = chat[handler] as () => void;
+      dispatch();
+      expect(chat).toHaveDispatched(handler);
+      expect(chat).not.toHaveDispatched(other);
     }
   });
 });
@@ -247,6 +252,7 @@ describe("matcher: toHaveEdited", () => {
     await adapter.editMessage("slack:C1:t1", "msg-1", "updated");
     expect(adapter).toHaveEdited("slack:C1:t1", "msg-1");
     expect(adapter).toHaveEdited("slack:C1:t1", "msg-1", "updated");
+    expect(adapter).not.toHaveEdited("slack:C1:other", "msg-1");
     expect(adapter).not.toHaveEdited("slack:C1:t1", "msg-2");
     expect(adapter).not.toHaveEdited("slack:C1:t1", "msg-1", "different");
   });
@@ -291,8 +297,14 @@ describe("matcher: toHaveReactedWith", () => {
 
   it("scopes to the named thread + message", async () => {
     const adapter = createMockAdapter("slack");
-    await adapter.addReaction("slack:C1:other", "msg-1", "thumbsup");
-    expect(adapter).not.toHaveReactedWith("slack:C1:t1", "msg-1", "thumbsup");
+    await adapter.addReaction("slack:C1:t1", "msg-1", "thumbsup");
+    expect(adapter).toHaveReactedWith("slack:C1:t1", "msg-1", "thumbsup");
+    expect(adapter).not.toHaveReactedWith(
+      "slack:C1:other",
+      "msg-1",
+      "thumbsup"
+    );
+    expect(adapter).not.toHaveReactedWith("slack:C1:t1", "msg-2", "thumbsup");
   });
 });
 

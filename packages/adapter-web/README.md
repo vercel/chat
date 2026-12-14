@@ -254,7 +254,7 @@ bot.onDirectMessage(async (thread, message) => {
 
 The adapter honors `request.signal`, so calling `stop()` from the client short-circuits the iterator on the server.
 
-With `"ai-sdk"`, `task_update` and `plan_update` `StreamChunk`s reach `useChat` as `data-task` and `data-plan` message parts, and `reasoning` chunks as reasoning parts. With `"ag-ui"`, reasoning streams as `REASONING_*` events and task and plan updates as `CUSTOM` events named `task` and `plan`. See the [Web adapter docs](https://chat-sdk.dev/adapters/official/web#task-and-plan-updates).
+With `"ai-sdk"`, `task_update` and `plan_update` `StreamChunk`s reach `useChat` as `data-task` and `data-plan` message parts, posted or edited `Card` elements arrive as `data-card` parts, and `reasoning` chunks arrive as reasoning parts. With `"ag-ui"`, reasoning streams as `REASONING_*` events, task and plan updates arrive as `CUSTOM` events named `task` and `plan`, and cards arrive as `CUSTOM` events named `card` with `{ id, card }` as `value`. Call `sendAction` on the React, Vue, or Svelte `useChat` helper to dispatch card button clicks and select changes to `bot.onAction` and apply in-place card edits (`editMessage`) and replies. See the [Web adapter docs](https://chat-sdk.dev/adapters/official/web#cards-and-interactive-actions).
 
 ## Message persistence
 
@@ -352,9 +352,9 @@ Unlike the React helper, Vue and Svelte return the `Chat` instance directly. Acc
 | Feature | Supported |
 |---------|-----------|
 | Post message | Yes |
-| Edit message | No (every assistant turn is a fresh streamed response) |
+| Edit message | Partial (cards only, during an active SSE request) |
 | Delete message | No |
-| File uploads | No (deferred to v2) |
+| File uploads | No |
 | Streaming | Native (SSE: AI SDK UI message stream or AG-UI) |
 | Scheduled messages | No |
 
@@ -362,9 +362,14 @@ Unlike the React helper, Vue and Svelte return the `Chat` instance directly. Acc
 
 | Feature | Supported |
 |---------|-----------|
-| Card format | Markdown only in v1 (cards/JSX deferred to v2) |
-| Buttons | No |
-| Tables | Yes (GFM markdown) |
+| Card format | Yes (`data-card` carrying `CardElement` on `"ai-sdk"`, `CUSTOM` `"card"` on `"ag-ui"`, client-rendered) |
+| Buttons | Client-rendered (via `sendAction` / `{ type: "action" }` POST verified against issued cards) |
+| Link buttons | Client-rendered |
+| Select menus | Client-rendered |
+| Tables | Yes (GFM markdown and `data-card`) |
+| Charts | Client-rendered (`data-card`) |
+| Fields | Client-rendered (`data-card`) |
+| Images in cards | Client-rendered (`data-card`) |
 | Modals | No |
 
 ### Conversations
@@ -375,7 +380,7 @@ Unlike the React helper, Vue and Svelte return the `Chat` instance directly. Acc
 | Add reactions | No |
 | Remove reactions | No |
 | Typing indicator | N/A (useChat derives a `status` from the SSE response itself) |
-| DMs | Yes — `isDM: true` for every thread |
+| DMs | Yes (`isDM: true` for every thread) |
 
 ### Message history
 
@@ -388,11 +393,11 @@ Unlike the React helper, Vue and Svelte return the `Chat` instance directly. Acc
 | List threads | No |
 | Post channel message | No |
 
-## v1 scope
+## Scope
 
-**In:** text + markdown, native streaming, task and plan updates as `data-*` parts, reasoning parts, DM-style routing, persisted message history, abort propagation via `request.signal`.
+**Supported:** text and markdown, native streaming, interactive `data-card` parts (`CardElement`, `onAction`, `callbackUrl`, in-request `editMessage`), task and plan updates as `data-*` parts, reasoning parts, DM-style routing, persisted message history, and abort propagation via `request.signal`.
 
-**Out (deferred to v2):** cards/JSX rendering, reactions, modals, file uploads, edit/delete, multi-tab proactive push.
+**Not supported:** reactions, modals, file uploads, delete, and out-of-band push outside an active HTTP request.
 
 ## Troubleshooting
 

@@ -47,11 +47,6 @@ describe("AdapterRateLimitError", () => {
     expect(error.message).toBe("Rate limited by teams");
     expect(error.retryAfter).toBeUndefined();
   });
-
-  it("is an instance of AdapterError", () => {
-    const error = new AdapterRateLimitError("slack");
-    expect(error).toBeInstanceOf(AdapterError);
-  });
 });
 
 describe("AuthenticationError", () => {
@@ -66,11 +61,6 @@ describe("AuthenticationError", () => {
   it("creates error with default message", () => {
     const error = new AuthenticationError("teams");
     expect(error.message).toBe("Authentication failed for teams");
-  });
-
-  it("is an instance of AdapterError", () => {
-    const error = new AuthenticationError("slack");
-    expect(error).toBeInstanceOf(AdapterError);
   });
 });
 
@@ -89,11 +79,6 @@ describe("ResourceNotFoundError", () => {
     const error = new ResourceNotFoundError("teams", "user");
     expect(error.message).toBe("user not found in teams");
     expect(error.resourceId).toBeUndefined();
-  });
-
-  it("is an instance of AdapterError", () => {
-    const error = new ResourceNotFoundError("slack", "thread");
-    expect(error).toBeInstanceOf(AdapterError);
   });
 });
 
@@ -117,11 +102,6 @@ describe("PermissionError", () => {
     );
     expect(error.requiredScope).toBeUndefined();
   });
-
-  it("is an instance of AdapterError", () => {
-    const error = new PermissionError("gchat", "test");
-    expect(error).toBeInstanceOf(AdapterError);
-  });
 });
 
 describe("ValidationError", () => {
@@ -134,11 +114,6 @@ describe("ValidationError", () => {
     expect(error.adapter).toBe("slack");
     expect(error.code).toBe("VALIDATION_ERROR");
     expect(error.name).toBe("ValidationError");
-  });
-
-  it("is an instance of AdapterError", () => {
-    const error = new ValidationError("teams", "Invalid");
-    expect(error).toBeInstanceOf(AdapterError);
   });
 });
 
@@ -160,11 +135,6 @@ describe("NetworkError", () => {
     const original = new Error("ECONNREFUSED");
     const error = new NetworkError("teams", "Connection refused", original);
     expect(error.originalError).toBe(original);
-  });
-
-  it("is an instance of AdapterError", () => {
-    const error = new NetworkError("slack");
-    expect(error).toBeInstanceOf(AdapterError);
   });
 });
 

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import {
   AdapterRateLimitError,
   AuthenticationError,
@@ -11,6 +10,7 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  markdownFallbackCases,
   mockLogger,
   threadIdContract,
 } from "@chat-adapter/tests";
@@ -25,6 +25,7 @@ import {
   toPlainText,
 } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import updates from "../fixtures/updates.json";
 import { encodeTelegramCallbackData } from "./cards";
 import {
   applyTelegramEntities,
@@ -46,8 +47,6 @@ import { TELEGRAM_RICH_MESSAGE_LIMIT } from "./rich";
 
 const mockFetch = vi.fn<typeof fetch>();
 const BUSINESS_REACTION_ERROR = /business account/;
-const SAMPLE_HEADING_PATTERN = /^## /m;
-const SAMPLE_JSON_PATTERN = /```json\n([\s\S]*?)\n```/;
 process.env.TELEGRAM_ALLOW_UNVERIFIED_WEBHOOKS = "true";
 const SERVERLESS_ENV_KEYS = [
   "VERCEL",
@@ -115,23 +114,6 @@ function createMockChat(options?: { userName?: unknown }): ChatInstance {
     logger: mockLogger,
     userName: (options?.userName as string | undefined) ?? "mybot",
   });
-}
-
-const SAMPLE_MESSAGES = readFileSync(
-  new URL("../sample-messages.md", import.meta.url),
-  "utf8"
-);
-
-/** The captured update under a `## heading` in sample-messages.md. */
-function loadSampleUpdate(heading: string): TelegramUpdate {
-  const section = SAMPLE_MESSAGES.split(SAMPLE_HEADING_PATTERN).find((part) =>
-    part.startsWith(`${heading}\n`)
-  );
-  const json = section?.match(SAMPLE_JSON_PATTERN)?.[1];
-  if (!json) {
-    throw new Error(`No captured update under "${heading}"`);
-  }
-  return JSON.parse(json) as TelegramUpdate;
 }
 
 function sampleMessage(overrides?: Partial<TelegramMessage>): TelegramMessage {
@@ -486,11 +468,26 @@ describe("constructor env var resolution", () => {
     expect(adapter).toBeInstanceOf(TelegramAdapter);
   });
 
-  it("should resolve secretToken from TELEGRAM_WEBHOOK_SECRET_TOKEN env var", () => {
+  it("should resolve secretToken from TELEGRAM_WEBHOOK_SECRET_TOKEN env var", async () => {
     process.env.TELEGRAM_BOT_TOKEN = "env-bot-token";
     process.env.TELEGRAM_WEBHOOK_SECRET_TOKEN = "env-secret";
-    const adapter = new TelegramAdapter();
-    expect(adapter).toBeInstanceOf(TelegramAdapter);
+    const adapter = new TelegramAdapter({
+      mode: "webhook",
+      logger: mockLogger,
+    });
+
+    for (const [token, status] of [
+      ["bad-secret", 401],
+      ["env-secret", 200],
+    ] as const) {
+      const request = new Request("https://example.com/webhook", {
+        method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": token },
+        body: JSON.stringify({ update_id: 1 }),
+      });
+      const response = await adapter.handleWebhook(request);
+      expect(response.status).toBe(status);
+    }
   });
 
   it("should resolve allowUnverifiedWebhooks from TELEGRAM_ALLOW_UNVERIFIED_WEBHOOKS", () => {
@@ -515,11 +512,18 @@ describe("constructor env var resolution", () => {
     expect(adapter.userName).toBe("env_bot_name");
   });
 
-  it("should resolve apiBaseUrl from TELEGRAM_API_BASE_URL env var", () => {
+  it("should resolve apiBaseUrl from TELEGRAM_API_BASE_URL env var", async () => {
     process.env.TELEGRAM_BOT_TOKEN = "env-bot-token";
     process.env.TELEGRAM_API_BASE_URL = "https://custom-api.example.com";
     const adapter = new TelegramAdapter();
-    expect(adapter).toBeInstanceOf(TelegramAdapter);
+    mockFetch.mockResolvedValueOnce(telegramOk(true));
+
+    await adapter.startTyping("telegram:123");
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      "https://custom-api.example.com/botenv-bot-token/sendChatAction",
+      expect.objectContaining({ method: "POST" })
+    );
   });
 
   it("should resolve allowedUserIds from TELEGRAM_ALLOWED_USER_IDS env var", () => {
@@ -561,12 +565,6 @@ describe("constructor env var resolution", () => {
     expect((adapter as unknown as { apiBaseUrl: string }).apiBaseUrl).toBe(
       "https://apibaseurl.example.com"
     );
-  });
-
-  it("should default logger when not provided", () => {
-    process.env.TELEGRAM_BOT_TOKEN = "env-bot-token";
-    const adapter = new TelegramAdapter();
-    expect(adapter).toBeInstanceOf(TelegramAdapter);
   });
 
   it("should prefer config values over env vars", () => {
@@ -1393,35 +1391,30 @@ describe("TelegramAdapter", () => {
     const chat = createMockChat({ userName: "testbot" });
     await adapter.initialize(chat);
 
-    const updates = [
-      loadSampleUpdate("Reply in a regular supergroup reply thread"),
-      loadSampleUpdate("Reply to a reply in a regular supergroup reply thread"),
-    ];
+    const replies = [updates.supergroupReply, updates.nestedSupergroupReply];
     // Guard the premise: if the captures stop carrying a bare
     // message_thread_id, the thread assertions below would pass vacuously.
     expect(
-      updates.map(({ message }) => ({
-        chatType: message?.chat.type,
-        messageThreadId: message?.message_thread_id,
-        isTopicMessage: message?.is_topic_message,
-        replyTo: message?.reply_to_message?.message_id,
+      replies.map(({ message }) => ({
+        chatType: message.chat.type,
+        messageThreadId: message.message_thread_id,
+        replyTo: message.reply_to_message.message_id,
       }))
     ).toEqual([
       {
         chatType: "supergroup",
         messageThreadId: 62,
-        isTopicMessage: undefined,
         replyTo: 62,
       },
       {
         chatType: "supergroup",
         messageThreadId: 62,
-        isTopicMessage: undefined,
         replyTo: 63,
       },
     ]);
 
-    for (const update of updates) {
+    for (const update of replies) {
+      expect(update.message).not.toHaveProperty("is_topic_message");
       await adapter.handleWebhook(
         new Request("https://example.com/webhook", {
           method: "POST",
@@ -6474,34 +6467,18 @@ describe("TelegramAdapter", () => {
 
     await adapter.initialize(createMockChat());
 
-    const parsed = adapter.parseMessage(
-      sampleMessage({
-        text: undefined,
-        photo: [
-          {
-            file_id: "photo-small",
-            file_unique_id: "photo-small-unique",
-            width: 100,
-            height: 100,
-          },
-          {
-            file_id: "photo-download-1",
-            file_unique_id: "photo-stable",
-            width: 800,
-            height: 600,
-          },
-        ],
-        caption: "Nice photo",
-      })
-    );
+    const parsed = adapter.parseMessage({
+      ...updates.photo.message,
+      caption: "Nice photo",
+    } as TelegramMessage);
     const resent = adapter.parseMessage(
       sampleMessage({
         photo: [
           {
             file_id: "photo-download-2",
             file_unique_id: "photo-stable",
-            width: 800,
-            height: 600,
+            width: 816,
+            height: 1023,
           },
         ],
       })
@@ -6510,8 +6487,8 @@ describe("TelegramAdapter", () => {
     expect(parsed.attachments).toHaveLength(1);
     const attachment = parsed.attachments[0];
     expect(attachment?.type).toBe("image");
-    expect(attachment?.width).toBe(800);
-    expect(attachment?.height).toBe(600);
+    expect(attachment?.width).toBe(816);
+    expect(attachment?.height).toBe(1023);
     expect(attachment?.mimeType).toBe("image/jpeg");
     expect(attachment?.fetchMetadata).toEqual({
       fileId: "photo-download-1",
@@ -8748,164 +8725,104 @@ describe("reply", () => {
   });
 });
 
-describe("mentionOnReply", () => {
-  const BOT_USER_ID = 8981792219;
-
-  async function deliverReply(options: {
-    mentionOnReply?: boolean;
-    replyFromBot: boolean;
-    fromBot?: boolean;
-    isTopicMessage?: boolean;
-    messageThreadId?: number;
-    replyToMessageId?: number;
-  }) {
-    mockFetch.mockResolvedValue(
-      telegramOk({
-        id: BOT_USER_ID,
-        is_bot: true,
-        first_name: "Bot",
-        username: "mybot",
-      })
+async function deliverMessage(
+  update: { update_id: number; message: object },
+  options: { mentionOnReply?: boolean } = {}
+) {
+  const bot = updates.groupReply.message.reply_to_message.from;
+  mockFetch
+    .mockResolvedValueOnce(telegramOk(bot))
+    .mockResolvedValue(telegramOk(true));
+  const chat = createMockChatInstance({
+    logger: mockLogger,
+    state: createMockState(),
+    userName: bot.username,
+  });
+  const adapter = createTelegramAdapter({
+    botToken: "token",
+    mode: "webhook",
+    logger: mockLogger,
+    userName: bot.username,
+    ...options,
+  });
+  await adapter.initialize(chat);
+  await adapter.handleWebhook(
+    new Request("https://example.com/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(update),
+    })
+  );
+  const processMessage = chat.processMessage as ReturnType<typeof vi.fn>;
+  const parsed = processMessage.mock.calls[0]?.[2] as Message | undefined;
+  if (!parsed) {
+    throw new Error(
+      `No message delivered for Telegram update ${update.update_id}`
     );
-    const chat = createMockChatInstance({
-      logger: mockLogger,
-      state: createMockState(),
-      userName: "mybot",
-    });
-    const adapter = createTelegramAdapter({
-      botToken: "token",
-      mode: "webhook",
-      logger: mockLogger,
-      userName: "mybot",
-      ...(options.mentionOnReply === undefined
-        ? {}
-        : { mentionOnReply: options.mentionOnReply }),
-    });
-    await adapter.initialize(chat);
-
-    await adapter.handleWebhook(
-      new Request("https://example.com/webhook", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          update_id: 1,
-          message: sampleMessage({
-            chat: { id: -100123, type: "supergroup", title: "General" },
-            text: "and the second one?",
-            ...(options.messageThreadId === undefined
-              ? {}
-              : { message_thread_id: options.messageThreadId }),
-            ...(options.isTopicMessage ? { is_topic_message: true } : {}),
-            ...(options.fromBot
-              ? {
-                  from: {
-                    id: BOT_USER_ID,
-                    is_bot: true,
-                    first_name: "Bot",
-                    username: "mybot",
-                  },
-                }
-              : {}),
-            reply_to_message: sampleMessage({
-              message_id: options.replyToMessageId ?? 5,
-              chat: { id: -100123, type: "supergroup", title: "General" },
-              from: options.replyFromBot
-                ? {
-                    id: BOT_USER_ID,
-                    is_bot: true,
-                    first_name: "Bot",
-                    username: "mybot",
-                  }
-                : {
-                    id: 777,
-                    is_bot: false,
-                    first_name: "Someone",
-                    username: "someone",
-                  },
-            }),
-          }),
-        }),
-      })
-    );
-
-    const processMessage = chat.processMessage as ReturnType<typeof vi.fn>;
-    const call = processMessage.mock.calls[0] as
-      | [unknown, string, { isMention?: boolean }]
-      | undefined;
-    return call?.[2];
   }
+  return parsed;
+}
+
+describe("mentionOnReply", () => {
+  const bot = updates.groupReply.message.reply_to_message.from;
 
   it("counts a reply to the bot as a mention when enabled", async () => {
-    const parsed = await deliverReply({
+    const parsed = await deliverMessage(updates.groupReply, {
       mentionOnReply: true,
-      replyFromBot: true,
     });
-    expect(parsed?.isMention).toBe(true);
+    expect(parsed.isMention).toBe(true);
   });
 
   it("ignores a reply to somebody else", async () => {
-    const parsed = await deliverReply({
+    const parsed = await deliverMessage(updates.nestedSupergroupReply, {
       mentionOnReply: true,
-      replyFromBot: false,
     });
-    expect(parsed?.isMention).toBe(false);
+    expect(parsed.isMention).toBe(false);
   });
 
   it("stays off by default so existing bots keep mention-only behaviour", async () => {
-    const parsed = await deliverReply({ replyFromBot: true });
-    expect(parsed?.isMention).toBe(false);
+    const parsed = await deliverMessage(updates.groupReply);
+    expect(parsed.isMention).toBe(false);
   });
 
   it("ignores a forum topic's implicit reply to the bot's topic-creation message", async () => {
-    // In forum topics every message carries reply_to_message pointing at the
-    // topic-creation service message, whose message_id equals
-    // message_thread_id. When the bot created the topic that must not turn
-    // every message in the topic into a mention.
-    const parsed = await deliverReply({
+    const parsed = await deliverMessage(updates.implicitTopicReply, {
       mentionOnReply: true,
-      replyFromBot: true,
-      isTopicMessage: true,
-      messageThreadId: 5,
-      replyToMessageId: 5,
     });
-    expect(parsed?.isMention).toBe(false);
+    expect(parsed.isMention).toBe(false);
+    expect(parsed.threadId).toBe("telegram:-1001000000002:200");
   });
 
   it("counts an explicit reply to the bot inside a forum topic", async () => {
-    const parsed = await deliverReply({
-      mentionOnReply: true,
-      replyFromBot: true,
-      isTopicMessage: true,
-      messageThreadId: 5,
-      replyToMessageId: 42,
-    });
-    expect(parsed?.isMention).toBe(true);
-  });
-
-  it("counts a reply to the bot in a regular supergroup reply thread", async () => {
-    // Outside forums, Telegram also sets message_thread_id on a reply to
-    // identify the reply thread, and omits is_topic_message. A direct reply to
-    // the thread's root must still count, even though message_thread_id
-    // equals reply_to_message.message_id.
-    const parsed = await deliverReply({
-      mentionOnReply: true,
-      replyFromBot: true,
-      messageThreadId: 5,
-      replyToMessageId: 5,
-    });
-    expect(parsed?.isMention).toBe(true);
+    const topic = updates.implicitTopicReply.message;
+    const parsed = await deliverMessage(
+      {
+        ...updates.implicitTopicReply,
+        message: {
+          ...topic,
+          reply_to_message: {
+            ...updates.groupReply.message.reply_to_message,
+            chat: topic.chat,
+            message_id: 210,
+            message_thread_id: topic.message_thread_id,
+            is_topic_message: true,
+          },
+        },
+      },
+      { mentionOnReply: true }
+    );
+    expect(parsed.isMention).toBe(true);
   });
 
   it("does not flag the bot's own reply to one of its messages", async () => {
-    // The Bot API echoes outbound sends back; the echoed message replies to
-    // the bot's earlier message but is authored by the bot itself, and must
-    // not be parsed (and cached) as a mention.
-    const parsed = await deliverReply({
-      mentionOnReply: true,
-      replyFromBot: true,
-      fromBot: true,
-    });
-    expect(parsed?.isMention).toBe(false);
+    const parsed = await deliverMessage(
+      {
+        ...updates.groupReply,
+        message: { ...updates.groupReply.message, from: bot },
+      },
+      { mentionOnReply: true }
+    );
+    expect(parsed.isMention).toBe(false);
   });
 
   it("recovers bot identity while polling after a failed startup getMe", async () => {
@@ -8921,43 +8838,12 @@ describe("mentionOnReply", () => {
         if (getMeCalls === 1) {
           return Promise.reject(new Error("getMe outage"));
         }
-        return Promise.resolve(
-          telegramOk({
-            id: BOT_USER_ID,
-            is_bot: true,
-            first_name: "Bot",
-            username: "mybot",
-          })
-        );
+        return Promise.resolve(telegramOk(bot));
       }
       if (url.includes("/getUpdates")) {
         getUpdatesCalls += 1;
         if (getUpdatesCalls === 1) {
-          return Promise.resolve(
-            telegramOk([
-              {
-                update_id: 10,
-                message: sampleMessage({
-                  chat: { id: -100123, type: "supergroup", title: "General" },
-                  text: "and the second one?",
-                  reply_to_message: sampleMessage({
-                    message_id: 5,
-                    chat: {
-                      id: -100123,
-                      type: "supergroup",
-                      title: "General",
-                    },
-                    from: {
-                      id: BOT_USER_ID,
-                      is_bot: true,
-                      first_name: "Bot",
-                      username: "mybot",
-                    },
-                  }),
-                }),
-              },
-            ])
-          );
+          return Promise.resolve(telegramOk([updates.groupReply]));
         }
         return new Promise<Response>((_resolve, reject) => {
           const signal = init?.signal;
@@ -8981,10 +8867,10 @@ describe("mentionOnReply", () => {
       botToken: "token",
       mode: "webhook",
       logger: mockLogger,
-      userName: "mybot",
+      userName: bot.username,
       mentionOnReply: true,
     });
-    const chat = createMockChat();
+    const chat = createMockChat({ userName: bot.username });
 
     await adapter.initialize(chat);
     expect(adapter.botUserId).toBeUndefined();
@@ -9000,7 +8886,7 @@ describe("mentionOnReply", () => {
     await adapter.stopPolling();
 
     expect(getMeCalls).toBe(2);
-    expect(adapter.botUserId).toBe(String(BOT_USER_ID));
+    expect(adapter.botUserId).toBe(String(bot.id));
     const parsed = processMessage.mock.calls[0]?.[2] as
       | { isMention?: boolean }
       | undefined;
@@ -9009,335 +8895,124 @@ describe("mentionOnReply", () => {
 });
 
 describe("sticker messages", () => {
-  async function parseText(overrides: Partial<TelegramMessage>) {
-    mockFetch.mockResolvedValue(
-      telegramOk({
-        id: 8981792219,
-        is_bot: true,
-        first_name: "Bot",
-        username: "mybot",
-      })
-    );
-    const chat = createMockChatInstance({
-      logger: mockLogger,
-      state: createMockState(),
-      userName: "mybot",
-    });
-    const adapter = createTelegramAdapter({
-      botToken: "token",
-      mode: "webhook",
-      logger: mockLogger,
-      userName: "mybot",
-    });
-    await adapter.initialize(chat);
-
-    await adapter.handleWebhook(
-      new Request("https://example.com/webhook", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          update_id: 1,
-          message: sampleMessage({ text: undefined, ...overrides }),
-        }),
-      })
-    );
-
-    const processMessage = chat.processMessage as ReturnType<typeof vi.fn>;
-    const call = processMessage.mock.calls[0] as
-      | [unknown, string, { text?: string }]
-      | undefined;
-    return call?.[2]?.text;
-  }
-
   it("represents a sticker by the emoji it stands for", async () => {
-    const text = await parseText({
-      sticker: {
-        emoji: "😀",
-        file_id: "sticker-file",
-        file_unique_id: "sticker-unique",
-      },
-    });
-
-    expect(text).toBe("😀");
+    const parsed = await deliverMessage(updates.sticker);
+    expect(parsed.text).toBe("😀");
   });
 
   it("falls back to the set name when the emoji is missing", async () => {
-    const text = await parseText({
-      sticker: {
-        set_name: "CorgiPack",
-        file_id: "sticker-file",
-        file_unique_id: "sticker-unique",
+    const parsed = await deliverMessage({
+      ...updates.sticker,
+      message: {
+        ...updates.sticker.message,
+        sticker: { ...updates.sticker.message.sticker, emoji: undefined },
       },
     });
-
-    expect(text).toBe("CorgiPack");
+    expect(parsed.text).toBe("TestPack");
   });
 
   it("never delivers a sticker as an empty message", async () => {
-    const text = await parseText({
-      sticker: {
-        file_id: "sticker-file",
-        file_unique_id: "sticker-unique",
+    const parsed = await deliverMessage({
+      ...updates.sticker,
+      message: {
+        ...updates.sticker.message,
+        sticker: {
+          ...updates.sticker.message.sticker,
+          emoji: undefined,
+          set_name: undefined,
+        },
       },
     });
-
-    expect(text).toBe("sticker");
+    expect(parsed.text).toBe("sticker");
   });
 });
 
 describe("sticker and animation attachments", () => {
-  async function parseMedia(overrides: Partial<TelegramMessage>) {
-    mockFetch.mockResolvedValue(
-      telegramOk({
-        id: 8981792219,
-        is_bot: true,
-        first_name: "Bot",
-        username: "mybot",
-      })
-    );
-    const chat = createMockChatInstance({
-      logger: mockLogger,
-      state: createMockState(),
-      userName: "mybot",
-    });
-    const adapter = createTelegramAdapter({
-      botToken: "token",
-      mode: "webhook",
-      logger: mockLogger,
-      userName: "mybot",
-    });
-    await adapter.initialize(chat);
-
-    await adapter.handleWebhook(
-      new Request("https://example.com/webhook", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          update_id: 1,
-          message: sampleMessage({ text: undefined, ...overrides }),
-        }),
-      })
-    );
-
-    const processMessage = chat.processMessage as ReturnType<typeof vi.fn>;
-    const call = processMessage.mock.calls[0] as
-      | [
-          unknown,
-          string,
-          { attachments?: { type: string; mimeType?: string }[] },
-        ]
-      | undefined;
-    return call?.[2]?.attachments ?? [];
-  }
-
-  it("carries a sticker through as an image", async () => {
-    const attachments = await parseMedia({
-      sticker: {
-        emoji: "😀",
-        file_id: "sticker-file",
-        file_unique_id: "sticker-unique",
-        width: 512,
-        height: 512,
+  it.each([
+    ["still", {}, "image", "image/webp"],
+    ["video", { is_video: true }, "video", "video/webm"],
+    ["Lottie", { is_animated: true }, "file", "application/x-tgsticker"],
+  ] as const)("maps the %s sticker to its attachment type", async (_, flags, type, mimeType) => {
+    const parsed = await deliverMessage({
+      ...updates.sticker,
+      message: {
+        ...updates.sticker.message,
+        sticker: { ...updates.sticker.message.sticker, ...flags },
       },
     });
-
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0]?.type).toBe("image");
-    expect(attachments[0]?.mimeType).toBe("image/webp");
-  });
-
-  it("carries a video sticker through as a video", async () => {
-    const attachments = await parseMedia({
-      sticker: {
-        emoji: "🔥",
-        file_id: "sticker-file",
-        file_unique_id: "sticker-unique",
-        is_video: true,
-      },
-    });
-
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0]?.type).toBe("video");
-    expect(attachments[0]?.mimeType).toBe("video/webm");
-  });
-
-  it("carries a Lottie sticker through as a file", async () => {
-    const attachments = await parseMedia({
-      sticker: {
-        emoji: "🎉",
-        file_id: "sticker-file",
-        file_unique_id: "sticker-unique",
-        is_animated: true,
-      },
-    });
-
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0]?.type).toBe("file");
-    expect(attachments[0]?.mimeType).toBe("application/x-tgsticker");
+    expect(parsed.attachments).toMatchObject([{ type, mimeType }]);
   });
 
   it("carries an animation through as a single video attachment", async () => {
-    // Telegram sets `document` alongside `animation` for backward
-    // compatibility — the same file must not surface twice.
-    const attachments = await parseMedia({
-      animation: {
-        file_id: "animation-file",
-        file_unique_id: "animation-unique",
-        mime_type: "video/mp4",
-        file_name: "cat.mp4",
-      },
-      document: {
-        file_id: "animation-file",
-        file_unique_id: "animation-unique",
-        mime_type: "video/mp4",
-        file_name: "cat.mp4",
-      },
-    });
-
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0]?.type).toBe("video");
-    expect(attachments[0]?.mimeType).toBe("video/mp4");
+    // Telegram also sends the same file as a document for backward compatibility.
+    const parsed = await deliverMessage(updates.animation);
+    expect(parsed.attachments).toMatchObject([
+      { type: "video", mimeType: "video/mp4" },
+    ]);
   });
 
   it("still carries a plain document through as a file", async () => {
-    const attachments = await parseMedia({
-      document: {
-        file_id: "document-file",
-        file_unique_id: "document-unique",
-        mime_type: "application/pdf",
-        file_name: "report.pdf",
-      },
+    const parsed = await deliverMessage({
+      update_id: 1,
+      message: sampleMessage({
+        text: undefined,
+        document: {
+          file_id: "document-file",
+          file_unique_id: "document-unique",
+          mime_type: "application/pdf",
+          file_name: "report.pdf",
+        },
+      }),
     });
-
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0]?.type).toBe("file");
-    expect(attachments[0]?.mimeType).toBe("application/pdf");
+    expect(parsed.attachments).toMatchObject([
+      { type: "file", mimeType: "application/pdf" },
+    ]);
   });
 });
 
 describe("non-file content", () => {
-  async function parseContent(overrides: Partial<TelegramMessage>) {
-    mockFetch.mockResolvedValue(
-      telegramOk({
-        id: 8981792219,
-        is_bot: true,
-        first_name: "Bot",
-        username: "mybot",
-      })
-    );
-    const chat = createMockChatInstance({
-      logger: mockLogger,
-      state: createMockState(),
-      userName: "mybot",
+  it.each([
+    ["location", "📍 52.520008, 13.404954"],
+    ["venue", "📍 Brandenburg Gate, Pariser Platz, 10117 Berlin"],
+    ["contact", "👤 Ada +15550100123"],
+    ["poll", "📊 Lunch or dinner?"],
+    ["dice", "🎲 4"],
+    ["game", "🎮 Corsairs"],
+    ["invoice", "🧾 Yearly plan — 49.99 USD"],
+    ["story", "📖 Story"],
+  ] as const)("describes a %s message", async (key, expected) => {
+    const parsed = await deliverMessage(updates[key]);
+    expect(parsed.text).toBe(expected);
+  });
+
+  it("includes the contact's last name when present", async () => {
+    const parsed = await deliverMessage({
+      ...updates.contact,
+      message: {
+        ...updates.contact.message,
+        contact: { ...updates.contact.message.contact, last_name: "Lovelace" },
+      },
     });
-    const adapter = createTelegramAdapter({
-      botToken: "token",
-      mode: "webhook",
-      logger: mockLogger,
-      userName: "mybot",
+    expect(parsed.text).toBe("👤 Ada Lovelace +15550100123");
+  });
+
+  it.each([
+    ["JPY", 5000, "5000 JPY"],
+    ["XTR", 250, "250 XTR"],
+    ["BHD", 5000, "5.000 BHD"],
+  ])("scales invoice amounts for %s", async (currency, amount, expected) => {
+    const parsed = await deliverMessage({
+      ...updates.invoice,
+      message: {
+        ...updates.invoice.message,
+        invoice: {
+          ...updates.invoice.message.invoice,
+          currency,
+          total_amount: amount,
+        },
+      },
     });
-    await adapter.initialize(chat);
-
-    await adapter.handleWebhook(
-      new Request("https://example.com/webhook", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          update_id: 1,
-          message: sampleMessage({ text: undefined, ...overrides }),
-        }),
-      })
-    );
-
-    const processMessage = chat.processMessage as ReturnType<typeof vi.fn>;
-    const call = processMessage.mock.calls[0] as
-      | [unknown, string, { text?: string }]
-      | undefined;
-    return call?.[2]?.text;
-  }
-
-  it("describes a shared location", async () => {
-    expect(
-      await parseContent({ location: { latitude: 55.75, longitude: 37.61 } })
-    ).toBe("📍 55.75, 37.61");
-  });
-
-  it("describes a venue by name and address", async () => {
-    expect(
-      await parseContent({
-        venue: {
-          title: "Central Library",
-          address: "12 Main St",
-          location: { latitude: 55.75, longitude: 37.61 },
-        },
-        // Telegram sets the top-level location on every venue message for
-        // backward compatibility; the venue description must still win.
-        location: { latitude: 55.75, longitude: 37.61 },
-      })
-    ).toBe("📍 Central Library, 12 Main St");
-  });
-
-  it("describes a shared contact", async () => {
-    expect(
-      await parseContent({
-        contact: {
-          first_name: "Ada",
-          last_name: "Lovelace",
-          phone_number: "+15551234567",
-        },
-      })
-    ).toBe("👤 Ada Lovelace +15551234567");
-  });
-
-  it("describes a poll by its question", async () => {
-    expect(
-      await parseContent({ poll: { id: "1", question: "Lunch or dinner?" } })
-    ).toBe("📊 Lunch or dinner?");
-  });
-
-  it("describes a dice roll", async () => {
-    expect(await parseContent({ dice: { emoji: "🎲", value: 4 } })).toBe(
-      "🎲 4"
-    );
-  });
-
-  it("describes a game by its title", async () => {
-    expect(await parseContent({ game: { title: "Corsairs" } })).toBe(
-      "🎮 Corsairs"
-    );
-  });
-
-  it("describes an invoice with its amount", async () => {
-    expect(
-      await parseContent({
-        invoice: { title: "Yearly plan", total_amount: 4999, currency: "USD" },
-      })
-    ).toBe("🧾 Yearly plan — 49.99 USD");
-  });
-
-  it("keeps zero-exponent invoice currencies in whole units", async () => {
-    expect(
-      await parseContent({
-        invoice: { title: "Yearly plan", total_amount: 5000, currency: "JPY" },
-      })
-    ).toBe("🧾 Yearly plan — 5000 JPY");
-    expect(
-      await parseContent({
-        invoice: { title: "Boost", total_amount: 250, currency: "XTR" },
-      })
-    ).toBe("🧾 Boost — 250 XTR");
-  });
-
-  it("scales three-exponent invoice currencies by a thousand", async () => {
-    expect(
-      await parseContent({
-        invoice: { title: "Yearly plan", total_amount: 5000, currency: "BHD" },
-      })
-    ).toBe("🧾 Yearly plan — 5.000 BHD");
-  });
-
-  it("marks a shared story", async () => {
-    expect(await parseContent({ story: { id: 7 } })).toBe("📖 Story");
+    expect(parsed.text).toBe(`🧾 Yearly plan — ${expected}`);
   });
 });
 
@@ -9905,27 +9580,36 @@ describe("Telegram Business mode", () => {
       new Request("https://example.com/webhooks/telegram", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          update_id: 1,
-          business_connection: sampleBusinessConnection,
-        }),
-      }),
-      { waitUntil }
-    );
-    await instanceB.handleWebhook(
-      new Request("https://example.com/webhooks/telegram", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          update_id: 2,
-          business_message: sampleBusinessMessage(),
-        }),
+        body: JSON.stringify(updates.businessConnection),
       }),
       { waitUntil }
     );
     await Promise.all(pendingTasks);
+    for (const update of [
+      updates.businessMessage,
+      updates.editedBusinessMessage,
+    ]) {
+      await instanceB.handleWebhook(
+        new Request("https://example.com/webhooks/telegram", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(update),
+        }),
+        { waitUntil }
+      );
+      await Promise.all(pendingTasks);
+    }
 
-    expect(chatB.processMessage).toHaveBeenCalledTimes(1);
+    expect(chatB.processMessage).toHaveBeenCalledTimes(2);
+    expect(chatB.processMessage).toHaveBeenLastCalledWith(
+      instanceB,
+      "telegram:biz:conn-example-abc:100000001",
+      expect.objectContaining({
+        text: "Hi, I need help with my order #4821",
+        metadata: expect.objectContaining({ edited: true }),
+      }),
+      expect.anything()
+    );
     expect(telegramMethods()).not.toContain("getBusinessConnection");
   });
 
@@ -10040,14 +9724,11 @@ describe("Telegram Business mode", () => {
   it("skips outgoing business messages the bot sent on behalf of the account", async () => {
     mockFetch
       .mockResolvedValueOnce(
-        telegramOk({
-          id: 999,
-          is_bot: true,
-          first_name: "Bot",
-          username: "mybot",
-        })
+        telegramOk(updates.businessBotEcho.business_message.sender_business_bot)
       )
-      .mockResolvedValue(telegramOk(true));
+      .mockResolvedValueOnce(
+        telegramOk(updates.businessConnection.business_connection)
+      );
 
     const adapter = createTelegramAdapter({
       allowUnverifiedWebhooks: true,
@@ -10065,20 +9746,7 @@ describe("Telegram Business mode", () => {
       new Request("https://example.com/webhooks/telegram", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          update_id: 1,
-          business_connection: sampleBusinessConnection,
-          business_message: sampleBusinessMessage({
-            from: sampleBusinessConnection.user,
-            sender_business_bot: {
-              id: 999,
-              is_bot: true,
-              first_name: "Bot",
-              username: "mybot",
-            },
-            text: "Thanks, looking into it",
-          }),
-        }),
+        body: JSON.stringify(updates.businessBotEcho),
       }),
       {
         waitUntil: (task: Promise<unknown>) => {
@@ -10248,18 +9916,27 @@ const SPLIT_TABLE_HEADER_LINE = /^Name\s+\|\s+Value\s*$/;
 // coverage instrumentation.
 describe("longMessages: split", { timeout: 20_000 }, () => {
   const converter = new TelegramFormatConverter();
+  // Pad a few distinct blocks to cross the real limits without parsing
+  // hundreds of headings, list items and paragraphs for every send.
   const ISSUE_MARKDOWN = Array.from(
-    { length: 200 },
+    { length: 18 },
     (_, index) =>
-      `## Section ${index + 1}\n\n- Result with punctuation: value_${index}.`
+      `## Section ${index + 1}\n\n- Result with punctuation: ${"x".repeat(460)} value_${index}.`
   ).join("\n\n");
   // About 12k characters of plain words, so three regular messages.
   const WORDS = Array.from({ length: 2000 }, (_, index) => `w${index}`);
-  // About 60k characters, so two rich messages.
-  const PARAGRAPHS = Array.from(
-    { length: 1200 },
-    (_, index) => `Paragraph ${index} with some filler text to pad it out.`
-  );
+
+  function richParagraphs(count: number): string[] {
+    const paragraphs = Array.from({ length: count }, (_, index) =>
+      `Paragraph ${index} with filler. `.padEnd(2046, "x")
+    );
+    // With blank lines and a final newline, 16 paragraphs render to 32,767
+    // characters. The emoji fills the last code point but takes two UTF-16 units.
+    paragraphs[0] += "😀";
+    return paragraphs;
+  }
+
+  const PARAGRAPHS = richParagraphs(24);
 
   interface SentCall {
     body: {
@@ -10450,6 +10127,9 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
         TELEGRAM_RICH_MESSAGE_LIMIT
       );
     }
+    expect(Array.from(parts[0] ?? "")).toHaveLength(
+      TELEGRAM_RICH_MESSAGE_LIMIT
+    );
     // Every paragraph arrives once, in order, with nothing truncated.
     expect(parts.flatMap((part) => part.trim().split("\n\n"))).toEqual(
       PARAGRAPHS
@@ -10460,7 +10140,7 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
     mockTelegram({ rich: true });
     const { adapter } = await createSplitAdapter();
     // Extra blank lines make the source longer than it renders.
-    const markdown = PARAGRAPHS.slice(0, 600).join("\n\n\n\n\n\n\n\n\n\n");
+    const markdown = PARAGRAPHS.slice(0, 16).join("\n\n\n");
     const reserialized = stringifyMarkdown(parseMarkdown(markdown));
     expect(Array.from(markdown).length).toBeGreaterThan(
       TELEGRAM_RICH_MESSAGE_LIMIT
@@ -10479,10 +10159,7 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
     mockTelegram({ rich: true });
     const { adapter } = await createSplitAdapter();
     // Re-rendering escapes every underscore, which makes it longer.
-    const markdown = Array.from(
-      { length: 3000 },
-      (_, index) => `id_${index}_x`
-    ).join(" ");
+    const markdown = "id_0_x".padEnd(TELEGRAM_RICH_MESSAGE_LIMIT - 1, "x");
     expect(Array.from(markdown).length).toBeLessThanOrEqual(
       TELEGRAM_RICH_MESSAGE_LIMIT
     );
@@ -10738,8 +10415,8 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
     mockTelegram();
     const { adapter } = await createSplitAdapter();
     const rows = Array.from(
-      { length: 400 },
-      (_, index) => `| row ${index} | value ${index} |`
+      { length: 80 },
+      (_, index) => `| row ${index} | value ${index} ${"x".repeat(100)} |`
     );
 
     await adapter.postMessage("telegram:123", {
@@ -10758,7 +10435,7 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
       bodyLines.push(...lines.slice(3, -1));
     }
     expect(bodyLines.map((line) => line.split("|")[0]?.trim())).toEqual(
-      Array.from({ length: 400 }, (_, index) => `row ${index}`)
+      rows.map((_, index) => `row ${index}`)
     );
   });
 
@@ -10809,11 +10486,7 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
             : undefined,
       });
       const { adapter, sleep } = await createSplitAdapter();
-      // About 90k characters, so three rich messages.
-      const paragraphs = Array.from(
-        { length: 1800 },
-        (_, index) => `Paragraph ${index} with some filler text to pad it out.`
-      );
+      const paragraphs = richParagraphs(36);
 
       await adapter.postMessage("telegram:123", {
         markdown: paragraphs.join("\n\n"),
@@ -11197,24 +10870,14 @@ describe("inbound markdown parsing", () => {
     );
   });
 
-  it.each([
-    ["too many emphasis markers", "*a".repeat(8192)],
-    ["nesting too deep", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ])("keeps a webhook message with %s as plain text", async (_label, text) => {
+  it.each(
+    Object.values(markdownFallbackCases)
+  )("keeps a webhook message with %s as plain text", async (_label, text) => {
     const { messages, status } = await deliver({ text });
     expect(status).toBe(200);
     expect(messages).toHaveLength(1);
     const [message] = messages;
 
-    expect(message.text).toBe(text);
-    expect(message.formatted).toEqual({
-      type: "root",
-      children: [
-        { type: "paragraph", children: [{ type: "text", value: text }] },
-      ],
-    });
-    expect(() => JSON.stringify(message.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(text);
   });
 });

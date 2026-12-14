@@ -241,11 +241,11 @@ describe("Streaming Replay Tests", () => {
     let ctx: TeamsTestContext;
     let aiModeEnabled = false;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.clearAllMocks();
       aiModeEnabled = false;
 
-      ctx = createTeamsTestContext(
+      ctx = await createTeamsTestContext(
         { botName: teamsFixtures.botName, appId: teamsFixtures.appId },
         {
           onMention: async (thread, message) => {
@@ -321,11 +321,11 @@ describe("Streaming Replay Tests", () => {
     let ctx: GchatTestContext;
     let aiModeEnabled = false;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.clearAllMocks();
       aiModeEnabled = false;
 
-      ctx = createGchatTestContext(
+      ctx = await createGchatTestContext(
         { botName: gchatFixtures.botName, botUserId: gchatFixtures.botUserId },
         {
           onMention: async (thread, message) => {

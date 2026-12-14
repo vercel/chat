@@ -1,0 +1,113 @@
+---
+title: OpenTelemetry
+description: Run a local bot with console exporters, then enable traces and metrics in an existing app with chat/otel.
+type: guide
+prerequisites:
+  - /docs/usage
+related:
+  - /docs/observability/reference
+  - /docs/observability/vercel
+  - /docs/observability/posthog
+---
+
+Chat SDK uses OpenTelemetry to collect traces and metrics. OpenTelemetry is an open-source observability framework that standardizes how applications collect and export telemetry data.
+
+With Chat SDK, you can trace a message from an incoming webhook to a bot reply, measure handler latency, and monitor failures across conversations.
+
+The [integration guides](/docs/observability/integrations) show how to send telemetry to your preferred observability provider.
+
+## Enable OpenTelemetry
+
+`chat/otel` is part of the `chat` package. It creates spans and records metrics using the providers your application registers. It doesn't choose a backend, set a sampling policy, or export data on its own.
+
+If your server already runs OpenTelemetry, use the same `@opentelemetry/api` version as your providers. Install the optional API peer if it isn't already in your project:
+
+```bash
+pnpm add @opentelemetry/api@^1.9.0
+```
+
+Pass `telemetry` alongside your existing [bot configuration](/docs/usage#configuration-options). Keep your adapters, state, and webhook routes.
+
+```typescript title="src/lib/bot.ts"
+import { Chat } from "chat";
+import { OpenTelemetry } from "chat/otel";
+import { config } from "./config";
+
+export const bot = new Chat({ ...config, telemetry: new OpenTelemetry() });
+```
+
+Here `./config` exports your existing `Chat` options. Initialize a tracer provider and context manager for traces, a meter provider and reader for metrics, or both. Register providers once at server startup, before handling requests. Don't create an exporter in a handler or register a second SDK if your framework already manages it.
+
+## Try it locally
+
+This example uses Node.js 22 or later and sends one in-process request to the [Web adapter](/adapters/official/web). It doesn't start a server or require a messaging account. In an empty directory, install these compatible versions:
+
+```bash
+pnpm add chat @chat-adapter/web @chat-adapter/state-memory @opentelemetry/api@1.9.0 @opentelemetry/sdk-node@0.223.0
+```
+
+Create a script that starts OpenTelemetry before loading the bot. The fixed user and in-memory state are for this local test only.
+
+```javascript title="observe.mjs" lineNumbers
+import { NodeSDK } from "@opentelemetry/sdk-node";
+
+const sdk = new NodeSDK({ serviceName: "chat-demo" });
+sdk.start();
+
+const { Chat } = await import("chat");
+const { OpenTelemetry } = await import("chat/otel");
+const { createMemoryState } = await import("@chat-adapter/state-memory");
+const { createWebAdapter } = await import("@chat-adapter/web");
+
+const web = createWebAdapter({ userName: "demo", getUser: () => ({ id: "local" }) });
+const bot = new Chat({
+  userName: "demo",
+  adapters: { web },
+  state: createMemoryState(),
+  telemetry: new OpenTelemetry(),
+});
+
+bot.onDirectMessage(async (thread) => {
+  await thread.post("Hello!");
+});
+
+try {
+  const response = await bot.webhooks.web(new Request("http://localhost/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }] }],
+    }),
+  }));
+  console.info(await response.text());
+} finally {
+  await bot.shutdown();
+  await sdk.shutdown();
+}
+```
+
+Run the script with console exporters. Shutting down flushes the buffered data when this one-off script ends. Don't shut down the providers after each request in a server.
+
+```bash
+OTEL_TRACES_EXPORTER=console OTEL_METRICS_EXPORTER=console OTEL_LOGS_EXPORTER=none node observe.mjs
+```
+
+## Inspect a trace
+
+Look for `Hello!` in the response stream. Find `chat.webhook`, `chat.processMessage`, `chat.onDirectMessage`, and `chat.thread.post` with the same trace ID. Spans can print in completion order rather than call order.
+
+A webhook span measures the adapter call, not the time until a person sees a reply. Keep your [background task registration](/docs/usage#webhook-routing) in place. A handler can finish after the webhook has responded.
+
+## Inspect metrics
+
+Find `chat.webhook.count` and `chat.handler.duration` in the console output. Run the command again with `OTEL_TRACES_EXPORTER=none`. You should still see metrics, but no Chat SDK spans. See the [metric definitions](/docs/observability/reference#metrics) for labels and units.
+
+## Send data to a backend
+
+Chat SDK uses your application's OpenTelemetry configuration, so you can send traces and metrics to your preferred observability provider. The [integration guides](/docs/observability/integrations) show how to configure exporters and verify that your data is arriving.
+
+To see model and tool calls alongside the handler and post, [combine Chat SDK and AI SDK telemetry](/docs/observability/ai-sdk). The guide includes a local example that needs no model credentials.
+
+## Use a different provider
+
+The core `chat` import doesn't load OpenTelemetry. To supply your own instrumentation, implement the [telemetry interfaces](/docs/observability/reference#provider-interfaces) instead.

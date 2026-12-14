@@ -1,6 +1,6 @@
-import { readFile } from "node:fs/promises";
 import { mockLogger } from "@chat-adapter/tests";
 import { describe, expect, it } from "vitest";
+import appMentions from "../fixtures/app-mentions.json";
 import {
   createSlackAdapter,
   type SlackEvent,
@@ -8,25 +8,7 @@ import {
 } from "./index";
 import { isBotMention, parseSlackWebhookBody } from "./webhook";
 
-const BODY_PATTERN = /body: '((?:[^'\\]|\\.)*)'/g;
 const BOT_USER_ID = "U00FAKEBOT01";
-
-/**
- * The `body` strings logged in sample-messages.md, as raw webhook bodies.
- * Each sample is a `body: '…'` line holding a single-quoted JS string of JSON,
- * so the literal is converted to a JSON string before parsing. The test below
- * asserts the exact list of `app_mention` samples, so a format change that
- * stops these matching fails it rather than passing with nothing checked.
- */
-async function sampleBodies(): Promise<string[]> {
-  const markdown = await readFile(
-    new URL("../sample-messages.md", import.meta.url),
-    { encoding: "utf8" }
-  );
-  return Array.from(markdown.matchAll(BODY_PATTERN), ([, literal]) =>
-    JSON.parse(`"${literal.replace(/\\'/g, "'").replace(/(?<!\\)"/g, '\\"')}"`)
-  );
-}
 
 function createAdapter(botUserId: string) {
   return createSlackAdapter({
@@ -55,16 +37,16 @@ const code = (text: string): SlackMessageBlock => ({
 });
 
 describe("isBotMention", () => {
-  it("classifies captured app_mention payloads like message.isMention", async () => {
+  it("classifies captured app_mention payloads like message.isMention", () => {
     const adapter = createAdapter(BOT_USER_ID);
     const results: { text: string; isMention: boolean }[] = [];
 
-    for (const body of await sampleBodies()) {
-      const payload = parseSlackWebhookBody(body, {
+    for (const body of appMentions) {
+      const payload = parseSlackWebhookBody(JSON.stringify(body), {
         contentType: "application/json",
       });
       if (payload.kind !== "app_mention") {
-        continue;
+        throw new Error(`Expected app_mention, got ${payload.kind}`);
       }
       const isMention = isBotMention(payload.raw, BOT_USER_ID);
       expect(isMention).toBe(

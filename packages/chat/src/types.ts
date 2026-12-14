@@ -10,6 +10,7 @@ import type { Logger, LogLevel } from "./logger";
 import type { Message } from "./message";
 import type { ModalElement, SelectOptionElement } from "./modals";
 import type { PostableObject } from "./postable-object";
+import type { ChatTelemetry } from "./telemetry";
 import type { SerializedThread } from "./thread";
 
 // =============================================================================
@@ -160,6 +161,8 @@ export interface ChatConfig<
    * Defaults to 500ms. Lower values provide smoother updates but may hit rate limits.
    */
   streamingUpdateIntervalMs?: number;
+  /** Optional per-bot traces and metrics. Pass `new OpenTelemetry()` from `chat/otel` to use the app's providers. */
+  telemetry?: ChatTelemetry | undefined;
   /**
    * @deprecated Use {@link ChatConfig.history}.thread instead.
    *
@@ -2391,6 +2394,8 @@ export interface ActionEvent<TRawMessage = unknown> {
   adapter: Adapter;
   /** The message ID containing the card */
   messageId: string;
+  /** Selected option values by multi-select or checkbox input ID. Cleared fields have an empty array. */
+  multiValues?: Record<string, string[]>;
   /**
    * Open a modal/dialog form in response to this action.
    *
@@ -2413,9 +2418,8 @@ export interface ActionEvent<TRawMessage = unknown> {
   /** Optional value/payload from the button */
   value?: string;
   /**
-   * Values of the card's own inputs at the moment the action fired, keyed by
-   * input ID — the same shape as `ModalSubmitEvent.values`. Absent on
-   * platforms that cannot put an input on a card, and on cards that have none.
+   * Single-value inputs at the moment the action fired, keyed by input ID.
+   * Absent when the platform supplies no populated single-value inputs.
    */
   values?: Record<string, string>;
 }
@@ -2488,6 +2492,8 @@ export interface ModalSubmitEvent<TRawMessage = unknown> {
   adapter: Adapter;
   /** The callback ID specified when creating the modal */
   callbackId: string;
+  /** Selected option values by multi-select or checkbox input ID. Cleared fields have an empty array. */
+  multiValues?: Record<string, string[]>;
   /**
    * The private metadata string set when the modal was created.
    * Use this to pass arbitrary context (e.g., JSON) through the modal lifecycle.
@@ -2513,7 +2519,7 @@ export interface ModalSubmitEvent<TRawMessage = unknown> {
   relatedThread?: Thread<Record<string, unknown>, TRawMessage>;
   /** The user who submitted the modal */
   user: Author;
-  /** Form field values keyed by input ID */
+  /** Single-value form fields keyed by input ID. See `multiValues` for arrays. */
   values: Record<string, string>;
   /** Platform-specific view/dialog ID */
   viewId: string;

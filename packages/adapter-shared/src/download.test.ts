@@ -426,11 +426,13 @@ describe("guarded attachment downloads", () => {
   });
 
   it("rejects declared sizes over the limit before reading", async () => {
-    const message = response("abcdef", 200, { "content-length": "10" });
+    const message = response("abc", 200, { "content-length": "10" });
+    const read = vi.spyOn(message, "read");
 
     await expect(readAttachmentBody(message, "test", 5)).rejects.toThrow(
       "Attachment exceeds the download limit"
     );
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("reads declared-size bodies into a single buffer", async () => {

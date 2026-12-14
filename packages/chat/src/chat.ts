@@ -12,12 +12,24 @@ import {
   hasChatSingleton,
   setChatSingleton,
 } from "./chat-singleton";
-import { runInConversation } from "./context";
+import {
+  claimTracedDelivery,
+  type Delivery,
+  runAsOwnDelivery,
+  runInConversation,
+  runInTracedDelivery,
+} from "./context";
 import { HistoryApiImpl } from "./history";
 import { isJSX, toModalElement } from "./jsx-runtime";
 import { Message, type SerializedMessage, setMessageAdapter } from "./message";
 import type { ModalElement } from "./modals";
 import { createReviver } from "./reviver";
+import {
+  type ChatTelemetry,
+  type ChatTelemetryEvent,
+  runDetached,
+  traceOperation,
+} from "./telemetry";
 import { type SerializedThread, ThreadImpl } from "./thread";
 import { ThreadHistoryCache } from "./thread-history";
 import type {
@@ -313,6 +325,7 @@ export class Chat<
   private readonly _stateAdapter: StateAdapter;
   private readonly userName: string;
   private readonly logger: Logger;
+  readonly telemetry?: ChatTelemetry;
   private readonly _streamingUpdateIntervalMs: number;
   private readonly _fallbackStreamingPlaceholderText: string | null | undefined;
   private readonly _dedupeTtlMs: number;
@@ -375,6 +388,7 @@ export class Chat<
 
   constructor(config: ChatConfig<TAdapters>) {
     this.userName = config.userName;
+    this.telemetry = config.telemetry;
     this._stateAdapter = config.state;
     this.adapters = new Map();
     this._streamingUpdateIntervalMs = config.streamingUpdateIntervalMs ?? 500;
@@ -480,8 +494,29 @@ export class Chat<
     for (const [name, adapter] of Object.entries(config.adapters)) {
       this.adapters.set(name, adapter);
       // Create webhook handler for each adapter
-      webhooks[name] = (request: Request, options?: WebhookOptions) =>
-        this.handleWebhook(name, request, options);
+      webhooks[name] = async (request: Request, options?: WebhookOptions) => {
+        // Initialize before the span starts: listeners that adapters start
+        // during initialize() outlive this request and keep the context they
+        // were started in.
+        let initFailure: { error: unknown } | undefined;
+        try {
+          await this.ensureInitialized();
+        } catch (error) {
+          initFailure = { error };
+        }
+        return await traceOperation(
+          this.telemetry,
+          "chat.webhook",
+          { "chat.platform": adapter.name },
+          async () => {
+            if (initFailure) {
+              throw initFailure.error;
+            }
+            return await this.handleWebhook(name, request, options);
+          },
+          (response) => ({ "http.response.status_code": response.status })
+        );
+      };
     }
     this.webhooks = webhooks as Webhooks<TAdapters>;
 
@@ -492,22 +527,19 @@ export class Chat<
 
   /**
    * Handle a webhook request for a specific adapter.
-   * Automatically initializes adapters on first call.
+   * The webhook handlers initialize the chat instance before calling this.
    */
   private async handleWebhook(
     adapterName: string,
     request: Request,
     options?: WebhookOptions
   ): Promise<Response> {
-    // Ensure initialization
-    await this.ensureInitialized();
-
     const adapter = this.adapters.get(adapterName);
     if (!adapter) {
       return new Response(`Unknown adapter: ${adapterName}`, { status: 404 });
     }
 
-    return adapter.handleWebhook(request, options);
+    return await adapter.handleWebhook(request, options);
   }
 
   /**
@@ -524,15 +556,17 @@ export class Chat<
     // instead of every later webhook rejecting with the first error (#922).
     if (!this.initPromise) {
       this.logger.info("Initializing chat instance...");
-      const attempt = this._stateAdapter
-        .connect()
-        .catch((error: unknown) => {
-          if (this.initPromise === attempt) {
-            this.initPromise = null;
-          }
-          throw error;
-        })
-        .then(() => this.doInitialize());
+      const attempt: Promise<void> = runDetached(this.telemetry, () =>
+        this._stateAdapter
+          .connect()
+          .catch((error: unknown) => {
+            if (this.initPromise === attempt) {
+              this.initPromise = null;
+            }
+            throw error;
+          })
+          .then(() => this.doInitialize())
+      );
       this.initPromise = attempt;
     }
 
@@ -1126,19 +1160,21 @@ export class Chat<
     messageOrFactory: Message | (() => Promise<Message>),
     options?: WebhookOptions
   ): Promise<void> {
-    const task = (async () => {
+    const task = this.traceMessage(adapter, async (delivery) => {
       const message =
         typeof messageOrFactory === "function"
           ? await messageOrFactory()
           : messageOrFactory;
       if (options?.deduplicate === false) {
         await runInConversation(threadId, () =>
-          this.routeIncomingMessage(adapter, threadId, message, false)
+          this.routeIncomingMessage(adapter, threadId, message, delivery, false)
         );
-      } else {
-        await this.handleIncomingMessage(adapter, threadId, message);
+        return;
       }
-    })();
+      await runInTracedDelivery(this, delivery, () =>
+        this.handleIncomingMessage(adapter, threadId, message)
+      );
+    });
 
     // Keep existing fulfilled waitUntil semantics by default while logging.
     // The returned task itself still rejects so streaming adapters (e.g.
@@ -1173,16 +1209,21 @@ export class Chat<
     ): Promise<Message | undefined> =>
       typeof value === "function" ? await value() : value;
 
-    const task = (async () => {
-      const message = (await resolve(event.message)) as Message;
-      const previousMessage = await resolve(event.previousMessage);
-      await this.handleMessageUpdated(
-        adapter,
-        threadId,
-        message,
-        previousMessage
-      );
-    })();
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processMessageUpdated",
+      { "chat.platform": adapter.name, "chat.event": "message_updated" },
+      async () => {
+        const message = (await resolve(event.message)) as Message;
+        const previousMessage = await resolve(event.previousMessage);
+        await this.handleMessageUpdated(
+          adapter,
+          threadId,
+          message,
+          previousMessage
+        );
+      }
+    );
 
     const tracked = task.catch((err) => {
       this.logger.error("Message update processing error", {
@@ -1209,7 +1250,12 @@ export class Chat<
     },
     options?: WebhookOptions
   ): Promise<void> {
-    const task = this.handleMessageDeleted(event);
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processMessageDeleted",
+      { "chat.platform": event.adapter.name, "chat.event": "message_deleted" },
+      () => this.handleMessageDeleted(event)
+    );
 
     const tracked = task.catch((err) => {
       this.logger.error("Message delete processing error", {
@@ -1234,8 +1280,15 @@ export class Chat<
     event: Omit<ReactionEvent, "adapter" | "thread"> & { adapter?: Adapter },
     options?: WebhookOptions
   ): Promise<void> {
-    const task = runInConversation(event.threadId, () =>
-      this.handleReactionEvent(event)
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processReaction",
+      {
+        "chat.platform": event.adapter?.name ?? "unknown",
+        "chat.event": "reaction",
+      },
+      () =>
+        runInConversation(event.threadId, () => this.handleReactionEvent(event))
     );
     const tracked = task.catch((err) => {
       this.logger.error("Reaction processing error", {
@@ -1259,8 +1312,14 @@ export class Chat<
     event: Omit<ActionEvent, "thread" | "openModal"> & { adapter: Adapter },
     options: WebhookOptions | undefined
   ): Promise<void> {
-    const task = runInConversation(event.threadId, () =>
-      this.handleActionEvent(event, options)
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAction",
+      { "chat.platform": event.adapter.name, "chat.event": "action" },
+      () =>
+        runInConversation(event.threadId, () =>
+          this.handleActionEvent(event, options)
+        )
     );
     const tracked = task.catch((err) => {
       this.logger.error("Action processing error", {
@@ -1281,31 +1340,42 @@ export class Chat<
     event: OptionsLoadEvent,
     _options?: WebhookOptions
   ): Promise<OptionsLoadResult | undefined> {
-    const matchingHandlers = [
-      ...this.optionsLoadHandlers.filter(
-        ({ actionIds }) =>
-          actionIds.length > 0 && actionIds.includes(event.actionId)
-      ),
-      ...this.optionsLoadHandlers.filter(
-        ({ actionIds }) => actionIds.length === 0
-      ),
-    ];
+    return await traceOperation(
+      this.telemetry,
+      "chat.processOptionsLoad",
+      { "chat.platform": event.adapter.name, "chat.event": "options_load" },
+      async () => {
+        const matchingHandlers = [
+          ...this.optionsLoadHandlers.filter(
+            ({ actionIds }) =>
+              actionIds.length > 0 && actionIds.includes(event.actionId)
+          ),
+          ...this.optionsLoadHandlers.filter(
+            ({ actionIds }) => actionIds.length === 0
+          ),
+        ];
 
-    return await runInConversation(undefined, async () => {
-      for (const { handler } of matchingHandlers) {
-        try {
-          const options = await handler(event);
-          if (options) {
-            return options;
+        return await runInConversation(undefined, async () => {
+          for (const { handler } of matchingHandlers) {
+            try {
+              const options = await this.traceHandler(
+                "onOptionsLoad",
+                event.adapter,
+                () => handler(event)
+              );
+              if (options) {
+                return options;
+              }
+            } catch (err) {
+              this.logger.error("Options load handler error", {
+                error: err,
+                actionId: event.actionId,
+              });
+            }
           }
-        } catch (err) {
-          this.logger.error("Options load handler error", {
-            error: err,
-            actionId: event.actionId,
-          });
-        }
+        });
       }
-    });
+    );
   }
 
   async processModalSubmit(
@@ -1316,79 +1386,91 @@ export class Chat<
     contextId?: string,
     options?: WebhookOptions
   ): Promise<ModalResponse | undefined> {
-    const { callbackUrl, relatedThread, relatedMessage, relatedChannel } =
-      await this.retrieveModalContext(event.adapter.name, contextId);
+    return await traceOperation(
+      this.telemetry,
+      "chat.processModalSubmit",
+      { "chat.platform": event.adapter.name, "chat.event": "modal_submit" },
+      async () => {
+        const { callbackUrl, relatedThread, relatedMessage, relatedChannel } =
+          await this.retrieveModalContext(event.adapter.name, contextId);
 
-    const fullEvent: ModalSubmitEvent = {
-      ...event,
-      relatedThread,
-      relatedMessage,
-      relatedChannel,
-    };
+        const fullEvent: ModalSubmitEvent = {
+          ...event,
+          relatedThread,
+          relatedMessage,
+          relatedChannel,
+        };
 
-    const conversationId = relatedThread?.id ?? relatedChannel?.id;
-    const runHandlers = async (): Promise<ModalResponse | undefined> => {
-      for (const { callbackIds, handler } of this.modalSubmitHandlers) {
-        if (
-          callbackIds.length === 0 ||
-          callbackIds.includes(event.callbackId)
-        ) {
-          try {
-            const response = await handler(fullEvent);
-            if (response) {
-              return response;
+        const conversationId = relatedThread?.id ?? relatedChannel?.id;
+        const runHandlers = async (): Promise<ModalResponse | undefined> => {
+          for (const { callbackIds, handler } of this.modalSubmitHandlers) {
+            if (
+              callbackIds.length === 0 ||
+              callbackIds.includes(event.callbackId)
+            ) {
+              try {
+                const response = await this.traceHandler(
+                  "onModalSubmit",
+                  event.adapter,
+                  () => handler(fullEvent)
+                );
+                if (response) {
+                  return response;
+                }
+              } catch (err) {
+                this.logger.error("Modal submit handler error", {
+                  error: err,
+                  callbackId: event.callbackId,
+                });
+              }
             }
-          } catch (err) {
-            this.logger.error("Modal submit handler error", {
-              error: err,
-              callbackId: event.callbackId,
-            });
+          }
+          return;
+        };
+        let result: ModalResponse | undefined;
+        try {
+          result = await runInConversation(conversationId, runHandlers);
+        } finally {
+          if (!modalStaysOpen(result)) {
+            await this.deleteModalContext(event.adapter.name, contextId);
           }
         }
-      }
-      return;
-    };
-    let result: ModalResponse | undefined;
-    try {
-      result = await runInConversation(conversationId, runHandlers);
-    } finally {
-      if (!modalStaysOpen(result)) {
-        await this.deleteModalContext(event.adapter.name, contextId);
-      }
-    }
 
-    if (
-      callbackUrl &&
-      result?.action !== "errors" &&
-      (await this.claimModalCallback(event.adapter.name, contextId))
-    ) {
-      const task = postToCallbackUrl(callbackUrl, {
-        type: "modal_submit",
-        callbackId: event.callbackId,
-        values: event.values,
-        user: { id: event.user.userId, name: event.user.userName },
-      })
-        .then(({ error }) => {
-          if (error) {
-            this.logger.error("Modal callbackUrl POST failed", {
-              callbackOrigin: callbackOrigin(callbackUrl),
-              error,
+        if (
+          callbackUrl &&
+          result?.action !== "errors" &&
+          (await this.claimModalCallback(event.adapter.name, contextId))
+        ) {
+          const task = postToCallbackUrl(callbackUrl, {
+            type: "modal_submit",
+            callbackId: event.callbackId,
+            values: event.values,
+            multiValues: event.multiValues,
+            user: { id: event.user.userId, name: event.user.userName },
+          })
+            .then(({ error }) => {
+              if (error) {
+                this.logger.error("Modal callbackUrl POST failed", {
+                  callbackOrigin: callbackOrigin(callbackUrl),
+                  error,
+                });
+              }
+            })
+            .catch((error) => {
+              this.logger.error("Modal callbackUrl POST failed", {
+                callbackOrigin: callbackOrigin(callbackUrl),
+                error,
+              });
             });
+
+          if (options?.waitUntil) {
+            options.waitUntil(task);
           }
-        })
-        .catch((error) => {
-          this.logger.error("Modal callbackUrl POST failed", {
-            callbackOrigin: callbackOrigin(callbackUrl),
-            error,
-          });
-        });
+        }
 
-      if (options?.waitUntil) {
-        options.waitUntil(task);
+        return result;
       }
-    }
-
-    return result;
+    );
   }
 
   processModalClose(
@@ -1399,34 +1481,41 @@ export class Chat<
     contextId?: string,
     options?: WebhookOptions
   ): void {
-    const task = (async () => {
-      const { relatedThread, relatedMessage, relatedChannel } =
-        await this.retrieveModalContext(event.adapter.name, contextId);
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processModalClose",
+      { "chat.platform": event.adapter.name, "chat.event": "modal_close" },
+      async () => {
+        const { relatedThread, relatedMessage, relatedChannel } =
+          await this.retrieveModalContext(event.adapter.name, contextId);
 
-      const fullEvent: ModalCloseEvent = {
-        ...event,
-        relatedThread,
-        relatedMessage,
-        relatedChannel,
-      };
+        const fullEvent: ModalCloseEvent = {
+          ...event,
+          relatedThread,
+          relatedMessage,
+          relatedChannel,
+        };
 
-      const conversationId = relatedThread?.id ?? relatedChannel?.id;
-      const runHandlers = async () => {
-        for (const { callbackIds, handler } of this.modalCloseHandlers) {
-          if (
-            callbackIds.length === 0 ||
-            callbackIds.includes(event.callbackId)
-          ) {
-            await handler(fullEvent);
+        const conversationId = relatedThread?.id ?? relatedChannel?.id;
+        const runHandlers = async () => {
+          for (const { callbackIds, handler } of this.modalCloseHandlers) {
+            if (
+              callbackIds.length === 0 ||
+              callbackIds.includes(event.callbackId)
+            ) {
+              await this.traceHandler("onModalClose", event.adapter, () =>
+                handler(fullEvent)
+              );
+            }
           }
+        };
+        try {
+          await runInConversation(conversationId, runHandlers);
+        } finally {
+          await this.deleteModalContext(event.adapter.name, contextId);
         }
-      };
-      try {
-        await runInConversation(conversationId, runHandlers);
-      } finally {
-        await this.deleteModalContext(event.adapter.name, contextId);
       }
-    })().catch((err) => {
+    ).catch((err) => {
       this.logger.error("Modal close handler error", {
         error: err,
         callbackId: event.callbackId,
@@ -1449,7 +1538,12 @@ export class Chat<
     },
     options: WebhookOptions | undefined
   ): Promise<void> {
-    const task = this.handleSlashCommandEvent(event, options);
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processSlashCommand",
+      { "chat.platform": event.adapter.name, "chat.event": "slash_command" },
+      () => this.handleSlashCommandEvent(event, options)
+    );
     const tracked = task.catch((err) => {
       this.logger.error("Slash command processing error", {
         error: err,
@@ -1468,11 +1562,24 @@ export class Chat<
     event: AssistantThreadStartedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.threadId, async () => {
-      for (const handler of this.assistantThreadStartedHandlers) {
-        await handler(event);
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAssistantThreadStarted",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "assistant_thread_started",
+      },
+      () =>
+        runInConversation(event.threadId, async () => {
+          for (const handler of this.assistantThreadStartedHandlers) {
+            await this.traceHandler(
+              "onAssistantThreadStarted",
+              event.adapter,
+              () => handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("Assistant thread started handler error", {
         error: err,
         threadId: event.threadId,
@@ -1488,11 +1595,24 @@ export class Chat<
     event: AgentSessionStoppedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.threadId, async () => {
-      for (const handler of this.agentSessionStoppedHandlers) {
-        await handler(event);
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAgentSessionStopped",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "agent_session_stopped",
+      },
+      () =>
+        runInConversation(event.threadId, async () => {
+          for (const handler of this.agentSessionStoppedHandlers) {
+            await this.traceHandler(
+              "onAgentSessionStopped",
+              event.adapter,
+              () => handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("Agent session stopped handler error", {
         error: err,
         threadId: event.threadId,
@@ -1506,11 +1626,24 @@ export class Chat<
     event: AgentSessionTitleChangedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.threadId, async () => {
-      for (const handler of this.agentSessionTitleChangedHandlers) {
-        await handler(event);
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAgentSessionTitleChanged",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "agent_session_title_changed",
+      },
+      () =>
+        runInConversation(event.threadId, async () => {
+          for (const handler of this.agentSessionTitleChangedHandlers) {
+            await this.traceHandler(
+              "onAgentSessionTitleChanged",
+              event.adapter,
+              () => handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("Agent session title changed handler error", {
         error: err,
         threadId: event.threadId,
@@ -1550,11 +1683,24 @@ export class Chat<
     event: AssistantContextChangedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.threadId, async () => {
-      for (const handler of this.assistantContextChangedHandlers) {
-        await handler(event);
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAssistantContextChanged",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "assistant_context_changed",
+      },
+      () =>
+        runInConversation(event.threadId, async () => {
+          for (const handler of this.assistantContextChangedHandlers) {
+            await this.traceHandler(
+              "onAssistantContextChanged",
+              event.adapter,
+              () => handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("Assistant context changed handler error", {
         error: err,
         threadId: event.threadId,
@@ -1570,11 +1716,22 @@ export class Chat<
     event: AppHomeOpenedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.channelId, async () => {
-      for (const handler of this.appHomeOpenedHandlers) {
-        await handler(event);
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAppHomeOpened",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "app_home_opened",
+      },
+      () =>
+        runInConversation(event.channelId, async () => {
+          for (const handler of this.appHomeOpenedHandlers) {
+            await this.traceHandler("onAppHomeOpened", event.adapter, () =>
+              handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("App home opened handler error", {
         error: err,
         userId: event.userId,
@@ -1590,11 +1747,22 @@ export class Chat<
     event: AppContextChangedEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.channelId, async () => {
-      for (const handler of this.appContextChangedHandlers) {
-        await handler(event);
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processAppContextChanged",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "app_context_changed",
+      },
+      () =>
+        runInConversation(event.channelId, async () => {
+          for (const handler of this.appContextChangedHandlers) {
+            await this.traceHandler("onAppContextChanged", event.adapter, () =>
+              handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("App context changed handler error", {
         error: err,
         userId: event.userId,
@@ -1633,11 +1801,22 @@ export class Chat<
     if (handlers.length === 0) {
       return;
     }
-    const task = runInConversation(event.channelId, async () => {
-      for (const handler of handlers) {
-        await handler(event);
-      }
-    }).catch((error) => {
+    const task = traceOperation(
+      this.telemetry,
+      `chat.process${kind}`,
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": kind.toLowerCase(),
+      },
+      () =>
+        runInConversation(event.channelId, async () => {
+          for (const handler of handlers) {
+            await this.traceHandler(`on${kind}`, event.adapter, () =>
+              handler(event)
+            );
+          }
+        })
+    ).catch((error) => {
       this.logger.error(`${kind} handler error`, {
         error,
         conversationId: event.conversationId,
@@ -1652,11 +1831,24 @@ export class Chat<
     event: MemberJoinedChannelEvent,
     options?: WebhookOptions
   ): void {
-    const task = runInConversation(event.channelId, async () => {
-      for (const handler of this.memberJoinedChannelHandlers) {
-        await handler(event);
-      }
-    }).catch((err) => {
+    const task = traceOperation(
+      this.telemetry,
+      "chat.processMemberJoinedChannel",
+      {
+        "chat.platform": event.adapter.name,
+        "chat.event": "member_joined_channel",
+      },
+      () =>
+        runInConversation(event.channelId, async () => {
+          for (const handler of this.memberJoinedChannelHandlers) {
+            await this.traceHandler(
+              "onMemberJoinedChannel",
+              event.adapter,
+              () => handler(event)
+            );
+          }
+        })
+    ).catch((err) => {
       this.logger.error("Member joined channel handler error", {
         error: err,
         channelId: event.channelId,
@@ -1692,6 +1884,7 @@ export class Chat<
       return;
     }
     const channel = new ChannelImpl<TState>({
+      telemetry: this.telemetry,
       id: event.channelId,
       adapter: event.adapter,
       stateAdapter: this._stateAdapter,
@@ -1762,14 +1955,18 @@ export class Chat<
     for (const { commands, handler } of this.slashCommandHandlers) {
       if (commands.length === 0) {
         this.logger.debug("Running catch-all slash command handler");
-        await handler(fullEvent);
+        await this.traceHandler("onSlashCommand", fullEvent.adapter, () =>
+          handler(fullEvent)
+        );
         continue;
       }
       if (commands.includes(event.command)) {
         this.logger.debug("Running matched slash command handler", {
           command: event.command,
         });
-        await handler(fullEvent);
+        await this.traceHandler("onSlashCommand", fullEvent.adapter, () =>
+          handler(fullEvent)
+        );
       }
     }
   }
@@ -1921,7 +2118,7 @@ export class Chat<
       adapter: event.adapter.name,
       actionId: event.actionId,
       value: event.value,
-      user: event.user.userName,
+      userId: event.user.userId,
       messageId: event.messageId,
       threadId: event.threadId,
     });
@@ -1965,6 +2162,13 @@ export class Chat<
             user,
             threadId: event.threadId,
             messageId: event.messageId,
+            ...(resolved.originalValue !== undefined
+              ? { value: resolved.originalValue }
+              : {}),
+            ...(event.values !== undefined &&
+            Object.keys(event.values).length > 0
+              ? { values: event.values }
+              : {}),
           });
         } catch (error) {
           // Without a receipt the receiver cannot verify the click, so skip
@@ -2124,7 +2328,9 @@ export class Chat<
       // If no action ID filter, run handler for all actions
       if (actionIds.length === 0) {
         this.logger.debug("Running catch-all action handler");
-        await handler(fullEvent);
+        await this.traceHandler("onAction", fullEvent.adapter, () =>
+          handler(fullEvent)
+        );
         continue;
       }
 
@@ -2133,7 +2339,9 @@ export class Chat<
         this.logger.debug("Running matched action handler", {
           actionId: event.actionId,
         });
-        await handler(fullEvent);
+        await this.traceHandler("onAction", fullEvent.adapter, () =>
+          handler(fullEvent)
+        );
       }
     }
 
@@ -2199,7 +2407,9 @@ export class Chat<
       // If no emoji filter, run handler for all reactions
       if (emojiFilter.length === 0) {
         this.logger.debug("Running catch-all reaction handler");
-        await handler(fullEvent);
+        await this.traceHandler("onReaction", fullEvent.adapter, () =>
+          handler(fullEvent)
+        );
         continue;
       }
 
@@ -2228,7 +2438,9 @@ export class Chat<
 
       if (matches) {
         this.logger.debug("Running matched reaction handler");
-        await handler(fullEvent);
+        await this.traceHandler("onReaction", fullEvent.adapter, () =>
+          handler(fullEvent)
+        );
       }
     }
   }
@@ -2386,6 +2598,7 @@ export class Chat<
     }
 
     return new ChannelImpl<TState>({
+      telemetry: this.telemetry,
       id: channelId,
       adapter,
       stateAdapter: this._stateAdapter,
@@ -2570,8 +2783,34 @@ export class Chat<
     threadId: string,
     message: Message
   ): Promise<void> {
-    return runInConversation(threadId, () =>
-      this.routeIncomingMessage(adapter, threadId, message)
+    const route = (delivery: Delivery) =>
+      runInConversation(threadId, () =>
+        this.routeIncomingMessage(adapter, threadId, message, delivery)
+      );
+    const traced = claimTracedDelivery(this);
+    return traced ? route(traced) : this.traceMessage(adapter, route);
+  }
+
+  private traceMessage(
+    adapter: Adapter,
+    process: (delivery: Delivery) => Promise<void>
+  ) {
+    const delivery: Delivery = { dropped: false };
+    const dropped = { "chat.outcome": "dropped" };
+    return traceOperation(
+      this.telemetry,
+      "chat.processMessage",
+      {
+        "chat.platform": adapter.name,
+        "chat.event": "message",
+        "chat.concurrency": this._concurrencyStrategy,
+      },
+      () => runAsOwnDelivery(() => process(delivery)),
+      () => (delivery.dropped ? dropped : undefined),
+      (error) =>
+        delivery.rejection !== undefined && error === delivery.rejection
+          ? dropped
+          : undefined
     );
   }
 
@@ -2579,6 +2818,7 @@ export class Chat<
     adapter: Adapter,
     threadId: string,
     message: Message,
+    delivery: Delivery,
     deduplicate = true
   ): Promise<void> {
     setMessageAdapter(message, adapter);
@@ -2604,7 +2844,13 @@ export class Chat<
     const scope = this.resolveConcurrencyScope(adapter);
 
     if (!deduplicate) {
-      await this.dispatchIncomingMessage(adapter, threadId, message, scope);
+      await this.dispatchIncomingMessage(
+        adapter,
+        threadId,
+        message,
+        scope,
+        delivery
+      );
       return;
     }
 
@@ -2615,10 +2861,13 @@ export class Chat<
       `dedupe:${adapter.name}:${message.id}`,
       scope
     );
-    const isFirstProcess = await this._stateAdapter.setIfNotExists(
-      dedupeKey,
-      true,
-      this._dedupeTtlMs
+    const isFirstProcess = await traceOperation(
+      this.telemetry,
+      "chat.deduplicate",
+      { "chat.platform": adapter.name },
+      () =>
+        this._stateAdapter.setIfNotExists(dedupeKey, true, this._dedupeTtlMs),
+      (first) => ({ "chat.duplicate": !first })
     );
     if (!isFirstProcess) {
       this.logger.debug("Skipping duplicate message", {
@@ -2628,14 +2877,21 @@ export class Chat<
       return;
     }
 
-    await this.dispatchIncomingMessage(adapter, threadId, message, scope);
+    await this.dispatchIncomingMessage(
+      adapter,
+      threadId,
+      message,
+      scope,
+      delivery
+    );
   }
 
   private async dispatchIncomingMessage(
     adapter: Adapter,
     threadId: string,
     message: Message,
-    scope: string | undefined
+    scope: string | undefined,
+    delivery: Delivery
   ): Promise<void> {
     // Persist incoming message BEFORE acquiring the lock.
     // If the lock is already held (e.g., bot is processing a previous message),
@@ -2671,13 +2927,14 @@ export class Chat<
         lockKey,
         message,
         strategy,
-        scope
+        scope,
+        delivery
       );
       return;
     }
 
     // Default: 'drop' strategy (original behavior)
-    await this.handleDrop(adapter, threadId, lockKey, message, scope);
+    await this.handleDrop(adapter, threadId, lockKey, message, scope, delivery);
   }
 
   /**
@@ -2723,7 +2980,9 @@ export class Chat<
 
     await runInConversation(threadId, async () => {
       for (const handler of this.messageUpdatedHandlers) {
-        await handler(thread, message, previousMessage);
+        await this.traceHandler("onMessageUpdated", adapter, () =>
+          handler(thread, message, previousMessage)
+        );
       }
     });
   }
@@ -2758,9 +3017,38 @@ export class Chat<
 
     await runInConversation(event.threadId, async () => {
       for (const handler of this.messageDeletedHandlers) {
-        await handler(normalized);
+        await this.traceHandler("onMessageDeleted", event.adapter, () =>
+          handler(normalized)
+        );
       }
     });
+  }
+
+  private record(event: ChatTelemetryEvent) {
+    try {
+      this.telemetry?.record?.(event);
+    } catch {
+      // Telemetry must not affect dispatch or lock cleanup.
+    }
+  }
+
+  private recordEnqueued(adapter: Adapter, depth: number) {
+    this.record({
+      type: "message.enqueued",
+      platform: adapter.name,
+      strategy: this._concurrencyStrategy,
+      depth,
+    });
+  }
+
+  private acquireLock(adapter: Adapter, lockKey: string) {
+    return traceOperation(
+      this.telemetry,
+      "chat.acquireLock",
+      { "chat.platform": adapter.name },
+      () => this._stateAdapter.acquireLock(lockKey, DEFAULT_LOCK_TTL_MS),
+      (lock) => ({ "chat.lock.acquired": Boolean(lock) })
+    );
   }
 
   /**
@@ -2771,12 +3059,10 @@ export class Chat<
     threadId: string,
     lockKey: string,
     message: Message,
-    scope: string | undefined
+    scope: string | undefined,
+    delivery: Delivery
   ): Promise<void> {
-    let lock = await this._stateAdapter.acquireLock(
-      lockKey,
-      DEFAULT_LOCK_TTL_MS
-    );
+    let lock = await this.acquireLock(adapter, lockKey);
     if (!lock) {
       // Legacy onLockConflict support
       const resolution =
@@ -2789,19 +3075,23 @@ export class Chat<
           lockKey,
         });
         await this._stateAdapter.forceReleaseLock(lockKey);
-        lock = await this._stateAdapter.acquireLock(
-          lockKey,
-          DEFAULT_LOCK_TTL_MS
-        );
+        lock = await this.acquireLock(adapter, lockKey);
       }
       if (!lock) {
+        this.record({
+          type: "message.dropped",
+          platform: adapter.name,
+          strategy: "drop",
+          reason: "lock_conflict",
+        });
         this.logger.warn("Could not acquire lock on thread", {
           threadId,
           lockKey,
         });
-        throw new LockError(
+        delivery.rejection = new LockError(
           `Could not acquire lock on thread ${threadId}. Another instance may be processing.`
         );
+        throw delivery.rejection;
       }
     }
 
@@ -2811,7 +3101,7 @@ export class Chat<
       token: lock.token,
     });
 
-    await this.withHeldLock(lock, threadId, lockKey, () =>
+    await this.withHeldLock(adapter, lock, threadId, lockKey, () =>
       this.dispatchToHandlers(adapter, threadId, message, scope)
     );
   }
@@ -2825,16 +3115,14 @@ export class Chat<
     lockKey: string,
     message: Message,
     strategy: "queue" | "debounce" | "burst",
-    scope: string | undefined
+    scope: string | undefined,
+    delivery: Delivery
   ): Promise<void> {
     const { maxQueueSize, queueEntryTtlMs, onQueueFull, debounceMs } =
       this._concurrencyConfig;
 
     // Try to acquire lock
-    const lock = await this._stateAdapter.acquireLock(
-      lockKey,
-      DEFAULT_LOCK_TTL_MS
-    );
+    const lock = await this.acquireLock(adapter, lockKey);
 
     if (!lock) {
       // Lock is busy — enqueue this message for later processing
@@ -2846,6 +3134,13 @@ export class Chat<
         strategy !== "debounce" &&
         onQueueFull === "drop-newest"
       ) {
+        delivery.dropped = true;
+        this.record({
+          type: "message.dropped",
+          platform: adapter.name,
+          strategy,
+          reason: "queue_full",
+        });
         this.logger.info("message-dropped", {
           threadId,
           lockKey,
@@ -2855,7 +3150,7 @@ export class Chat<
         return;
       }
 
-      await this._stateAdapter.enqueue(
+      const newDepth = await this._stateAdapter.enqueue(
         lockKey,
         {
           message,
@@ -2864,6 +3159,7 @@ export class Chat<
         },
         effectiveMaxSize
       );
+      this.recordEnqueued(adapter, newDepth);
 
       this.logger.info(
         strategy === "debounce" ? "message-debounce-reset" : "message-queued",
@@ -2871,7 +3167,7 @@ export class Chat<
           threadId,
           lockKey,
           messageId: message.id,
-          queueDepth: Math.min(depth + 1, effectiveMaxSize),
+          queueDepth: newDepth,
         }
       );
       return;
@@ -2884,49 +3180,57 @@ export class Chat<
       token: lock.token,
     });
 
-    await this.withHeldLock(lock, threadId, lockKey, async (heartbeat) => {
-      if (strategy === "debounce") {
-        // Debounce: enqueue our own message and enter the debounce loop
-        await this._stateAdapter.enqueue(
-          lockKey,
-          {
-            message,
-            enqueuedAt: Date.now(),
-            expiresAt: Date.now() + queueEntryTtlMs,
-          },
-          maxQueueSize
-        );
-        this.logger.info("message-debouncing", {
-          threadId,
-          lockKey,
-          messageId: message.id,
-          debounceMs,
-        });
-        await this.debounceLoop(heartbeat, adapter, lockKey, scope);
-      } else if (strategy === "burst") {
-        await this._stateAdapter.enqueue(
-          lockKey,
-          {
-            message,
-            enqueuedAt: Date.now(),
-            expiresAt: Date.now() + queueEntryTtlMs,
-          },
-          maxQueueSize
-        );
-        this.logger.info("message-debouncing", {
-          threadId,
-          lockKey,
-          messageId: message.id,
-          debounceMs,
-        });
-        await sleep(debounceMs);
-        await this.drainQueue(heartbeat, adapter, lockKey, scope);
-      } else {
-        // Queue: process our message immediately, then drain any queued messages
-        await this.dispatchToHandlers(adapter, threadId, message, scope);
-        await this.drainQueue(heartbeat, adapter, lockKey, scope);
+    await this.withHeldLock(
+      adapter,
+      lock,
+      threadId,
+      lockKey,
+      async (heartbeat) => {
+        if (strategy === "debounce") {
+          // Debounce: enqueue our own message and enter the debounce loop
+          const depth = await this._stateAdapter.enqueue(
+            lockKey,
+            {
+              message,
+              enqueuedAt: Date.now(),
+              expiresAt: Date.now() + queueEntryTtlMs,
+            },
+            maxQueueSize
+          );
+          this.recordEnqueued(adapter, depth);
+          this.logger.info("message-debouncing", {
+            threadId,
+            lockKey,
+            messageId: message.id,
+            debounceMs,
+          });
+          await this.debounceLoop(heartbeat, adapter, lockKey, scope);
+        } else if (strategy === "burst") {
+          const depth = await this._stateAdapter.enqueue(
+            lockKey,
+            {
+              message,
+              enqueuedAt: Date.now(),
+              expiresAt: Date.now() + queueEntryTtlMs,
+            },
+            maxQueueSize
+          );
+          this.recordEnqueued(adapter, depth);
+          this.logger.info("message-debouncing", {
+            threadId,
+            lockKey,
+            messageId: message.id,
+            debounceMs,
+          });
+          await sleep(debounceMs);
+          await this.drainQueue(heartbeat, adapter, lockKey, scope);
+        } else {
+          // Queue: process our message immediately, then drain any queued messages
+          await this.dispatchToHandlers(adapter, threadId, message, scope);
+          await this.drainQueue(heartbeat, adapter, lockKey, scope);
+        }
       }
-    });
+    );
   }
 
   /**
@@ -2936,6 +3240,7 @@ export class Chat<
    * heartbeat.
    */
   private async withHeldLock(
+    adapter: Adapter,
     lock: Lock,
     threadId: string,
     lockKey: string,
@@ -2946,7 +3251,12 @@ export class Chat<
       await fn(heartbeat);
     } finally {
       await heartbeat.stop();
-      await this._stateAdapter.releaseLock(lock);
+      await traceOperation(
+        this.telemetry,
+        "chat.releaseLock",
+        { "chat.platform": adapter.name },
+        () => this._stateAdapter.releaseLock(lock)
+      );
       this.logger.debug("Lock released", { threadId, lockKey });
     }
   }
@@ -3327,15 +3637,26 @@ export class Chat<
           monitorStop.signal
         )
       : Promise.resolve();
+    let matched = false;
+    let failed = true;
     try {
-      await this.dispatchToHandlersWithSignal(
+      matched = await this.dispatchToHandlersWithSignal(
         adapter,
         threadId,
         message,
         controller.signal,
         context
       );
+      failed = false;
     } finally {
+      if (failed || matched) {
+        this.record({
+          type: "message.processed",
+          platform: adapter.name,
+          strategy: this._concurrencyStrategy,
+          outcome: failed ? "error" : "success",
+        });
+      }
       monitorStop.abort();
       await monitor;
       controllers.delete(turnId);
@@ -3417,7 +3738,7 @@ export class Chat<
     message: Message,
     signal: AbortSignal,
     context?: MessageContext
-  ): Promise<void> {
+  ): Promise<boolean> {
     const hasMention = this.setMentionFlags(adapter, message, context);
 
     // Check subscription status (needed for createThread optimization)
@@ -3448,9 +3769,11 @@ export class Chat<
       });
       const channel = thread.channel;
       for (const handler of this.directMessageHandlers) {
-        await handler(thread, message, channel, context);
+        await this.traceHandler("onDirectMessage", adapter, () =>
+          handler(thread, message, channel, context)
+        );
       }
-      return;
+      return true;
     }
 
     // Backward compat: treat DMs as mentions when no DM handlers registered.
@@ -3467,12 +3790,13 @@ export class Chat<
         handlerCount: this.subscribedMessageHandlers.length,
       });
       await this.runHandlers(
+        "onSubscribedMessage",
         this.subscribedMessageHandlers,
         thread,
         message,
         context
       );
-      return;
+      return this.subscribedMessageHandlers.length > 0;
     }
 
     // Check for @-mention of bot
@@ -3481,8 +3805,14 @@ export class Chat<
         threadId,
         text: message.text.slice(0, 100),
       });
-      await this.runHandlers(this.mentionHandlers, thread, message, context);
-      return;
+      await this.runHandlers(
+        "onNewMention",
+        this.mentionHandlers,
+        thread,
+        message,
+        context
+      );
+      return this.mentionHandlers.length > 0;
     }
 
     // Check message patterns
@@ -3510,7 +3840,9 @@ export class Chat<
           pattern: patternLabel,
         });
         matchedPattern = true;
-        await handler(thread, message, context);
+        await this.traceHandler("onNewMessage", adapter, () =>
+          handler(thread, message, context)
+        );
       }
     }
 
@@ -3521,6 +3853,7 @@ export class Chat<
         text: message.text.slice(0, 100),
       });
     }
+    return matchedPattern;
   }
 
   private setMentionFlags(
@@ -3594,6 +3927,7 @@ export class Chat<
       adapter.getChannelVisibility?.(threadId) ?? "unknown";
 
     return new ThreadImpl<TState>({
+      telemetry: this.telemetry,
       id: threadId,
       adapter,
       channelId,
@@ -3735,7 +4069,24 @@ export class Chat<
     return msg;
   }
 
+  private traceHandler<T>(
+    name: string,
+    adapter: Adapter,
+    handler: () => T | Promise<T>
+  ) {
+    if (!this.telemetry) {
+      return handler();
+    }
+    return traceOperation(
+      this.telemetry,
+      `chat.${name}`,
+      { "chat.platform": adapter.name },
+      async () => await handler()
+    );
+  }
+
   private async runHandlers(
+    name: "onSubscribedMessage" | "onNewMention",
     handlers: Array<
       (
         thread: Thread<TState>,
@@ -3748,7 +4099,9 @@ export class Chat<
     context?: MessageContext
   ): Promise<void> {
     for (const handler of handlers) {
-      await handler(thread, message, context);
+      await this.traceHandler(name, thread.adapter, () =>
+        handler(thread, message, context)
+      );
     }
   }
 }

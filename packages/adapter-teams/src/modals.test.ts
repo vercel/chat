@@ -242,6 +242,29 @@ describe("modal child element conversion", () => {
     });
   });
 
+  it("renders a text color the way a card does", () => {
+    const card = modalToAdaptiveCard(
+      makeModal({
+        children: [
+          CardText("Blocked", { color: "attention", style: "bold" }),
+          CardText("Plain"),
+        ],
+      }),
+      "ctx",
+      "cb"
+    );
+
+    expect(card.body[0]).toMatchObject({
+      type: "TextBlock",
+      text: "Blocked",
+      weight: "Bolder",
+      color: "Attention",
+    });
+    expect(JSON.parse(JSON.stringify(card.body[1]))).not.toHaveProperty(
+      "color"
+    );
+  });
+
   it("converts fields to FactSet", () => {
     const modal = makeModal({
       children: [

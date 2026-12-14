@@ -3,15 +3,22 @@ import {
   createMdxComponents,
   getGeistdocsMDXComponents,
 } from "@vercel/geistdocs/mdx";
+import DynamicLink from "fumadocs-core/dynamic-link";
 import type { MDXComponents } from "mdx/types";
 import {
   Children,
   type ComponentProps,
   type ComponentType,
+  Fragment,
   isValidElement,
   type ReactNode,
 } from "react";
+import { CopyPrompt } from "@/components/custom/copy-prompt";
 import { Check, Cross, Warn } from "@/components/custom/status-icons";
+import {
+  vercelConnectColumns,
+  vercelConnectRows,
+} from "@/lib/geistdocs/vercel-connect";
 import { AdapterSlugList } from "./adapter-slug-list";
 import { CreateChatSdk } from "./create-chat-sdk";
 import { FeatureSupport } from "./feature-support";
@@ -36,6 +43,46 @@ const Table = (props: ComponentProps<"table">) => (
   <ScrollRegion>
     <GeistdocsTable {...props} />
   </ScrollRegion>
+);
+
+const VercelConnectTable = () => (
+  <Table>
+    <thead>
+      <tr>
+        {vercelConnectColumns.map((column) => (
+          <th key={column} scope="col">
+            {column}
+          </th>
+        ))}
+      </tr>
+    </thead>
+    <tbody>
+      {vercelConnectRows.map((row) => (
+        <tr key={row.href}>
+          <td>
+            <DynamicLink href={`/[lang]${row.href}`} prefetch={true}>
+              {row.name}
+            </DynamicLink>
+          </td>
+          <td>
+            <code>{row.helper}</code>
+          </td>
+          <td>
+            {row.outboundFields.map((field, index) => (
+              <Fragment key={field}>
+                {index > 0 && ", "}
+                <code>{field}</code>
+              </Fragment>
+            ))}
+          </td>
+          <td>{row.inbound}</td>
+          <td>
+            <code>{row.connectorEnvVar}</code>
+          </td>
+        </tr>
+      ))}
+    </tbody>
+  </Table>
 );
 
 // Geistdocs does not export TypeTable on its own, and its MDX component map is
@@ -89,11 +136,13 @@ export const getMDXComponents = (
     TypeTable,
 
     Check,
+    CopyPrompt,
     Cross,
     Warn,
 
     FeatureSupport,
     GlobalFeatureMatrix,
+    VercelConnectTable,
     AdapterSlugList,
     CreateChatSdk,
     PackageInstall,

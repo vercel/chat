@@ -14,43 +14,30 @@ related:
 
 `createChatTools` exposes Chat SDK operations as [AI SDK](https://ai-sdk.dev) tools so an agent can act inside the same workspaces your bot is connected to: read messages, post replies, send DMs, react, edit, delete, and manage thread subscriptions across every adapter you've registered.
 
-<Callout type="info">
-  Building on TanStack AI instead of the AI SDK? `createTanStackTools` in
-  `chat/ai/tanstack` returns the same tools for `chat({ tools })`. See
-  [TanStack AI](/docs/ai/tanstack-ai).
-</Callout>
+For TanStack AI, [`createTanStackTools`](/docs/ai/tanstack-ai#giving-the-agent-tools) exposes the same tools to `chat()`. The [quick start](#quick-start) shows both frameworks.
 
 Write operations and arbitrary `getUser` profile lookups require user approval by default. Turn approval off globally or per tool when you want unattended execution.
 
 ## Installation
 
-The tools live in the [`chat/ai`](/docs/ai) subpath of the core `chat` package:
-
-```ts
-import { createChatTools } from "chat/ai";
-```
-
-`ai` and `zod` are optional peer dependencies. Install them if you haven't already:
-
-<PackageInstall package="ai zod" />
-
-<Callout>
-  Pair `createChatTools` with [`toAiMessages`](/docs/ai/to-ai-messages)
-  to feed prior thread history into the agent before it picks a tool.
-  Both ship from the same `chat/ai` subpath, which keeps the optional
-  `ai` / `zod` peer deps out of bundles that don't import them.
-</Callout>
+[Install the dependencies for your framework](/docs/ai) and [configure Slack](/adapters/official/slack). The quick start also uses the [in-memory state adapter](/adapters/official/memory).
 
 ## Quick start
 
-Pass your `Chat` instance and the tools you want into any AI SDK call:
+Pass your `Chat` instance to the tool factory. This unattended script disables approval for the `messenger` preset. Replace `slack:C0123ABC` in the scope and prompt with your test channel ID before running it.
 
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
 ```typescript title="lib/agent.ts" lineNumbers
 import { Chat } from "chat";
 import { createChatTools } from "chat/ai";
 import { createSlackAdapter } from "@chat-adapter/slack";
 import { createMemoryState } from "@chat-adapter/state-memory";
-import { generateText } from "ai";
+import { generateText, stepCountIs } from "ai";
 
 const chat = new Chat({
   userName: "mybot",
@@ -59,23 +46,62 @@ const chat = new Chat({
 });
 
 const result = await generateText({
-  model: "xai/grok-4.5",
+  model: "openai/gpt-6-astra",
+  stopWhen: stepCountIs(3),
   tools: createChatTools({
     chat,
     preset: "messenger",
     scope: "slack:C0123ABC",
-    requireApproval: false, // unattended script, no human-in-the-loop needed
+    requireApproval: false,
   }),
   prompt:
     "Post a friendly hello in slack:C0123ABC and react to it with a thumbs up.",
 });
 ```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript title="lib/agent.ts" lineNumbers
+import { Chat } from "chat";
+import { createTanStackTools } from "chat/ai/tanstack";
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { chat } from "@tanstack/ai";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+
+const bot = new Chat({
+  userName: "mybot",
+  adapters: { slack: createSlackAdapter() },
+  state: createMemoryState(),
+});
+
+const result = await chat({
+  adapter: vercelGatewayText("openai/gpt-6-astra"),
+  stream: false,
+  tools: createTanStackTools({
+    chat: bot,
+    preset: "messenger",
+    scope: "slack:C0123ABC",
+    requireApproval: false,
+  }),
+  messages: [
+    {
+      role: "user",
+      content:
+        "Post a friendly hello in slack:C0123ABC and react to it with a thumbs up.",
+    },
+  ],
+});
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+To give the agent prior messages as context, [convert the thread history](/docs/streaming#streaming-with-conversation-history).
 
 Each tool resolves the right adapter from the id prefix you give it (`slack:...`, `discord:...`, `gchat:...`), so the same agent can drive any platform your `Chat` instance is wired up to.
 
 ## Presets
 
-Pass `preset` to limit the toolset to what an agent needs.
+Pass `preset` to limit the toolset to what an agent needs. The same presets work with [`createTanStackTools`](/docs/ai/tanstack-ai#giving-the-agent-tools).
 
 ```typescript
 // Read-only: fetch messages, threads, channel info, users
@@ -117,7 +143,7 @@ bot.onNewMention(async (thread, message) => {
   });
 
   const result = await generateText({
-    model: "openai/gpt-5",
+    model: "openai/gpt-6.3-astra",
     tools,
     prompt: message.text,
   });
@@ -134,7 +160,7 @@ bot.onNewMention(async (thread, message) => {
   const tools = createChatTools({ chat, preset: "reader" });
 
   const result = await generateText({
-    model: "openai/gpt-5",
+    model: "openai/gpt-6.3-astra",
     tools,
     prompt: message.text,
   });
@@ -174,7 +200,7 @@ bot.onNewMention(async (thread, message) => {
   });
 
   const result = await generateText({
-    model: "openai/gpt-5",
+    model: "openai/gpt-6.3-astra",
     tools,
     prompt: message.text,
   });
@@ -230,7 +256,7 @@ import { addReaction, fetchMessages, postMessage } from "chat/ai";
 
 bot.onNewMention(async (thread, message) => {
   const result = await generateText({
-    model: "openai/gpt-5",
+    model: "openai/gpt-6.3-astra",
     tools: {
       fetchMessages: fetchMessages(chat),
       postMessage: postMessage(chat, { needsApproval: false }),

@@ -130,6 +130,7 @@ export interface SlackAction {
   raw: Record<string, unknown>;
   selectedOptionLabel?: string;
   selectedOptionValue?: string;
+  selectedOptionValues?: string[];
   type: string;
   user?: SlackUser;
   value?: string;
@@ -155,6 +156,7 @@ export interface SlackBlockActionsPayload {
   user?: SlackUser;
   userId: string;
   userName?: string;
+  values?: SlackViewStateValue[];
 }
 
 export interface SlackBlockSuggestionPayload {
@@ -202,6 +204,7 @@ export interface SlackViewStateValue {
   raw: Record<string, unknown>;
   selectedOptionLabel?: string;
   selectedOptionValue?: string;
+  selectedOptionValues?: string[];
   type?: string;
   value?: string;
 }

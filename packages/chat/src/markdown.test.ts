@@ -195,7 +195,17 @@ describe("stringifyMarkdown", () => {
     const result = stringifyMarkdown(ast);
     // Parse again to normalize
     const reparsed = parseMarkdown(result);
-    expect(reparsed.children.length).toBe(ast.children.length);
+    expect(reparsed).toMatchObject(
+      root([
+        paragraph([
+          strong([text("bold")]),
+          text(" and "),
+          emphasis([text("italic")]),
+          text(" and "),
+          inlineCode("code"),
+        ]),
+      ])
+    );
   });
 });
 
@@ -562,6 +572,27 @@ describe("BaseFormatConverter", () => {
       return count;
     };
 
+    // Snapshot the real parser output before parseIncoming can mutate or
+    // discard it. Large fixtures only need one parse, even for depth checks.
+    const parseOnce = (input: string, parsing = new TestConverter()) => {
+      const parse = parsing.toAst.bind(parsing);
+      let ast: Root | undefined;
+      const toAst = vi.spyOn(parsing, "toAst").mockImplementation((value) => {
+        const tree = parse(value);
+        ast = structuredClone(tree);
+        return tree;
+      });
+      const result = parsing.parseIncoming(input);
+      if (
+        !ast ||
+        toAst.mock.calls.length !== 1 ||
+        toAst.mock.calls[0][0] !== input
+      ) {
+        throw new Error("Expected toAst to parse the full input exactly once");
+      }
+      return { result, ast };
+    };
+
     const parseWithSpy = (input: string, parsing = new TestConverter()) => {
       const toAst = vi.spyOn(parsing, "toAst");
       const result = parsing.parseIncoming(input);
@@ -590,6 +621,7 @@ describe("BaseFormatConverter", () => {
     // Each line holds 8 emphasis markers, so 256 lines hold exactly 2,048.
     const emphasisLine = "*a* _b_ ~~c~~\n";
     const maxMarkersInput = emphasisLine.repeat(256);
+    const maxMarkersText = "a b c\n".repeat(256).trimEnd();
 
     it("matches extractPlainText and toAst for markdown input", () => {
       const input =
@@ -622,16 +654,10 @@ describe("BaseFormatConverter", () => {
       });
 
       it("parses input at the limit", () => {
-        const parsing = new TestConverter();
-        const toAst = vi.spyOn(parsing, "toAst");
-        const input = `**bold**${"a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH - 8)}`;
-        const result = parsing.parseIncoming(input);
-        expect(result.text).toBe(
-          `bold${"a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH - 8)}`
-        );
-        expect(result).toEqual(parsed(input));
-        expect(result).not.toEqual(unparsed(input));
-        expect(toAst).toHaveBeenCalledTimes(1);
+        const tail = "a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH - 8);
+        const { result, ast } = parseOnce(`**bold**${tail}`);
+        expect(result).toEqual({ formatted: ast, text: `bold${tail}` });
+        expect(countNodes(ast, "strong")).toBe(1);
       });
 
       it("keeps input over the limit as a single text node", () => {
@@ -666,21 +692,23 @@ describe("BaseFormatConverter", () => {
         class LargeLimitConverter extends TestConverter {
           protected override maxIncomingParseLength = 20_000;
         }
-        const input = `**bold**${"a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH)}`;
-        const result = new LargeLimitConverter().parseIncoming(input);
-        expect(result).toEqual(parsed(input));
-        expect(result).not.toEqual(unparsed(input));
+        const tail = "a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH);
+        const { result, ast } = parseOnce(
+          `**bold**${tail}`,
+          new LargeLimitConverter()
+        );
+        expect(result).toEqual({ formatted: ast, text: `bold${tail}` });
+        expect(countNodes(ast, "strong")).toBe(1);
       });
     });
 
     describe("emphasis marker limit", () => {
       it("parses input with exactly 2,048 markers", () => {
         expect(countMarkers(maxMarkersInput)).toBe(2048);
-        const result = converter.parseIncoming(maxMarkersInput);
-        expect(result).toEqual(parsed(maxMarkersInput));
-        expect(result).not.toEqual(unparsed(maxMarkersInput));
-        expect(countNodes(result.formatted, "emphasis")).toBe(512);
-        expect(countNodes(result.formatted, "delete")).toBe(256);
+        const { result, ast } = parseOnce(maxMarkersInput);
+        expect(result).toEqual({ formatted: ast, text: maxMarkersText });
+        expect(countNodes(ast, "emphasis")).toBe(512);
+        expect(countNodes(ast, "delete")).toBe(256);
       });
 
       it.each([
@@ -698,27 +726,29 @@ describe("BaseFormatConverter", () => {
 
       it("parses unmatched markers up to the limit", () => {
         const input = "*a".repeat(2048);
-        const result = converter.parseIncoming(input);
-        expect(result).toEqual(parsed(input));
-        expect(result).not.toEqual(unparsed(input));
-        expect(countNodes(result.formatted, "emphasis")).toBeGreaterThan(0);
+        const { result, ast } = parseOnce(input);
+        expect(result).toEqual({ formatted: ast, text: "a".repeat(2048) });
+        expect(countNodes(ast, "emphasis")).toBe(1024);
       });
 
       it("keeps unmatched markers over the limit as a single text node", () => {
         const input = `${"*a".repeat(2048)}*`;
-        expect(converter.parseIncoming(input)).toEqual(unparsed(input));
+        expect(parseWithSpy(input)).toEqual(skipped(input));
       });
 
       it("does not count other punctuation", () => {
-        const input = `${maxMarkersInput}\n${"-+=^|#!?.,;:'\"()".repeat(400)}`;
+        const punctuation = "-+=^|#!?.,;:'\"()".repeat(400);
+        const input = `${maxMarkersInput}\n${punctuation}`;
         expect(input.length).toBeLessThanOrEqual(
           DEFAULT_MAX_INCOMING_PARSE_LENGTH
         );
         expect(countMarkers(input)).toBe(2048);
-        const result = converter.parseIncoming(input);
-        expect(result).toEqual(parsed(input));
-        expect(result).not.toEqual(unparsed(input));
-        expect(countNodes(result.formatted, "emphasis")).toBe(512);
+        const { result, ast } = parseOnce(input);
+        expect(result).toEqual({
+          formatted: ast,
+          text: `${maxMarkersText}\n\n${punctuation}`,
+        });
+        expect(countNodes(ast, "emphasis")).toBe(512);
       });
 
       it("parses a long realistic message", () => {
@@ -729,11 +759,15 @@ describe("BaseFormatConverter", () => {
           DEFAULT_MAX_INCOMING_PARSE_LENGTH
         );
         expect(countMarkers(input)).toBeLessThanOrEqual(2048);
-        const result = converter.parseIncoming(input);
-        expect(result).toEqual(parsed(input));
-        expect(result).not.toEqual(unparsed(input));
-        expect(countNodes(result.formatted, "table")).toBe(60);
-        expect(countNodes(result.formatted, "link")).toBe(60);
+        const plainSection =
+          "Hey team, here is the update for today: see the doc and config.ts.\n\nitem one with old text\nitem two\n\nquoted line\n\na\tb\n1\t2\n\nconst x = 1;";
+        const { result, ast } = parseOnce(input);
+        expect(result).toEqual({
+          formatted: ast,
+          text: `${plainSection}\n\n`.repeat(60).trimEnd(),
+        });
+        expect(countNodes(ast, "table")).toBe(60);
+        expect(countNodes(ast, "link")).toBe(60);
       });
 
       it("respects a lower subclass limit", () => {
@@ -751,10 +785,14 @@ describe("BaseFormatConverter", () => {
         class ManyMarkersConverter extends TestConverter {
           protected override maxIncomingEmphasisMarkers = 10_000;
         }
-        const input = `${maxMarkersInput}x*`;
-        const result = new ManyMarkersConverter().parseIncoming(input);
-        expect(result).toEqual(parsed(input));
-        expect(result).not.toEqual(unparsed(input));
+        const { result, ast } = parseOnce(
+          `${maxMarkersInput}x*`,
+          new ManyMarkersConverter()
+        );
+        expect(result).toEqual({
+          formatted: ast,
+          text: `${maxMarkersText}\nx*`,
+        });
       });
     });
 
@@ -776,10 +814,12 @@ describe("BaseFormatConverter", () => {
       });
 
       it("does not count opening brackets", () => {
-        const input = `# Brackets\n\n${"[".repeat(8192)}`;
-        const result = converter.parseIncoming(input);
-        expect(result).toEqual(parsed(input));
-        expect(result).not.toEqual(unparsed(input));
+        const brackets = "[".repeat(8192);
+        const { result, ast } = parseOnce(`# Brackets\n\n${brackets}`);
+        expect(result).toEqual({
+          formatted: ast,
+          text: `Brackets\n\n${brackets}`,
+        });
       });
 
       it("counts brackets that close links", () => {
@@ -788,7 +828,7 @@ describe("BaseFormatConverter", () => {
         expect(result).toEqual(parsed(atLimit));
         expect(countNodes(result.formatted, "link")).toBe(128);
         const overLimit = "[a](b) ".repeat(129);
-        expect(converter.parseIncoming(overLimit)).toEqual(unparsed(overLimit));
+        expect(parseWithSpy(overLimit)).toEqual(skipped(overLimit));
       });
 
       it("respects a lower subclass limit", () => {
@@ -829,10 +869,12 @@ describe("BaseFormatConverter", () => {
       });
 
       it("does not count closing angle brackets", () => {
-        const input = `# Angles\n\n${"2 > 1 ".repeat(2000)}`;
-        const result = parseWithSpy(input);
-        expect(result).toEqual(parsedOnce(input));
-        expect(result.result).not.toEqual(unparsed(input));
+        const comparisons = "2 > 1 ".repeat(2000);
+        const { result, ast } = parseOnce(`# Angles\n\n${comparisons}`);
+        expect(result).toEqual({
+          formatted: ast,
+          text: `Angles\n\n${comparisons.trimEnd()}`,
+        });
       });
 
       it("respects a lower subclass limit", () => {
@@ -1284,28 +1326,32 @@ describe("BaseFormatConverter", () => {
           "| a |\n| - |\n| b |\n",
           "Title\n===\n",
           "1. one\n",
-          "<div>\n",
           "  - nested\n    more\n",
+          "* * *\n",
+          "[x]: /url\n",
+        ])("only skips column-zero fences after %j", (context) => {
+          for (const fence of fences) {
+            const input = `${context}${fence}\n${attack}`;
+            const shouldSkip = columnZeroFences.includes(fence);
+            expect(budget.exceedsBudget(input), fence).toBe(!shouldSkip);
+            if (shouldSkip) {
+              expect(attackInCode(parseMarkdown(input)), fence).toBe(true);
+            }
+          }
+        });
+
+        it.each([
+          "<div>\n",
           "> - a\n> ",
           "- a\n\n  ",
           "- a\n  ",
-          "* * *\n",
-          "[x]: /url\n",
           "<!-- c -->\n",
           "  ```\n```\n",
           "```\n  ```\n",
-        ])("after %j", (context) => {
+        ])("counts the markers after %j regardless of the fence", (context) => {
           for (const fence of fences) {
             const input = `${context}${fence}\n${attack}`;
-            if (!budget.exceedsBudget(input)) {
-              expect({
-                fence,
-                inCode: attackInCode(parseMarkdown(input)),
-              }).toEqual({
-                fence,
-                inCode: true,
-              });
-            }
+            expect(budget.exceedsBudget(input), fence).toBe(true);
           }
         });
 
@@ -1331,18 +1377,17 @@ describe("BaseFormatConverter", () => {
         const parsing = new ManyMarkersConverter();
         const toAst = vi.spyOn(parsing, "toAst");
         const input = ">".repeat(8000);
-        expect(() => parseMarkdown(input)).toThrow(RangeError);
         expect(parsing.parseIncoming(input)).toEqual(unparsed(input));
-        expect(toAst).toHaveBeenCalledTimes(1);
+        expect(toAst).toHaveBeenCalledExactlyOnceWith(input);
+        expect(toAst.mock.results[0]).toMatchObject({
+          type: "throw",
+          value: expect.any(RangeError),
+        });
       });
 
       it("keeps 6,000 nested blockquote markers as a single text node", () => {
         const input = ">".repeat(6000);
-        let result: { formatted: Root; text: string } | undefined;
-        expect(() => {
-          result = converter.parseIncoming(input);
-        }).not.toThrow();
-        expect(result).toEqual(unparsed(input));
+        expect(parseWithSpy(input)).toEqual(skipped(input));
       });
 
       it("falls back when toAst throws a RangeError", () => {
@@ -1376,56 +1421,56 @@ describe("BaseFormatConverter", () => {
       }
 
       it.each([
-        ["blockquotes", (n: number) => `${">".repeat(n)}a`, 126, 128, 127, 129],
-        ["lists", (n: number) => `${"- ".repeat(n)}a`, 63, 128, 64, 130],
-        ["lists nested by indentation", staircase, 63, 128, 64, 130],
-      ])("parses %s at depth 128 and rejects them after parsing beyond it", (_name, build, atLevels, atDepth, overLevels, overDepth) => {
-        const atLimit = build(atLevels);
-        expect(maxDepth(parseMarkdown(atLimit))).toBe(atDepth);
-        const result = parseWithSpy(atLimit, new ManyMarkersConverter());
-        expect(result).toEqual({ result: parsed(atLimit), toAstCalls: 1 });
-        expect(result.result).not.toEqual(unparsed(atLimit));
-
-        const overLimit = build(overLevels);
-        expect(maxDepth(parseMarkdown(overLimit))).toBe(overDepth);
-        expect(parseWithSpy(overLimit, new ManyMarkersConverter())).toEqual({
-          result: unparsed(overLimit),
-          toAstCalls: 1,
-        });
+        ["blockquotes", (n: number) => `${">".repeat(n)}a`, 126, 129, "a"],
+        ["lists", (n: number) => `${"- ".repeat(n)}a`, 63, 130, "a"],
+        [
+          "lists nested by indentation",
+          staircase,
+          63,
+          130,
+          "a\n".repeat(63).trimEnd(),
+        ],
+      ])("parses %s at depth 128 and rejects them after parsing beyond it", (_name, build, levels, overDepth, plainText) => {
+        const { result, ast } = parseOnce(
+          build(levels),
+          new ManyMarkersConverter()
+        );
+        expect(result).toEqual({ formatted: ast, text: plainText });
+        expect(maxDepth(ast)).toBe(128);
+        const overLimit = build(levels + 1);
+        const over = parseOnce(overLimit, new ManyMarkersConverter());
+        expect(maxDepth(over.ast)).toBe(overDepth);
+        expect(over.result).toEqual(unparsed(overLimit));
       });
 
       it("checks the depth of nested emphasis with default limits", () => {
-        const atLimit = nestedEmphasis(126);
-        expect(maxDepth(parseMarkdown(atLimit))).toBe(128);
-        const result = parseWithSpy(atLimit);
-        expect(result).toEqual(parsedOnce(atLimit));
-        expect(result.result).not.toEqual(unparsed(atLimit));
-
-        const overLimit = nestedEmphasis(127);
-        expect(maxDepth(parseMarkdown(overLimit))).toBe(129);
-        expect(parseWithSpy(overLimit)).toEqual({
-          result: unparsed(overLimit),
-          toAstCalls: 1,
+        const { result, ast } = parseOnce(nestedEmphasis(126));
+        expect(result).toEqual({
+          formatted: ast,
+          text: "a ".repeat(252).trimEnd(),
         });
+        expect(maxDepth(ast)).toBe(128);
+        const overLimit = nestedEmphasis(127);
+        const over = parseOnce(overLimit);
+        expect(maxDepth(over.ast)).toBe(129);
+        expect(over.result).toEqual(unparsed(overLimit));
       });
 
-      it("keeps input with thousands of nested markers as a single text node", () => {
+      it("skips thousands of nested markers before checking depth", () => {
         const input = ">".repeat(3000);
-        expect(converter.parseIncoming(input)).toEqual(unparsed(input));
+        expect(parseWithSpy(input)).toEqual(skipped(input));
       });
 
       it("respects a lower subclass limit", () => {
         class ShallowConverter extends TestConverter {
           protected override maxIncomingAstDepth = 3;
         }
-        expect(maxDepth(parseMarkdown("> a"))).toBe(3);
-        const result = new ShallowConverter().parseIncoming("> a");
-        expect(result).toEqual(parsed("> a"));
-        expect(result).not.toEqual(unparsed("> a"));
-        expect(parseWithSpy(">> a", new ShallowConverter())).toEqual({
-          result: unparsed(">> a"),
-          toAstCalls: 1,
-        });
+        const { result, ast } = parseOnce("> a", new ShallowConverter());
+        expect(result).toEqual({ formatted: ast, text: "a" });
+        expect(maxDepth(ast)).toBe(3);
+        const over = parseOnce(">> a", new ShallowConverter());
+        expect(maxDepth(over.ast)).toBe(4);
+        expect(over.result).toEqual(unparsed(">> a"));
       });
 
       it("respects a higher subclass limit", () => {
@@ -1433,11 +1478,15 @@ describe("BaseFormatConverter", () => {
           protected override maxIncomingAstDepth = 1000;
         }
         const input = nestedEmphasis(200);
-        expect(maxDepth(parseMarkdown(input))).toBe(202);
-        expect(converter.parseIncoming(input)).toEqual(unparsed(input));
-        const result = new DeepConverter().parseIncoming(input);
-        expect(result).toEqual(parsed(input));
-        expect(result).not.toEqual(unparsed(input));
+        const over = parseOnce(input);
+        expect(maxDepth(over.ast)).toBe(202);
+        expect(over.result).toEqual(unparsed(input));
+        const { result, ast } = parseOnce(input, new DeepConverter());
+        expect(result).toEqual({
+          formatted: ast,
+          text: "a ".repeat(400).trimEnd(),
+        });
+        expect(maxDepth(ast)).toBe(202);
       });
     });
 
@@ -1520,10 +1569,14 @@ describe("BaseFormatConverter", () => {
             return false;
           }
         }
-        const input = `${maxMarkersInput}x*`;
-        const result = new UnlimitedConverter().parseIncoming(input);
-        expect(result).toEqual(parsed(input));
-        expect(result).not.toEqual(unparsed(input));
+        const { result, ast } = parseOnce(
+          `${maxMarkersInput}x*`,
+          new UnlimitedConverter()
+        );
+        expect(result).toEqual({
+          formatted: ast,
+          text: `${maxMarkersText}\nx*`,
+        });
       });
     });
 
@@ -1535,21 +1588,26 @@ describe("BaseFormatConverter", () => {
         ["unmatched ~", "~a".repeat(8192)],
         ["6,000 nested >", ">".repeat(6000)],
         ["3,000 nested >", ">".repeat(3000)],
-        ["16K pipe table", pipeTable],
-      ])("returns a serializable AST for %s", (_name, input) => {
-        const result = converter.parseIncoming(input);
-        expect(() => JSON.stringify(result.formatted)).not.toThrow();
-        expect(() => stringifyMarkdown(result.formatted)).not.toThrow();
+      ])("returns a serializable fallback for %s without parsing", (_name, input) => {
+        const parsedInput = parseWithSpy(input);
+        expect(parsedInput).toEqual(skipped(input));
+        const { formatted } = parsedInput.result;
+        expect(JSON.parse(JSON.stringify(formatted))).toEqual(formatted);
+        expect(stringifyMarkdown(formatted).trim()).not.toBe("");
       });
 
-      it("parses a 16K pipe table", () => {
+      it("parses and serializes a 16K pipe table", () => {
         expect(pipeTable.length).toBeLessThanOrEqual(
           DEFAULT_MAX_INCOMING_PARSE_LENGTH
         );
-        const result = converter.parseIncoming(pipeTable);
-        expect(result).toEqual(parsed(pipeTable));
-        expect(result).not.toEqual(unparsed(pipeTable));
+        const { result, ast } = parseOnce(pipeTable);
+        expect(result).toEqual({
+          formatted: ast,
+          text: `a\tb${"\n1\t2".repeat(1636)}`,
+        });
         expect(countNodes(result.formatted, "tableRow")).toBe(1637);
+        expect(() => JSON.stringify(result.formatted)).not.toThrow();
+        expect(stringifyMarkdown(result.formatted)).toBe(pipeTable);
       });
     });
   });
@@ -1623,9 +1681,8 @@ describe("BaseFormatConverter", () => {
       });
       const result = converter.renderPostable({ card });
       expect(result).toContain("Confirm");
-      // Actions excluded from fallback — interactive elements aren't meaningful in notifications
-      expect(result).not.toContain("[Yes]");
-      expect(result).not.toContain("[No]");
+      expect(result).not.toContain("Yes");
+      expect(result).not.toContain("No");
     });
 
     it("handles card with fields", () => {
@@ -1650,7 +1707,9 @@ describe("BaseFormatConverter", () => {
 
     it("throws on invalid input", () => {
       // @ts-expect-error Testing invalid input
-      expect(() => converter.renderPostable({ invalid: true })).toThrow();
+      expect(() => converter.renderPostable({ invalid: true })).toThrow(
+        "Invalid PostableMessage format"
+      );
     });
 
     it("handles card with table element", () => {
@@ -1980,13 +2039,15 @@ describe("BaseFormatConverter", () => {
 
     const nodeConverter = new NodeConverterTestConverter();
 
-    it("joins multiple paragraphs with double newlines", () => {
+    it("preserves the order and separators of three paragraphs", () => {
       const ast = root([
         paragraph([text("First")]),
         paragraph([text("Second")]),
+        paragraph([text("Third")]),
       ]);
-      const result = nodeConverter.fromAst(ast);
-      expect(result).toBe("[para:First]\n\n[para:Second]");
+      expect(nodeConverter.fromAst(ast)).toBe(
+        "[para:First]\n\n[para:Second]\n\n[para:Third]"
+      );
     });
 
     it("handles single paragraph", () => {
@@ -2055,21 +2116,6 @@ describe("BaseFormatConverter", () => {
       expect(result).toContain("Visible text");
       expect(result).not.toContain("OK");
       expect(result).toContain("**Key**: Val");
-    });
-  });
-
-  describe("fromAstWithNodeConverter", () => {
-    it("joins multiple paragraphs with double newlines", () => {
-      const ast = root([
-        paragraph([text("First")]),
-        paragraph([text("Second")]),
-        paragraph([text("Third")]),
-      ]);
-      const result = converter.fromAst(ast);
-      // TestConverter uses toPlainText which concatenates
-      expect(result).toContain("First");
-      expect(result).toContain("Second");
-      expect(result).toContain("Third");
     });
   });
 });
@@ -2457,8 +2503,7 @@ describe("parseMarkdown edge cases", () => {
   it("handles markdown with only whitespace", () => {
     const ast = parseMarkdown("   ");
     expect(ast.type).toBe("root");
-    // Whitespace-only may produce empty or single-element AST
-    expect(ast.children.length).toBeGreaterThanOrEqual(0);
+    expect(ast.children).toHaveLength(0);
   });
 
   it("handles markdown with special characters", () => {
@@ -2472,15 +2517,16 @@ describe("parseMarkdown edge cases", () => {
     const longText = "word ".repeat(1000);
     const ast = parseMarkdown(longText);
     expect(ast.type).toBe("root");
-    expect(ast.children.length).toBeGreaterThan(0);
+    expect(ast.children).toMatchObject([paragraph([text(longText.trimEnd())])]);
   });
 
   it("handles markdown with mixed heading levels", () => {
     const ast = parseMarkdown("# H1\n## H2\n### H3");
-    expect(ast.children).toHaveLength(3);
-    expect(ast.children[0].type).toBe("heading");
-    expect(ast.children[1].type).toBe("heading");
-    expect(ast.children[2].type).toBe("heading");
+    expect(ast.children).toMatchObject([
+      { type: "heading", depth: 1 },
+      { type: "heading", depth: 2 },
+      { type: "heading", depth: 3 },
+    ]);
   });
 
   it("handles markdown with thematic break (hr)", () => {

@@ -10,6 +10,7 @@ import {
 import {
   createMockChatInstance,
   createMockLogger,
+  markdownFallbackCases,
   selfMessageContract,
   threadIdContract,
 } from "@chat-adapter/tests";
@@ -2493,22 +2494,12 @@ describe("inbound markdown parsing", () => {
     expect(message?.formatted).toEqual(parseMarkdown(body));
   });
 
-  it.each([
-    ["unmatched emphasis markers", "*a".repeat(8192)],
-    ["deeply nested blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ])("keeps an inbound message with %s as one text node", async (_name, body) => {
+  it.each(
+    Object.values(markdownFallbackCases)
+  )("keeps an inbound message with %s as one text node", async (_name, body) => {
     const { status, message } = await dispatchText(body);
 
     expect(status).toBe(200);
-    expect(message?.text).toBe(body);
-    expect(message?.formatted).toStrictEqual({
-      type: "root",
-      children: [
-        { type: "paragraph", children: [{ type: "text", value: body }] },
-      ],
-    });
-    expect(() => JSON.stringify(message?.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(body);
   });
 });

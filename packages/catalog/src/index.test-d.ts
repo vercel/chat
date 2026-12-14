@@ -15,6 +15,7 @@ import {
   isAdapterSlug,
   type PlatformFeatureKey,
   type StateFeatureKey,
+  type VercelConnectSpec,
 } from "./index";
 
 describe("adapter slugs", () => {
@@ -48,6 +49,12 @@ describe("lookups", () => {
   });
 
   it("keeps literal types on catalog entries", () => {
+    expectTypeOf(getAdapter("resend").vercelConnect).toEqualTypeOf<
+      VercelConnectSpec | undefined
+    >();
+    expectTypeOf(
+      ADAPTERS.resend.vercelConnect.helper
+    ).toEqualTypeOf<"connectResendAdapter">();
     expectTypeOf(ADAPTERS.slack.type).toEqualTypeOf<"platform">();
     expectTypeOf(ADAPTERS.redis.type).toEqualTypeOf<"state">();
     expectTypeOf(ADAPTERS.kapso.group).toEqualTypeOf<"vendor-official">();

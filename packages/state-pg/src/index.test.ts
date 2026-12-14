@@ -1,7 +1,15 @@
 import { readFile } from "node:fs/promises";
-import type { Lock, Logger } from "chat";
+import { type Lock, type Logger, Message, type QueueEntry } from "chat";
 import type pg from "pg";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  assert,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 const mockEnd = vi.fn().mockResolvedValue(undefined);
 const mockQuery = vi.fn().mockResolvedValue({ rows: [] });
@@ -64,15 +72,16 @@ function createMockPool(
   } as unknown as pg.Pool;
 }
 
+function queries(client: pg.Pool) {
+  return vi
+    .mocked(client.query)
+    .mock.calls.map(([sql, params]) => [
+      String(sql).replaceAll(whitespace, " ").trim(),
+      params,
+    ]);
+}
+
 describe("PostgresStateAdapter", () => {
-  it("should export createPostgresState function", () => {
-    expect(typeof createPostgresState).toBe("function");
-  });
-
-  it("should export PostgresStateAdapter class", () => {
-    expect(typeof PostgresStateAdapter).toBe("function");
-  });
-
   describe("createPostgresState", () => {
     it("should create an adapter with url option", () => {
       const adapter = createPostgresState({
@@ -82,13 +91,19 @@ describe("PostgresStateAdapter", () => {
       expect(adapter).toBeInstanceOf(PostgresStateAdapter);
     });
 
-    it("should create an adapter with custom keyPrefix", () => {
+    it("should create an adapter with custom keyPrefix", async () => {
       const adapter = createPostgresState({
         url: "postgres://postgres:postgres@localhost:5432/chat",
         keyPrefix: "custom-prefix",
         logger: mockLogger,
       });
-      expect(adapter).toBeInstanceOf(PostgresStateAdapter);
+      await adapter.connect();
+      await adapter.subscribe("thread1");
+      expect(mockQuery).toHaveBeenLastCalledWith(
+        expect.stringContaining("INSERT INTO chat_state_subscriptions"),
+        ["custom-prefix", "thread1"]
+      );
+      await adapter.disconnect();
     });
 
     it("should create an adapter with an existing client", () => {
@@ -497,17 +512,49 @@ describe("PostgresStateAdapter", () => {
       it("should be idempotent on connect", async () => {
         await adapter.connect();
         await adapter.connect();
+        expect(vi.mocked(pool.query).mock.calls.map(([sql]) => sql)).toEqual([
+          "SELECT 1",
+          ...postgresSchemaStatements,
+        ]);
       });
 
       it("should deduplicate concurrent connect calls", async () => {
         const client = createMockPool();
+        let finishCheck: (() => void) | undefined;
+        vi.mocked(client.query).mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              finishCheck = resolve;
+            })
+        );
         const a = new PostgresStateAdapter({ client, logger: mockLogger });
-        await Promise.all([a.connect(), a.connect()]);
+        const first = a.connect();
+        const ready = vi.fn();
+        const second = a.connect().then(ready);
+        await Promise.resolve();
+        expect(ready).not.toHaveBeenCalled();
+        expect(client.query).toHaveBeenCalledExactlyOnceWith("SELECT 1");
+
+        assert.isDefined(finishCheck);
+        finishCheck();
+        await Promise.all([first, second]);
+        expect(vi.mocked(client.query).mock.calls.map(([sql]) => sql)).toEqual([
+          "SELECT 1",
+          ...postgresSchemaStatements,
+        ]);
       });
 
       it("should be idempotent on disconnect", async () => {
-        await adapter.disconnect();
-        await adapter.disconnect();
+        mockEnd.mockClear();
+        const owned = new PostgresStateAdapter({
+          url: "postgres://localhost:5432/test",
+          logger: mockLogger,
+        });
+        await owned.connect();
+        await owned.disconnect();
+        await owned.disconnect();
+        expect(mockEnd).toHaveBeenCalledTimes(1);
+        await expect(owned.get("key")).rejects.toThrow("not connected");
       });
 
       it("should not call pool.end() when using external client", async () => {
@@ -550,10 +597,18 @@ describe("PostgresStateAdapter", () => {
     describe("subscriptions", () => {
       it("should subscribe without throwing", async () => {
         await adapter.subscribe("slack:C123:1234.5678");
+        expect(pool.query).toHaveBeenCalledWith(
+          expect.stringContaining("INSERT INTO chat_state_subscriptions"),
+          ["chat-sdk", "slack:C123:1234.5678"]
+        );
       });
 
       it("should unsubscribe without throwing", async () => {
         await adapter.unsubscribe("slack:C123:1234.5678");
+        expect(queries(pool)).toContainEqual([
+          "DELETE FROM chat_state_subscriptions WHERE key_prefix = $1 AND thread_id = $2",
+          ["chat-sdk", "slack:C123:1234.5678"],
+        ]);
       });
 
       it("should return true when subscribed", async () => {
@@ -600,6 +655,10 @@ describe("PostgresStateAdapter", () => {
           expiresAt: Date.now() + 5000,
         };
         await adapter.releaseLock(lock);
+        expect(queries(pool)).toContainEqual([
+          "DELETE FROM chat_state_locks WHERE key_prefix = $1 AND thread_id = $2 AND token = $3",
+          ["chat-sdk", lock.threadId, lock.token],
+        ]);
       });
 
       it("should return true when lock is extended", async () => {
@@ -656,14 +715,31 @@ describe("PostgresStateAdapter", () => {
         queryRows = [];
         const result = await adapter.get("key");
         expect(result).toBeNull();
+        expect(queries(pool)).toContainEqual([
+          "DELETE FROM chat_state_cache WHERE key_prefix = $1 AND cache_key = $2 AND expires_at <= now()",
+          ["chat-sdk", "key"],
+        ]);
       });
 
       it("should set a value without throwing", async () => {
         await adapter.set("key", { foo: "bar" });
+        expect(pool.query).toHaveBeenCalledWith(
+          expect.stringContaining("INSERT INTO chat_state_cache"),
+          ["chat-sdk", "key", '{"foo":"bar"}', null]
+        );
       });
 
       it("should set a value with TTL without throwing", async () => {
-        await adapter.set("key", "value", 5000);
+        vi.useFakeTimers({ now: 1000 });
+        try {
+          await adapter.set("key", "value", 5000);
+          expect(pool.query).toHaveBeenCalledWith(
+            expect.stringContaining("INSERT INTO chat_state_cache"),
+            ["chat-sdk", "key", '"value"', new Date(6000)]
+          );
+        } finally {
+          vi.useRealTimers();
+        }
       });
 
       it("should return true when setIfNotExists inserts a new key", async () => {
@@ -676,12 +752,6 @@ describe("PostgresStateAdapter", () => {
         queryRows = [];
         const result = await adapter.setIfNotExists("key", "value");
         expect(result).toBe(false);
-      });
-
-      it("should support setIfNotExists with TTL", async () => {
-        queryRows = [{ cache_key: "key" }];
-        const result = await adapter.setIfNotExists("key", "value", 5000);
-        expect(result).toBe(true);
       });
 
       it("should allow setIfNotExists to replace expired keys", async () => {
@@ -700,6 +770,10 @@ describe("PostgresStateAdapter", () => {
 
       it("should delete a value without throwing", async () => {
         await adapter.delete("key");
+        expect(queries(pool)).toContainEqual([
+          "DELETE FROM chat_state_cache WHERE key_prefix = $1 AND cache_key = $2",
+          ["chat-sdk", "key"],
+        ]);
       });
     });
 
@@ -729,16 +803,6 @@ describe("PostgresStateAdapter", () => {
         expect(deleteCall).toBeTruthy();
       });
 
-      it("should update TTL when ttlMs is specified", async () => {
-        await adapter.appendToList("mylist", { id: 1 }, { ttlMs: 60000 });
-        const calls = (pool.query as ReturnType<typeof vi.fn>).mock.calls;
-        const updateCall = calls.find(
-          (c: unknown[]) =>
-            typeof c[0] === "string" && c[0].includes("UPDATE chat_state_lists")
-        );
-        expect(updateCall).toBeTruthy();
-      });
-
       it("should only renew the TTL of entries that have not expired", async () => {
         await adapter.appendToList("mylist", { id: 1 }, { ttlMs: 60000 });
         const calls = (pool.query as ReturnType<typeof vi.fn>).mock.calls;
@@ -763,6 +827,28 @@ describe("PostgresStateAdapter", () => {
     });
 
     describe("enqueue / dequeue / queueDepth", () => {
+      const now = Date.now();
+      const queueEntry: QueueEntry = {
+        enqueuedAt: now,
+        expiresAt: now + 90_000,
+        message: new Message({
+          id: "m1",
+          threadId: "thread1",
+          text: "hello",
+          formatted: { type: "root", children: [] },
+          raw: {},
+          author: {
+            userId: "U1",
+            userName: "user",
+            fullName: "User",
+            isBot: false,
+            isMe: false,
+          },
+          metadata: { dateSent: new Date(now), edited: false },
+          attachments: [],
+        }),
+      };
+
       it("should purge expired entries before enqueue", async () => {
         queryRows = [{ depth: "1" }];
         const entry = {
@@ -811,23 +897,12 @@ describe("PostgresStateAdapter", () => {
       });
 
       it("should only count non-expired entries in enqueue depth", async () => {
-        queryRows = [{ depth: "1" }];
-        const entry = {
-          message: { id: "m1" },
-          enqueuedAt: Date.now(),
-          expiresAt: Date.now() + 90000,
-        };
-        await adapter.enqueue("thread1", entry as never, 10);
-
-        const calls = (pool.query as ReturnType<typeof vi.fn>).mock.calls;
-        const countCall = calls.find(
-          (c: unknown[]) =>
-            typeof c[0] === "string" &&
-            c[0].includes("count(*)") &&
-            c[0].includes("chat_state_queues") &&
-            c[0].includes("expires_at > now()")
-        );
-        expect(countCall).toBeTruthy();
+        queryRows = [{ depth: "2" }];
+        expect(await adapter.enqueue("thread1", queueEntry, 10)).toBe(2);
+        expect(queries(pool).at(-1)).toEqual([
+          "SELECT count(*) as depth FROM chat_state_queues WHERE key_prefix = $1 AND thread_id = $2 AND expires_at > now()",
+          ["chat-sdk", "thread1"],
+        ]);
       });
 
       it("should call INSERT for enqueue", async () => {
@@ -851,21 +926,14 @@ describe("PostgresStateAdapter", () => {
       });
 
       it("should trim overflow when maxSize is specified", async () => {
-        queryRows = [{ depth: "1" }];
-        const entry = {
-          message: { id: "m1" },
-          enqueuedAt: Date.now(),
-          expiresAt: Date.now() + 90000,
-        };
-        await adapter.enqueue("thread1", entry as never, 5);
-
-        const calls = (pool.query as ReturnType<typeof vi.fn>).mock.calls;
-        const deleteCall = calls.find(
-          (c: unknown[]) =>
-            typeof c[0] === "string" &&
-            c[0].includes("DELETE FROM chat_state_queues")
-        );
-        expect(deleteCall).toBeTruthy();
+        queryRows = [{ depth: "5" }];
+        await adapter.enqueue("thread1", queueEntry, 5);
+        expect(queries(pool)).toContainEqual([
+          expect.stringContaining(
+            "DELETE FROM chat_state_queues WHERE key_prefix = $1 AND thread_id = $2 AND seq IN ("
+          ),
+          ["chat-sdk", "thread1", 5],
+        ]);
       });
 
       it("should return depth from enqueue", async () => {

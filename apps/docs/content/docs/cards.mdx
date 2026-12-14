@@ -13,6 +13,8 @@ related:
 
 Cards are structured, interactive messages that each adapter renders in its platform's native format: Block Kit on Slack, Adaptive Cards on Teams, embeds or Components on Discord, and Cards on Google Chat.
 
+To let an agent choose the layout at runtime, [generate cards with json-render](/docs/ai/generative-ui). To define the layout yourself, use the JSX components below.
+
 ## Setup
 
 Configure your `tsconfig.json` to use the Chat SDK JSX runtime:
@@ -77,6 +79,13 @@ Renders formatted text. Supports a subset of markdown.
 <CardText style="bold">Bold section header</CardText>
 ```
 
+Optional `color` gives the text a semantic color: `"default"`, `"accent"`, `"good"`, `"warning"`, or `"attention"`. Teams renders it as the Adaptive Card text color. Other adapters ignore it, so keep the meaning in the words and use the color as reinforcement:
+
+```tsx title="lib/bot.tsx" lineNumbers
+<CardText style="bold" color="good">On track</CardText>
+<CardText color="attention">Blocked: waiting on legal review</CardText>
+```
+
 <Callout type="info">
 Use `CardText` instead of `Text` when using JSX to avoid conflicts with React's built-in types.
 </Callout>
@@ -137,7 +146,7 @@ Optional `tooltip` is hover text for the button. Teams renders it; other adapter
 <Button id="approve" tooltip="Approve the request">Approve</Button>
 ```
 
-Optional `visibleTo` lists the user IDs that can see the button. Slack renders it with `visible_to_user_ids`, and everyone else in the conversation won't see the button. Other adapters ignore it and show the button to everyone:
+Optional `visibleTo` lists the user IDs that can see the button. Slack renders it with `visible_to_user_ids` (up to Slack's 10-user limit; passing more than 10 unique user IDs throws a validation error rather than silently showing the button to everyone), and the Web adapter filters buttons out of `data-card` payloads for users not in the list (and rejects actions for filtered buttons). Other adapters ignore it and show the button to everyone:
 
 ```tsx title="lib/bot.tsx"
 <Button id="approve" style="primary" visibleTo={[event.user.userId]}>
@@ -307,7 +316,7 @@ On Slack, tables render as paginated, sortable [data tables](https://docs.slack.
 
 ### Chart
 
-Data visualization with pie, bar, area, and line charts. Renders as a native [data visualization](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block) on Slack; other platforms fall back to the chart's data rendered as a text table.
+Data visualization with pie, bar, area, and line charts. Renders as a native [data visualization](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block) on Slack, streams raw chart data inside `data-card` on Web, and falls back to a text table on other platforms.
 
 ```tsx title="lib/bot.tsx" lineNumbers
 <Chart

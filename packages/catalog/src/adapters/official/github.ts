@@ -1,6 +1,11 @@
 import { env, secretEnv, urlEnv } from "../../env";
 import type { CatalogAdapter } from "../../types";
 
+const botUserId = env(
+  "GITHUB_BOT_USER_ID",
+  "Numeric bot user ID for self-message detection; recommended on serverless and with Vercel Connect to prevent reply loops."
+);
+
 export const github = {
   description:
     "Build bots that respond to pull request and issue comment threads.",
@@ -24,10 +29,7 @@ export const github = {
         "Installation ID for single-installation app deployments."
       ),
       env("GITHUB_BOT_USERNAME", "Bot username for mention detection."),
-      env(
-        "GITHUB_BOT_USER_ID",
-        "Numeric bot user ID for self-message detection; recommended on serverless and with Vercel Connect to prevent reply loops."
-      ),
+      botUserId,
       urlEnv("GITHUB_API_URL", "Override the GitHub API base URL."),
     ],
     required: [secretEnv("GITHUB_WEBHOOK_SECRET", "Webhook signing secret.")],
@@ -77,4 +79,11 @@ export const github = {
   readme: "https://github.com/vercel/chat/tree/main/packages/adapter-github",
   slug: "github",
   type: "platform",
+  vercelConnect: {
+    connectorEnvVar: "GITHUB_CONNECTOR",
+    extraEnv: [botUserId],
+    helper: "connectGitHubAdapter",
+    inbound: "connect-triggers",
+    outboundFields: ["installationToken"],
+  },
 } as const satisfies CatalogAdapter;

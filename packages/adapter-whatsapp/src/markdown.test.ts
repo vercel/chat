@@ -46,8 +46,7 @@ describe("WhatsAppFormatConverter", () => {
     });
 
     it("preserves code starting immediately after the opening fence", () => {
-      // From sample-messages.md: WhatsApp puts the first code line right
-      // after the ```, which CommonMark would read as an info string.
+      // CommonMark treats text immediately after ``` as an info string.
       const ast = converter.toAst(
         "Here you go:\n```first line\nsecond line```"
       );

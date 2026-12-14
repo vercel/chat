@@ -4,5 +4,5 @@
     "exactOptionalPropertyTypes": true,
     "noEmit": true
   },
-  "include": ["src/exact-optional-adapters.ts"]
+  "include": ["src/exact-optional-adapters.ts", "src/exact-optional-config.ts"]
 }

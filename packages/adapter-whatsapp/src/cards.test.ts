@@ -1,3 +1,4 @@
+import { plainTextCardContract } from "@chat-adapter/tests";
 import type { CardElement } from "chat";
 import { describe, expect, it } from "vitest";
 import {
@@ -736,27 +737,7 @@ describe("cardToWhatsApp", () => {
   });
 });
 
-describe("cardToPlainText", () => {
-  it("should generate plain text from card", () => {
-    const card: CardElement = {
-      type: "card",
-      title: "Hello",
-      subtitle: "World",
-      children: [
-        { type: "text", content: "Some content" },
-        {
-          type: "fields",
-          children: [{ type: "field", label: "Key", value: "Value" }],
-        },
-      ],
-    };
-    const result = cardToPlainText(card);
-    expect(result).toContain("Hello");
-    expect(result).toContain("World");
-    expect(result).toContain("Some content");
-    expect(result).toContain("Key: Value");
-  });
-});
+plainTextCardContract({ name: "whatsapp", render: cardToPlainText });
 
 describe("encodeWhatsAppCallbackData", () => {
   it("should encode actionId only", () => {
