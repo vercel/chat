@@ -455,8 +455,11 @@ export class PostgresStateAdapter implements StateAdapter {
              updated_at = now()
          WHERE (chat_state_cache.expires_at IS NOT NULL
                 AND chat_state_cache.expires_at <= now())
-            OR NOT (chat_state_cache.value ~ '^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$')
-            OR (chat_state_cache.value)::double precision < ($5)::double precision`,
+            OR CASE
+                 WHEN chat_state_cache.value ~ '^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$'
+                 THEN (chat_state_cache.value)::double precision < ($5)::double precision
+                 ELSE true
+               END`,
       [this.keyPrefix, key, serialized, expiresAt, value]
     );
   }

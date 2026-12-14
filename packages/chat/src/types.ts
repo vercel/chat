@@ -1098,8 +1098,7 @@ export interface StateAdapter {
 
   /**
    * Atomically store the greater of the existing live numeric value and `value`,
-   * refreshing TTL when written. Optional: callers fall back to a locked
-   * read-modify-write when omitted.
+   * refreshing TTL when written. Required for cross-conversation cancellation scopes.
    */
   setMax?(key: string, value: number, ttlMs?: number): Promise<void>;
 

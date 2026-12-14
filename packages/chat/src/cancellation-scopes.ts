@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ChatError } from "./errors";
-import type { Adapter, Lock, StateAdapter } from "./types";
+import type { Adapter, StateAdapter } from "./types";
 
 interface Turn {
   adapter: Adapter;
@@ -10,11 +10,6 @@ interface Turn {
 }
 
 const STOP_TTL_MS = 60 * 60 * 1000;
-const LOCK_TTL_MS = 5000;
-const LOCK_MAX_ATTEMPTS = 25;
-const LOCK_MICROTASK_ATTEMPTS = 4;
-const LOCK_INITIAL_RETRY_DELAY_MS = 10;
-const LOCK_MAX_RETRY_DELAY_MS = 200;
 const currentTurn = new AsyncLocalStorage<Turn | undefined>();
 
 function scopeKey(
@@ -73,6 +68,12 @@ export class CancellationScopes {
       );
     }
     const key = scopeKey(adapter, turn.installation, id, startedAt);
+    if (!this.state.setMax) {
+      throw new ChatError(
+        "StateAdapter must implement setMax to use cancellation scopes",
+        "UNSUPPORTED_STATE_ADAPTER"
+      );
+    }
     const start = turn.scopes.get(key) ?? startedAt;
     turn.scopes.set(key, start);
     // Stop may have arrived on another worker while the adapter opened the session.
@@ -92,7 +93,13 @@ export class CancellationScopes {
         turn.controller.abort();
       }
     }
-    await this.recordStop(key, stoppedAt);
+    if (!this.state.setMax) {
+      throw new ChatError(
+        "StateAdapter must implement setMax to use cancellation scopes",
+        "UNSUPPORTED_STATE_ADAPTER"
+      );
+    }
+    await this.state.setMax(key, stoppedAt, STOP_TTL_MS);
   }
 
   async poll(controller: AbortController): Promise<void> {
@@ -101,50 +108,6 @@ export class CancellationScopes {
       await Promise.all(
         Array.from(turn.scopes, ([key, start]) => this.check(turn, key, start))
       );
-    }
-  }
-
-  private async recordStop(key: string, stoppedAt: number): Promise<void> {
-    if (this.state.setMax) {
-      await this.state.setMax(key, stoppedAt, STOP_TTL_MS);
-      return;
-    }
-    // Fallback for custom StateAdapter implementations without atomic setMax.
-    const lockKey = `${key}:lock`;
-    let lock: Lock | null = null;
-    for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt += 1) {
-      const current = await this.state.get<number>(key);
-      if (current !== null && current >= stoppedAt) {
-        return;
-      }
-      lock = await this.state.acquireLock(lockKey, LOCK_TTL_MS);
-      if (lock) {
-        break;
-      }
-      if (attempt < LOCK_MICROTASK_ATTEMPTS) {
-        await Promise.resolve();
-      } else {
-        const delayMs = Math.min(
-          LOCK_INITIAL_RETRY_DELAY_MS *
-            2 ** (attempt - LOCK_MICROTASK_ATTEMPTS),
-          LOCK_MAX_RETRY_DELAY_MS
-        );
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-      }
-    }
-    if (!lock) {
-      throw new ChatError(
-        `Could not acquire cancellation scope lock for ${key}`,
-        "CANCELLATION_SCOPE_LOCK_TIMEOUT"
-      );
-    }
-    try {
-      const latest = await this.state.get<number>(key);
-      if (latest === null || stoppedAt > latest) {
-        await this.state.set(key, stoppedAt, STOP_TTL_MS);
-      }
-    } finally {
-      await this.state.releaseLock(lock).catch(() => {});
     }
   }
 

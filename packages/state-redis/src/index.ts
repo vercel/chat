@@ -317,7 +317,7 @@ export class RedisStateAdapter implements StateAdapter {
 
     const cacheKey = this.key("cache", key);
     const serialized = JSON.stringify(value);
-    const ttl = ttlMs ?? 0;
+    const ttl = ttlMs ? Math.ceil(ttlMs) : 0;
 
     // Atomic conditional max update via Lua
     const script = `

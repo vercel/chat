@@ -156,9 +156,9 @@ describe("turn cancellation scopes", () => {
       origin,
       createTestMessage("a", "hello", { isMention: true })
     );
-    const scopeReads = state.get.mock.calls.filter(([key]) =>
-      key.startsWith("abort-scope:")
-    );
+    const scopeReads = vi
+      .mocked(state.get)
+      .mock.calls.filter(([key]) => key.startsWith("abort-scope:"));
     expect(scopeReads).toHaveLength(0);
   });
 
@@ -171,9 +171,10 @@ describe("turn cancellation scopes", () => {
       signal = thread.signal;
       await chat.addCancellationScope(adapter, room, 10);
       await remote.chat.abortScope(remote.adapter, room, 11);
-      const originalGet = state.get.getMockImplementation();
+      const getMock = vi.mocked(state.get);
+      const originalGet = getMock.getMockImplementation();
       let failedOnce = false;
-      state.get.mockImplementation((key: string) => {
+      getMock.mockImplementation((key: string) => {
         if (!failedOnce && key.startsWith("abort-scope:")) {
           failedOnce = true;
           return Promise.reject(new Error("temporary outage"));
@@ -230,17 +231,23 @@ describe("turn cancellation scopes", () => {
       ...Array.from({ length: 32 }, () => chat.abortScope(adapter, room, 1)),
     ]);
 
-    let signal: AbortSignal | undefined;
-    remote.chat.onNewMention(async (thread) => {
-      await remote.chat.addCancellationScope(remote.adapter, room, 50);
-      signal = thread.signal;
+    const aborted: boolean[] = [];
+    remote.chat.onNewMention(async (thread, message) => {
+      await remote.chat.addCancellationScope(
+        remote.adapter,
+        room,
+        Number(message.id)
+      );
+      aborted.push(thread.signal.aborted);
     });
-    await remote.chat.processMessage(
-      remote.adapter,
-      origin,
-      createTestMessage("a", "hello", { isMention: true })
-    );
-    expect(signal?.aborted).toBe(true);
+    for (const id of ["100", "101"]) {
+      await remote.chat.processMessage(
+        remote.adapter,
+        origin,
+        createTestMessage(id, "hello", { isMention: true })
+      );
+    }
+    expect(aborted).toEqual([true, false]);
   });
 
   it("allows retrying a stop with the same timestamp after a transient write failure", async () => {
@@ -248,39 +255,17 @@ describe("turn cancellation scopes", () => {
     const { chat, adapter } = worker(state);
     const remote = worker(state);
 
-    state.setMax.mockRejectedValueOnce(new Error("temporary write failure"));
+    if (!state.setMax) {
+      throw new Error("Expected mock state to implement setMax");
+    }
+    vi.mocked(state.setMax).mockRejectedValueOnce(
+      new Error("temporary write failure")
+    );
     await expect(chat.abortScope(adapter, room, 100)).rejects.toThrow(
       "temporary write failure"
     );
 
     await chat.abortScope(adapter, room, 100);
-
-    let signal: AbortSignal | undefined;
-    remote.chat.onNewMention(async (thread) => {
-      await remote.chat.addCancellationScope(remote.adapter, room, 50);
-      signal = thread.signal;
-    });
-    await remote.chat.processMessage(
-      remote.adapter,
-      origin,
-      createTestMessage("a", "hello", { isMention: true })
-    );
-    expect(signal?.aborted).toBe(true);
-  });
-
-  it("falls back to locked updates when a custom state adapter omits setMax", async () => {
-    vi.useRealTimers();
-    const mockState = createMockState();
-    const { setMax: _omitted, ...customState } = mockState;
-    const { chat, adapter } = worker(customState);
-    const remote = worker(customState);
-
-    await Promise.all([
-      chat.abortScope(adapter, room, 100),
-      ...Array.from({ length: 16 }, (_, i) =>
-        chat.abortScope(adapter, room, i + 1)
-      ),
-    ]);
 
     let signal: AbortSignal | undefined;
     remote.chat.onNewMention(async (thread) => {
