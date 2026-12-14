@@ -1,5 +1,11 @@
 # @chat-adapter/catalog
 
+## 4.49.0
+
+### Minor Changes
+
+- dcc6517: Expose Vercel Connect setup through `CatalogAdapter.vercelConnect`. `create-chat-sdk` now reads this metadata to configure supported adapters. Use `--adapter resend --connect` to scaffold a Resend bot with managed credentials and forwarded webhooks. Set `RESEND_CONNECTOR` and replace the generated `fromAddress` with a verified sender address.
+
 ## 4.48.0
 
 ### Patch Changes
