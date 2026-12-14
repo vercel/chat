@@ -160,6 +160,38 @@ describe("MemoryStateAdapter", () => {
     });
   });
 
+  describe("setMax", () => {
+    it("should store a higher number and ignore lower or equal numbers", async () => {
+      await adapter.setMax("scope", 10);
+      expect(await adapter.get("scope")).toBe(10);
+
+      await adapter.setMax("scope", 5);
+      expect(await adapter.get("scope")).toBe(10);
+
+      await adapter.setMax("scope", 10);
+      expect(await adapter.get("scope")).toBe(10);
+
+      await adapter.setMax("scope", 25);
+      expect(await adapter.get("scope")).toBe(25);
+    });
+
+    it("should overwrite an expired value even with a smaller number", async () => {
+      await adapter.setMax("scope", 100, 10);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await adapter.setMax("scope", 5, 1000);
+      expect(await adapter.get("scope")).toBe(5);
+    });
+
+    it("should reject non-finite numbers", async () => {
+      await expect(adapter.setMax("scope", Number.NaN)).rejects.toThrow(
+        "finite number"
+      );
+      await expect(
+        adapter.setMax("scope", Number.POSITIVE_INFINITY)
+      ).rejects.toThrow("finite number");
+    });
+  });
+
   describe("appendToList / getList", () => {
     it("should append and retrieve list items", async () => {
       await adapter.appendToList("list1", { id: 1 });

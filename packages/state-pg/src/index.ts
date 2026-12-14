@@ -437,6 +437,33 @@ export class PostgresStateAdapter implements StateAdapter {
     return result.rows.length > 0;
   }
 
+  async setMax(key: string, value: number, ttlMs?: number): Promise<void> {
+    this.ensureConnected();
+    if (!Number.isFinite(value)) {
+      throw new Error("setMax requires a finite number");
+    }
+
+    const serialized = JSON.stringify(value);
+    const expiresAt = ttlMs ? new Date(Date.now() + ttlMs) : null;
+
+    await this.pool.query(
+      `INSERT INTO chat_state_cache (key_prefix, cache_key, value, expires_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (key_prefix, cache_key) DO UPDATE
+         SET value = EXCLUDED.value,
+             expires_at = EXCLUDED.expires_at,
+             updated_at = now()
+         WHERE (chat_state_cache.expires_at IS NOT NULL
+                AND chat_state_cache.expires_at <= now())
+            OR CASE
+                 WHEN chat_state_cache.value ~ '^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$'
+                 THEN (chat_state_cache.value)::double precision < ($5)::double precision
+                 ELSE true
+               END`,
+      [this.keyPrefix, key, serialized, expiresAt, value]
+    );
+  }
+
   async delete(key: string): Promise<void> {
     this.ensureConnected();
 
