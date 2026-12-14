@@ -260,7 +260,9 @@ Or set `DISCORD_MENTION_ROLE_IDS` as a comma-separated string.
 
 ## Cards
 
-Discord cards render as embeds by default. Set `contentFormat` to render Chat SDK cards with [Discord Components](https://docs.discord.com/developers/components/reference):
+Discord cards render as embeds by default. If you call `sent.edit("Approved")` on an embed card, the text replaces the embed and removes its buttons and selects. Editing the message to a card without actions also removes the old controls.
+
+Set `contentFormat` to render Chat SDK cards with [Discord Components](https://docs.discord.com/developers/components/reference):
 
 ```typescript
 import {

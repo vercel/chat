@@ -1946,11 +1946,9 @@ describe("postMessage", () => {
 
     expect(result.id).toBe("msg001");
     expect(result.threadId).toBe("discord:guild1:channel456");
-    expect(spy).toHaveBeenCalledWith(
-      "/channels/channel456/messages",
-      "POST",
-      expect.objectContaining({ content: expect.any(String) })
-    );
+    expect(spy).toHaveBeenCalledWith("/channels/channel456/messages", "POST", {
+      content: "Hello world",
+    });
 
     spy.mockRestore();
   });
@@ -2177,7 +2175,7 @@ describe("editMessage", () => {
     expect(spy).toHaveBeenCalledWith(
       "/channels/channel456/messages/msg001",
       "PATCH",
-      expect.objectContaining({ content: expect.any(String) })
+      { content: "Updated content", embeds: [], components: [] }
     );
 
     spy.mockRestore();
@@ -2281,39 +2279,41 @@ describe("editMessage", () => {
       components?: unknown[];
     };
     expect(calledPayload.content).toBe("");
-    expect(calledPayload.embeds).toBeDefined();
-    expect(calledPayload.components).toBeDefined();
+    expect(calledPayload.embeds).toHaveLength(1);
+    expect(calledPayload.components).toHaveLength(1);
 
     spy.mockRestore();
   });
 
-  it("restores content when editing from card back to text", async () => {
-    const mockResponse = new Response(
-      JSON.stringify({
-        id: "msg004",
-        channel_id: "channel456",
-        content: "New text message",
-        timestamp: "2021-01-01T00:00:00.000Z",
-        author: { id: "test-app-id", username: "bot" },
-      }),
-      { status: 200, headers: { "Content-Type": "application/json" } }
-    );
+  it.each([
+    {
+      format: "raw text",
+      message: { raw: "Approved" },
+      content: "Approved",
+      embeds: [],
+    },
+    {
+      format: "a card without actions",
+      message: Card({ title: "Approved" }),
+      content: "",
+      embeds: [expect.objectContaining({ title: "Approved" })],
+    },
+  ])("clears old buttons when editing to $format", async ({
+    message,
+    content,
+    embeds,
+  }) => {
     const spy = vi
       .spyOn(adapter as any, "discordFetch")
-      .mockResolvedValue(mockResponse);
+      .mockResolvedValue(Response.json({ id: "msg004" }));
 
-    await adapter.editMessage("discord:guild1:channel456", "msg004", {
-      raw: "Updated to plain text",
-    });
+    await adapter.editMessage("discord:guild1:channel456", "msg004", message);
 
-    const calledPayload = spy.mock.calls[0]?.[2] as {
-      content?: string;
-      embeds?: unknown[];
-      components?: unknown[];
-    };
-    expect(calledPayload.content).toBe("Updated to plain text");
-    expect(calledPayload.embeds).toBeUndefined();
-    expect(calledPayload.components).toBeUndefined();
+    expect(spy).toHaveBeenCalledWith(
+      "/channels/channel456/messages/msg004",
+      "PATCH",
+      { content, embeds, components: [] }
+    );
 
     spy.mockRestore();
   });
