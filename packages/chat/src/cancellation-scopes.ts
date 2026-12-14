@@ -89,14 +89,24 @@ export class CancellationScopes {
       }
     }
     // Atomic append keeps concurrent writers from replacing a later stop with
-    // an earlier one. Ignore retries instead of pushing newer events out.
+    // an earlier one. Deduplicate retries atomically so concurrent duplicate
+    // stops cannot fill the bounded list and evict a newer stop.
     const stops = await this.state.getList<number>(key);
-    if (!stops.some((stop) => stop >= stoppedAt)) {
-      await this.state.appendToList(key, stoppedAt, {
-        maxLength: MAX_RECENT_STOPS,
-        ttlMs: STOP_TTL_MS,
-      });
+    if (stops.some((stop) => stop >= stoppedAt)) {
+      return;
     }
+    const claimed = await this.state.setIfNotExists(
+      `${key}:ts:${stoppedAt}`,
+      1,
+      STOP_TTL_MS
+    );
+    if (!claimed) {
+      return;
+    }
+    await this.state.appendToList(key, stoppedAt, {
+      maxLength: MAX_RECENT_STOPS,
+      ttlMs: STOP_TTL_MS,
+    });
   }
 
   async poll(controller: AbortController): Promise<void> {

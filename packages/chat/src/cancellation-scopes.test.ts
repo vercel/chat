@@ -204,4 +204,27 @@ describe("turn cancellation scopes", () => {
       code: "INVALID_CANCELLATION_CONTEXT",
     });
   });
+
+  it("does not let concurrent stale stop retries evict a newer stop", async () => {
+    const state = createMockState();
+    const { chat, adapter } = worker(state);
+    const remote = worker(state);
+
+    await Promise.all([
+      chat.abortScope(adapter, room, 100),
+      ...Array.from({ length: 32 }, () => chat.abortScope(adapter, room, 1)),
+    ]);
+
+    let signal: AbortSignal | undefined;
+    remote.chat.onNewMention(async (thread) => {
+      await remote.chat.addCancellationScope(remote.adapter, room, 50);
+      signal = thread.signal;
+    });
+    await remote.chat.processMessage(
+      remote.adapter,
+      origin,
+      createTestMessage("a", "hello", { isMention: true })
+    );
+    expect(signal?.aborted).toBe(true);
+  });
 });
