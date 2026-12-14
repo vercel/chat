@@ -19,6 +19,7 @@ function setup(replyThread?: string) {
   const userStop = stopReason();
   Object.defineProperty(adapter, "codeChannels", {
     value: {
+      assertRunning: () => controller.signal.throwIfAborted(),
       isActive: (channel: string) => channel === "C123",
       isSession: async (channel: string) => channel === "C123",
       replyThread: () => replyThread,
@@ -170,6 +171,8 @@ describe("Slack Code streaming", () => {
     async function* interrupted() {
       // Long enough for the Slack SDK to start the stream.
       yield `${"x".repeat(300)}\n\n`;
+      // Short enough for the Slack SDK to keep in its buffer.
+      yield "buffered when the turn stopped\n\n";
       context.controller.abort(reason);
       yield "more";
     }
@@ -185,13 +188,13 @@ describe("Slack Code streaming", () => {
     expect(failure).toBe(reason);
     expect(start).toHaveBeenCalledOnce();
     expect(stop).toHaveBeenCalledOnce();
-    expect(stop).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: "C123",
-        ts: "123.456",
-        session_status: "active",
-      })
-    );
+    // The exact arguments: no buffered text goes out with the stop.
+    expect(stop).toHaveBeenCalledWith({
+      channel: "C123",
+      session_status: "active",
+      token: "xoxb-test-token",
+      ts: "123.456",
+    });
     expect(post).not.toHaveBeenCalled();
   });
 

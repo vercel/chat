@@ -290,6 +290,9 @@ function applyMentionNames(text: string, names: SlackMentionNames): string {
 const TRAILING_SLASH_PATTERN = /\/$/;
 const CODE_THREAD_SUFFIX_PATTERN = /^code-[0-9a-f]{64}$/;
 const CODE_ROUTING_WAIT_MS = 3000;
+const CODE_ROUTING_GRACE_MS = 250;
+/** Outlives Slack's last retry of an event, about five minutes after the first. */
+const ALIAS_MENTION_TTL_MS = 10 * 60 * 1000;
 
 /** Resolves once the promise settles or the time is up, whichever is first. */
 function settledWithin(promise: Promise<unknown>, ms: number): Promise<void> {
@@ -3697,6 +3700,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       );
     // Keep nested work under the original webhook lifetime, including edits.
     const pending: Promise<unknown>[] = [];
+    let taken: Promise<unknown> = Promise.resolve();
     const route = async () => {
       let codeThreadId: string | undefined;
       try {
@@ -3709,15 +3713,48 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           error,
         });
       }
+      const alias = codeThreadId
+        ? await this.resolveAliasMention(event, codeThreadId)
+        : undefined;
+      if (alias === "skip") {
+        return;
+      }
+      const started =
+        codeThreadId && event.ts
+          ? code.arrival(codeThreadId, event.ts)
+          : undefined;
+      let markParsed!: () => void;
+      const parsed = new Promise<void>((resolve) => {
+        markParsed = resolve;
+      });
       this.handleMessageEvent(
         event,
-        { ...options, waitUntil: (task) => pending.push(task) },
-        codeThreadId
+        {
+          ...options,
+          ...(alias === "redeliver" ? { deduplicate: false } : {}),
+          waitUntil: (task) => pending.push(task),
+        },
+        codeThreadId,
+        markParsed
       );
+      if (started && codeThreadId && event.ts) {
+        const [threadId, messageId] = [codeThreadId, event.ts];
+        // Parsing is asynchronous too. The session has this message once its
+        // turn has subscribed and bound, or once processing ended without
+        // one. A debounced message holds the thread lock without starting a
+        // turn, so the wait after parsing is short.
+        const ended = Promise.allSettled([...pending]);
+        const bound = Promise.race([started, ended]);
+        taken = Promise.race([
+          ended,
+          parsed.then(() => settledWithin(bound, CODE_ROUTING_GRACE_MS)),
+        ]).finally(() => code.arrived(threadId, messageId));
+      }
     };
-    // A lookup takes longer than a cache read. Route one message at a time per
-    // channel so a later message cannot reach Chat first. The wait is bounded
-    // because a rate-limited lookup retries for much longer.
+    // A lookup or a user lookup takes longer than a cache read. Route one
+    // message at a time per channel so a later message cannot reach Chat
+    // first. The wait is bounded because a rate-limited lookup retries for
+    // much longer.
     const key = `${this.requestContext.getStore()?.installationId ?? ""}:${channel}`;
     const previous = this.codeRouting.get(key);
     const routed = (
@@ -3725,16 +3762,69 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         ? settledWithin(previous, CODE_ROUTING_WAIT_MS)
         : Promise.resolve()
     ).then(route);
-    const settled = routed.catch(() => undefined);
+    const settled = routed
+      .then(() => taken)
+      .then(
+        () => undefined,
+        () => undefined
+      );
     this.codeRouting.set(key, settled);
-    try {
-      await routed;
-    } finally {
+    settled.then(() => {
       if (this.codeRouting.get(key) === settled) {
         this.codeRouting.delete(key);
       }
-    }
+    });
+    await routed;
     await Promise.all(pending);
+  }
+
+  /**
+   * Slack can deliver a mention under an ID the adapter does not know, such as
+   * the `W…` form an Enterprise Grid workspace emits for a `U…` bot. Only the
+   * `app_mention` delivery shows that the message is a mention, so in a
+   * session nobody has subscribed yet it must not lose to the `message`
+   * delivery of the same message, whichever arrives first.
+   *
+   * Returns `redeliver` for the `app_mention` that has to bypass message
+   * deduplication, and `skip` for a delivery that is already covered.
+   */
+  private async resolveAliasMention(
+    event: SlackEvent,
+    threadId: string
+  ): Promise<"redeliver" | "skip" | undefined> {
+    const botUserId = this.botUserId;
+    if (!(this.chat && botUserId && event.ts)) {
+      return;
+    }
+    const text = event.text ?? "";
+    const attachments = authorAttachments(event).map(attachmentContent);
+    const classify = (type: string) =>
+      classifySelfMention({ ...event, type }, text, attachments, botUserId);
+    if (classify("message") !== false || classify("app_mention") !== true) {
+      return;
+    }
+    try {
+      const state = this.chat.getState();
+      const key = `slack:alias-mention:${threadId}:${event.ts}`;
+      if (await state.get<boolean>(key)) {
+        return "skip";
+      }
+      // In a subscribed session both deliveries reach the same handler, so
+      // ordinary deduplication is enough.
+      if (
+        event.type !== "app_mention" ||
+        (await state.isSubscribed(threadId))
+      ) {
+        return;
+      }
+      const first = await state.setIfNotExists(key, true, ALIAS_MENTION_TTL_MS);
+      return first ? "redeliver" : "skip";
+    } catch (error) {
+      this.logger.warn("Could not read Slack mention delivery state", {
+        error,
+        threadId,
+      });
+    }
   }
 
   /**
@@ -3744,7 +3834,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   protected handleMessageEvent(
     event: SlackEvent,
     options?: WebhookOptions,
-    codeThreadId?: string
+    codeThreadId?: string,
+    parsed?: () => void
   ): void {
     if (!this.chat) {
       this.logger.warn("Chat instance not initialized, ignoring event");
@@ -3815,8 +3906,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     // run() so the async task and all its awaits inherit the context.
     // `app_mention` is not trusted on its own: Slack fires it for a bot id that
     // only appears inside code, so parseSlackMessage decides from the content.
-    const makeFactory = (id: string) => async (): Promise<Message<unknown>> =>
-      this.parseSlackMessage(event, id);
+    const makeFactory = (id: string) => async (): Promise<Message<unknown>> => {
+      try {
+        return await this.parseSlackMessage(event, id);
+      } finally {
+        parsed?.();
+      }
+    };
 
     // Under agent_view each top-level DM message is its own thread root, which
     // would silently bypass subscriptions created on the conversation-scoped
@@ -6512,7 +6608,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     // would let the caller post a fallback, even if the source ended cleanly.
     const checkCodeAbort = () => {
       if (isCodeChannel) {
-        codeSignal?.throwIfAborted();
+        this.assertCodeTurnRunning(channel);
         options?.signal?.throwIfAborted();
       }
     };
@@ -6608,8 +6704,11 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         return;
       }
       try {
-        await segment.streamer.stop({
+        // The SDK's stop() would also send the text it still buffers.
+        await this._client.chat.stopStream({
           token,
+          channel,
+          ts: segment.streamer.ts,
           session_status: "active",
         } as ChatStopStreamArguments & { session_status: AgentSessionStatus });
       } catch (error) {

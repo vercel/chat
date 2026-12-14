@@ -72,6 +72,10 @@ export function abortSource(
 export class SlackCodeChannels implements SlackCode {
   private readonly turn = new AsyncLocalStorage<CodeTurn>();
   private readonly host: CodeHost;
+  private readonly arrivals = new Map<
+    string,
+    { promise: Promise<void>; resolve: () => void }
+  >();
 
   constructor(host: CodeHost) {
     this.host = host;
@@ -143,6 +147,31 @@ export class SlackCodeChannels implements SlackCode {
 
   isActive(channel: string): boolean {
     return this.turn.getStore()?.channel === channel;
+  }
+
+  /**
+   * Resolves once the turn for this message has subscribed and bound its
+   * scopes, so the next message in the channel is routed against that state.
+   * Call `arrived` when the message turns out not to start a turn.
+   */
+  arrival(threadId: string, messageId: string): Promise<void> {
+    const key = `${threadId} ${messageId}`;
+    let entry = this.arrivals.get(key);
+    if (!entry) {
+      let resolve!: () => void;
+      const promise = new Promise<void>((done) => {
+        resolve = done;
+      });
+      entry = { promise, resolve };
+      this.arrivals.set(key, entry);
+    }
+    return entry.promise;
+  }
+
+  arrived(threadId: string, messageId: string): void {
+    const key = `${threadId} ${messageId}`;
+    this.arrivals.get(key)?.resolve();
+    this.arrivals.delete(key);
   }
 
   /**
@@ -240,16 +269,23 @@ export class SlackCodeChannels implements SlackCode {
     const { channel, threadTs } = this.host.adapter.decodeThreadId(thread.id);
     let started = false;
     try {
-      if (!(threadTs || thread.isDM) && thread.id === this.threadId(channel)) {
-        const event = message.raw as SlackEvent;
-        context.replyThread =
-          event.thread_ts !== event.ts ? event.thread_ts : undefined;
-        // The subscription snapshot for this delivery is already fixed. The first
-        // mention (including a debounced one) still reaches onNewMention.
-        if (hasMention && !(await thread.isSubscribed())) {
-          await thread.subscribe();
+      try {
+        if (
+          !(threadTs || thread.isDM) &&
+          thread.id === this.threadId(channel)
+        ) {
+          const event = message.raw as SlackEvent;
+          context.replyThread =
+            event.thread_ts !== event.ts ? event.thread_ts : undefined;
+          // The subscription snapshot for this delivery is already fixed. The first
+          // mention (including a debounced one) still reaches onNewMention.
+          if (hasMention && !(await thread.isSubscribed())) {
+            await thread.subscribe();
+          }
+          await this.bind(context, channel);
         }
-        await this.bind(context, channel);
+      } finally {
+        this.arrived(thread.id, message.id);
       }
       return await this.turn.run(context, () => {
         started = true;
@@ -489,6 +525,7 @@ export class SlackCodeChannels implements SlackCode {
     channelId: string
   ): SlackCodeSession<TState> {
     const call = async (method: string, args: Record<string, unknown>) => {
+      this.assertRunning(channelId);
       thread.signal.throwIfAborted();
       await this.host.call(
         method,

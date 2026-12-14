@@ -74,6 +74,22 @@ async function* text(...chunks: string[]) {
   yield* chunks;
 }
 
+/**
+ * Fake timers for routing waits. Returns a way to wait for a condition on
+ * real macrotasks, so each delivery reaches its next wait before time moves.
+ */
+function fakeRoutingTimers() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  return async (condition: () => boolean) => {
+    for (let turn = 0; turn < 1000 && !condition(); turn++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+}
+
 function signedRequest(event: Event) {
   const body = JSON.stringify({
     ...appMentions[0],
@@ -602,13 +618,169 @@ describe("Slack Code", () => {
     await deliver(plain);
     expect(calls("conversations.info")).toHaveLength(0);
 
-    // The message delivery does not name the configured bot ID, as on
-    // Enterprise Grid. Its app_mention twin is deduplicated afterwards.
-    const grid = { ...mention, text: "<@W00FAKEGRID1> start", blocks: [] };
-    await deliver({ ...grid, type: "message", channel_type: "channel" });
-    await deliver(grid);
+    // A message that names some other user still looks the channel up,
+    // because Slack may send an app_mention for it.
+    const other = { ...followUp, text: "<@U00FAKEUSER9> look at this" };
+    await deliver(other);
     expect(ids).toEqual([`${THREAD}${plain.ts}`, THREAD]);
     expect(calls("conversations.info")).toMatchObject([{ channel: CODE }]);
+  });
+
+  it.each([
+    ["message", "app_mention"],
+    ["app_mention", "message"],
+  ])("starts the session from a mention under an unknown bot ID when %s arrives first", async (...order) => {
+    const { bot, deliver } = worker();
+    const routes: string[] = [];
+    bot.onNewMention((thread, message) => {
+      routes.push(`mention ${thread.id} ${message.id}`);
+    });
+    bot.onSubscribedMessage((thread, message) => {
+      routes.push(`subscribed ${thread.id} ${message.id}`);
+    });
+    // Enterprise Grid can name a U bot by its W ID. Only app_mention shows
+    // that the message is a mention.
+    const grid = { ...mention, text: "<@W00FAKEGRID1> start", blocks: [] };
+    for (const type of order) {
+      await deliver({ ...grid, type, channel_type: "channel" });
+    }
+    // Slack retries either delivery without a second turn. The message
+    // delivery can carry a subtype, as it does with an attached file.
+    await deliver({
+      ...grid,
+      type: "message",
+      subtype: "file_share",
+      channel_type: "channel",
+    });
+    await deliver({ ...grid, type: "message", channel_type: "channel" });
+    await deliver({ ...grid, channel_type: "channel" });
+    await deliver(followUp);
+    // Once the session is subscribed, both deliveries of a later mention
+    // reach the same handler, and it runs once.
+    const later = "1766458029.500000";
+    for (const type of order) {
+      await deliver({
+        ...grid,
+        type,
+        channel_type: "channel",
+        ts: later,
+        event_ts: later,
+      });
+    }
+    expect(routes).toEqual([
+      `mention ${THREAD} ${mention.ts}`,
+      `subscribed ${THREAD} ${followUp.ts}`,
+      `subscribed ${THREAD} ${later}`,
+    ]);
+  });
+
+  it("runs a text pattern handler and the mention handler when the message delivery of an unknown-ID mention arrives first", async () => {
+    const { bot, deliver } = worker();
+    const routes: string[] = [];
+    bot.onNewMessage(ANY_TEXT, (thread) => {
+      routes.push(`pattern ${thread.id}`);
+    });
+    bot.onNewMention((thread) => {
+      routes.push(`mention ${thread.id}`);
+    });
+    const grid = { ...mention, text: "<@W00FAKEGRID1> start", blocks: [] };
+    await deliver({ ...grid, type: "message", channel_type: "channel" });
+    await deliver({ ...grid, channel_type: "channel" });
+    expect(routes).toEqual([`pattern ${THREAD}`, `mention ${THREAD}`]);
+  });
+
+  it("lets quick messages debounce into one turn", async () => {
+    const { bot, deliver } = worker(createState(), { code: true }, "drop", {
+      concurrency: { strategy: "debounce", debounceMs: 1200 },
+    });
+    const turns: string[][] = [];
+    bot.onNewMention(vi.fn());
+    bot.onSubscribedMessage((_thread, message, context) => {
+      turns.push([
+        ...(context?.skipped ?? []).map((skipped) => skipped.id),
+        message.id,
+      ]);
+    });
+    await deliver(mention);
+    const handed = vi.spyOn(bot, "processMessage");
+    const second = "1766458028.500000";
+    const first = deliver(followUp);
+    // The first message is with Chat, waiting out the debounce window.
+    await vi.waitFor(() => expect(handed).toHaveBeenCalledOnce());
+    const next = deliver({ ...followUp, ts: second, event_ts: second });
+    await Promise.all([first, next]);
+    // One turn for both. Holding the second message until the first turn
+    // started would run it on its own after the debounce window.
+    expect(turns).toEqual([[followUp.ts, second]]);
+  });
+
+  it("hands a later message to Chat while the turn before it is still running", async () => {
+    const { bot, deliver } = worker(createState(), { code: true }, "queue");
+    let finish!: () => void;
+    const working = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const routes: string[] = [];
+    bot.onNewMention(async (_thread, message) => {
+      routes.push(`mention ${message.id}`);
+      await working;
+    });
+    bot.onSubscribedMessage((_thread, message) => {
+      routes.push(`subscribed ${message.id}`);
+    });
+    const handed = vi.spyOn(bot, "processMessage");
+    const until = fakeRoutingTimers();
+    const first = deliver(mention);
+    await until(() => routes.length === 1);
+    const second = deliver(followUp);
+    // Chat queues the follow-up behind the running turn. No time passes
+    // here: the start of the turn releases it, not a timer or the turn's end.
+    await until(() => handed.mock.calls.length === 2);
+    expect(handed).toHaveBeenCalledTimes(2);
+    expect(routes).toEqual([`mention ${mention.ts}`]);
+    finish();
+    await Promise.all([first, second]);
+    expect(routes).toEqual([
+      `mention ${mention.ts}`,
+      `subscribed ${followUp.ts}`,
+    ]);
+  });
+
+  it("routes a follow-up after the mention it follows while the mention is still being parsed", async () => {
+    const { bot, deliver } = worker(createState(), { code: true }, "queue");
+    let release!: () => void;
+    const lookup = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    respond("users.info", async (args) => {
+      if (args?.user === origin.user) {
+        await lookup;
+      }
+      return { ok: true, user: { id: args?.user, name: "tester" } };
+    });
+    const routes: string[] = [];
+    bot.onNewMention((thread, message) => {
+      routes.push(`mention ${thread.id} ${message.id}`);
+    });
+    bot.onSubscribedMessage((thread, message) => {
+      routes.push(`subscribed ${thread.id} ${message.id}`);
+    });
+    const until = fakeRoutingTimers();
+    const first = deliver(mention);
+    await until(() => calls("users.info").length === 1);
+    const second = deliver({ ...followUp, user: "U00FAKEUSER2" });
+    await until(() => vi.getTimerCount() > 0);
+    // The follow-up parses at once, so it would be dispatched before the
+    // mention has subscribed the session. A second passes, well within the
+    // routing limit, and it is still held because the mention is unparsed.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(routes).toEqual([]);
+    release();
+    await Promise.all([first, second]);
+    expect(routes).toEqual([
+      `mention ${THREAD} ${mention.ts}`,
+      `subscribed ${THREAD} ${followUp.ts}`,
+    ]);
   });
 
   it("hands messages to Chat in arrival order while a channel lookup is pending", async () => {
@@ -652,10 +824,7 @@ describe("Slack Code", () => {
 
   it("stops holding a message behind a channel lookup after three seconds", async () => {
     const { bot, deliver } = worker(createState(), { code: true }, "queue");
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
+    const until = fakeRoutingTimers();
     let release!: () => void;
     const lookup = new Promise<void>((resolve) => {
       release = resolve;
@@ -665,16 +834,10 @@ describe("Slack Code", () => {
       return { ok: true, channel: { id: args?.channel, properties: {} } };
     });
     const handed = vi.spyOn(bot, "processMessage");
-    // Real macrotasks let each delivery reach its next wait before time moves.
-    const tick = () => new Promise((resolve) => setImmediate(resolve));
     const first = deliver(mention);
-    while (calls("conversations.info").length === 0) {
-      await tick();
-    }
+    await until(() => calls("conversations.info").length === 1);
     const second = deliver(followUp);
-    while (vi.getTimerCount() === 0) {
-      await tick();
-    }
+    await until(() => vi.getTimerCount() > 0);
     await vi.advanceTimersByTimeAsync(2999);
     expect(handed).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
@@ -1145,6 +1308,7 @@ describe("Slack Code", () => {
       await deliver(stop);
       expect(thread.signal.aborted).toBe(true);
       await thread.adapter.removeReaction(thread.id, message.id, "eyes");
+      await thread.startTyping();
       const fetched = await thread.adapter.fetchMessages(thread.id);
       history = fetched.messages.map((entry) => entry.id);
       failure = await thread.post("late").catch((error) => error);
@@ -1156,6 +1320,12 @@ describe("Slack Code", () => {
     expect(history).toEqual([followUp.ts]);
     expect(failure).toMatchObject({ name: "AbortError" });
     expect(calls("chat.postMessage")).toHaveLength(0);
+    // Typing after Stop is skipped quietly. It is not attempted and logged.
+    expect(calls("agents.sessions.setStatus")).toHaveLength(0);
+    expect(mockLogger.warn).not.toHaveBeenCalledWith(
+      "Slack API: agents.sessions.setStatus failed",
+      expect.anything()
+    );
   });
 
   it("posts and sets status when the code channel cache cannot be read", async () => {
@@ -1244,16 +1414,31 @@ describe("Slack Code", () => {
       failures.push(await session.post(reply).catch((error) => error));
       // The stop event has not arrived, so only the stream reported the stop.
       expect(thread.signal.aborted).toBe(false);
-      failures.push(await session.post("late").catch((error) => error));
+      for (const output of [
+        () => session.post("late"),
+        () => session.post(text("another stream")),
+        () => session.setStatus("active"),
+        () => session.rename("Renamed"),
+        () => session.archive(),
+        () => slack.setSessionStatus(session.channelId, "", "active"),
+      ]) {
+        failures.push(await output().catch((error) => error));
+      }
       throw failures[0];
     });
     // The handler's error is the stop, so the delivery succeeds.
     await deliver({ ...origin, thread_ts: root });
     expect(failures[0]).toMatchObject({ name: "AbortError" });
-    expect(failures[1]).toBe(failures[0]);
+    expect(failures).toHaveLength(7);
+    for (const failure of failures) {
+      expect(failure).toBe(failures[0]);
+    }
+    expect(calls("chat.startStream")).toHaveLength(1);
     expect(calls("chat.appendStream")).toHaveLength(1);
     expect(calls("chat.stopStream")).toHaveLength(0);
     expect(calls("chat.postMessage")).toHaveLength(0);
+    expect(calls("agents.sessions.rename")).toHaveLength(0);
+    expect(calls("agents.conversations.archive")).toHaveLength(0);
     // Slack resets the code channel. The origin thread is reset here.
     expect(calls("agents.sessions.setStatus")).toMatchObject([
       { channel_id: origin.channel, thread_ts: root, status: "processing" },

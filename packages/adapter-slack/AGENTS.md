@@ -327,6 +327,18 @@ falling back to `appToken`).
 - **Slack truncates blocks** silently at 50 per message; the adapter
   splits oversize Block Kit payloads into multiple messages and links
   them with a "View more" actions row.
+- **A mention can arrive under an ID the adapter does not know.** An
+  Enterprise Grid workspace can name a `U…` bot by its `W…` ID, so only the
+  `app_mention` delivery shows the message is a mention. In a code channel
+  nobody has subscribed yet, that delivery bypasses message deduplication
+  (`resolveAliasMention`), so the mention starts the session whichever
+  delivery arrives first.
+- **Code channel messages are routed one at a time per channel.** A message
+  waits until the one before it is parsed and its turn has subscribed and
+  bound, or its processing ended. The wait after parsing is capped at 250 ms
+  so a debounced message still coalesces, and the whole wait at three
+  seconds. Chat applies the configured concurrency strategy after that. The
+  order holds within one process, not across serverless instances.
 - **Reaction events** include both `reaction_added` and `reaction_removed`
   — keep `addReaction` / `removeReaction` symmetric.
 - **Uninstalls arrive after token revocation.** `app_uninstalled` is
