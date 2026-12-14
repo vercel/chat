@@ -20,7 +20,6 @@ import {
   vercelConnectRows,
 } from "@/lib/geistdocs/vercel-connect";
 import { AdapterSlugList } from "./adapter-slug-list";
-import { CopyPrompt } from "./copy-prompt";
 import { CreateChatSdk } from "./create-chat-sdk";
 import { FeatureSupport } from "./feature-support";
 import { GlobalFeatureMatrix } from "./global-feature-matrix";
@@ -145,7 +144,6 @@ export const getMDXComponents = (
     GlobalFeatureMatrix,
     VercelConnectTable,
     AdapterSlugList,
-    CopyPrompt,
     CreateChatSdk,
     PackageInstall,
 
