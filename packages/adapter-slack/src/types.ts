@@ -402,9 +402,10 @@ export interface SlackAdapterConfig {
    * each HTTP request attempt, not the total retry period. Set
    * `rejectRateLimitedCalls` to reject 429 responses without waiting for `Retry-After`.
    * Adapter methods that report rate limits, such as `postMessage()` and
-   * `editMessage()`, then throw an `AdapterRateLimitError` with Slack's delay in
-   * `retryAfter` (seconds). When a retry policy runs out instead, the WebClient
-   * throws its own error.
+   * `editMessage()`, then throw an `AdapterRateLimitError`. Its `retryAfter` holds
+   * Slack's delay in seconds and is undefined when Slack reports no delay. Two
+   * cases still throw the WebClient's plain `Error`: a 429 whose `Retry-After`
+   * header is missing or unreadable, and a retry policy that runs out.
    *
    * ```ts
    * import { retryPolicies } from "@slack/web-api";

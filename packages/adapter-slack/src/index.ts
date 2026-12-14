@@ -5915,6 +5915,17 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       : () => this.getToken();
     const token = ctxToken ?? (await this.getToken());
     this.assertCodeTurnRunning(channel);
+    const cancel = async (scheduledMessageId: string) => {
+      try {
+        await this._client.chat.deleteScheduledMessage({
+          token: await resolveCancelToken(),
+          channel,
+          scheduled_message_id: scheduledMessageId,
+        });
+      } catch (error) {
+        this.handleSlackError(error);
+      }
+    };
 
     try {
       const card = extractCard(message);
@@ -5942,20 +5953,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         });
 
         const scheduledMessageId = result.scheduled_message_id as string;
-        const adapter = this;
 
         return {
           scheduledMessageId,
           channelId: channel,
           postAt: options.postAt,
           raw: result,
-          async cancel() {
-            await adapter._client.chat.deleteScheduledMessage({
-              token: await resolveCancelToken(),
-              channel,
-              scheduled_message_id: scheduledMessageId,
-            });
-          },
+          cancel: () => cancel(scheduledMessageId),
         };
       }
 
@@ -5979,20 +5983,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       });
 
       const scheduledMessageId = result.scheduled_message_id as string;
-      const adapter = this;
 
       return {
         scheduledMessageId,
         channelId: channel,
         postAt: options.postAt,
         raw: result,
-        async cancel() {
-          await adapter._client.chat.deleteScheduledMessage({
-            token: await resolveCancelToken(),
-            channel,
-            scheduled_message_id: scheduledMessageId,
-          });
-        },
+        cancel: () => cancel(scheduledMessageId),
       };
     } catch (error) {
       this.handleSlackError(error);

@@ -126,7 +126,7 @@ Adapters also throw specialized errors from the `@chat-adapter/shared` package:
 
 | Error | Code | Description |
 |-------|------|-------------|
-| `AdapterRateLimitError` | `RATE_LIMITED` | Platform rate limit hit, includes `retryAfter` in seconds |
+| `AdapterRateLimitError` | `RATE_LIMITED` | Platform rate limit hit, includes `retryAfter` in seconds when the platform reports a delay |
 | `AuthenticationError` | `AUTH_FAILED` | Invalid or expired credentials |
 | `ResourceNotFoundError` | `NOT_FOUND` | Requested resource (channel, message) doesn't exist |
 | `PermissionError` | `PERMISSION_DENIED` | Bot lacks required permissions/scopes |
