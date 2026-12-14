@@ -575,6 +575,17 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
   ): Promise<RawMessage<TRawMessage>>;
 
   /**
+   * Wrap message handlers in adapter-specific context for this dispatched turn.
+   * Runs inside the cancellation scope, including for messages drained from a queue.
+   */
+  runMessageTurn?(
+    thread: Thread<unknown>,
+    message: Message,
+    hasMention: boolean,
+    dispatch: () => Promise<boolean>
+  ): Promise<boolean>;
+
+  /**
    * Schedule a message for future delivery.
    *
    * Optional — only supported by adapters with native scheduling APIs (e.g., Slack).

@@ -366,6 +366,12 @@ Because the adapter acknowledges the event with a 200 before handlers finish, Sl
       description:
         "Enable the Agent messaging experience (agent_view manifest mode).",
     },
+    code: {
+      type: "boolean",
+      default: "false",
+      description:
+        "Enable Slack Code channels independently of agentView. Requires a state adapter that implements setMax.",
+    },
     sessionTitle: {
       type: "boolean | ((context) => string | Promise<string | null> | null)",
       default: "true when agentView is enabled",
@@ -476,7 +482,7 @@ If both `signingSecret` and `webhookVerifier` are set, `webhookVerifier` wins. W
 
 ## Agents
 
-These features support AI agents on Slack: the Agent messaging experience (`agent_view`), Agent Sessions, suggested prompts, native streaming, and feedback buttons.
+Use [Slack Code](#slack-code) for a task that needs a dedicated channel. For conversations in your app's Messages tab, enable the [Agent messaging experience](#agent-messaging-experience). You can use either feature or both.
 
 ### Agent messaging experience
 
@@ -585,6 +591,104 @@ const slack = createSlackAdapter({
   sessionTitle: ({ text }) => text.split("\n", 1)[0]?.slice(0, 80) ?? null,
 });
 ```
+
+### Slack Code
+
+[Slack Code](https://docs.slack.dev/ai/slack-code/) gives a multi-step task its own channel. Your bot can create a channel from a message or continue in one that a user started in Slack. For a question you can answer in one message, reply in place with `thread.post()` instead.
+
+#### Enable code channels
+
+Merge these settings into your [Slack app manifest](#slack-app-manifest), keeping your existing webhook URL, scopes, and events. Reinstall the app to grant the new scopes.
+
+```yaml title="manifest.yaml"
+features:
+  code_channels:
+    enabled: true
+
+oauth_config:
+  scopes:
+    bot:
+      - code_channels:manage
+      - chat:write
+      - app_mentions:read
+      - channels:read
+      - groups:read
+      - channels:history
+      - groups:history
+
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_mention
+      - message.channels
+      - message.groups
+      - agent_session_stopped
+```
+
+The adapter uses `conversations.info` to recognize existing code channels. The `channels:read` and `groups:read` scopes cover public and private channels. If you only want message events from code channels, replace `message.channels` and `message.groups` with [`message.session`](https://docs.slack.dev/reference/events/message.session). Keep both history scopes.
+
+Set `code: true` independently of `agentView`. Cancellation requires a state adapter that implements `setMax`. Use memory for local development and a shared store such as [Redis](/adapters/official/redis) or [PostgreSQL](/adapters/official/postgres) across workers.
+
+#### Create or join a session
+
+Replace `lib/bot.ts` in the [quick start](#quick-start) with this example. It treats each new mention as a request to collect test cases.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { Chat } from "chat";
+
+const slack = createSlackAdapter({ code: true });
+export const bot = new Chat({
+  userName: "mybot",
+  adapters: { slack },
+  state: createMemoryState(),
+});
+
+bot.onNewMention(async (thread, message) => {
+  const existing = await slack.code.from(thread);
+  const session = existing ?? (await slack.code.create({ origin: message }));
+  if (thread.signal.aborted) return;
+  await session.post("Add a test case with steps and the expected result.");
+});
+
+bot.onSubscribedMessage(async (thread) => {
+  const session = await slack.code.from(thread);
+  if (!session || thread.signal.aborted) return;
+  await thread.post("Thanks for the test case!");
+});
+```
+
+Mention the bot in a public or private channel it belongs to. Slack [doesn't accept externally shared Slack Connect channels](https://docs.slack.dev/reference/methods/agents.conversations.create.md) as the origin. The new code channel inherits the original conversation's privacy, and Slack links to it from the original message. Send a test case in the new channel without mentioning the bot. You should see the acknowledgment in the channel.
+
+Use the following helpers only inside a message handler:
+
+- `await slack.code.from(thread)` returns a `SlackCodeSession` for a code channel or `null` otherwise. Check this first so you don't open a second channel when someone starts one in Slack.
+- `await slack.code.create({ origin: message })` requires the current handler's `message`. The adapter derives an idempotency key from the installation and origin message, so retries return the same channel. Pass `sessionId` to supply your own stable key or `name` to override the title Slack derives from the message.
+
+The adapter subscribes automatically when it creates or recognizes a code channel. In a channel started in Slack, the first mention reaches `onNewMention`. Subsequent messages, including mentions, reach `onSubscribedMessage` without a call to `thread.subscribe()`.
+
+#### Manage the session
+
+The whole channel is one session. `session.channelId` is the raw Slack channel ID. `session.thread` is a Chat SDK `Thread`, and `session.post()` is shorthand for `session.thread.post()`. Use the handler's `thread.post()` to answer a top-level message in the channel or an explicit reply in its Slack thread.
+
+Use `await session.rename("Login regression tests")` to change the title. Call `await session.setStatus("processing")` while working, then set `"active"` when the turn finishes or `"suspended"` if you need input to continue.
+
+Pass `thread.signal` to long-running work. When Slack sends `agent_session_stopped`, the adapter aborts the signal. Stop work immediately and skip further posts and status updates. Slack updates the status for you.
+
+Setting `"closed"` doesn't archive the channel. When the task is complete, call `await session.archive()` to archive it for all members. If the channel [has an origin link](https://docs.slack.dev/reference/methods/agents.conversations.archive.md), you can include a summary that Slack shares back in the original conversation. In the handler, pass the ID of the message your bot posted in the code channel:
+
+```typescript
+if (thread.signal.aborted) return;
+const summary = await session.post(
+  "Test cases cover expired links on desktop and mobile."
+);
+if (!thread.signal.aborted) {
+  await session.archive({ summaryMessageId: summary.id });
+}
+```
+
+Members can still search and read the [archived channel](https://docs.slack.dev/ai/slack-code/lifecycle#archive).
 
 ### Legacy Slack Assistants API
 

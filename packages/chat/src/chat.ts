@@ -3790,6 +3790,27 @@ export class Chat<
 
     await this.resolveMessageIdentity(adapter, threadId, message);
 
+    const dispatch = () =>
+      this.runMessageHandlers(
+        thread,
+        message,
+        hasMention,
+        isSubscribed,
+        context
+      );
+    return adapter.runMessageTurn
+      ? adapter.runMessageTurn(thread, message, hasMention, dispatch)
+      : dispatch();
+  }
+
+  private async runMessageHandlers(
+    thread: Thread<TState>,
+    message: Message,
+    hasMention: boolean,
+    isSubscribed: boolean,
+    context?: MessageContext
+  ): Promise<boolean> {
+    const { adapter, id: threadId } = thread;
     // Check for DM first - always route to direct message handlers
     const isDM = adapter.isDM?.(threadId) ?? false;
     if (isDM && this.directMessageHandlers.length > 0) {

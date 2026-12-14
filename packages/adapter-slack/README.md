@@ -59,6 +59,7 @@ You can call `createSlackAdapter()` with no arguments when the required environm
 | `signingSecret` | No* | Signing secret for webhook verification. Auto-detected from `SLACK_SIGNING_SECRET` |
 | `webhookVerifier` | No* | Custom verifier `(request, body) => unknown \| Promise<unknown>` used in place of `signingSecret`. Returning a string substitutes the verified body for downstream parsing |
 | `mode` | No | Connection mode: `"webhook"` (default) or `"socket"` |
+| `code` | No | Enable [Slack Code](#slack-code) channels independently of `agentView`. Defaults to `false`. |
 | `appToken` | No** | App-level token (`xapp-...`) for socket mode. Auto-detected from `SLACK_APP_TOKEN` |
 | `socketForwardingSecret` | No | Shared secret for authenticating forwarded socket events. Auto-detected from `SLACK_SOCKET_FORWARDING_SECRET`, falls back to `appToken` |
 | `clientId` | No | App client ID for multi-workspace OAuth. Auto-detected from `SLACK_CLIENT_ID` |
@@ -579,6 +580,44 @@ await slackAdapter.withBotToken(install.botToken, async () => {
 Internal API calls (`postMessage`, `editMessage`, `fetchMessages`, etc.) are
 unaffected — they continue to resolve tokens through the same async path
 they always have.
+
+## Slack Code
+
+Use [Slack Code](https://docs.slack.dev/ai/slack-code/) to move a multi-step task into a dedicated channel or continue in one a user started in Slack.
+
+1. In the [app manifest](#slack-app-setup), set `features.code_channels.enabled` to `true`, add `code_channels:manage` to the bot scopes, and add `agent_session_stopped` to the bot events. Keep `app_mention`, `message.channels`, and `message.groups`. Reinstall the app to grant the new scope.
+2. Use a state adapter that implements `setMax` for cancellation. Install `@chat-adapter/state-memory` for this local example, or use a shared store such as Redis across workers.
+3. Replace the quick start bot with this example. It treats each new mention as a request to collect test cases.
+
+```typescript
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { Chat } from "chat";
+
+const slack = createSlackAdapter({ code: true });
+export const bot = new Chat({
+  userName: "mybot",
+  adapters: { slack },
+  state: createMemoryState(),
+});
+
+bot.onNewMention(async (thread, message) => {
+  const existing = await slack.code.from(thread);
+  const session = existing ?? (await slack.code.create({ origin: message }));
+  if (thread.signal.aborted) return;
+  await session.post("Add a test case with steps and the expected result.");
+});
+
+bot.onSubscribedMessage(async (thread) => {
+  const session = await slack.code.from(thread);
+  if (!session || thread.signal.aborted) return;
+  await thread.post("Thanks for the test case!");
+});
+```
+
+`from(thread)` returns a `SlackCodeSession` or `null`. A new channel inherits the origin's privacy, and retrying `create` with the same origin reuses the channel. The adapter subscribes automatically in either case. The first mention in a Slack-created channel reaches `onNewMention`. Follow-ups reach `onSubscribedMessage` without another mention. `thread.post()` replies in the channel unless the user started a thread.
+
+Pass `thread.signal` to long-running work and stop posting when it aborts. See the [Slack Code setup and session lifecycle](https://chat-sdk.dev/adapters/official/slack#slack-code) for the manifest, status updates, renaming, and archiving with a summary.
 
 ## Slack Agent messaging
 
