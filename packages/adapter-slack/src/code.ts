@@ -1,13 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { ValidationError } from "@chat-adapter/shared";
-import {
-  type ActionEvent,
-  type Adapter,
-  type ChatInstance,
-  type Message,
-  type Thread,
-  ThreadImpl,
+import type {
+  ActionEvent,
+  Adapter,
+  ChatInstance,
+  Logger,
+  Message,
+  Thread,
+  TurnAbortSource,
 } from "chat";
 import { isRecord, type SlackEvent } from "./event";
 import type { SlackAdapter } from "./index";
@@ -19,6 +20,8 @@ import type {
 } from "./types";
 
 interface CodeHost {
+  /** Return a session to active without the checks that block handler output. */
+  activate(channel: string, threadTs: string): Promise<void>;
   adapter: SlackAdapter;
   call(
     method: string,
@@ -27,18 +30,42 @@ interface CodeHost {
   ): Promise<unknown>;
   chat(): ChatInstance;
   info(channel: string): Promise<unknown>;
+  logger: Logger;
 }
 
 interface CodeTurn {
   adapter: Adapter;
   channel?: string;
   message: Message;
+  /** Thread sessions outside the code channel that this turn marked as processing. */
+  processing: Map<string, [channel: string, threadTs: string]>;
   replyThread?: string;
   signal: AbortSignal;
+  /** Set when Slack reports the user's Stop before the stop event aborts the signal. */
+  stop: { reason?: DOMException };
 }
+
+const LOOKUP_RETRY_MS = 60 * 1000;
 
 function scope(channel: string, threadTs?: string): string {
   return threadTs ? `code:${channel}:${threadTs}` : `code:${channel}`;
+}
+
+/** What stopped the signal, when Chat recorded it on the abort reason. */
+export function abortSource(
+  signal: AbortSignal | undefined
+): TurnAbortSource | undefined {
+  const reason: unknown = signal?.reason;
+  const source = isRecord(reason) ? reason.turnAbort : undefined;
+  if (!isRecord(source)) {
+    return;
+  }
+  if (source.type === "turn") {
+    return { type: "turn" };
+  }
+  if (source.type === "scope" && typeof source.id === "string") {
+    return { type: "scope", id: source.id };
+  }
 }
 
 /** A channel is one session, even when the reply belongs under a specific message. */
@@ -64,7 +91,16 @@ export class SlackCodeChannels implements SlackCode {
     return `slack:code:${this.threadId(channel)}`;
   }
 
-  async identify(channel: string, discover: boolean): Promise<boolean> {
+  /**
+   * Whether the channel is a code channel. Without `discover` only the cache is
+   * read. A failed lookup is not repeated for a minute unless `retry` is set,
+   * and reads as false in the meantime.
+   */
+  async identify(
+    channel: string,
+    discover: boolean,
+    retry = false
+  ): Promise<boolean> {
     if (channel.startsWith("D")) {
       return false;
     }
@@ -74,7 +110,21 @@ export class SlackCodeChannels implements SlackCode {
     if (cached !== null || !discover) {
       return cached === true;
     }
-    const info = await this.host.info(channel);
+    const failedKey = `${key}:lookup-failed`;
+    if (!retry && (await state.get<boolean>(failedKey))) {
+      this.host.logger.debug(
+        "Slack Code channel lookup skipped after a recent failure",
+        { channel }
+      );
+      return false;
+    }
+    let info: unknown;
+    try {
+      info = await this.host.info(channel);
+    } catch (error) {
+      await state.set(failedKey, true, LOOKUP_RETRY_MS);
+      throw error;
+    }
     if (!isRecord(info)) {
       throw new ValidationError(
         "slack",
@@ -95,8 +145,70 @@ export class SlackCodeChannels implements SlackCode {
     return this.turn.getStore()?.channel === channel;
   }
 
+  /**
+   * Whether a thread ID addresses the channel's session. Inside a bound turn
+   * every thread in the channel does, including a reply under a message.
+   */
+  async isSession(channel: string, threadTs: string): Promise<boolean> {
+    return (
+      this.isActive(channel) ||
+      (!threadTs && (await this.identify(channel, false)))
+    );
+  }
+
+  /** Remember a thread session this turn set to processing, or forget it once reset. */
+  trackProcessing(channel: string, threadTs: string, processing: boolean) {
+    const turn = this.turn.getStore();
+    if (!turn || turn.channel === channel) {
+      return;
+    }
+    const key = `${channel}:${threadTs}`;
+    if (processing) {
+      turn.processing.set(key, [channel, threadTs]);
+    } else {
+      turn.processing.delete(key);
+    }
+  }
+
   signal(channel: string): AbortSignal | undefined {
     return this.isActive(channel) ? this.turn.getStore()?.signal : undefined;
+  }
+
+  /** Whether the turn bound to this channel has been stopped. */
+  isStopped(channel: string): boolean {
+    const turn = this.turn.getStore();
+    return (
+      turn?.channel === channel &&
+      (turn.signal.aborted || turn.stop.reason !== undefined)
+    );
+  }
+
+  /** Throw the stop reason once the turn bound to this channel has been stopped. */
+  assertRunning(channel: string): void {
+    const turn = this.turn.getStore();
+    if (turn?.channel !== channel) {
+      return;
+    }
+    if (turn.stop.reason) {
+      throw turn.stop.reason;
+    }
+    turn.signal.throwIfAborted();
+  }
+
+  /**
+   * Record that Slack reported the user's Stop to a call in this turn, and
+   * return the reason to throw. The stop event may not have arrived yet.
+   */
+  userStopped(channel: string): DOMException | undefined {
+    const turn = this.turn.getStore();
+    if (turn?.channel !== channel) {
+      return;
+    }
+    turn.stop.reason ??= new DOMException(
+      "The user stopped this Slack session",
+      "AbortError"
+    );
+    return turn.stop.reason;
   }
 
   replyThread(channel: string): string | undefined {
@@ -121,9 +233,12 @@ export class SlackCodeChannels implements SlackCode {
     const context: CodeTurn = {
       adapter: thread.adapter,
       message,
+      processing: new Map(),
       signal: thread.signal,
+      stop: {},
     };
     const { channel, threadTs } = this.host.adapter.decodeThreadId(thread.id);
+    let started = false;
     try {
       if (!(threadTs || thread.isDM) && thread.id === this.threadId(channel)) {
         const event = message.raw as SlackEvent;
@@ -136,18 +251,59 @@ export class SlackCodeChannels implements SlackCode {
         }
         await this.bind(context, channel);
       }
-      return await this.turn.run(context, dispatch);
+      return await this.turn.run(context, () => {
+        started = true;
+        return dispatch();
+      });
     } catch (error) {
       // A stopped stream is a handled turn. Let Chat drain later queued messages.
       if (
         context.channel &&
-        thread.signal.aborted &&
+        (thread.signal.aborted || context.stop.reason) &&
         (error === thread.signal.reason ||
           (error instanceof Error && error.name === "AbortError"))
       ) {
+        if (!started) {
+          // Stop cancels every message sent before it, including queued ones.
+          this.host.logger.info(
+            "Slack Code message skipped because Stop was pressed after it was sent",
+            { channel: context.channel, messageId: message.id }
+          );
+        }
         return true;
       }
       throw error;
+    } finally {
+      await this.settle(context);
+    }
+  }
+
+  /**
+   * Slack resets a code channel that it stopped, and nothing else. Reset the
+   * sessions on the other side of the stop so they do not stay on processing.
+   */
+  private async settle(turn: CodeTurn): Promise<void> {
+    if (!(turn.channel && (turn.signal.aborted || turn.stop.reason))) {
+      return;
+    }
+    const source: TurnAbortSource | undefined = turn.stop.reason
+      ? { type: "scope", id: scope(turn.channel) }
+      : abortSource(turn.signal);
+    let sessions: [channel: string, threadTs: string][] = [];
+    if (source?.type === "scope") {
+      sessions = [...turn.processing.values()];
+    } else if (source?.type === "turn") {
+      sessions = [[turn.channel, ""]];
+    }
+    for (const [channel, threadTs] of sessions) {
+      try {
+        await this.host.activate(channel, threadTs);
+      } catch (error) {
+        this.host.logger.warn("Failed to reset a stopped Slack session", {
+          channel,
+          error,
+        });
+      }
     }
   }
 
@@ -209,21 +365,24 @@ export class SlackCodeChannels implements SlackCode {
         "Already in a code channel. Use slack.code.from(thread) instead."
       );
     }
+    const chat = this.host.chat();
+    if (!chat.createTurnThread) {
+      throw new ValidationError(
+        "slack",
+        "Slack Code requires a Chat SDK version that creates turn threads"
+      );
+    }
     const channelId = await this.open(origin.threadId, origin.id, turn.signal, {
       name,
       sessionId,
     });
     await this.bind(turn, channelId);
-    const chat = this.host.chat();
-    const thread = new ThreadImpl<Record<string, unknown>>({
-      adapter: turn.adapter,
-      id: this.threadId(channelId),
-      channelId: `slack:${channelId}`,
-      stateAdapter: chat.getState(),
-      currentMessage: origin,
-      signal: turn.signal,
-      logger: chat.getLogger("slack"),
-    });
+    const thread = chat.createTurnThread(
+      turn.adapter,
+      this.threadId(channelId),
+      origin,
+      turn.signal
+    ) as Thread<Record<string, unknown>>;
     return this.session(thread, channelId);
   }
 
@@ -266,7 +425,7 @@ export class SlackCodeChannels implements SlackCode {
       );
     }
     const { channel } = adapter.decodeThreadId(threadId);
-    if (await this.identify(channel, true)) {
+    if (await this.identify(channel, true, true)) {
       throw new ValidationError(
         "slack",
         "Already in a code channel. Use slack.code.from(thread) instead."

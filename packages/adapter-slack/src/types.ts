@@ -272,7 +272,7 @@ export interface SlackAdapterConfig {
   /**
    * Maximum lifetime of one native Slack stream segment before the adapter
    * finalizes it and continues in a new segment. Defaults to 240 seconds,
-   * safely below Slack's roughly five-minute stream expiry.
+   * well inside the 10 minutes Slack keeps a stream open.
    */
   streamSegmentMaxAgeMs?: number;
   /**

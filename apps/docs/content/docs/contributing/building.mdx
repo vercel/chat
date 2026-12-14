@@ -664,6 +664,10 @@ If the adapter needs to register a scope before application handlers run, implem
 
 When the platform sends a stop event, call `await chat.abortScope?.(this, sessionId, stoppedAt)` from the same authenticated installation. Use numeric platform timestamps in the same units for both calls. Use the original event times, not delivery times, so a retried stop won't cancel a newer turn. The SDK aborts `thread.signal` for turns that started at or before the stop. Pass that signal to any operation that should stop with the turn.
 
+`thread.signal.reason` is an `AbortError` that records what stopped the turn. Its `turnAbort` property is `{ type: "scope", id }` for `abortScope` and `{ type: "turn" }` for `abortTurn`. Read it when the cleanup differs, for example when the platform finalizes a session it stopped but leaves the other conversation's status for the adapter to reset.
+
+To give handlers a thread for the separate session, call `chat.createTurnThread?.(this, threadId, message, thread.signal)`. The thread uses the same Chat configuration as handler threads and shares the turn's message and signal.
+
 Local turns receive the abort immediately. Other instances poll for stops through the shared state adapter. Registration also checks for a stop that arrived while the adapter was opening the session. The state adapter stores the latest stop timestamp per scope for one hour using `setMax`, which all built-in state adapters implement.
 
 ## Factory function

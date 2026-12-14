@@ -6,7 +6,7 @@ import {
   resolveCallbackUrl,
   restoreCallbackToken,
 } from "./callback-url";
-import { CancellationScopes } from "./cancellation-scopes";
+import { CancellationScopes, turnAbortReason } from "./cancellation-scopes";
 import { ChannelImpl, type SerializedChannel } from "./channel";
 import {
   getChatSingleton,
@@ -1670,6 +1670,23 @@ export class Chat<
     return this.cancellationScopes.abort(adapter, id, stoppedAt);
   }
 
+  /** @internal Build a thread for another conversation the current turn works in. */
+  createTurnThread(
+    adapter: Adapter,
+    threadId: string,
+    message: Message,
+    signal: AbortSignal
+  ): Thread<TState> {
+    return this.createThread(
+      adapter,
+      threadId,
+      undefined,
+      false,
+      signal,
+      message
+    );
+  }
+
   async abortTurn(threadId: string): Promise<void> {
     const adapter = this.resolveAdapterForThread(threadId);
     const key = this.concurrencyKey(
@@ -1680,7 +1697,7 @@ export class Chat<
     const localControllers = this.activeTurnControllers.get(key);
     if (localControllers) {
       for (const controller of localControllers.values()) {
-        controller.abort();
+        controller.abort(turnAbortReason({ type: "turn" }));
       }
     }
 
@@ -3713,7 +3730,7 @@ export class Chat<
           this.abortTurnKey(turnKey)
         );
         if (abortedTurnId === turnId) {
-          controller.abort();
+          controller.abort(turnAbortReason({ type: "turn" }));
           return;
         }
       } catch (error) {
@@ -3965,7 +3982,8 @@ export class Chat<
     threadId: string,
     initialMessage: Message | undefined,
     isSubscribedContext = false,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    currentMessage = initialMessage
   ): Thread<TState> {
     // Parse thread ID to get channel ID with adapter
     const channelId = adapter.channelIdFromThreadId(threadId);
@@ -3987,7 +4005,7 @@ export class Chat<
       isSubscribedContext,
       isDM,
       channelVisibility,
-      currentMessage: initialMessage,
+      currentMessage,
       signal,
       logger: this.logger,
       streamingUpdateIntervalMs: this._streamingUpdateIntervalMs,

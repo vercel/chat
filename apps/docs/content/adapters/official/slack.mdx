@@ -404,7 +404,7 @@ Because the adapter acknowledges the event with a 200 before handlers finish, Sl
       type: "number",
       default: "240000",
       description:
-        "Finalize and continue native streams in a new message after this many milliseconds to stay below Slack's roughly five-minute stream expiry. Rotation waits up to 30 seconds for a paragraph break. Set Infinity to disable.",
+        "Finalize and continue native streams in a new message after this many milliseconds to stay inside the 10 minutes Slack keeps a stream open. Rotation waits up to 30 seconds for a paragraph break. Set Infinity to disable.",
     },
     feedbackButtons: {
       type: "boolean | SlackFeedbackButtonsOptions",
@@ -674,9 +674,19 @@ For a button click, call `await slack.code.openFromAction(event, { originMessage
 
 The whole channel is one session. `session.channelId` is the raw Slack channel ID. `session.thread` is a Chat SDK `Thread`, and `session.post()` is shorthand for `session.thread.post()`. Use the handler's `thread.post()` to answer a top-level message in the channel or an explicit reply in its Slack thread.
 
-Use `await session.rename("Login regression tests")` to change the title. Call `await session.setStatus("processing")` while working, then set `"active"` when the turn finishes or `"suspended"` if you need input to continue.
+Once the adapter has recognized the channel, buttons and reactions in it belong to the same session, so `event.thread` in `onAction` and `onReaction` shares the session's state and subscription. A message posted from those handlers goes to the top level of the channel. `thread.refresh()` and `thread.allMessages` read the channel's top-level messages. In a turn that answers a reply, they read that Slack thread instead, because channel history leaves replies out.
+
+In a multi-workspace app, `session.thread.id` ends with a suffix derived from the installation, so the same channel ID in two installations maps to separate state and subscriptions. Store the ID as an opaque string.
+
+Use `await session.rename("Login regression tests")` to change the title. Call `await session.setStatus("processing")` while working, then set `"active"` when the turn finishes or `"suspended"` if you need input to continue. A code channel shows lifecycle states only. `thread.startTyping("Searching the repo")` sets `processing`, and Slack doesn't display the text.
 
 Pass `thread.signal` to long-running work. When Slack sends `agent_session_stopped`, the adapter aborts the signal. Stop work immediately and skip further posts and status updates. Slack updates the status for you.
+
+Stop cancels every message sent before it, including messages still queued behind the active turn. The adapter skips that work without calling a handler and logs the skip at `info` level. Messages sent after Stop run as usual. Once the signal aborts, posting, editing, streaming, and scheduling in the channel throw an `AbortError`, as do `session.setStatus()`, `session.rename()`, and `session.archive()`. The adapter treats that error as a handled turn. Reads and cleanup still work, so a handler can fetch history or remove a reaction in a `finally` block.
+
+Slack stops a running stream as soon as the user presses Stop, which can be shortly before the stop event reaches your bot. The stream then throws the same `AbortError` and the adapter blocks further output, while `thread.signal.aborted` is still `false` for a moment. Let that error end the handler instead of retrying the post.
+
+A turn can also stop from outside the code channel: the user presses Stop in the agent thread that started the task, or your code calls `bot.abortTurn()`. Slack doesn't clean up the code channel in that case, so the adapter closes the open stream and returns the session to `active`. When Stop is pressed in the code channel and `agentView` is enabled, the adapter returns an agent thread that the turn left on `processing` to `active`.
 
 Setting `"closed"` doesn't archive the channel. When the task is complete, call `await session.archive()` to archive it for all members. If the channel [has an origin link](https://docs.slack.dev/reference/methods/agents.conversations.archive.md), you can include a summary that Slack shares back in the original conversation. In the handler, pass the ID of the message your bot posted in the code channel:
 
@@ -795,7 +805,7 @@ Threads without streaming context fall back to post-and-edit (`chat.update` delt
 const slack = createSlackAdapter({ nativeStreaming: false });
 ```
 
-Slack expires a native stream after roughly five minutes. A reply that streams longer than that is finalized and continued in a new message: once a segment is four minutes old (`streamSegmentMaxAgeMs`, default `240000`; `Infinity` disables rotation), the adapter rotates at the next paragraph break, or after at most 30 more seconds if none arrives. Across the boundary an open code fence is closed and reopened, a table that continues gets its header repeated, the plan title and any task cards still in progress are replayed so later updates land on them, and with `agentView` the session stays in `processing`. Because the work continues in the new message, task cards still open at the boundary are marked complete in the finalized message, and later updates to them appear only in the new message. A list split across the boundary restarts its numbering. The `SentMessage` returned by `thread.post()` refers to the last message of the reply. To reach every message, call `adapter.stream()` directly: its result has `messageIds`, which lists the messages of the reply in order. Outside DMs, pass `recipientUserId` and `recipientTeamId` in its options, or it returns `null` without streaming. If Slack expires a segment during a long idle gap anyway, the adapter continues in a new message with any text Slack had not confirmed rather than failing the reply.
+Slack keeps a native stream open for [10 minutes from its start](https://docs.slack.dev/reference/methods/chat.startStream), however often your bot appends to it. The adapter finalizes a long reply before that limit and continues it in a new message: once a segment is four minutes old (`streamSegmentMaxAgeMs`, default `240000`; `Infinity` disables rotation), the adapter rotates at the next paragraph break, or after at most 30 more seconds if none arrives. Across the boundary an open code fence is closed and reopened, a table that continues gets its header repeated, the plan title and any task cards still in progress are replayed so later updates land on them, and with `agentView` the session stays in `processing`. Because the work continues in the new message, task cards still open at the boundary are marked complete in the finalized message, and later updates to them appear only in the new message. A list split across the boundary restarts its numbering. The `SentMessage` returned by `thread.post()` refers to the last message of the reply. To reach every message, call `adapter.stream()` directly: its result has `messageIds`, which lists the messages of the reply in order. Outside DMs, pass `recipientUserId` and `recipientTeamId` in its options, or it returns `null` without streaming. If a segment still reaches Slack's limit, for example because no text arrived for several minutes, the adapter continues in a new message with any text Slack had not confirmed rather than failing the reply.
 
 ### Feedback buttons
 

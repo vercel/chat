@@ -16,11 +16,15 @@ function setup(replyThread?: string) {
     logger: mockLogger,
   });
   const controller = new AbortController();
+  const userStop = stopReason();
   Object.defineProperty(adapter, "codeChannels", {
     value: {
       isActive: (channel: string) => channel === "C123",
+      isSession: async (channel: string) => channel === "C123",
       replyThread: () => replyThread,
       signal: () => controller.signal,
+      trackProcessing: () => undefined,
+      userStopped: () => userStop,
     },
   });
   // Exercise the SDK's buffering and request construction, not a mock streamer.
@@ -34,11 +38,36 @@ function setup(replyThread?: string) {
     .spyOn(adapter, "postMessage")
     .mockResolvedValue({ id: "fallback", threadId: session, raw: {} });
   const endTyping = vi.spyOn(adapter, "endTyping").mockResolvedValue(undefined);
-  return { adapter, controller, start, stop, post, endTyping };
+  const append = vi.spyOn(adapter.slackChat, "appendStream");
+  return {
+    adapter,
+    append,
+    controller,
+    start,
+    stop,
+    post,
+    endTyping,
+    userStop,
+  };
 }
 
 async function* text() {
   yield "hello";
+}
+
+function expiredStreamError() {
+  return Object.assign(new Error("message_not_in_streaming_state"), {
+    code: "slack_webapi_platform_error",
+    data: { error: "message_not_in_streaming_state" },
+  });
+}
+
+/** The reason Chat sets on a turn signal, naming what stopped the turn. */
+function stopReason(turnAbort?: { id?: string; type: string }) {
+  return Object.assign(
+    new DOMException("The turn was stopped", "AbortError"),
+    turnAbort ? { turnAbort } : {}
+  );
 }
 
 describe("Slack Code streaming", () => {
@@ -123,5 +152,91 @@ describe("Slack Code streaming", () => {
     expect(stop).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
     expect(endTyping).not.toHaveBeenCalled();
+  });
+
+  it("does not resend a short reply that Slack finalized before the stop call", async () => {
+    const { adapter, start, stop, post } = setup();
+    stop.mockRejectedValueOnce(expiredStreamError());
+    const result = await adapter.stream(session, text(), recipient);
+    expect(result?.id).toBe("123.456");
+    expect(result?.messageIds).toEqual(["123.456"]);
+    expect(start).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  async function interrupt(reason: DOMException) {
+    const context = setup();
+    async function* interrupted() {
+      // Long enough for the Slack SDK to start the stream.
+      yield `${"x".repeat(300)}\n\n`;
+      context.controller.abort(reason);
+      yield "more";
+    }
+    const failure: unknown = await context.adapter
+      .stream(session, interrupted(), recipient)
+      .catch((error) => error);
+    return { ...context, failure };
+  }
+
+  it("closes a started stream when the turn is stopped outside the channel", async () => {
+    const reason = stopReason({ type: "turn" });
+    const { failure, start, stop, post } = await interrupt(reason);
+    expect(failure).toBe(reason);
+    expect(start).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: "C123",
+        ts: "123.456",
+        session_status: "active",
+      })
+    );
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [stopReason({ type: "scope", id: "code:C123" })],
+    [stopReason()],
+  ])("leaves a started stream to Slack for a stop in the channel or an unknown source (%#)", async (reason) => {
+    const { failure, start, stop, post } = await interrupt(reason);
+    expect(failure).toBe(reason);
+    expect(start).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["text", `${"y".repeat(300)}\n\n`],
+    [
+      "a task update",
+      {
+        type: "task_update" as const,
+        id: "task-1",
+        title: "Run the tests",
+        status: "in_progress" as const,
+      },
+    ],
+  ])("reports the user's stop when Slack rejects %s after Stop", async (_kind, next) => {
+    const { adapter, append, start, stop, post, userStop } = setup();
+    append.mockRejectedValue(
+      Object.assign(new Error("stopped_by_user"), {
+        code: "slack_webapi_platform_error",
+        data: { error: "stopped_by_user" },
+      })
+    );
+    async function* reply() {
+      // Long enough for the Slack SDK to start the stream.
+      yield `${"x".repeat(300)}\n\n`;
+      yield next;
+      yield "more text that must not be sent";
+    }
+    await expect(adapter.stream(session, reply(), recipient)).rejects.toBe(
+      userStop
+    );
+    expect(start).toHaveBeenCalledOnce();
+    expect(append).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
   });
 });

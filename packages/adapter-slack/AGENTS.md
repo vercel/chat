@@ -286,11 +286,18 @@ two surfaces would duplicate output. The one exception is Slack expiring
 a stream (`message_not_in_streaming_state`): the adapter continues in a
 new message with any text Slack had not confirmed.
 
-Slack expires a native stream after roughly five minutes, so `stream()`
-works in segments: once a segment is `streamSegmentMaxAgeMs` old (the
-clock starts at the first call Slack accepts, not at construction), the
-next paragraph break (or, after a 30 s grace, the next line break)
-finalizes it and a new `chatStream` continues the reply. Rotation closes
+Slack rejects appends with `stopped_by_user` once the user presses Stop.
+In a code channel turn the adapter reports that as the stop itself: the
+stream throws an `AbortError`, further output in the channel is blocked,
+and the turn counts as handled, even if `agent_session_stopped` has not
+arrived yet.
+
+Slack finalizes a native stream 10 minutes after it starts, and appending
+does not extend that, so `stream()` works in segments: once a segment is
+`streamSegmentMaxAgeMs` old (the clock starts at the first call Slack
+accepts, not at construction), the next paragraph break (or, after a 30 s
+grace, the next line break) finalizes it and a new `chatStream` continues
+the reply. Rotation closes
 open task cards in the retired segment, replays them into the new segment,
 closes and reopens an open code fence, repeats a table header, replays the
 plan, and keeps `session_status: "processing"` with

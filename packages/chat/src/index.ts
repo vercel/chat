@@ -491,6 +491,7 @@ export type {
   TranscriptRole,
   TranscriptsApi,
   TranscriptsConfig,
+  TurnAbortSource,
   TypingOptions,
   UninstalledEvent,
   UninstalledHandler,

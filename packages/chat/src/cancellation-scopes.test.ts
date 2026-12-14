@@ -6,7 +6,7 @@ import {
   createTestMessage,
   mockLogger,
 } from "./mock-adapter";
-import type { StateAdapter } from "./types";
+import type { StateAdapter, StreamOptions } from "./types";
 
 function worker(state: StateAdapter, installation = "T1", name = "slack") {
   const adapter = {
@@ -99,6 +99,111 @@ describe("turn cancellation scopes", () => {
       );
     }
     expect(results).toEqual([true, false, true]);
+  });
+
+  it("records what stopped the turn as an AbortError on the signal", async () => {
+    const state = createMockState();
+    const { chat, adapter } = worker(state);
+    const remote = worker(state);
+    const reasons = new Map<string, unknown>();
+    const stops: Record<string, () => Promise<void>> = {
+      "local turn": () => chat.abortTurn(origin),
+      "remote turn": () => remote.chat.abortTurn(origin),
+      "local scope": () => chat.abortScope(adapter, room, 2),
+      "remote scope": () => remote.chat.abortScope(remote.adapter, room, 2),
+    };
+    chat.onNewMention(async (thread, message) => {
+      await chat.addCancellationScope(adapter, room, 1);
+      expect(thread.signal.aborted).toBe(false);
+      await stops[message.id]?.();
+      await vi.advanceTimersByTimeAsync(500);
+      reasons.set(message.id, thread.signal.reason);
+    });
+    for (const id of Object.keys(stops)) {
+      // Each stop must reach only its own turn.
+      await state.delete(
+        `abort-scope:${JSON.stringify(["slack", "T1", room])}`
+      );
+      await chat.processMessage(
+        adapter,
+        origin,
+        createTestMessage(id, "hello", { isMention: true })
+      );
+    }
+    for (const reason of reasons.values()) {
+      expect(reason).toBeInstanceOf(DOMException);
+      expect(reason).toMatchObject({ name: "AbortError" });
+    }
+    expect(
+      Object.fromEntries(
+        Array.from(reasons, ([id, reason]) => [
+          id,
+          (reason as { turnAbort?: unknown }).turnAbort,
+        ])
+      )
+    ).toEqual({
+      "local turn": { type: "turn" },
+      "remote turn": { type: "turn" },
+      "local scope": { type: "scope", id: room },
+      "remote scope": { type: "scope", id: room },
+    });
+  });
+
+  it("builds a turn thread with the Chat configuration, message and signal of the turn", async () => {
+    const { chat, adapter } = worker(createMockState());
+    const configured = new Chat({
+      adapters: { slack: adapter },
+      userName: "bot",
+      state: createMockState(),
+      logger: mockLogger,
+      fallbackStreamingPlaceholderText: null,
+    });
+    const posts: string[] = [];
+    const authors: string[] = [];
+    const recipients: unknown[] = [];
+    Object.assign(adapter, {
+      stream: (_threadId: string, _text: unknown, options?: StreamOptions) => {
+        recipients.push(options?.recipientUserId);
+        return Promise.resolve(null);
+      },
+    });
+    adapter.postMessage.mockImplementation(async (threadId, message) => {
+      posts.push(`${threadId}:${JSON.stringify(message)}`);
+      return { id: "m1", threadId, raw: {} };
+    });
+    for (const instance of [chat, configured]) {
+      instance.onNewMention(async (thread, message) => {
+        const other = instance.createTurnThread(
+          adapter,
+          "slack:room:",
+          message,
+          thread.signal
+        );
+        expect(other.id).toBe("slack:room:");
+        expect(other.signal).toBe(thread.signal);
+        expect(other.recentMessages).toEqual([]);
+        expect(message.author.userId).toBeTruthy();
+        authors.push(message.author.userId);
+        async function* text() {
+          yield "hi";
+        }
+        await other.post(text());
+      });
+      await instance.processMessage(
+        adapter,
+        origin,
+        createTestMessage(instance === chat ? "a" : "b", "hello", {
+          isMention: true,
+        })
+      );
+    }
+    // Streams are addressed to the author of the turn's message.
+    expect(recipients).toEqual(authors);
+    // The default placeholder is posted first. A null placeholder waits for text.
+    expect(posts).toEqual([
+      'slack:room::"..."',
+      'slack:room::{"markdown":"hi"}',
+    ]);
   });
 
   it("handles a stop during handoff and ignores retries and out-of-order delivery", async () => {
