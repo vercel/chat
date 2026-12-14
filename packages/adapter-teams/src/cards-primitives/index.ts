@@ -1,4 +1,5 @@
 import { convertTeamsEmojiPlaceholders } from "../format";
+import { textBlockStyle } from "./text-color";
 import type {
   TeamsActionsElement,
   TeamsAdaptiveCard,
@@ -96,10 +97,7 @@ function convertChild(child: TeamsCardChild): ConvertedChild {
 }
 
 function convertText(element: TeamsTextElement): unknown {
-  return textBlock(element.content, {
-    ...(element.style === "bold" ? { weight: "Bolder" } : {}),
-    ...(element.style === "muted" ? { isSubtle: true } : {}),
-  });
+  return textBlock(element.content, textBlockStyle(element));
 }
 
 function convertImage(element: TeamsImageElement): unknown {

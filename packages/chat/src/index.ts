@@ -209,7 +209,9 @@ export type {
   TableGridStyle,
   TableOptions,
   TableVerticalAlignment,
+  TextColor,
   TextElement,
+  TextOptions,
   TextStyle,
 } from "./cards";
 // Emoji utilities

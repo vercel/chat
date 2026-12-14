@@ -160,6 +160,19 @@ describe("fromReactElement - React JSX mode", () => {
         style: "bold",
       });
     });
+
+    it("converts Text with color", () => {
+      const reactText = createReactElement(Text, {
+        children: "On track",
+        color: "good",
+      });
+
+      expect(fromReactElement(reactText)).toEqual({
+        type: "text",
+        content: "On track",
+        color: "good",
+      });
+    });
   });
 
   describe("Actions and Button conversion", () => {

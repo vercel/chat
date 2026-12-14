@@ -64,7 +64,7 @@ import {
   type TableOptions,
   Text,
   type TextElement,
-  type TextStyle,
+  type TextOptions,
 } from "./cards";
 
 import {
@@ -120,9 +120,8 @@ export interface CardProps {
 }
 
 /** Props for Text component in JSX */
-export interface TextProps {
+export interface TextProps extends TextOptions {
   children?: string | number | (string | number | undefined)[];
-  style?: TextStyle;
 }
 
 /** Props for Button component in JSX */
@@ -364,7 +363,7 @@ export interface CardComponent {
 }
 
 export interface TextComponent {
-  (content: string, options?: { style?: TextStyle }): TextElement;
+  (content: string, options?: TextOptions): TextElement;
   (props: TextProps): ChatElement;
 }
 
@@ -707,14 +706,14 @@ function resolveJSXElement(element: JSXElement): AnyCardElement {
   // Use identity comparison to determine which builder function this is
   // This is necessary because function names get minified in production builds
   if (type === Text) {
-    // Text(content: string, options?: { style })
+    // Text(content: string, options?: TextOptions)
     // JSX children become the content string
-    const textProps = isTextProps(props) ? props : { style: undefined };
+    const textProps: TextProps = isTextProps(props) ? props : {};
     const content =
       processedChildren.length > 0
         ? processedChildren.map(String).join("")
         : String(textProps.children ?? "");
-    return Text(content, { style: textProps.style });
+    return Text(content, textProps);
   }
 
   if (type === Section) {
