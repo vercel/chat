@@ -879,6 +879,10 @@ A button with `actionType="modal"` is the exception. It renders with `associated
 
 Teams flattens the inputs into the same payload that carries the button's own `actionId`, `value`, and `msteams` keys, so an input with one of those IDs would overwrite the button's data. Posting a card with a `TextInput` that uses one of those IDs throws a `ValidationError`. Modal inputs can use `actionId` and `value`, because a dialog's submit data doesn't carry a button's keys.
 
+If body content follows any group of buttons, Teams renders each group's buttons in an `ActionSet` where the group appears. Otherwise, Teams puts the buttons in the action bar at the bottom of the card. Selects and radio groups stay in the body before their group's buttons. Placement doesn't change what a button does: a regular `Button` sends its `actionId`, any `value`, and the card's submitted input values in `event.values`. A `LinkButton` opens its URL, and a dialog button opens its dialog without submitting the card's inputs.
+
+If any `Actions` group contains a `Select` or `RadioSelect` but no `Button`, Teams adds one **Submit** button to the action bar for the whole card. Clicking it calls `onAction` once per submitted input, with the input's ID as the `actionId`. An unanswered optional input may be absent from the payload. Required inputs block regular submit buttons anywhere on the card, so mark per-item inputs `optional` if users should be able to act on one item without filling in the others.
+
 ### Modals
 
 Teams Task Modules are invoke-based dialogs backed by Adaptive Cards. The modals subpath builds those cards and parses submit data.
