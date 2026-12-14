@@ -619,6 +619,19 @@ bot.onSubscribedMessage(async (thread) => {
 
 Pass `thread.signal` to long-running work and stop posting when it aborts. See the [Slack Code setup and session lifecycle](https://chat-sdk.dev/adapters/official/slack#slack-code) for the manifest, status updates, renaming, and archiving with a summary.
 
+### Show changes in a code channel
+
+Inside the message handler, pass unified diff text (for example, the output of `git diff`) as `diff`. Slack stores the diff and shares it with the channel. These methods use the existing `code_channels:manage` scope.
+
+```typescript
+await session.setContext([{ key: "branch", label: "login-tests", icon: "branch" }]);
+await session.setView({ type: "diff", diff });
+```
+
+Omit `key` for the built-in **Code** tab. To give a diff its own tab, pass a stable `key` and an optional `name`. A `name` requires a `key`, because Slack doesn't rename the **Code** tab. Reuse the same type and key to update the tab.
+
+For a GitHub pull request, use `await session.setView({ type: "pull_request", key, prUrl })` and track the channel's PR status separately with `await session.setPrStatus("draft")`. The adapter sends a fallback diff only if you supply `fallbackDiff`. It doesn't remove old diffs automatically. See [GitHub setup, fallback behavior, and view management](https://chat-sdk.dev/adapters/official/slack#show-changes-in-a-code-channel).
+
 ## Slack Agent messaging
 
 Enable `agentView: true` for Slack's Agent messaging experience. Slack

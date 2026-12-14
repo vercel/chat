@@ -10,6 +10,7 @@ import type {
   Thread,
   TurnAbortSource,
 } from "chat";
+import { createCodeViews } from "./code-views";
 import { isRecord, type SlackEvent } from "./event";
 import type { SlackAdapter } from "./index";
 import type {
@@ -17,6 +18,7 @@ import type {
   SlackCodeActionOptions,
   SlackCodeCreateOptions,
   SlackCodeSession,
+  SlackCodeViews,
 } from "./types";
 
 interface CodeHost {
@@ -427,8 +429,8 @@ export class SlackCodeChannels implements SlackCode {
     { originMessageId, ...options }: SlackCodeActionOptions
   ): Promise<string> {
     if (
-      !(event.thread && "code" in event.adapter) ||
-      event.adapter.code !== this ||
+      !event.thread ||
+      event.adapter !== this.host.adapter ||
       !originMessageId
     ) {
       throw new ValidationError(
@@ -438,7 +440,7 @@ export class SlackCodeChannels implements SlackCode {
     }
     // A click has no active message turn. Register the channel for future
     // messages without attaching a cancellation scope to the button handler.
-    return this.open(
+    return await this.open(
       event.thread.id,
       originMessageId,
       event.thread.signal,
@@ -520,25 +522,49 @@ export class SlackCodeChannels implements SlackCode {
     return this.session(thread, turn.channel);
   }
 
+  async viewsFromAction(event: ActionEvent): Promise<SlackCodeViews | null> {
+    const { thread, adapter } = event;
+    if (!thread || adapter !== this.host.adapter) {
+      return null;
+    }
+    const { channel } = this.host.adapter.decodeThreadId(thread.id);
+    if (
+      thread.id !== this.threadId(channel) ||
+      !(await this.identify(channel, false))
+    ) {
+      return null;
+    }
+    return createCodeViews(this.channelCall(channel, thread.signal));
+  }
+
+  private channelCall(channelId: string, signal: AbortSignal) {
+    return async (method: string, args: Record<string, unknown>) => {
+      this.assertRunning(channelId);
+      signal.throwIfAborted();
+      return await this.host.call(
+        method,
+        { channel_id: channelId, ...args },
+        signal
+      );
+    };
+  }
+
   private session<TState>(
     thread: Thread<TState>,
     channelId: string
   ): SlackCodeSession<TState> {
-    const call = async (method: string, args: Record<string, unknown>) => {
-      this.assertRunning(channelId);
-      thread.signal.throwIfAborted();
-      await this.host.call(
-        method,
-        { channel_id: channelId, ...args },
-        thread.signal
-      );
-    };
+    const call = this.channelCall(channelId, thread.signal);
     return {
+      ...createCodeViews(call),
       channelId,
       thread,
       post: thread.post.bind(thread),
-      setStatus: (status) => call("agents.sessions.setStatus", { status }),
-      rename: (title) => call("agents.sessions.rename", { title }),
+      setStatus: async (status) => {
+        await call("agents.sessions.setStatus", { status });
+      },
+      rename: async (title) => {
+        await call("agents.sessions.rename", { title });
+      },
       archive: async (options) => {
         await call(
           "agents.conversations.archive",

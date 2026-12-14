@@ -682,7 +682,7 @@ Use `await session.rename("Login regression tests")` to change the title. Call `
 
 Pass `thread.signal` to long-running work. When Slack sends `agent_session_stopped`, the adapter aborts the signal. Stop work immediately and skip further posts and status updates. Slack updates the status for you.
 
-Stop cancels every message sent before it, including messages still queued behind the active turn. The adapter skips that work without calling a handler and logs the skip at `info` level. Messages sent after Stop run as usual. Once the signal aborts, posting, editing, streaming, and scheduling in the channel throw an `AbortError`, as do `session.setStatus()`, `session.rename()`, and `session.archive()`. The adapter treats that error as a handled turn. Reads and cleanup still work, so a handler can fetch history or remove a reaction in a `finally` block.
+Stop cancels every message sent before it, including messages still queued behind the active turn. The adapter skips that work without calling a handler and logs the skip at `info` level. Messages sent after Stop run as usual. Once the signal aborts, posting, editing, streaming, and scheduling in the channel throw an `AbortError`, as does every method on the session, including `session.listViews()` and `session.removeView()`. The adapter treats that error as a handled turn. Reads and cleanup through the thread and adapter still work, so a handler can fetch history or remove a reaction in a `finally` block.
 
 Slack stops a running stream as soon as the user presses Stop, which can be shortly before the stop event reaches your bot. The stream then throws the same `AbortError` and the adapter blocks further output, while `thread.signal.aborted` is still `false` for a moment. Let that error end the handler instead of retrying the post.
 
@@ -701,6 +701,73 @@ if (!thread.signal.aborted) {
 ```
 
 Members can still search and read the [archived channel](https://docs.slack.dev/ai/slack-code/lifecycle#archive).
+
+#### Show changes in a code channel
+
+Use `session.setView()` to show a diff or a GitHub pull request (PR) alongside the conversation. Views, context, and PR status use the existing `code_channels:manage` scope.
+
+Slack stores diffs as files and shares them with the channel. In your message handler, set `diff` to unified diff text, such as the output of `git diff` (up to 1,000,000 UTF-8 bytes):
+
+```typescript
+await session.setContext([
+  { key: "repo", label: "acme/web", url: "https://github.com/acme/web" },
+  { key: "branch", label: "login-tests", icon: "branch" },
+]);
+await session.setView({
+  type: "diff",
+  diff,
+  baseBranch: "main",
+  headBranch: "login-tests",
+});
+```
+
+`setContext()` replaces the context bar above the message composer. Send up to 5 items, each with a unique `key` and a `label`. Both `icon` and `url` are optional. Pass `[]` to clear the bar.
+
+Omit `key` on a diff to update the built-in **Code** tab. Supply a `key` to give the diff its own tab. `baseBranch` and `headBranch` are display labels only. For keyed diffs and PRs, `name` sets the tab label. Slack doesn't rename the **Code** tab, so a diff with a `name` and no `key` throws a `ValidationError`. Reuse the same `type` and `key` to [update a view](https://docs.slack.dev/reference/methods/agents.conversations.setView) in place.
+
+#### Show a GitHub pull request
+
+A [PR tab](https://docs.slack.dev/ai/slack-code/pr-tabs) stores the `github.com` PR URL and loads the PR with each viewer's GitHub account. A GitHub organization owner must install the Slack Code GitHub App for the repository, and a Slack admin or owner must approve the installation. Viewers need a connected GitHub account, repository access, and permission to use GitHub in Slack Code.
+
+Pass a stable `key` and an HTTPS `prUrl`. Only include `fallbackDiff` if you can share the code with everyone in the channel, regardless of GitHub access. Use a nonempty diff and a different key from the PR. The fallback accepts the same fields as a diff view except `type`.
+
+```typescript
+const result = await session.setView({
+  type: "pull_request",
+  key: "acme/web#42",
+  prUrl: "https://github.com/acme/web/pull/42",
+  name: "Login tests",
+  fallbackDiff: { diff, key: "login-tests-diff", name: "Test changes" },
+});
+await session.setPrStatus("draft");
+```
+
+`setView()` returns `type`, `viewId`, and a `warnings` array, plus `contentVersion` when Slack reports it. The adapter sends the supplied fallback diff in only two cases:
+
+- `github_not_connected`: Slack saves the PR view but warns that the tab can't load. `result.savedPrViewId` identifies the saved PR view.
+- `invalid_view_type`: Slack rejects the PR view because the workspace doesn't support PR tabs.
+
+When the adapter sends a fallback, `result.fallbackReason` identifies the cause and the returned view details describe the diff. Without `fallbackDiff`, the adapter returns the PR result with the warning or throws the error. If writing the fallback fails, the call throws, and the error doesn't carry the ID of a PR view that Slack already saved. That view stays under its `key`, so calling `setView()` again updates it in place. Use `listViews()` to check for it, or `removeView()` with its key to remove it.
+
+Slack can also reject a call with [`pr_link_failed`](https://docs.slack.dev/reference/methods/agents.conversations.setView#errors) after it saved the change. `setView()`, `setContext()`, and `setPrStatus()` throw that error, and the adapter doesn't send the fallback diff for it. Slack rolls nothing back, so repeat the same call.
+
+Your app updates the channel's overall PR status separately from the session status. Call `session.setPrStatus()` with `"draft"`, `"open"`, `"blocked"`, `"merged"`, or `"closed"` as the work changes. Pass `null` to clear it.
+
+#### List and remove views
+
+`await session.listViews()` returns an array of metadata, not file contents. Each entry includes `viewId` and `type`. Slack also reports `contentVersion` and `dateAdded` for every view, and `key`, `name`, `fileId`, `prUrl`, and `ownerBotUserId` when they apply. The adapter leaves out an entry that has no ID or type.
+
+The adapter doesn't remove a diff when a PR tab becomes available. Call `await session.removeView("login-tests-diff")` by key or `await session.removeView({ viewId })` by ID. Use the ID if multiple view types share a key. The built-in **Code** tab diff has no key, so remove it with `await session.removeView({ viewId: "code" })`.
+
+A `SlackCodeSession` includes the `SlackCodeViews` methods. In `onAction`, `await slack.code.viewsFromAction(event)` returns `SlackCodeViews` for a known session or `null` otherwise. A button click runs outside a message turn, so Stop doesn't cancel calls made through these views, and a button can still list or remove views after a turn is stopped. For example, handle a button with the action ID `remove-test-diff` in `lib/bot.ts`:
+
+```typescript
+bot.onAction("remove-test-diff", async (event) => {
+  const views = await slack.code.viewsFromAction(event);
+  if (!views) return;
+  await views.removeView("login-tests-diff");
+});
+```
 
 ### Legacy Slack Assistants API
 

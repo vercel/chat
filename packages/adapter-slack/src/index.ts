@@ -486,8 +486,15 @@ export type {
   SlackBotToken,
   SlackCode,
   SlackCodeActionOptions,
+  SlackCodeContextItem,
   SlackCodeCreateOptions,
+  SlackCodeDiff,
+  SlackCodePrStatus,
   SlackCodeSession,
+  SlackCodeView,
+  SlackCodeViewInput,
+  SlackCodeViewResult,
+  SlackCodeViews,
   SlackFeedbackButtonsOptions,
   SlackInstallation,
   SlackSessionTitle,
@@ -1633,8 +1640,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    * For Enterprise Grid org-wide installs the token spans every workspace in
    * the org, so workspace-scoped Web API methods (conversations.list,
    * users.list, usergroups.*, …) require an explicit `team_id`. Slack
-   * documents always passing it as safe — the field is ignored on
-   * workspace-level tokens and on methods that don't take it.
+   * documents always passing it to those methods as safe, because a
+   * workspace-level token ignores it. Slack doesn't document the field for
+   * other methods, which also receive it here.
    *
    * When the incoming event carried a `context_team_id` (shared channels
    * hosted on an "away" workspace), it is echoed back as
@@ -1666,8 +1674,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   }
 
   /**
-   * Handler output to a code channel ends once its turn is stopped. Reads and
-   * cleanup such as removing a reaction stay available.
+   * Handler output to a code channel ends once its turn is stopped. Adapter
+   * reads and cleanup such as removing a reaction stay available. Session
+   * calls all end with the turn, including `listViews()`.
    */
   private assertCodeTurnRunning(channel: string): void {
     this.codeChannels?.assertRunning(channel);

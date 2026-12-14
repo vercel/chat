@@ -1,5 +1,5 @@
 /** @jsxImportSource chat */
-import type { SlackAdapter } from "@chat-adapter/slack";
+import type { SlackAdapter, SlackCodeViews } from "@chat-adapter/slack";
 import { createMemoryState } from "@chat-adapter/state-memory";
 import { createRedisState } from "@chat-adapter/state-redis";
 import { generateText, ToolLoopAgent } from "ai";
@@ -165,6 +165,18 @@ const multiSelectButton = (
   </Button>
 );
 
+function slackCodeViewActions() {
+  return (
+    <Actions>
+      <Button id="code-context">Set Context</Button>
+      <Button id="code-diff">Show Diff</Button>
+      <Button id="code-pr">Show PR</Button>
+      <Button id="code-list">List Views</Button>
+      <Button id="code-remove">Remove Demo Views</Button>
+    </Actions>
+  );
+}
+
 // The welcome card already has 25 controls, Slack's limit per actions block.
 async function slackCodeActions(
   thread: MentionThread,
@@ -173,10 +185,12 @@ async function slackCodeActions(
   if (
     thread.adapter.name !== "slack" ||
     !adapters.slack ||
-    thread.channelVisibility === "external" ||
-    (await adapters.slack.code.from(thread))
+    thread.channelVisibility === "external"
   ) {
     return null;
+  }
+  if (await adapters.slack.code.from(thread)) {
+    return slackCodeViewActions();
   }
   return (
     <Actions>
@@ -1468,17 +1482,197 @@ bot.onAction("open-code-channel", async (event) => {
   const key = `code-welcome:${channelId}`;
   if (await state.setIfNotExists(key, true, 86_400_000)) {
     try {
-      await bot
-        .channel(`slack:${channelId}`)
-        .post(
-          "Send a message here without mentioning me, or type `enable AI` to try streaming responses."
-        );
+      await bot.channel(`slack:${channelId}`).post(
+        <Card title="Chat SDK demo">
+          <Text>
+            Send a message here without mentioning me, or type `enable AI` to
+            try streaming responses.
+          </Text>
+          {slackCodeViewActions()}
+        </Card>
+      );
     } catch (error) {
       await state.delete(key);
       throw error;
     }
   }
 });
+
+// The adapters.ts change from https://github.com/vercel/chat/pull/1285.
+const demoDiff = {
+  key: "chat-demo-diff",
+  name: "Enable Slack Code",
+  baseBranch: "main",
+  headBranch: "feat/slack-code-foundations",
+  diff: `diff --git a/examples/nextjs-chat/src/lib/adapters.ts b/examples/nextjs-chat/src/lib/adapters.ts
+index dd85469..27c57e0 100644
+--- a/examples/nextjs-chat/src/lib/adapters.ts
++++ b/examples/nextjs-chat/src/lib/adapters.ts
+@@ -83,2 +83,3 @@ const SLACK_AGENT_OPTIONS: Pick<
+   | "agentView"
++  | "code"
+   | "feedbackButtons"
+@@ -89,2 +90,3 @@ const SLACK_AGENT_OPTIONS: Pick<
+   agentView: process.env.SLACK_AGENT_VIEW === "true",
++  code: true,
+   // Thumbs up/down on every streamed reply; clicks dispatch to
+`,
+};
+const demoPr = {
+  key: "chat-demo-pr",
+  name: "Chat SDK #1285",
+  prUrl: "https://github.com/vercel/chat/pull/1285",
+  fallbackDiff: {
+    ...demoDiff,
+    key: "chat-demo-pr-diff",
+    name: "#1285 excerpt",
+  },
+};
+
+// Long enough to outlast a demo session. Slack keeps the tabs after it expires.
+const DEMO_VIEW_TTL_MS = 30 * 86_400_000;
+
+function slackErrorCode(error: unknown): string | undefined {
+  if (!(error && typeof error === "object" && "data" in error)) {
+    return;
+  }
+  const { data } = error;
+  return data &&
+    typeof data === "object" &&
+    "error" in data &&
+    typeof data.error === "string"
+    ? data.error
+    : undefined;
+}
+
+bot.onAction(
+  ["code-context", "code-diff", "code-pr", "code-list", "code-remove"],
+  async (event) => {
+    const { actionId, thread, user } = event;
+    const slack = adapters.slack;
+    if (!(thread && slack) || event.adapter.name !== "slack") {
+      return;
+    }
+    chatEvent(`action.${actionId}`);
+    const reply = async (text: string) => {
+      try {
+        await thread.postEphemeral(user, text, { fallbackToDM: false });
+      } catch {
+        logger.error("Slack Code demo reply failed");
+      }
+    };
+    const prefix = `code-demo:${thread.id}:`;
+    const record = (key: string, viewId: string) =>
+      state.set(prefix + key, viewId, DEMO_VIEW_TTL_MS);
+    let views: SlackCodeViews | null = null;
+    try {
+      views = await slack.code.viewsFromAction(event);
+      if (!views) {
+        await reply(
+          "This channel isn't a known code session yet. Mention me here, then try again."
+        );
+        return;
+      }
+      if (actionId === "code-context") {
+        await views.setContext([
+          {
+            key: "chat-demo-repo",
+            label: "vercel/chat",
+            icon: "folder",
+            url: "https://github.com/vercel/chat",
+          },
+          {
+            key: "chat-demo-branch",
+            label: demoDiff.headBranch,
+            icon: "branch",
+          },
+        ]);
+      } else if (actionId === "code-list") {
+        const tabs = await views.listViews();
+        await reply(
+          tabs
+            .map((tab) => `${tab.name ?? tab.key ?? tab.viewId} (${tab.type})`)
+            .join("\n") || "No views in this channel."
+        );
+      } else if (actionId === "code-remove") {
+        const tabs = await views.listViews();
+        let removed = 0;
+        // Keys alone don't prove the demo created a tab. Match the ID Slack returned.
+        for (const { key } of [demoDiff, demoPr, demoPr.fallbackDiff]) {
+          const id = await state.get<string>(prefix + key);
+          if (!id) {
+            continue;
+          }
+          const tab = tabs.find((item) => item.viewId === id);
+          if (!tab) {
+            await state.delete(prefix + key);
+            continue;
+          }
+          if (
+            (tab.key && tab.key !== key) ||
+            (tab.ownerBotUserId &&
+              slack.botUserId &&
+              tab.ownerBotUserId !== slack.botUserId)
+          ) {
+            continue;
+          }
+          await views.removeView({ viewId: tab.viewId });
+          await state.delete(prefix + key);
+          removed++;
+        }
+        await reply(`Demo views removed: ${removed}.`);
+      } else {
+        const view =
+          actionId === "code-pr"
+            ? { type: "pull_request" as const, ...demoPr }
+            : { type: "diff" as const, ...demoDiff };
+        const result = await views.setView(view);
+        await record(
+          result.fallbackReason ? demoPr.fallbackDiff.key : view.key,
+          result.viewId
+        );
+        if (result.savedPrViewId) {
+          await record(demoPr.key, result.savedPrViewId);
+        }
+        if (result.fallbackReason) {
+          await reply(
+            `Slack couldn't show PR #1285 (\`${result.fallbackReason}\`). Showing a diff excerpt instead.`
+          );
+        }
+      }
+    } catch (error) {
+      logger.error(`Slack Code demo action failed: ${actionId}`);
+      let kept = "";
+      if (views && actionId === "code-pr") {
+        // Slack may have saved the PR tab before the failure. Record it so
+        // Remove Demo Views can find it. The owner shows this app created it.
+        try {
+          const saved = (await views.listViews()).find(
+            (tab) =>
+              tab.type === "pull_request" &&
+              tab.key === demoPr.key &&
+              tab.ownerBotUserId !== undefined &&
+              tab.ownerBotUserId === slack.botUserId
+          );
+          if (saved) {
+            await record(demoPr.key, saved.viewId);
+            kept = " Slack kept the PR tab. Remove Demo Views removes it.";
+          }
+        } catch {
+          logger.error("Slack Code demo view lookup failed");
+        }
+      }
+      const code = slackErrorCode(error);
+      let reason = "Try again.";
+      if (code === "not_authorized" || code === "missing_scope") {
+        reason = `Slack returned \`${code}\`. Check the app's code channel permissions and try again.`;
+      } else if (code) {
+        reason = `Slack returned \`${code}\`.`;
+      }
+      await reply(`Couldn't complete the Slack Code action. ${reason}${kept}`);
+    }
+  }
+);
 
 // Demonstrate direct Slack WebClient access via adapter.client.
 // `conversations.info` requires the `channels:read` (or `groups:read`) scope.
