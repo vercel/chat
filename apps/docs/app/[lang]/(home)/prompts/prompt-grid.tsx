@@ -20,7 +20,7 @@ export function PromptGrid({ current }: { current?: Prompt }) {
       {items.map(({ slug, title, description }) => (
         <Link
           className={cn(
-            "flex overflow-hidden rounded-[14px] bg-background-100 text-gray-1000 no-underline shadow-[0_2px_3px_rgb(0_0_0/0.02)] ring-1 ring-gray-alpha-400 transition-shadow hover:ring-gray-alpha-600 focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-4",
+            "flex overflow-hidden rounded-[14px] bg-background-100 text-gray-1000 no-underline shadow-[0_2px_3px_rgb(0_0_0/0.02)] ring-1 ring-gray-alpha-400 transition-colors hover:bg-[color-mix(in_srgb,var(--ds-background-100),currentColor_1.5%)] focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-4",
             current ? "items-center md:flex-col md:items-stretch" : "flex-col"
           )}
           href={`/prompts/${slug}`}
