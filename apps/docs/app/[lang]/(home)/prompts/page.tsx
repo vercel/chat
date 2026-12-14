@@ -14,9 +14,11 @@ export const metadata: Metadata = {
 
 export default function PromptsPage() {
   return (
-    <div className="mx-auto mt-(--fd-nav-height) max-w-[1056px] px-5 pt-7 text-gray-1000 tracking-[-0.012em] md:px-6 md:pt-[68px]">
+    <div className="container mx-auto max-w-5xl">
       <PromptHeader />
-      <PromptGrid />
+      <div className="px-4 tracking-[-0.012em]">
+        <PromptGrid />
+      </div>
     </div>
   );
 }
