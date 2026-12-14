@@ -5,6 +5,7 @@
 import type { AttachmentTransport } from "@chat-adapter/shared";
 import type { WebClientOptions } from "@slack/web-api";
 import type {
+  ActionEvent,
   AgentSessionStatus,
   AppContextEntity,
   Logger,
@@ -146,11 +147,21 @@ export interface SlackCodeSession<TState = Record<string, unknown>> {
   readonly thread: Thread<TState>;
 }
 
+export type SlackCodeActionOptions = Omit<SlackCodeCreateOptions, "origin"> & {
+  /** The user message that prompted the card, not the bot's card timestamp. */
+  originMessageId: string;
+};
+
 export interface SlackCode {
   create(options: SlackCodeCreateOptions): Promise<SlackCodeSession>;
   from<TState>(
     thread: Thread<TState>
   ): Promise<SlackCodeSession<TState> | null>;
+  /** Open and subscribe from a button click. Returns the raw channel ID, not a running turn. */
+  openFromAction(
+    event: ActionEvent,
+    options: SlackCodeActionOptions
+  ): Promise<string>;
 }
 
 export interface SlackAdapterConfig {

@@ -668,6 +668,8 @@ Use the following helpers only inside a message handler:
 
 The adapter subscribes automatically when it creates or recognizes a code channel. In a channel started in Slack, the first mention reaches `onNewMention`. Subsequent messages, including mentions, reach `onSubscribedMessage` without a call to `thread.subscribe()`.
 
+For a button click, call `await slack.code.openFromAction(event, { originMessageId })` inside `onAction`. Pass the ID of the user message that prompted the card, not the ID of the bot's card. Slack invites the original author. The method returns the Slack channel ID and subscribes the channel for future turns. The [Next.js example](https://github.com/vercel/chat/tree/main/examples/nextjs-chat) shows how to check the author before opening the channel.
+
 #### Manage the session
 
 The whole channel is one session. `session.channelId` is the raw Slack channel ID. `session.thread` is a Chat SDK `Thread`, and `session.post()` is shorthand for `session.thread.post()`. Use the handler's `thread.post()` to answer a top-level message in the channel or an explicit reply in its Slack thread.

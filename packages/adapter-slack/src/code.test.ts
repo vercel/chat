@@ -12,6 +12,7 @@ import {
   vi,
 } from "vitest";
 import appMentions from "../fixtures/app-mentions.json";
+import codeAction from "../fixtures/code-channel-action.json";
 import {
   createSlackAdapter,
   SlackAdapter,
@@ -50,6 +51,10 @@ function signedRequest(event: Event) {
     event_time: Math.floor(Number(event.event_ts)),
     event_id: `Ev${event.type}${event.event_ts}`,
   });
+  return signedBody(body, "application/json");
+}
+
+function signedBody(body: string, contentType: string) {
   const timestamp = String(Math.floor(Date.now() / 1000));
   const signature = createHmac("sha256", SECRET)
     .update(`v0:${timestamp}:${body}`)
@@ -57,7 +62,7 @@ function signedRequest(event: Event) {
   return new Request("https://example.com/api/webhooks/slack", {
     method: "POST",
     headers: {
-      "content-type": "application/json",
+      "content-type": contentType,
       "x-slack-request-timestamp": timestamp,
       "x-slack-signature": `v0=${signature}`,
     },
@@ -170,6 +175,38 @@ describe("Slack Code", () => {
     await deliver(mention);
     expect(handler.mock.calls[0][0].id).toBe(`${THREAD}${mention.ts}`);
     expect(calls("conversations.info")).toHaveLength(0);
+  });
+
+  it("opens a subscribed channel from a card using the user's message, not the card or thread root", async () => {
+    const { bot, slack, deliver } = worker();
+    const handler = vi.fn();
+    bot.onSubscribedMessage(handler);
+    bot.onAction("open-code-channel", async (event) => {
+      const [author, originMessageId] = event.value?.split(":") ?? [];
+      expect(event.user.userId).toBe(author);
+      const id = await slack.code.openFromAction(event, { originMessageId });
+      expect(id).toBe(CODE);
+    });
+    const body = new URLSearchParams({
+      payload: JSON.stringify(codeAction),
+    }).toString();
+    const tasks: Promise<unknown>[] = [];
+    const response = await bot.webhooks.slack(
+      signedBody(body, "application/x-www-form-urlencoded"),
+      { propagateHandlerErrors: true, waitUntil: (task) => tasks.push(task) }
+    );
+    expect(response.status).toBe(200);
+    await Promise.all(tasks);
+    expect(calls("agents.conversations.create")).toMatchObject([
+      {
+        origin_channel_id: origin.channel,
+        origin_message_ts: origin.ts,
+        session_id: expect.any(String),
+      },
+    ]);
+    await deliver(followUp);
+    expect(handler).toHaveBeenCalledOnce();
+    expect(handler.mock.calls[0][0].id).toBe(THREAD);
   });
 
   it("links a session to the exact reply and manages it without a thread timestamp", async () => {

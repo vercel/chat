@@ -1,11 +1,19 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { ValidationError } from "@chat-adapter/shared";
-import { type ChatInstance, type Message, type Thread, ThreadImpl } from "chat";
+import {
+  type ActionEvent,
+  type Adapter,
+  type ChatInstance,
+  type Message,
+  type Thread,
+  ThreadImpl,
+} from "chat";
 import { isRecord, type SlackEvent } from "./event";
 import type { SlackAdapter } from "./index";
 import type {
   SlackCode,
+  SlackCodeActionOptions,
   SlackCodeCreateOptions,
   SlackCodeSession,
 } from "./types";
@@ -22,6 +30,7 @@ interface CodeHost {
 }
 
 interface CodeTurn {
+  adapter: Adapter;
   channel?: string;
   message: Message;
   replyThread?: string;
@@ -109,7 +118,11 @@ export class SlackCodeChannels implements SlackCode {
     hasMention: boolean,
     dispatch: () => Promise<boolean>
   ): Promise<boolean> {
-    const context: CodeTurn = { message, signal: thread.signal };
+    const context: CodeTurn = {
+      adapter: thread.adapter,
+      message,
+      signal: thread.signal,
+    };
     const { channel, threadTs } = this.host.adapter.decodeThreadId(thread.id);
     try {
       if (!(threadTs || thread.isDM) && thread.id === this.threadId(channel)) {
@@ -147,14 +160,10 @@ export class SlackCodeChannels implements SlackCode {
       );
     }
     const startedAt = Number(turn.message.id);
-    await chat.addCancellationScope(
-      this.host.adapter,
-      scope(channel),
-      startedAt
-    );
+    await chat.addCancellationScope(turn.adapter, scope(channel), startedAt);
     if (turn.replyThread) {
       await chat.addCancellationScope(
-        this.host.adapter,
+        turn.adapter,
         scope(channel, turn.replyThread),
         startedAt
       );
@@ -194,6 +203,60 @@ export class SlackCodeChannels implements SlackCode {
         "Use the current Slack message as the code channel origin"
       );
     }
+    if (turn.channel) {
+      throw new ValidationError(
+        "slack",
+        "Already in a code channel. Use slack.code.from(thread) instead."
+      );
+    }
+    const channelId = await this.open(origin.threadId, origin.id, turn.signal, {
+      name,
+      sessionId,
+    });
+    await this.bind(turn, channelId);
+    const chat = this.host.chat();
+    const thread = new ThreadImpl<Record<string, unknown>>({
+      adapter: turn.adapter,
+      id: this.threadId(channelId),
+      channelId: `slack:${channelId}`,
+      stateAdapter: chat.getState(),
+      currentMessage: origin,
+      signal: turn.signal,
+      logger: chat.getLogger("slack"),
+    });
+    return this.session(thread, channelId);
+  }
+
+  async openFromAction(
+    event: ActionEvent,
+    { originMessageId, ...options }: SlackCodeActionOptions
+  ): Promise<string> {
+    if (
+      !(event.thread && "code" in event.adapter) ||
+      event.adapter.code !== this ||
+      !originMessageId
+    ) {
+      throw new ValidationError(
+        "slack",
+        "Expected a Slack message action and its origin message ID"
+      );
+    }
+    // A click has no active message turn. Register the channel for future
+    // messages without attaching a cancellation scope to the button handler.
+    return this.open(
+      event.thread.id,
+      originMessageId,
+      event.thread.signal,
+      options
+    );
+  }
+
+  private async open(
+    threadId: string,
+    originMessageId: string,
+    signal: AbortSignal,
+    { name, sessionId }: Omit<SlackCodeCreateOptions, "origin">
+  ): Promise<string> {
     const { adapter, chat, call } = this.host;
     const state = chat().getState();
     if (!(state.setMax && chat().addCancellationScope)) {
@@ -202,8 +265,8 @@ export class SlackCodeChannels implements SlackCode {
         "Slack Code requires cancellation scopes and a state adapter with setMax"
       );
     }
-    const { channel } = adapter.decodeThreadId(origin.threadId);
-    if (turn.channel || (await this.identify(channel, true))) {
+    const { channel } = adapter.decodeThreadId(threadId);
+    if (await this.identify(channel, true)) {
       throw new ValidationError(
         "slack",
         "Already in a code channel. Use slack.code.from(thread) instead."
@@ -213,7 +276,11 @@ export class SlackCodeChannels implements SlackCode {
       sessionId ??
       createHash("sha256")
         .update(
-          JSON.stringify([adapter.getConcurrencyScope(), channel, origin.id])
+          JSON.stringify([
+            adapter.getConcurrencyScope(),
+            channel,
+            originMessageId,
+          ])
         )
         .digest("hex");
     const result = await call(
@@ -222,9 +289,9 @@ export class SlackCodeChannels implements SlackCode {
         ...(name !== undefined ? { name } : {}),
         session_id: id,
         origin_channel_id: channel,
-        origin_message_ts: origin.id,
+        origin_message_ts: originMessageId,
       },
-      turn.signal
+      signal
     );
     if (
       !isRecord(result) ||
@@ -237,21 +304,10 @@ export class SlackCodeChannels implements SlackCode {
       );
     }
     const channelId = result.channel_id;
-    const thread = new ThreadImpl<Record<string, unknown>>({
-      adapter,
-      id: this.threadId(channelId),
-      channelId: `slack:${channelId}`,
-      stateAdapter: state,
-      currentMessage: origin,
-      signal: turn.signal,
-      logger: chat().getLogger("slack"),
-    });
-    // A stop that raced the create cancels this turn, not the channel. Save
-    // its routing first so a later unmentioned message can start fresh.
-    await thread.subscribe();
+    // Store routing before binding. Stop may already have arrived during creation.
+    await state.subscribe(this.threadId(channelId));
     await state.set(this.cacheKey(channelId), true);
-    await this.bind(turn, channelId);
-    return this.session(thread, channelId);
+    return channelId;
   }
 
   async from<TState>(
@@ -261,7 +317,7 @@ export class SlackCodeChannels implements SlackCode {
     if (
       !turn?.channel ||
       thread.signal !== turn.signal ||
-      thread.adapter !== this.host.adapter ||
+      thread.adapter !== turn.adapter ||
       thread.id !== this.threadId(turn.channel)
     ) {
       return null;

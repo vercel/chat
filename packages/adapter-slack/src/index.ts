@@ -466,6 +466,7 @@ export type {
   SlackAdapterMode,
   SlackBotToken,
   SlackCode,
+  SlackCodeActionOptions,
   SlackCodeCreateOptions,
   SlackCodeSession,
   SlackFeedbackButtonsOptions,
