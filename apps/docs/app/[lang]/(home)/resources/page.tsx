@@ -2,6 +2,8 @@ import { get } from "@vercel/edge-config";
 import type { Metadata } from "next";
 import { cacheLife } from "next/cache";
 import { JsonLd } from "@/components/geistdocs/json-ld";
+import { ListingContainer } from "@/components/listing-container";
+import { ListingHeader } from "@/components/listing-header";
 import {
   absoluteUrl,
   breadcrumbNode,
@@ -79,18 +81,11 @@ const ResourcesPage = async () => {
   ]);
 
   return (
-    <div className="container mx-auto max-w-5xl">
+    <ListingContainer>
       <JsonLd data={jsonLd} />
-      <section className="mt-(--fd-nav-height) space-y-4 px-4 pt-16 pb-8 sm:pt-24">
-        <h1 className="text-balance text-heading-40 sm:text-heading-48">
-          Resources
-        </h1>
-        <p className="max-w-2xl text-lg text-muted-foreground leading-relaxed">
-          Guides, templates, and examples to help you build with Chat SDK.
-        </p>
-      </section>
+      <ListingHeader description={RESOURCES_DESCRIPTION} title="Resources" />
 
-      <section className="px-4 pb-16">
+      <section className="pb-16">
         {resources && resources.length > 0 ? (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {resources.map((resource) => (
@@ -103,7 +98,7 @@ const ResourcesPage = async () => {
           </p>
         )}
       </section>
-    </div>
+    </ListingContainer>
   );
 };
 

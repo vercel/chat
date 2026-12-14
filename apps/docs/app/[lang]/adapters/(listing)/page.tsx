@@ -1,6 +1,8 @@
 import { listAdapters } from "@chat-adapter/catalog";
 import type { Metadata } from "next";
 import { JsonLd } from "@/components/geistdocs/json-ld";
+import { ListingContainer } from "@/components/listing-container";
+import { ListingHeader } from "@/components/listing-header";
 import {
   ADAPTERS_LISTING_DESCRIPTION,
   getAdaptersListingJsonLd,
@@ -32,21 +34,16 @@ const adapters = listAdapters().map((adapter) => ({
 const jsonLd = getAdaptersListingJsonLd(adapters);
 
 const AdaptersPage = () => (
-  <div className="container mx-auto max-w-5xl">
+  <ListingContainer>
     <JsonLd data={jsonLd} />
-    <section className="mt-(--fd-nav-height) space-y-4 px-4 pt-16 pb-8 sm:pt-24">
-      <h1 className="text-balance text-heading-40 sm:text-heading-48">
-        Adapters
-      </h1>
-      <p className="max-w-2xl text-[15px] text-muted-foreground leading-[1.55]">
-        {ADAPTERS_LISTING_DESCRIPTION}
-      </p>
-    </section>
-
-    <div className="grid gap-10 px-4 pb-16">
+    <ListingHeader
+      description="Connect your bot to messaging platforms and choose where to store its state."
+      title="Adapters"
+    />
+    <div className="tracking-[-0.012em]">
       <AdaptersGrid adapters={adapters} />
     </div>
-  </div>
+  </ListingContainer>
 );
 
 export default AdaptersPage;
