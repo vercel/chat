@@ -1445,6 +1445,7 @@ export class Chat<
             type: "modal_submit",
             callbackId: event.callbackId,
             values: event.values,
+            multiValues: event.multiValues,
             user: { id: event.user.userId, name: event.user.userName },
           })
             .then(({ error }) => {

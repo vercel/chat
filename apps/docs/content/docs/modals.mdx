@@ -110,7 +110,7 @@ A numeric field. Renders a Slack `number_input` and an Adaptive Card `Input.Numb
 | `decimal` | `boolean` (optional) | Allow decimals (defaults to integers only) |
 | `optional` | `boolean` (optional) | Allow empty submission |
 
-Like every other field, the submitted value arrives in `event.values` as a string. Parse it with `Number(...)` if you need a number.
+The submitted number arrives in `event.values` as a string. Parse it with `Number(...)` if you need a number.
 
 <Callout type="info">
   `decimal` is enforced by Slack. Adaptive Cards has no decimal switch, so `Input.Number` accepts decimals on Teams regardless. Validate server-side if the distinction matters.
@@ -128,6 +128,40 @@ A dropdown for selecting a single option.
 | `initialOption` | `string` (optional) | Pre-selected value |
 | `optional` | `boolean` (optional) | Allow empty submission |
 | `dispatchAction` | `boolean` (optional) | Send selection changes to `onAction` in Slack modals (default: `false`) |
+
+### MultiSelect and Checkboxes
+
+In Slack modals, use `MultiSelect` for a dropdown with up to 100 options or `Checkboxes` to show up to 10 choices at once. Both take `SelectOption` children. Set `initialOptions` to an array of option values and use `optional` to allow an empty selection.
+
+```tsx title="lib/bot.tsx" lineNumbers
+import { Checkboxes, Modal, MultiSelect, SelectOption } from "chat";
+
+bot.onAction("choose-projects", async (event) => {
+  await event.openModal(
+    <Modal callbackId="deploy" title="Plan a deployment">
+      <MultiSelect id="projects" label="Projects" initialOptions={["web"]} maxSelectedItems={2}>
+        <SelectOption label="Web" value="web" />
+        <SelectOption label="API" value="api" />
+        <SelectOption label="Docs" value="docs" />
+      </MultiSelect>
+      <Checkboxes id="options" label="Options" optional>
+        <SelectOption label="Skip cache" value="skip-cache" />
+        <SelectOption label="Notify team" value="notify" />
+      </Checkboxes>
+    </Modal>
+  );
+});
+
+bot.onModalSubmit("deploy", async (event) => {
+  const projects = event.multiValues?.projects ?? [];
+  const notify = event.multiValues?.options?.includes("notify") ?? false;
+  await event.relatedThread?.post(
+    `Projects selected: ${projects.length}. Notify team: ${notify ? "yes" : "no"}.`
+  );
+});
+```
+
+Read each selection from `event.multiValues` by input ID. Clearing all options returns `[]`. Single-value fields stay in `event.values`. See the [modal API reference](/docs/api/modals#multiselect) for the function syntax.
 
 ### ExternalSelect
 
@@ -216,7 +250,7 @@ A radio button group for mutually exclusive options.
 
 ### SelectOption
 
-An option for `Select` or `RadioSelect`.
+An option for `Select`, `RadioSelect`, `MultiSelect`, or `Checkboxes`.
 
 | Prop | Type | Description |
 |------|------|-------------|
@@ -226,7 +260,7 @@ An option for `Select` or `RadioSelect`.
 
 ## Handle selection changes
 
-In Slack modals, set `dispatchAction` on `Select` or `RadioSelect` to receive changes before submission:
+In Slack modals, set `dispatchAction` on `Select`, `RadioSelect`, `MultiSelect`, or `Checkboxes` to receive changes before submission:
 
 ```tsx
 <RadioSelect id="scope" label="Scope" dispatchAction>
@@ -235,7 +269,7 @@ In Slack modals, set `dispatchAction` on `Select` or `RadioSelect` to receive ch
 </RadioSelect>
 ```
 
-Register `bot.onAction("scope", handler)` to handle the selection. `event.actionId` is the input ID and `event.value` is the selected option's value. Clearing an optional select produces an undefined `event.value`. Modal actions have no `event.thread`; the Slack view ID and form state are available in `event.raw`.
+Register `bot.onAction("scope", handler)` to handle the selection. `event.actionId` is the input ID and `event.value` is the selected option's value. Clearing an optional select produces an undefined `event.value`. For `MultiSelect` and `Checkboxes`, read `event.multiValues?.[event.actionId]` instead of `event.value`. Modal actions have no `event.thread`; the Slack view ID and form state are available in `event.raw`.
 
 This maps to Slack's [input block `dispatch_action`](https://docs.slack.dev/reference/block-kit/blocks/input-block/). It defaults to `false`, is ignored by other adapters, and does not change the values received by `onModalSubmit`. Text input change events are not supported by this option.
 
@@ -287,7 +321,8 @@ bot.onModalSubmit("feedback_form", async (event) => {
 |----------|------|-------------|
 | `callbackId` | `string` | Modal identifier |
 | `viewId` | `string` | Platform view ID |
-| `values` | `Record<string, string>` | Form field values keyed by input `id` |
+| `values` | `Record<string, string>` | Single-value fields keyed by input `id` |
+| `multiValues` | `Record<string, string[]>` (optional) | Selected values for each `MultiSelect` and `Checkboxes` input, keyed by `id` |
 | `user` | `Author` | The user who submitted |
 | `privateMetadata` | `string` (optional) | Custom context from the Modal component |
 | `relatedThread` | `Thread` (optional) | Thread where the modal was triggered |
@@ -322,7 +357,7 @@ await event.openModal(
 );
 ```
 
-The POST body for modal submissions:
+The POST body includes `multiValues` only when the form contains multi-value fields. This example has only a text field:
 
 ```json
 {

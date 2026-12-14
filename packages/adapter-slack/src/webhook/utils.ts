@@ -104,3 +104,13 @@ function headerValue(value: unknown): string | undefined {
   }
   return undefined;
 }
+
+/** Slack sends an empty array when the user clears a multi-value input. */
+export function selectedOptionValues(options: unknown): string[] | undefined {
+  if (!Array.isArray(options)) {
+    return undefined;
+  }
+  return options.flatMap((option) =>
+    isRecord(option) && typeof option.value === "string" ? [option.value] : []
+  );
+}

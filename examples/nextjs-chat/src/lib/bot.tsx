@@ -10,12 +10,14 @@ import {
   CardLink,
   Chart,
   Chat,
+  Checkboxes,
   Divider,
   emoji,
   Field,
   Fields,
   LinkButton,
   Modal,
+  MultiSelect,
   type PromptEntry,
   RadioSelect,
   Section,
@@ -157,6 +159,12 @@ async function maybeReplyNotionSubject(
   return true;
 }
 
+const multiSelectButton = (
+  <Button actionType="modal" id="multi_select_demo">
+    Multi-select &amp; Checkboxes
+  </Button>
+);
+
 // Handle new @mentions of the bot
 bot.onNewMention(async (thread, message) => {
   chatEvent("mention");
@@ -228,6 +236,7 @@ bot.onNewMention(async (thread, message) => {
         <Button actionType="modal" id="feedback">
           Send Feedback
         </Button>
+        {thread.adapter.name === "slack" ? multiSelectButton : null}
         <Button id="messages">Fetch Messages</Button>
         <Button id="transcripts">Show Transcripts</Button>
         <Button id="clear-transcripts" style="danger">
@@ -287,6 +296,7 @@ bot.onDirectMessage(async (thread, message, channel) => {
           <Button id="info">Show Info</Button>
           <Button id="who-am-i">Who Am I</Button>
           <Button id="send-image">Show Image</Button>
+          {thread.adapter.name === "slack" ? multiSelectButton : null}
           <Button id="goodbye" style="danger">
             Goodbye
           </Button>
@@ -713,6 +723,69 @@ bot.onAction("show-charts", async (event) => {
         }}
         title="Daily Active Users"
       />
+    </Card>
+  );
+});
+
+const demoProjects = ["Web", "API", "Docs"];
+const demoAlerts = ["Builds", "Deployments", "Errors"];
+
+bot.onAction("multi_select_demo", async (event) => {
+  chatEvent("action.multi_select_demo");
+  await event.openModal(
+    <Modal
+      callbackId="project_alerts"
+      submitLabel="Show choices"
+      title="Project alerts demo"
+    >
+      <MultiSelect
+        dispatchAction
+        id="demo_projects"
+        initialOptions={["Web"]}
+        label="Projects (choose up to two)"
+        maxSelectedItems={2}
+        placeholder="Choose projects"
+      >
+        {demoProjects.map((project) => (
+          <SelectOption key={project} label={project} value={project} />
+        ))}
+      </MultiSelect>
+      <Checkboxes
+        dispatchAction
+        id="demo_alerts"
+        initialOptions={["Errors"]}
+        label="Alert types"
+        optional
+      >
+        {demoAlerts.map((alert) => (
+          <SelectOption key={alert} label={alert} value={alert} />
+        ))}
+      </Checkboxes>
+    </Modal>
+  );
+});
+
+bot.onAction(["demo_projects", "demo_alerts"], (event) => {
+  const selected = event.multiValues?.[event.actionId];
+  chatEvent(
+    selected?.length ? "action.selection_changed" : "action.selection_cleared"
+  );
+});
+
+bot.onModalSubmit("project_alerts", async (event) => {
+  chatEvent("modal_submit.project_alerts");
+  const projects = demoProjects.filter((project) =>
+    event.multiValues?.demo_projects?.includes(project)
+  );
+  const alerts = demoAlerts.filter((alert) =>
+    event.multiValues?.demo_alerts?.includes(alert)
+  );
+  await event.relatedThread?.post(
+    <Card title="Project alerts demo">
+      <Fields>
+        <Field label="Projects" value={projects.join(", ") || "None"} />
+        <Field label="Alert types" value={alerts.join(", ") || "None"} />
+      </Fields>
     </Card>
   );
 });

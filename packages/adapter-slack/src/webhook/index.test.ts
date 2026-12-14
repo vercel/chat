@@ -454,6 +454,34 @@ describe("parseSlackWebhookBody", () => {
     });
   });
 
+  it("parses multi-value actions and cleared view inputs", () => {
+    const raw = {
+      type: "block_actions",
+      actions: [
+        {
+          action_id: "projects",
+          type: "multi_static_select",
+          selected_options: [{ value: "web" }, { value: "api" }],
+        },
+      ],
+      view: {
+        state: {
+          values: {
+            b1: { options: { type: "checkboxes", selected_options: [] } },
+          },
+        },
+      },
+    };
+    expect(
+      parseSlackWebhookBody(
+        new URLSearchParams({ payload: JSON.stringify(raw) }).toString()
+      )
+    ).toMatchObject({
+      actions: [{ actionId: "projects", selectedOptionValues: ["web", "api"] }],
+      values: [{ actionId: "options", selectedOptionValues: [] }],
+    });
+  });
+
   it("parses block suggestion payloads", () => {
     const raw = {
       action_id: "external",
