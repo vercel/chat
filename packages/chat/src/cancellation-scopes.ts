@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ChatError } from "./errors";
-import type { Adapter, StateAdapter } from "./types";
+import type { Adapter, Lock, StateAdapter } from "./types";
 
 interface Turn {
   adapter: Adapter;
@@ -9,8 +9,11 @@ interface Turn {
   scopes: Map<string, number>;
 }
 
-const MAX_RECENT_STOPS = 32;
 const STOP_TTL_MS = 60 * 60 * 1000;
+const LOCK_TTL_MS = 5000;
+const LOCK_MAX_ATTEMPTS = 25;
+const LOCK_MICROTASK_ATTEMPTS = 4;
+const LOCK_RETRY_DELAY_MS = 10;
 const currentTurn = new AsyncLocalStorage<Turn | undefined>();
 
 function scopeKey(
@@ -88,25 +91,7 @@ export class CancellationScopes {
         turn.controller.abort();
       }
     }
-    // Atomic append keeps concurrent writers from replacing a later stop with
-    // an earlier one. Deduplicate retries atomically so concurrent duplicate
-    // stops cannot fill the bounded list and evict a newer stop.
-    const stops = await this.state.getList<number>(key);
-    if (stops.some((stop) => stop >= stoppedAt)) {
-      return;
-    }
-    const claimed = await this.state.setIfNotExists(
-      `${key}:ts:${stoppedAt}`,
-      1,
-      STOP_TTL_MS
-    );
-    if (!claimed) {
-      return;
-    }
-    await this.state.appendToList(key, stoppedAt, {
-      maxLength: MAX_RECENT_STOPS,
-      ttlMs: STOP_TTL_MS,
-    });
+    await this.recordStop(key, stoppedAt);
   }
 
   async poll(controller: AbortController): Promise<void> {
@@ -118,11 +103,48 @@ export class CancellationScopes {
     }
   }
 
+  private async recordStop(key: string, stoppedAt: number): Promise<void> {
+    const lockKey = `${key}:lock`;
+    let lock: Lock | null = null;
+    for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt += 1) {
+      const current = await this.state.get<number>(key);
+      if (current !== null && current >= stoppedAt) {
+        return;
+      }
+      lock = await this.state.acquireLock(lockKey, LOCK_TTL_MS);
+      if (lock) {
+        break;
+      }
+      if (attempt < LOCK_MICROTASK_ATTEMPTS) {
+        await Promise.resolve();
+      } else {
+        await new Promise((resolve) =>
+          setTimeout(resolve, LOCK_RETRY_DELAY_MS)
+        );
+      }
+    }
+    if (!lock) {
+      throw new ChatError(
+        `Could not acquire cancellation scope lock for ${key}`,
+        "CANCELLATION_SCOPE_LOCK_TIMEOUT"
+      );
+    }
+    try {
+      const latest = await this.state.get<number>(key);
+      if (latest === null || stoppedAt > latest) {
+        await this.state.set(key, stoppedAt, STOP_TTL_MS);
+      }
+    } finally {
+      await this.state.releaseLock(lock).catch(() => {});
+    }
+  }
+
   private async check(turn: Turn, key: string, start: number): Promise<void> {
-    const stops = await this.state.getList<number>(key);
+    const latest = await this.state.get<number>(key);
     if (
       this.active.has(turn.controller) &&
-      stops.some((stop) => stop >= start)
+      latest !== null &&
+      latest >= start
     ) {
       turn.controller.abort();
     }
