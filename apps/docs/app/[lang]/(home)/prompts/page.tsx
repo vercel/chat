@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { ListingContainer } from "@/components/listing-container";
 import { libraryDescription, libraryTitle } from "@/lib/prompts";
 import { PromptGrid } from "./prompt-grid";
 import { PromptHeader } from "./prompt-header";
@@ -14,11 +15,11 @@ export const metadata: Metadata = {
 
 export default function PromptsPage() {
   return (
-    <div className="container mx-auto max-w-5xl">
+    <ListingContainer>
       <PromptHeader />
-      <div className="px-4 tracking-[-0.012em]">
+      <div className="tracking-[-0.012em]">
         <PromptGrid />
       </div>
-    </div>
+    </ListingContainer>
   );
 }

@@ -1,4 +1,5 @@
 import { JsonLd } from "@/components/geistdocs/json-ld";
+import { ListingHeader } from "@/components/listing-header";
 import {
   absoluteUrl,
   breadcrumbNode,
@@ -48,14 +49,7 @@ export function PromptHeader({ prompt }: { prompt?: Prompt }) {
     return (
       <>
         <JsonLd data={graph} />
-        <header className="mt-(--fd-nav-height) space-y-4 px-4 pt-16 pb-8 sm:pt-24">
-          <h1 className="text-balance text-heading-40 sm:text-heading-48">
-            {name}
-          </h1>
-          <p className="max-w-2xl text-[15px] text-muted-foreground leading-[1.55]">
-            {description}
-          </p>
-        </header>
+        <ListingHeader description={description} title={name} />
       </>
     );
   }
