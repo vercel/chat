@@ -401,6 +401,10 @@ export interface SlackAdapterConfig {
    * turn) will typically want a bounded policy and/or a timeout. `timeout` applies to
    * each HTTP request attempt, not the total retry period. Set
    * `rejectRateLimitedCalls` to reject 429 responses without waiting for `Retry-After`.
+   * Adapter methods that report rate limits, such as `postMessage()` and
+   * `editMessage()`, then throw an `AdapterRateLimitError` with Slack's delay in
+   * `retryAfter` (seconds). When a retry policy runs out instead, the WebClient
+   * throws its own error.
    *
    * ```ts
    * import { retryPolicies } from "@slack/web-api";

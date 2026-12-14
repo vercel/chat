@@ -553,6 +553,13 @@ const NATIVE_STREAMING_UNSUPPORTED_ERRORS = new Set([
   "unknown_method",
 ]);
 
+/** The delay WebClient read from Slack's `Retry-After` header, in seconds. */
+function retryAfterSeconds(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+}
+
 /**
  * Extract the Slack platform error code (`data.error`) from a WebClient
  * error, or undefined for non-platform errors (network failures, timeouts).
@@ -8461,13 +8468,35 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   }
 
   protected handleSlackError(error: unknown): never {
-    const slackError = error as { data?: { error?: string }; code?: string };
+    const slackError = error as
+      | {
+          code?: string;
+          data?: {
+            error?: string;
+            response_metadata?: { retryAfter?: unknown };
+          };
+          retryAfter?: unknown;
+        }
+      | null
+      | undefined;
+
+    // WebClient rejects a 429 with this code when `rejectRateLimitedCalls` is
+    // set. Its other 429 errors carry no code and pass through unchanged.
+    if (slackError?.code === "slack_webapi_rate_limited_error") {
+      throw new AdapterRateLimitError(
+        "slack",
+        retryAfterSeconds(slackError.retryAfter)
+      );
+    }
 
     if (
-      slackError.code === "slack_webapi_platform_error" &&
+      slackError?.code === "slack_webapi_platform_error" &&
       slackError.data?.error === "ratelimited"
     ) {
-      throw new AdapterRateLimitError("slack");
+      throw new AdapterRateLimitError(
+        "slack",
+        retryAfterSeconds(slackError.data.response_metadata?.retryAfter)
+      );
     }
 
     throw error;

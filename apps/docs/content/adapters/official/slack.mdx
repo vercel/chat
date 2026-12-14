@@ -427,7 +427,7 @@ Because the adapter acknowledges the event with a 200 before handlers finish, Sl
     webClientOptions: {
       type: 'Omit<WebClientOptions, "slackApiUrl">',
       description:
-        "Options forwarded to Slack WebClient instances. Supports retryConfig, per-request timeout, and rejectRateLimitedCalls. The agent also configures Socket Mode; tls reaches only its HTTP calls.",
+        "Options forwarded to Slack WebClient instances. Supports retryConfig, per-request timeout, and rejectRateLimitedCalls. With rejectRateLimitedCalls, adapter methods such as postMessage() throw an AdapterRateLimitError with Slack's delay in retryAfter (seconds). The agent also configures Socket Mode; tls reaches only its HTTP calls.",
     },
   }}
 />
