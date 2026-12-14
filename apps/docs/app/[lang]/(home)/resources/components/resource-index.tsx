@@ -1,7 +1,7 @@
 "use client";
 
 import { IconMagnifyingGlass } from "@vercel/geistdocs/assets/icons/icon-magnifying-glass";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export interface Resource {
   description: string;
@@ -45,7 +45,41 @@ function ResourceRow({ href, title, summary, type }: Entry) {
   );
 }
 
+// Insert the rule on mount so it also runs on client-side navigations.
+// Document rules automatically follow links as search and filters change.
+function useResourcePrefetch() {
+  useEffect(() => {
+    if (!HTMLScriptElement.supports?.("speculationrules")) {
+      return;
+    }
+
+    const script = document.createElement("script");
+    script.type = "speculationrules";
+    script.textContent = JSON.stringify({
+      prefetch: [
+        {
+          eagerness: "moderate",
+          where: {
+            and: [
+              { selector_matches: "#resources-results a" },
+              {
+                href_matches: [
+                  "https://vercel.com/kb/guide/*",
+                  "https://vercel.com/templates/*",
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    });
+    document.head.append(script);
+    return () => script.remove();
+  }, []);
+}
+
 export function ResourceIndex({ resources }: { resources: Entry[] }) {
+  useResourcePrefetch();
   const [filter, setFilter] = useState<Resource["type"] | "all">("all");
   const [query, setQuery] = useState("");
   const term = query.trim().toLowerCase();
