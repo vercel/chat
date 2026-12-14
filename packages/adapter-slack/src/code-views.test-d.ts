@@ -17,6 +17,20 @@ describe("Slack Code views", () => {
       Promise<SlackCodeViewResult>
     >();
   });
+  it("guarantees only the ID and type of a view", () => {
+    expectTypeOf<SlackCodeView["viewId"]>().toEqualTypeOf<string>();
+    expectTypeOf<SlackCodeView["type"]>().toEqualTypeOf<string>();
+    expectTypeOf<SlackCodeView["contentVersion"]>().toEqualTypeOf<
+      number | undefined
+    >();
+    expectTypeOf<SlackCodeView["dateAdded"]>().toEqualTypeOf<
+      number | undefined
+    >();
+    expectTypeOf<SlackCodeViewResult["viewId"]>().toEqualTypeOf<string>();
+    expectTypeOf<SlackCodeViewResult["contentVersion"]>().toEqualTypeOf<
+      number | undefined
+    >();
+  });
   it("requires content for diffs and both identity and URL for PR tabs", () => {
     expectTypeOf<{
       type: "diff";
@@ -26,6 +40,19 @@ describe("Slack Code views", () => {
       type: "diff";
       key: string;
     }>().not.toExtend<SlackCodeViewInput>();
+    expectTypeOf<{
+      type: "diff";
+      diff: string;
+      key: string;
+      name: string;
+    }>().toExtend<SlackCodeViewInput>();
+    // Callers forward optional settings without narrowing them first.
+    expectTypeOf<{
+      type: "diff";
+      diff: string;
+      key?: string;
+      name?: string;
+    }>().toExtend<SlackCodeViewInput>();
     expectTypeOf<{
       type: "pull_request";
       prUrl: string;

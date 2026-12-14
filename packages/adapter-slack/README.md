@@ -628,7 +628,7 @@ await session.setContext([{ key: "branch", label: "login-tests", icon: "branch" 
 await session.setView({ type: "diff", diff });
 ```
 
-Omit `key` for the built-in **Code** tab. To give a diff its own tab, pass a stable `key` and an optional `name`. Reuse the same type and key to update the tab.
+Omit `key` for the built-in **Code** tab. To give a diff its own tab, pass a stable `key` and an optional `name`. A `name` requires a `key`, because Slack doesn't rename the **Code** tab. Reuse the same type and key to update the tab.
 
 For a GitHub pull request, use `await session.setView({ type: "pull_request", key, prUrl })` and track the channel's PR status separately with `await session.setPrStatus("draft")`. The adapter sends a fallback diff only if you supply `fallbackDiff`. It doesn't remove old diffs automatically. See [GitHub setup, fallback behavior, and view management](https://chat-sdk.dev/adapters/official/slack#show-changes-in-a-code-channel).
 

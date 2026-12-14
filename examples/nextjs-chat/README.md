@@ -56,13 +56,13 @@ Mention the bot in a new Slack conversation or send `post-card` in a DM. Choose 
 
 ### Try code channel views
 
-Use the buttons in the new channel's greeting. If you started the code channel in Slack, mention the bot to get its welcome card.
+Use the buttons in the new channel's greeting. If you started the code channel in Slack, mention the bot to get its welcome card. If a button replies that the channel isn't a known code session, for example after a restart with in-memory state, mention the bot in the channel and try again.
 
 - **Set Context** replaces the channel's context bar with the `vercel/chat` repository and the branch for [PR #1285](https://github.com/vercel/chat/pull/1285).
 - **Show Diff** adds a tab with the `adapters.ts` change from that PR.
-- **Show PR** requests a pull request tab. If GitHub isn't connected or Slack rejects the view type, the bot shows the same diff excerpt in a separate tab. Slack can keep the PR tab even when it can't load the PR.
+- **Show PR** requests a pull request tab. If GitHub isn't connected or Slack rejects the view type, the bot shows the same diff excerpt in a separate tab. Slack can keep the PR tab even when it can't load the PR. If the request fails after Slack saved the tab, the bot looks for a PR tab it created with the demo's key and records that tab's ID, so **Remove Demo Views** can still remove it.
 - **List Views** shows you the channel's tabs, including tabs outside the demo.
-- **Remove Demo Views** removes only tabs whose IDs the bot recorded for this demo. It leaves the channel context in place.
+- **Remove Demo Views** removes only tabs whose IDs the bot recorded for this demo in the last 30 days. It leaves the channel context in place.
 
 ## Test multiple selections in Slack
 

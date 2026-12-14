@@ -357,6 +357,127 @@ describe("Slack Code", () => {
     }
   });
 
+  it.each([
+    false,
+    true,
+  ])("returns no views for a click from another Slack adapter (code: %s)", async (code) => {
+    const { bot, deliver, deliverAction, slack } = worker();
+    const other = createSlackAdapter({
+      botToken: "xoxb-other-token",
+      botUserId: "U00FAKEBOT02",
+      signingSecret: SECRET,
+      logger: mockLogger,
+      code,
+    });
+    bot.onNewMention(vi.fn());
+    const outcomes: unknown[] = [];
+    bot.onAction(async (event) => {
+      const foreign = { ...event, adapter: other };
+      outcomes.push(
+        Boolean(await slack.code.viewsFromAction(event)),
+        await slack.code.viewsFromAction(foreign),
+        await slack.code
+          .openFromAction(foreign, { originMessageId: origin.ts })
+          .catch((error) => error.message)
+      );
+    });
+    // The mention makes the channel a known session, so only the adapter differs.
+    await deliver(mention);
+    await deliverAction({
+      ...codeAction,
+      channel: { id: CODE },
+      container: { ...codeAction.container, channel_id: CODE },
+    });
+    expect(outcomes).toEqual([
+      true,
+      null,
+      "Expected a Slack message action and its origin message ID",
+    ]);
+    expect(calls("agents.conversations.create")).toHaveLength(0);
+  });
+
+  it("keeps a button's views working while the channel's message turn is stopped", async () => {
+    const { bot, deliver, deliverAction, slack } = worker();
+    const list = "agents.conversations.listViews";
+    respond(list, () => ({ ok: true, session_views: [] }));
+    const outcomes: unknown[] = [];
+    let entered!: () => void;
+    let release!: () => void;
+    const inTurn = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    bot.onNewMention(async (thread) => {
+      const session = await slack.code.from(thread);
+      entered();
+      await gate;
+      outcomes.push(
+        thread.signal.aborted,
+        await session?.listViews().catch((error) => error.name)
+      );
+    });
+    bot.onAction(async (event) => {
+      const views = await slack.code.viewsFromAction(event);
+      outcomes.push(await views?.listViews());
+    });
+    const turn = deliver(mention);
+    await inTurn;
+    await deliver(stop);
+    await deliverAction({
+      ...codeAction,
+      channel: { id: CODE },
+      container: { ...codeAction.container, channel_id: CODE },
+    });
+    release();
+    await turn;
+    expect(outcomes).toEqual([[], true, "AbortError"]);
+    expect(calls(list)).toHaveLength(1);
+  });
+
+  it("sends the fallback diff when Slack rejects PR tabs, and none when Slack rate limits the PR", async () => {
+    const { bot, deliver, slack } = worker();
+    const method = "agents.conversations.setView";
+    let rejection = "invalid_view_type";
+    respond(method, (args) => {
+      if (args?.type === "pull_request") {
+        throw platformError(rejection);
+      }
+      return { ok: true, view_id: "code", type: "diff", content_version: 1 };
+    });
+    const outcomes: unknown[] = [];
+    bot.onNewMention(async (thread) => {
+      const session = await slack.code.from(thread);
+      if (!session) {
+        throw new Error("Expected a session");
+      }
+      const view = {
+        type: "pull_request",
+        key: "repo#1",
+        prUrl: "https://github.com/acme/web/pull/1",
+        fallbackDiff: { diff: "changes" },
+      } as const;
+      outcomes.push(await session.setView(view));
+      rejection = "ratelimited";
+      outcomes.push(await session.setView(view).catch((error) => error));
+    });
+    await deliver(mention);
+    expect(outcomes[0]).toEqual({
+      type: "diff",
+      viewId: "code",
+      contentVersion: 1,
+      fallbackReason: "invalid_view_type",
+      warnings: [],
+    });
+    expect(outcomes[1]).toBeInstanceOf(AdapterRateLimitError);
+    expect(calls(method)).toMatchObject([
+      { type: "pull_request", channel_id: CODE },
+      { type: "diff", content: "changes", channel_id: CODE },
+      { type: "pull_request", channel_id: CODE },
+    ]);
+  });
+
   it("does not send a fallback if Stop arrives while the PR tab is saving", async () => {
     const { bot, deliver, slack } = worker();
     const method = "agents.conversations.setView";
@@ -1624,6 +1745,11 @@ describe("Slack Code", () => {
         "a diff",
         "agents.conversations.setView",
         ({ session }) => session.setView({ type: "diff", diff: "late" }),
+      ],
+      [
+        "a view listing",
+        "agents.conversations.listViews",
+        ({ session }) => session.listViews(),
       ],
       [
         "a view removal",

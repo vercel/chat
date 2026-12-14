@@ -1,5 +1,5 @@
 /** @jsxImportSource chat */
-import type { SlackAdapter } from "@chat-adapter/slack";
+import type { SlackAdapter, SlackCodeViews } from "@chat-adapter/slack";
 import { createMemoryState } from "@chat-adapter/state-memory";
 import { createRedisState } from "@chat-adapter/state-redis";
 import { generateText, ToolLoopAgent } from "ai";
@@ -1529,20 +1529,48 @@ const demoPr = {
   },
 };
 
+// Long enough to outlast a demo session. Slack keeps the tabs after it expires.
+const DEMO_VIEW_TTL_MS = 30 * 86_400_000;
+
+function slackErrorCode(error: unknown): string | undefined {
+  if (!(error && typeof error === "object" && "data" in error)) {
+    return;
+  }
+  const { data } = error;
+  return data &&
+    typeof data === "object" &&
+    "error" in data &&
+    typeof data.error === "string"
+    ? data.error
+    : undefined;
+}
+
 bot.onAction(
   ["code-context", "code-diff", "code-pr", "code-list", "code-remove"],
   async (event) => {
     const { actionId, thread, user } = event;
-    if (!(thread && adapters.slack) || event.adapter.name !== "slack") {
+    const slack = adapters.slack;
+    if (!(thread && slack) || event.adapter.name !== "slack") {
       return;
     }
     chatEvent(`action.${actionId}`);
-    const reply = (text: string) =>
-      thread.postEphemeral(user, text, { fallbackToDM: false });
+    const reply = async (text: string) => {
+      try {
+        await thread.postEphemeral(user, text, { fallbackToDM: false });
+      } catch {
+        logger.error("Slack Code demo reply failed");
+      }
+    };
     const prefix = `code-demo:${thread.id}:`;
+    const record = (key: string, viewId: string) =>
+      state.set(prefix + key, viewId, DEMO_VIEW_TTL_MS);
+    let views: SlackCodeViews | null = null;
     try {
-      const views = await adapters.slack.code.viewsFromAction(event);
+      views = await slack.code.viewsFromAction(event);
       if (!views) {
+        await reply(
+          "This channel isn't a known code session yet. Mention me here, then try again."
+        );
         return;
       }
       if (actionId === "code-context") {
@@ -1572,13 +1600,19 @@ bot.onAction(
         // Keys alone don't prove the demo created a tab. Match the ID Slack returned.
         for (const { key } of [demoDiff, demoPr, demoPr.fallbackDiff]) {
           const id = await state.get<string>(prefix + key);
+          if (!id) {
+            continue;
+          }
           const tab = tabs.find((item) => item.viewId === id);
+          if (!tab) {
+            await state.delete(prefix + key);
+            continue;
+          }
           if (
-            !tab ||
             (tab.key && tab.key !== key) ||
             (tab.ownerBotUserId &&
-              adapters.slack.botUserId &&
-              tab.ownerBotUserId !== adapters.slack.botUserId)
+              slack.botUserId &&
+              tab.ownerBotUserId !== slack.botUserId)
           ) {
             continue;
           }
@@ -1593,10 +1627,12 @@ bot.onAction(
             ? { type: "pull_request" as const, ...demoPr }
             : { type: "diff" as const, ...demoDiff };
         const result = await views.setView(view);
-        const key = result.fallbackReason ? demoPr.fallbackDiff.key : view.key;
-        await state.set(prefix + key, result.viewId);
+        await record(
+          result.fallbackReason ? demoPr.fallbackDiff.key : view.key,
+          result.viewId
+        );
         if (result.savedPrViewId) {
-          await state.set(prefix + demoPr.key, result.savedPrViewId);
+          await record(demoPr.key, result.savedPrViewId);
         }
         if (result.fallbackReason) {
           await reply(
@@ -1604,10 +1640,36 @@ bot.onAction(
           );
         }
       }
-    } catch {
-      await reply(
-        "Couldn't complete the Slack Code action. Check the app's code channel permissions and try again."
-      );
+    } catch (error) {
+      logger.error(`Slack Code demo action failed: ${actionId}`);
+      let kept = "";
+      if (views && actionId === "code-pr") {
+        // Slack may have saved the PR tab before the failure. Record it so
+        // Remove Demo Views can find it. The owner shows this app created it.
+        try {
+          const saved = (await views.listViews()).find(
+            (tab) =>
+              tab.type === "pull_request" &&
+              tab.key === demoPr.key &&
+              tab.ownerBotUserId !== undefined &&
+              tab.ownerBotUserId === slack.botUserId
+          );
+          if (saved) {
+            await record(demoPr.key, saved.viewId);
+            kept = " Slack kept the PR tab. Remove Demo Views removes it.";
+          }
+        } catch {
+          logger.error("Slack Code demo view lookup failed");
+        }
+      }
+      const code = slackErrorCode(error);
+      let reason = "Try again.";
+      if (code === "not_authorized" || code === "missing_scope") {
+        reason = `Slack returned \`${code}\`. Check the app's code channel permissions and try again.`;
+      } else if (code) {
+        reason = `Slack returned \`${code}\`.`;
+      }
+      await reply(`Couldn't complete the Slack Code action. ${reason}${kept}`);
     }
   }
 );

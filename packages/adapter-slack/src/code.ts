@@ -429,8 +429,8 @@ export class SlackCodeChannels implements SlackCode {
     { originMessageId, ...options }: SlackCodeActionOptions
   ): Promise<string> {
     if (
-      !(event.thread && "code" in event.adapter) ||
-      event.adapter.code !== this ||
+      !event.thread ||
+      event.adapter !== this.host.adapter ||
       !originMessageId
     ) {
       throw new ValidationError(
@@ -440,7 +440,7 @@ export class SlackCodeChannels implements SlackCode {
     }
     // A click has no active message turn. Register the channel for future
     // messages without attaching a cancellation scope to the button handler.
-    return this.open(
+    return await this.open(
       event.thread.id,
       originMessageId,
       event.thread.signal,
@@ -524,7 +524,7 @@ export class SlackCodeChannels implements SlackCode {
 
   async viewsFromAction(event: ActionEvent): Promise<SlackCodeViews | null> {
     const { thread, adapter } = event;
-    if (!(thread && "code" in adapter) || adapter.code !== this) {
+    if (!thread || adapter !== this.host.adapter) {
       return null;
     }
     const { channel } = this.host.adapter.decodeThreadId(thread.id);
@@ -541,7 +541,11 @@ export class SlackCodeChannels implements SlackCode {
     return async (method: string, args: Record<string, unknown>) => {
       this.assertRunning(channelId);
       signal.throwIfAborted();
-      return this.host.call(method, { channel_id: channelId, ...args }, signal);
+      return await this.host.call(
+        method,
+        { channel_id: channelId, ...args },
+        signal
+      );
     };
   }
 

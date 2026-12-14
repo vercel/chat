@@ -169,6 +169,7 @@ export interface SlackCodeDiff {
   headBranch?: string;
   /** Omit to use the channel's shared Code tab. */
   key?: string;
+  /** The tab label. Requires `key`, because Slack doesn't rename the Code tab. */
   name?: string;
 }
 
@@ -185,8 +186,10 @@ export type SlackCodeViewInput =
 
 /** Metadata from Slack's session_views, including tabs created by other agents. */
 export interface SlackCodeView {
-  contentVersion: number;
-  dateAdded: number;
+  /** Slack documents this for every view. Absent if a response omits it. */
+  contentVersion?: number;
+  /** Slack documents this for every view. Absent if a response omits it. */
+  dateAdded?: number;
   fileId?: string;
   key?: string;
   name?: string;
@@ -198,7 +201,8 @@ export interface SlackCodeView {
 
 /** Describes the diff instead of the PR when a fallback was published. */
 export interface SlackCodeViewResult {
-  contentVersion: number;
+  /** Absent if Slack saved the view without reporting a version. */
+  contentVersion?: number;
   fallbackReason?: "github_not_connected" | "invalid_view_type";
   fileId?: string;
   prUrl?: string;
@@ -247,7 +251,11 @@ export interface SlackCode {
     event: ActionEvent,
     options: SlackCodeActionOptions
   ): Promise<string>;
-  /** Access tabs and context from a button in a known code channel. */
+  /**
+   * Access tabs and context from a button in a known code channel. Resolves to
+   * null for any other click, including one from another adapter. A click is
+   * not a message turn, so Stop doesn't cancel calls made through these views.
+   */
   viewsFromAction(event: ActionEvent): Promise<SlackCodeViews | null>;
 }
 

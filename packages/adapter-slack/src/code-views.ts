@@ -57,6 +57,12 @@ function contextItems(items: readonly SlackCodeContextItem[]) {
 function diffArgs({ baseBranch, diff, headBranch, key, name }: SlackCodeDiff) {
   if (key !== undefined) {
     requireText(key, "diff key");
+  } else if (name !== undefined) {
+    // Slack ignores the name without a key, so the label would never change.
+    throw new ValidationError(
+      "slack",
+      "Slack Code requires a diff key to name a tab. The Code tab can't be renamed."
+    );
   }
   if (typeof diff !== "string" || Buffer.byteLength(diff) > MAX_DIFF_BYTES) {
     throw new ValidationError(
@@ -65,7 +71,7 @@ function diffArgs({ baseBranch, diff, headBranch, key, name }: SlackCodeDiff) {
     );
   }
   return {
-    type: "diff",
+    type: "diff" as const,
     content: diff,
     ...(key !== undefined ? { view_key: key, name } : {}),
     ...(baseBranch !== undefined ? { base_branch: baseBranch } : {}),
@@ -74,80 +80,98 @@ function diffArgs({ baseBranch, diff, headBranch, key, name }: SlackCodeDiff) {
 }
 
 function warnings(response: Record<string, unknown>): string[] {
-  const values = new Set<string>();
-  if (typeof response.warning === "string") {
-    for (const warning of response.warning.split(",")) {
-      values.add(warning.trim());
-    }
-  }
   const metadata = response.response_metadata;
-  if (isRecord(metadata) && Array.isArray(metadata.warnings)) {
-    for (const warning of metadata.warnings) {
-      if (typeof warning === "string") {
-        values.add(warning);
-      }
+  const values = [
+    ...(typeof response.warning === "string"
+      ? response.warning.split(",")
+      : []),
+    ...(isRecord(metadata) && Array.isArray(metadata.warnings)
+      ? metadata.warnings
+      : []),
+  ];
+  const names = new Set<string>();
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) {
+      names.add(value.trim());
     }
   }
-  return [...values];
+  return [...names];
+}
+
+function optional<K extends string>(
+  key: K,
+  value: unknown
+): Partial<Record<K, string>> {
+  return typeof value === "string" && value
+    ? ({ [key]: value } as Record<K, string>)
+    : {};
 }
 
 function metadata(view: Record<string, unknown>) {
-  if (
-    typeof view.view_id !== "string" ||
-    !view.view_id ||
-    typeof view.content_version !== "number"
-  ) {
-    throw new ValidationError("slack", "Invalid Slack Code view metadata");
-  }
   return {
-    viewId: view.view_id,
-    contentVersion: view.content_version,
-    ...(typeof view.file_id === "string" && view.file_id
-      ? { fileId: view.file_id }
+    ...(typeof view.content_version === "number"
+      ? { contentVersion: view.content_version }
       : {}),
-    ...(typeof view.pr_url === "string" ? { prUrl: view.pr_url } : {}),
+    ...optional("fileId", view.file_id),
+    ...optional("prUrl", view.pr_url),
   };
 }
 
-function readView(view: unknown): SlackCodeView {
+/**
+ * An entry needs an ID and a type to be shown or removed. Skip one without
+ * them so another agent's tab can't make the whole list unreadable.
+ */
+function readView(view: unknown): SlackCodeView[] {
   if (
     !isRecord(view) ||
+    typeof view.view_id !== "string" ||
+    !view.view_id ||
     typeof view.type !== "string" ||
-    typeof view.date_added !== "number"
+    !view.type
   ) {
-    throw new ValidationError("slack", "Invalid entry in Slack session_views");
+    return [];
   }
-  return {
-    ...metadata(view),
-    type: view.type,
-    dateAdded: view.date_added,
-    ...(typeof view.view_key === "string" ? { key: view.view_key } : {}),
-    ...(typeof view.name === "string" ? { name: view.name } : {}),
-    ...(typeof view.owner_bot_user_id === "string"
-      ? { ownerBotUserId: view.owner_bot_user_id }
-      : {}),
-  };
+  return [
+    {
+      ...metadata(view),
+      viewId: view.view_id,
+      type: view.type,
+      ...(typeof view.date_added === "number"
+        ? { dateAdded: view.date_added }
+        : {}),
+      ...optional("key", view.view_key),
+      ...optional("name", view.name),
+      ...optional("ownerBotUserId", view.owner_bot_user_id),
+    },
+  ];
 }
 
 async function publish(
   call: Call,
-  args: Record<string, unknown>
+  args: Record<string, unknown> & { type: "diff" | "pull_request" }
 ): Promise<SlackCodeViewResult> {
   const response = await call("agents.conversations.setView", args);
+  // Slack has saved the view by now, and the ID is all a caller needs to use
+  // it. Don't fail a completed write over any other field.
   if (
     !(
       isRecord(response) &&
-      (response.type === "diff" || response.type === "pull_request")
+      typeof response.view_id === "string" &&
+      response.view_id
     )
   ) {
     throw new ValidationError(
       "slack",
-      "Invalid agents.conversations.setView response"
+      "Missing view_id in agents.conversations.setView response"
     );
   }
   return {
     ...metadata(response),
-    type: response.type,
+    viewId: response.view_id,
+    type:
+      response.type === "diff" || response.type === "pull_request"
+        ? response.type
+        : args.type,
     warnings: warnings(response),
   };
 }
@@ -157,7 +181,7 @@ async function setView(
   view: SlackCodeViewInput
 ): Promise<SlackCodeViewResult> {
   if (view.type === "diff") {
-    return publish(call, diffArgs(view));
+    return await publish(call, diffArgs(view));
   }
   requireText(view.key, "pull request key");
   if (!PR_URL.test(view.prUrl)) {
@@ -210,7 +234,11 @@ async function setView(
   };
 }
 
-/** Every request, including the fallback, goes through the same turn and token checks. */
+/**
+ * Every request, including the fallback, goes through `call`. A session's
+ * `call` checks its message turn before each one. A button handler has no turn,
+ * so Stop doesn't cancel its requests.
+ */
 export function createCodeViews(call: Call): SlackCodeViews {
   return {
     async setContext(items) {
@@ -226,14 +254,17 @@ export function createCodeViews(call: Call): SlackCodeViews {
     setView: (view) => setView(call, view),
     async listViews() {
       const response = await call("agents.conversations.listViews", {});
-      // `views` is the legacy HTML-only list, not a fallback for session_views.
-      if (!(isRecord(response) && Array.isArray(response.session_views))) {
+      if (!isRecord(response)) {
         throw new ValidationError(
           "slack",
-          "Missing session_views in agents.conversations.listViews response"
+          "Invalid agents.conversations.listViews response"
         );
       }
-      return response.session_views.map(readView);
+      // Slack doesn't say whether a channel with no views omits session_views.
+      // `views` is the legacy HTML-only list, not a fallback for it.
+      return Array.isArray(response.session_views)
+        ? response.session_views.flatMap(readView)
+        : [];
     },
     async removeView(target) {
       const byKey = typeof target === "string";
