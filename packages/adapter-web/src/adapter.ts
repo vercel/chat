@@ -94,6 +94,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
   readonly userName: string;
   readonly persistMessageHistory: boolean;
   readonly lockScope = "thread" as const;
+  readonly supportsQueuedMessages = false;
   readonly supportsReasoningChunks = true;
 
   protected chat: ChatInstance | null = null;

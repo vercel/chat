@@ -544,6 +544,12 @@ adapter.decodeThreadId("web:u1:abc");
 // → { userId: "u1", conversationId: "abc" }
 ```
 
+## Overlapping messages
+
+Each Web request streams its reply over its own HTTP response. Set `concurrency: "concurrent"` on `Chat` to handle overlapping messages in the same conversation. With the default `"drop"` strategy, the second request receives a stream error if the first still holds the lock.
+
+If you configure `"queue"`, `"debounce"`, or `"burst"`, Chat logs a warning and uses `"concurrent"` for Web. A queued handler would write to the response of the request that drains the queue. Other adapters that support queues keep the [configured strategy](/docs/concurrency).
+
 ## Feature support
 
 <FeatureSupport />
