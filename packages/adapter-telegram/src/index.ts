@@ -40,7 +40,6 @@ import {
   getEmoji,
   LockError,
   Message,
-  markdownToPlainText,
   NotImplementedError,
   StreamingMarkdownRenderer,
   stringifyMarkdown,
@@ -52,6 +51,8 @@ import {
   emptyTelegramInlineKeyboard,
 } from "./cards";
 import {
+  astToTelegramPlainText,
+  markdownToTelegramPlainText,
   TELEGRAM_CAPTION_LIMIT,
   TELEGRAM_MESSAGE_LIMIT,
   TelegramFormatConverter,
@@ -2405,7 +2406,10 @@ export class TelegramAdapter
 
     const renderPlainText = (text: string): string =>
       truncateForTelegram(
-        this.resolveTelegramFallbackText(text, markdownToPlainText(text)),
+        this.resolveTelegramFallbackText(
+          text,
+          markdownToTelegramPlainText(text)
+        ),
         TELEGRAM_MESSAGE_LIMIT,
         "plain"
       );
@@ -4006,11 +4010,11 @@ export class TelegramAdapter
     if ("markdown" in message) {
       return this.resolveTelegramFallbackText(
         message.markdown,
-        markdownToPlainText(message.markdown)
+        markdownToTelegramPlainText(message.markdown)
       );
     }
     if ("ast" in message) {
-      return toPlainText(message.ast);
+      return astToTelegramPlainText(message.ast);
     }
     return this.formatConverter.renderPostable(message);
   }

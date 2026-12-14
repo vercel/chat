@@ -1,7 +1,10 @@
+import { parseMarkdown, type Root } from "chat";
 import { describe, expect, it } from "vitest";
 import {
+  astToTelegramPlainText,
   endsWithOrphanBackslash,
   escapeMarkdownV2,
+  markdownToTelegramPlainText,
   TelegramFormatConverter,
   trimToMarkdownV2SafeBoundary,
   truncateForTelegram,
@@ -491,6 +494,12 @@ describe("truncateForTelegram", () => {
     expect(result.endsWith("...")).toBe(true);
   });
 
+  it("drops a link destination from plain text when the cut would split it", () => {
+    const text =
+      "Read the docs (https://example.com/guide/getting-started) today";
+    expect(truncateForTelegram(text, 40, "plain")).toBe("Read the docs...");
+  });
+
   it("truncates MarkdownV2 with escaped ellipsis", () => {
     const result = truncateForTelegram("a".repeat(200), 100, "MarkdownV2");
     expect(result.length).toBeLessThanOrEqual(100);
@@ -707,5 +716,224 @@ describe("endsWithOrphanBackslash", () => {
 
   it("returns false for empty string", () => {
     expect(endsWithOrphanBackslash("")).toBe(false);
+  });
+});
+
+function plain(markdown: string): string {
+  return markdownToTelegramPlainText(markdown);
+}
+
+function plainAst(ast: Root): string {
+  return astToTelegramPlainText(ast);
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null) {
+    for (const nested of Object.values(value)) {
+      deepFreeze(nested);
+    }
+    Object.freeze(value);
+  }
+  return value;
+}
+
+describe("plain-text fallback", () => {
+  it("keeps the destination of a labeled link", () => {
+    expect(plain("See [the docs](https://x.dev)")).toBe(
+      "See the docs (https://x.dev)"
+    );
+    expect(plain("[**Bold** docs](https://x.dev)")).toBe(
+      "Bold docs (https://x.dev)"
+    );
+    expect(plain("- [Guide](https://x.dev/guide)\n- Tips")).toBe(
+      "Guide (https://x.dev/guide)\nTips"
+    );
+  });
+
+  it("writes a link whose text is its address once", () => {
+    expect(plain("Go to https://x.dev/a now")).toBe(
+      "Go to https://x.dev/a now"
+    );
+    expect(plain("Go to <https://x.dev>")).toBe("Go to https://x.dev");
+    expect(plain("Go to [https://x.dev](https://x.dev)")).toBe(
+      "Go to https://x.dev"
+    );
+    expect(plain("Go to [](https://x.dev)")).toBe("Go to https://x.dev");
+    expect(plain("Go to www.x.dev")).toBe("Go to www.x.dev");
+    expect(plain("Email help@x.dev")).toBe("Email help@x.dev");
+    expect(plain("Email <help@x.dev>")).toBe("Email help@x.dev");
+  });
+
+  it("keeps the destination when the text only resembles the address", () => {
+    expect(plain("[localhost:3000](http://localhost:3000)")).toBe(
+      "localhost:3000 (http://localhost:3000)"
+    );
+    expect(plain("[wiki](http://wiki)")).toBe("wiki (http://wiki)");
+    expect(plain("[ftp.x.dev](http://ftp.x.dev)")).toBe(
+      "ftp.x.dev (http://ftp.x.dev)"
+    );
+    expect(plain("[support](mailto:support)")).toBe("support (mailto:support)");
+    expect(plain("[www.x.dev](https://www.x.dev)")).toBe(
+      "www.x.dev (https://www.x.dev)"
+    );
+  });
+
+  it("writes an uppercase www. or email address once", () => {
+    expect(plain("Go to WWW.X.dev")).toBe("Go to WWW.X.dev");
+    expect(plain("Email Help@X.dev")).toBe("Email Help@X.dev");
+  });
+
+  it("trims the link text before joining it with the destination", () => {
+    expect(plain("[  spaced  ](https://x.dev)")).toBe("spaced (https://x.dev)");
+    expect(plain("Go to [ ](https://x.dev) now")).toBe(
+      "Go to https://x.dev now"
+    );
+  });
+
+  it("keeps the destination of a reference-style link", () => {
+    expect(plain("See [the docs][1] now\n\n[1]: https://x.dev")).toBe(
+      "See the docs (https://x.dev) now"
+    );
+    expect(plain("See [Docs][] now\n\n[docs]: https://x.dev")).toBe(
+      "See Docs (https://x.dev) now"
+    );
+    expect(
+      plain("See [the docs] now\n\n[The Docs]: https://x.dev 'Title'")
+    ).toBe("See the docs (https://x.dev) now");
+    expect(plain("[1]: https://x.dev\n\nSee [the docs][1] now")).toBe(
+      "See the docs (https://x.dev) now"
+    );
+  });
+
+  it("resolves a reference to its own definition", () => {
+    expect(
+      plain(
+        "[a][one] and [b][two]\n\n[one]: https://one.dev\n[two]: https://two.dev"
+      )
+    ).toBe("a (https://one.dev) and b (https://two.dev)");
+    expect(
+      plain("[a][1]\n\n[1]: https://first.dev\n[1]: https://second.dev")
+    ).toBe("a (https://first.dev)");
+    expect(plain("> [a][q]\n>\n> [q]: https://q.dev\n\nafter [b][q]")).toBe(
+      "a (https://q.dev)\n\nafter b (https://q.dev)"
+    );
+  });
+
+  it("writes a reference with no definition as its text", () => {
+    const ast: Root = {
+      type: "root",
+      children: [
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: "See " },
+            {
+              type: "linkReference",
+              identifier: "missing",
+              referenceType: "full",
+              children: [{ type: "text", value: "the docs" }],
+            },
+            { type: "text", value: " and " },
+            {
+              type: "imageReference",
+              identifier: "missing",
+              referenceType: "full",
+              alt: "logo",
+            },
+          ],
+        },
+      ],
+    };
+    expect(plainAst(ast)).toBe("See the docs and logo");
+  });
+
+  it("keeps the address of an image", () => {
+    expect(plain("![logo](https://x.dev/a.png)")).toBe(
+      "logo (https://x.dev/a.png)"
+    );
+    expect(plain("Look: ![](https://x.dev/a.png)")).toBe(
+      "Look: https://x.dev/a.png"
+    );
+    expect(plain("![logo][img]\n\n[img]: https://x.dev/a.png")).toBe(
+      "logo (https://x.dev/a.png)"
+    );
+  });
+
+  it("writes an image with no alt text as its address", () => {
+    const ast: Root = {
+      type: "root",
+      children: [
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: "Look: " },
+            { type: "image", url: "https://x.dev/a.png" },
+            { type: "text", value: " and " },
+            { type: "image", url: "https://x.dev/b.png", alt: null },
+          ],
+        },
+      ],
+    };
+    expect(plainAst(ast)).toBe(
+      "Look: https://x.dev/a.png and https://x.dev/b.png"
+    );
+  });
+
+  it("writes a linked image as its alt text and the link destination", () => {
+    expect(plain("[![logo](https://x.dev/a.png)](https://x.dev)")).toBe(
+      "logo (https://x.dev)"
+    );
+  });
+
+  it("leaves out a destination that can't be opened from a chat", () => {
+    expect(plain("[see below](#section)")).toBe("see below");
+    expect(plain("[the guide](/docs/guide)")).toBe("the guide");
+    expect(plain("[the guide](docs/guide.md)")).toBe("the guide");
+    expect(plain("![chart](/img/chart.png)")).toBe("chart");
+    expect(plain("![dot](data:image/png;base64,iVBORw0KGgo=)")).toBe("dot");
+    expect(plain("Back to top [](#top)")).toBe("Back to top ");
+    expect(plain("![dot](DATA:image/png;base64,iVBORw0KGgo=)")).toBe("dot");
+  });
+
+  it("keeps a destination with a scheme other than http", () => {
+    expect(plain("[call us](tel:+15550100)")).toBe("call us (tel:+15550100)");
+    expect(plain("[write us](mailto:help@x.dev)")).toBe(
+      "write us (mailto:help@x.dev)"
+    );
+    expect(plain("[cdn](//cdn.x.dev/a.js)")).toBe("cdn (//cdn.x.dev/a.js)");
+    expect(plain("[shout](HTTPS://X.DEV/A)")).toBe("shout (HTTPS://X.DEV/A)");
+  });
+
+  it("does not change the input AST", () => {
+    const markdown = [
+      "See [the docs](https://x.dev) and ![logo](https://x.dev/a.png)",
+      "- [Guide][g]\n- **Bold** tip",
+      "[g]: https://x.dev/guide",
+    ].join("\n\n");
+    const ast = parseMarkdown(markdown);
+    const before = JSON.stringify(ast);
+    // Module code is strict, so a write to the frozen AST throws.
+    expect(plainAst(deepFreeze(ast))).toBe(
+      [
+        "See the docs (https://x.dev) and logo (https://x.dev/a.png)",
+        "Guide (https://x.dev/guide)\nBold tip",
+      ].join("\n\n")
+    );
+    expect(JSON.stringify(ast)).toBe(before);
+  });
+
+  it("renders an AST that holds values that can't be cloned", () => {
+    const ast = parseMarkdown("See [the docs](https://x.dev) now");
+    const paragraph = ast.children[0];
+    if (paragraph?.type !== "paragraph") {
+      throw new Error("Expected a paragraph");
+    }
+    const data = { render: () => "rendered" };
+    paragraph.data = data;
+    for (const child of paragraph.children) {
+      child.data = data;
+    }
+    expect(plainAst(ast)).toBe("See the docs (https://x.dev) now");
+    expect(paragraph.data).toBe(data);
   });
 });

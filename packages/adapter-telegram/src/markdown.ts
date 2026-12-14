@@ -16,11 +16,16 @@ import {
   type Content,
   isTableNode,
   type Nodes,
+  paragraph,
   parseMarkdown,
   type Root,
+  root,
   tableToAscii,
+  text,
+  toPlainText,
   walkAst,
 } from "chat";
+import { truncateText } from "./truncate";
 
 // MarkdownV2 requires escaping these characters in normal text:
 // _ * [ ] ( ) ~ ` > # + - = | { } . ! \
@@ -69,6 +74,10 @@ type EntityMarker = (typeof MARKDOWN_V2_ENTITY_MARKERS)[number];
 
 const MARKDOWN_V2_ELLIPSIS = "\\.\\.\\.";
 const PLAIN_ELLIPSIS = "...";
+
+const ABSOLUTE_URL_PATTERN = /^(?:[a-z][a-z\d+.-]*:|\/\/)/i;
+const DATA_URL_PATTERN = /^data:/i;
+const WWW_PREFIX_PATTERN = /^www\./i;
 
 /**
  * Escape text for use in normal MarkdownV2 context (outside entities).
@@ -265,6 +274,9 @@ export function trimToMarkdownV2SafeBoundary(text: string): string {
  * `Bad Request: can't parse entities`. This function uses an escaped
  * ellipsis (`\.\.\.`) and trims back past any unbalanced entity delimiter
  * or orphan backslash before appending.
+ *
+ * For plain text, a URL that the cut would split is left out instead of
+ * being sent shortened.
  */
 export function truncateForTelegram(
   text: string,
@@ -275,15 +287,14 @@ export function truncateForTelegram(
     return text;
   }
 
-  const isMarkdownV2 = parseMode === "MarkdownV2";
-  const ellipsis = isMarkdownV2 ? MARKDOWN_V2_ELLIPSIS : PLAIN_ELLIPSIS;
-  let slice = text.slice(0, limit - ellipsis.length);
-
-  if (isMarkdownV2) {
-    slice = trimToMarkdownV2SafeBoundary(slice);
+  if (parseMode === "plain") {
+    return truncateText(text, limit, PLAIN_ELLIPSIS);
   }
 
-  return `${slice}${ellipsis}`;
+  const slice = trimToMarkdownV2SafeBoundary(
+    text.slice(0, limit - MARKDOWN_V2_ELLIPSIS.length)
+  );
+  return `${slice}${MARKDOWN_V2_ELLIPSIS}`;
 }
 
 /**
@@ -459,4 +470,121 @@ export class TelegramFormatConverter extends BaseFormatConverter {
     }
     return super.renderPostable(message);
   }
+}
+
+/**
+ * Render markdown as plain text for a message sent without `parse_mode`,
+ * keeping link and image destinations. See {@link astToTelegramPlainText}.
+ */
+export function markdownToTelegramPlainText(markdown: string): string {
+  return astToTelegramPlainText(parseMarkdown(markdown));
+}
+
+/**
+ * Render a markdown AST as plain text for a message sent without
+ * `parse_mode`. Links and images are written as `label (url)` first, because
+ * `toPlainText` keeps only a link's text or an image's alt text and would drop
+ * the destination. The input AST is not modified.
+ */
+export function astToTelegramPlainText(ast: Root): string {
+  const definitions = new Map<string, string>();
+  collectDefinitions(ast, definitions);
+  const children = ast.children.map((child) =>
+    replaceLinks(child, definitions)
+  );
+  return toPlainText({ ...ast, children });
+}
+
+/**
+ * Render a link as plain text: `label (url)`, or the address alone when the
+ * label is empty or is the address itself. A destination that can't be opened
+ * from a chat (relative, fragment, or `data:`) is left out.
+ */
+function linkToTelegramPlainText(
+  label: string,
+  url: string | undefined
+): string {
+  const trimmed = label.trim();
+  if (!(url && isShareableUrl(url))) {
+    return trimmed;
+  }
+  if (!trimmed) {
+    return url;
+  }
+  return isAddressLabel(trimmed, url) ? trimmed : `${trimmed} (${url})`;
+}
+
+function collectDefinitions(
+  node: Content | Root,
+  definitions: Map<string, string>
+): void {
+  if (node.type === "definition") {
+    // CommonMark resolves a reference to the first matching definition.
+    if (!definitions.has(node.identifier)) {
+      definitions.set(node.identifier, node.url);
+    }
+    return;
+  }
+  if ("children" in node && Array.isArray(node.children)) {
+    for (const child of node.children as Content[]) {
+      collectDefinitions(child, definitions);
+    }
+  }
+}
+
+function replaceLinks(
+  node: Content,
+  definitions: Map<string, string>
+): Content {
+  switch (node.type) {
+    case "link":
+      return text(linkToTelegramPlainText(labelText(node.children), node.url));
+    case "linkReference":
+      return text(
+        linkToTelegramPlainText(
+          labelText(node.children),
+          definitions.get(node.identifier)
+        )
+      );
+    case "image":
+      return text(linkToTelegramPlainText(node.alt ?? "", node.url));
+    case "imageReference":
+      return text(
+        linkToTelegramPlainText(
+          node.alt ?? "",
+          definitions.get(node.identifier)
+        )
+      );
+    default:
+      if ("children" in node && Array.isArray(node.children)) {
+        return {
+          ...node,
+          children: (node.children as Content[]).map((child) =>
+            replaceLinks(child, definitions)
+          ),
+        } as Content;
+      }
+      return node;
+  }
+}
+
+function labelText(children: Content[]): string {
+  return toPlainText(root([paragraph(children)]));
+}
+
+function isShareableUrl(url: string): boolean {
+  return ABSOLUTE_URL_PATTERN.test(url) && !DATA_URL_PATTERN.test(url);
+}
+
+/**
+ * Whether a link's text is its own address, as in a bare URL or an autolink.
+ * GFM adds `http://` to a `www.` address and `mailto:` to an email address,
+ * so those forms count too.
+ */
+function isAddressLabel(label: string, url: string): boolean {
+  return (
+    label === url ||
+    (WWW_PREFIX_PATTERN.test(label) && url === `http://${label}`) ||
+    (label.includes("@") && url === `mailto:${label}`)
+  );
 }
