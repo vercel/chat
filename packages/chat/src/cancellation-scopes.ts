@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ChatError } from "./errors";
-import type { Adapter, StateAdapter } from "./types";
+import type { Adapter, StateAdapter, TurnAbortSource } from "./types";
 
 interface Turn {
   adapter: Adapter;
   controller: AbortController;
   installation: string | undefined;
-  scopes: Map<string, number>;
+  scopes: Map<string, { id: string; start: number }>;
 }
 
 const STOP_TTL_MS = 60 * 60 * 1000;
@@ -25,6 +25,13 @@ function scopeKey(
     );
   }
   return `abort-scope:${JSON.stringify([adapter.name, installation, id])}`;
+}
+
+/** An `AbortError` that records what stopped the turn, readable from `signal.reason`. */
+export function turnAbortReason(source: TurnAbortSource): DOMException {
+  return Object.assign(new DOMException("The turn was stopped", "AbortError"), {
+    turnAbort: source,
+  });
 }
 
 /** A scope can span threads and workers. Only stop events cross the process boundary. */
@@ -74,10 +81,10 @@ export class CancellationScopes {
         "UNSUPPORTED_STATE_ADAPTER"
       );
     }
-    const start = turn.scopes.get(key) ?? startedAt;
-    turn.scopes.set(key, start);
+    const scope = turn.scopes.get(key) ?? { id, start: startedAt };
+    turn.scopes.set(key, scope);
     // Stop may have arrived on another worker while the adapter opened the session.
-    await this.check(turn, key, start);
+    await this.check(turn, key, scope);
   }
 
   async abort(adapter: Adapter, id: string, stoppedAt: number): Promise<void> {
@@ -88,9 +95,9 @@ export class CancellationScopes {
       stoppedAt
     );
     for (const turn of this.active.values()) {
-      const start = turn.scopes.get(key);
-      if (start !== undefined && start <= stoppedAt) {
-        turn.controller.abort();
+      const scope = turn.scopes.get(key);
+      if (scope && scope.start <= stoppedAt) {
+        turn.controller.abort(turnAbortReason({ type: "scope", id }));
       }
     }
     if (!this.state.setMax) {
@@ -106,19 +113,23 @@ export class CancellationScopes {
     const turn = this.active.get(controller);
     if (turn?.scopes.size) {
       await Promise.all(
-        Array.from(turn.scopes, ([key, start]) => this.check(turn, key, start))
+        Array.from(turn.scopes, ([key, scope]) => this.check(turn, key, scope))
       );
     }
   }
 
-  private async check(turn: Turn, key: string, start: number): Promise<void> {
+  private async check(
+    turn: Turn,
+    key: string,
+    scope: { id: string; start: number }
+  ): Promise<void> {
     const latest = await this.state.get<number>(key);
     if (
       this.active.has(turn.controller) &&
       latest !== null &&
-      latest >= start
+      latest >= scope.start
     ) {
-      turn.controller.abort();
+      turn.controller.abort(turnAbortReason({ type: "scope", id: scope.id }));
     }
   }
 }

@@ -81,12 +81,14 @@ const DISCORD_METHODS = [
 const SLACK_AGENT_OPTIONS: Pick<
   SlackAdapterConfig,
   | "agentView"
+  | "code"
   | "feedbackButtons"
   | "loadingMessages"
   | "nativeStreaming"
   | "suggestedPrompts"
 > = {
   agentView: process.env.SLACK_AGENT_VIEW === "true",
+  code: true,
   // Thumbs up/down on every streamed reply; clicks dispatch to
   // bot.onAction("ai_feedback") — see bot.tsx.
   feedbackButtons: { actionId: "ai_feedback" },

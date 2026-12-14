@@ -48,6 +48,12 @@ The app runs at `http://localhost:3000`. Platform webhooks should point to `/api
 - **File uploads** — attachment detection and display
 - **Multi-platform** — same bot logic across all six platforms
 
+## Open a Slack Code channel
+
+Set the event and interactivity URLs in [the Slack manifest](slack-manifest.yml) to your deployed Slack webhook. Apply the manifest and reinstall the app to grant `code_channels:manage`.
+
+Mention the bot in a new Slack conversation or send `post-card` in a DM. Choose **Open Code Channel** on your own card. Slack links the new channel to your original message. Send a follow-up there without mentioning the bot, or type `enable AI` to try streaming responses. **Slack Code Docs** opens the [adapter guide](https://chat-sdk.dev/adapters/official/slack#slack-code).
+
 ## Test multiple selections in Slack
 
 Mention the bot in a new Slack thread or send `post-card` in a DM. Select **Multi-select & Checkboxes**, choose up to two projects, and clear all the alert checkboxes. Select **Show choices**. The bot posts the selected projects and **None** for alert types in the original thread. The demo doesn't change any alert settings.

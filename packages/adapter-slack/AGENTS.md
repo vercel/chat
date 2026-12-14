@@ -286,11 +286,18 @@ two surfaces would duplicate output. The one exception is Slack expiring
 a stream (`message_not_in_streaming_state`): the adapter continues in a
 new message with any text Slack had not confirmed.
 
-Slack expires a native stream after roughly five minutes, so `stream()`
-works in segments: once a segment is `streamSegmentMaxAgeMs` old (the
-clock starts at the first call Slack accepts, not at construction), the
-next paragraph break (or, after a 30 s grace, the next line break)
-finalizes it and a new `chatStream` continues the reply. Rotation closes
+Slack rejects appends with `stopped_by_user` once the user presses Stop.
+In a code channel turn the adapter reports that as the stop itself: the
+stream throws an `AbortError`, further output in the channel is blocked,
+and the turn counts as handled, even if `agent_session_stopped` has not
+arrived yet.
+
+Slack finalizes a native stream 10 minutes after it starts, and appending
+does not extend that, so `stream()` works in segments: once a segment is
+`streamSegmentMaxAgeMs` old (the clock starts at the first call Slack
+accepts, not at construction), the next paragraph break (or, after a 30 s
+grace, the next line break) finalizes it and a new `chatStream` continues
+the reply. Rotation closes
 open task cards in the retired segment, replays them into the new segment,
 closes and reopens an open code fence, repeats a table header, replays the
 plan, and keeps `session_status: "processing"` with
@@ -320,6 +327,18 @@ falling back to `appToken`).
 - **Slack truncates blocks** silently at 50 per message; the adapter
   splits oversize Block Kit payloads into multiple messages and links
   them with a "View more" actions row.
+- **A mention can arrive under an ID the adapter does not know.** An
+  Enterprise Grid workspace can name a `U…` bot by its `W…` ID, so only the
+  `app_mention` delivery shows the message is a mention. In a code channel
+  nobody has subscribed yet, that delivery bypasses message deduplication
+  (`resolveAliasMention`), so the mention starts the session whichever
+  delivery arrives first.
+- **Code channel messages are routed one at a time per channel.** A message
+  waits until the one before it is parsed and its turn has subscribed and
+  bound, or its processing ended. The wait after parsing is capped at 250 ms
+  so a debounced message still coalesces, and the whole wait at three
+  seconds. Chat applies the configured concurrency strategy after that. The
+  order holds within one process, not across serverless instances.
 - **Reaction events** include both `reaction_added` and `reaction_removed`
   — keep `addReaction` / `removeReaction` symmetric.
 - **Uninstalls arrive after token revocation.** `app_uninstalled` is

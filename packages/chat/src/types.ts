@@ -575,6 +575,17 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
   ): Promise<RawMessage<TRawMessage>>;
 
   /**
+   * Wrap message handlers in adapter-specific context for this dispatched turn.
+   * Runs inside the cancellation scope, including for messages drained from a queue.
+   */
+  runMessageTurn?(
+    thread: Thread<unknown>,
+    message: Message,
+    hasMention: boolean,
+    dispatch: () => Promise<boolean>
+  ): Promise<boolean>;
+
+  /**
    * Schedule a message for future delivery.
    *
    * Optional — only supported by adapters with native scheduling APIs (e.g., Slack).
@@ -727,6 +738,13 @@ export interface TypingOptions {
   messageId?: string;
 }
 
+/**
+ * What stopped a turn. `Chat` sets `Thread.signal.reason` to an `AbortError`
+ * with this value on its `turnAbort` property: `turn` for `abortTurn`, and
+ * `scope` with the scope ID for `abortScope`.
+ */
+export type TurnAbortSource = { type: "turn" } | { id: string; type: "scope" };
+
 /** Internal interface for Chat instance passed to adapters */
 export interface ChatInstance {
   /** Stop turns in this installation that joined the scope at or before the event. */
@@ -748,6 +766,18 @@ export interface ChatInstance {
     id: string,
     startedAt: number
   ): Promise<void>;
+
+  /**
+   * Build a thread for another conversation that the current message turn works
+   * in. It uses the Chat configuration that handler threads use, and shares the
+   * turn's message and signal.
+   */
+  createTurnThread?(
+    adapter: Adapter,
+    threadId: string,
+    message: Message,
+    signal: AbortSignal
+  ): Thread<unknown>;
 
   /** Get the configured logger, optionally with a child prefix */
   getLogger(prefix?: string): Logger;

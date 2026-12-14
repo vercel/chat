@@ -4,7 +4,15 @@
 
 import type { AttachmentTransport } from "@chat-adapter/shared";
 import type { WebClientOptions } from "@slack/web-api";
-import type { AppContextEntity, Logger, RawMessage } from "chat";
+import type {
+  ActionEvent,
+  AgentSessionStatus,
+  AppContextEntity,
+  Logger,
+  Message,
+  RawMessage,
+  Thread,
+} from "chat";
 import type { SlackFetch } from "./fetch";
 import type { SlackWebhookVerifier } from "./webhook/index";
 
@@ -120,6 +128,42 @@ export type SlackSessionTitle =
       context: SlackSessionTitleContext
     ) => string | null | Promise<string | null>);
 
+export interface SlackCodeCreateOptions {
+  /** Slack derives a title from the origin when omitted. */
+  name?: string;
+  /** The incoming message that started this task, including replies. */
+  origin: Message;
+  /** Defaults to a stable ID derived from the installation and origin message. */
+  sessionId?: string;
+}
+
+/** A code channel bound to the current handler's cancellation signal. */
+export interface SlackCodeSession<TState = Record<string, unknown>> {
+  archive(options?: { summaryMessageId?: string }): Promise<void>;
+  readonly channelId: string;
+  readonly post: Thread<TState>["post"];
+  rename(title: string): Promise<void>;
+  setStatus(status: AgentSessionStatus): Promise<void>;
+  readonly thread: Thread<TState>;
+}
+
+export type SlackCodeActionOptions = Omit<SlackCodeCreateOptions, "origin"> & {
+  /** The user message that prompted the card, not the bot's card timestamp. */
+  originMessageId: string;
+};
+
+export interface SlackCode {
+  create(options: SlackCodeCreateOptions): Promise<SlackCodeSession>;
+  from<TState>(
+    thread: Thread<TState>
+  ): Promise<SlackCodeSession<TState> | null>;
+  /** Open and subscribe from a button click. Returns the raw channel ID, not a running turn. */
+  openFromAction(
+    event: ActionEvent,
+    options: SlackCodeActionOptions
+  ): Promise<string>;
+}
+
 export interface SlackAdapterConfig {
   /**
    * Enable Slack's Agent messaging experience (`agent_view` manifest mode).
@@ -144,6 +188,8 @@ export interface SlackAdapterConfig {
   clientId?: string;
   /** Slack app client secret (required for OAuth / multi-workspace) */
   clientSecret?: string;
+  /** Enable Slack Code channels independently of agentView. Defaults to false. */
+  code?: boolean;
   /**
    * Base64-encoded 32-byte AES-256-GCM encryption key.
    * If provided, bot tokens stored via setInstallation() will be encrypted at rest.
@@ -226,7 +272,7 @@ export interface SlackAdapterConfig {
   /**
    * Maximum lifetime of one native Slack stream segment before the adapter
    * finalizes it and continues in a new segment. Defaults to 240 seconds,
-   * safely below Slack's roughly five-minute stream expiry.
+   * well inside the 10 minutes Slack keeps a stream open.
    */
   streamSegmentMaxAgeMs?: number;
   /**

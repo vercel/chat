@@ -165,6 +165,34 @@ const multiSelectButton = (
   </Button>
 );
 
+// The welcome card already has 25 controls, Slack's limit per actions block.
+async function slackCodeActions(
+  thread: MentionThread,
+  message: MentionMessage
+) {
+  if (
+    thread.adapter.name !== "slack" ||
+    !adapters.slack ||
+    thread.channelVisibility === "external" ||
+    (await adapters.slack.code.from(thread))
+  ) {
+    return null;
+  }
+  return (
+    <Actions>
+      <Button
+        id="open-code-channel"
+        value={`${message.author.userId}:${message.id}`}
+      >
+        Open Code Channel
+      </Button>
+      <LinkButton url="https://chat-sdk.dev/adapters/official/slack#slack-code">
+        Slack Code Docs
+      </LinkButton>
+    </Actions>
+  );
+}
+
 // Handle new @mentions of the bot
 bot.onNewMention(async (thread, message) => {
   chatEvent("mention");
@@ -190,6 +218,9 @@ bot.onNewMention(async (thread, message) => {
       });
       await thread.post(observeStream(result.fullStream));
     } catch (err) {
+      if (thread.signal.aborted) {
+        return;
+      }
       logger.error("Error in AI response");
       await thread.post(
         `${emoji.warning} Error in AI response: ${
@@ -263,6 +294,7 @@ bot.onNewMention(async (thread, message) => {
           Goodbye
         </Button>
       </Actions>
+      {await slackCodeActions(thread, message)}
     </Card>
   );
 });
@@ -301,6 +333,7 @@ bot.onDirectMessage(async (thread, message, channel) => {
             Goodbye
           </Button>
         </Actions>
+        {await slackCodeActions(thread, message)}
       </Card>
     );
     return;
@@ -1397,6 +1430,56 @@ bot.onAction("channel-post", async (event) => {
   }
 });
 
+bot.onAction("open-code-channel", async (event) => {
+  chatEvent("action.open-code-channel");
+  const { thread, user } = event;
+  const slack = adapters.slack;
+  if (!(thread && slack) || event.adapter.name !== "slack") {
+    return;
+  }
+
+  // Slack invites the origin author. The card itself was posted by the bot.
+  const [author, originMessageId] = event.value?.split(":") ?? [];
+  if (!originMessageId || author !== user.userId) {
+    await thread.postEphemeral(
+      user,
+      "Mention me to open a code channel from your own message.",
+      { fallbackToDM: false }
+    );
+    return;
+  }
+
+  let channelId: string;
+  try {
+    channelId = await slack.code.openFromAction(event, {
+      originMessageId,
+      name: "Chat SDK demo",
+    });
+  } catch {
+    await thread.postEphemeral(
+      user,
+      "Couldn't open a code channel. Check that Slack Code is enabled and reinstall the app with code_channels:manage.",
+      { fallbackToDM: false }
+    );
+    return;
+  }
+
+  // Slack returns the same channel on repeated clicks. Greet it only once.
+  const key = `code-welcome:${channelId}`;
+  if (await state.setIfNotExists(key, true, 86_400_000)) {
+    try {
+      await bot
+        .channel(`slack:${channelId}`)
+        .post(
+          "Send a message here without mentioning me, or type `enable AI` to try streaming responses."
+        );
+    } catch (error) {
+      await state.delete(key);
+      throw error;
+    }
+  }
+});
+
 // Demonstrate direct Slack WebClient access via adapter.client.
 // `conversations.info` requires the `channels:read` (or `groups:read`) scope.
 bot.onAction("channel-info", async (event) => {
@@ -1547,7 +1630,12 @@ bot.onSubscribedMessage(async (thread, message) => {
     return;
   }
 
-  if (!(thread.adapter.name === "telegram" || message.isMention)) {
+  const codeSession =
+    thread.adapter.name === "slack" &&
+    (await adapters.slack?.code.from(thread));
+  if (
+    !(codeSession || thread.adapter.name === "telegram" || message.isMention)
+  ) {
     return;
   }
 
@@ -1623,6 +1711,9 @@ bot.onSubscribedMessage(async (thread, message) => {
         );
       }
     } catch (err) {
+      if (thread.signal.aborted) {
+        return;
+      }
       logger.error("Error in AI response");
       await thread.post(
         `${emoji.warning} Error: ${
@@ -1669,6 +1760,13 @@ bot.onSubscribedMessage(async (thread, message) => {
         <Text>{`You sent ${message.attachments.length} file(s):`}</Text>
         <Text>{attachmentInfo}</Text>
       </Card>
+    );
+    return;
+  }
+
+  if (codeSession) {
+    await codeSession.post(
+      "Got it! You can keep chatting here without mentioning me."
     );
     return;
   }
