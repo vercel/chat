@@ -11,7 +11,6 @@ import {
   type Prompt,
   prompts,
 } from "@/lib/prompts";
-import { cn } from "@/lib/utils";
 
 export function PromptHeader({ prompt }: { prompt?: Prompt }) {
   const name = prompt?.title ?? libraryTitle;
@@ -45,20 +44,29 @@ export function PromptHeader({ prompt }: { prompt?: Prompt }) {
           },
         ]),
   ]);
+  if (!prompt) {
+    return (
+      <>
+        <JsonLd data={graph} />
+        <header className="mt-(--fd-nav-height) space-y-4 px-4 pt-16 pb-8 sm:pt-24">
+          <h1 className="text-balance text-heading-40 sm:text-heading-48">
+            {name}
+          </h1>
+          <p className="max-w-2xl text-[15px] text-muted-foreground leading-[1.55]">
+            {description}
+          </p>
+        </header>
+      </>
+    );
+  }
+
   return (
-    <header
-      className={prompt ? "mt-6 mb-12 md:mt-7 md:mb-16" : "mb-10 md:mb-16"}
-    >
+    <header className="mt-6 mb-12 md:mt-7 md:mb-16">
       <JsonLd data={graph} />
       <h1 className="text-balance font-[540] text-[35px] leading-[1.1] tracking-[-0.05em] md:text-[40px] lg:text-[48px]">
         {name}
       </h1>
-      <p
-        className={cn(
-          "mt-2.5 text-balance text-base text-gray-900 leading-[1.55] tracking-[-0.017em] md:mt-3.5 md:text-lg",
-          prompt ? "max-w-[620px]" : "max-w-md"
-        )}
-      >
+      <p className="mt-2.5 max-w-[620px] text-balance text-base text-gray-900 leading-[1.55] tracking-[-0.017em] md:mt-3.5 md:text-lg">
         {description}
       </p>
     </header>
