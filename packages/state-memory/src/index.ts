@@ -173,6 +173,28 @@ export class MemoryStateAdapter implements StateAdapter {
     return true;
   }
 
+  async setMax(key: string, value: number, ttlMs?: number): Promise<void> {
+    this.ensureConnected();
+    if (!Number.isFinite(value)) {
+      throw new Error("setMax requires a finite number");
+    }
+
+    const existing = this.cache.get(key);
+    if (
+      existing &&
+      (existing.expiresAt === null || existing.expiresAt > Date.now()) &&
+      typeof existing.value === "number" &&
+      existing.value >= value
+    ) {
+      return;
+    }
+
+    this.cache.set(key, {
+      value,
+      expiresAt: ttlMs ? Date.now() + ttlMs : null,
+    });
+  }
+
   async delete(key: string): Promise<void> {
     this.ensureConnected();
     this.cache.delete(key);

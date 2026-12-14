@@ -768,6 +768,21 @@ describe("PostgresStateAdapter", () => {
         );
       });
 
+      it("should upsert monotonically with setMax and reject non-finite numbers", async () => {
+        await adapter.setMax("abort-scope:1", 100, 60000);
+
+        expect(pool.query).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "(chat_state_cache.value)::double precision < ($5)::double precision"
+          ),
+          ["chat-sdk", "abort-scope:1", "100", expect.any(Date), 100]
+        );
+
+        await expect(
+          adapter.setMax("abort-scope:1", Number.NaN)
+        ).rejects.toThrow("finite number");
+      });
+
       it("should delete a value without throwing", async () => {
         await adapter.delete("key");
         expect(queries(pool)).toContainEqual([

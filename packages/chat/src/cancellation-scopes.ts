@@ -13,7 +13,8 @@ const STOP_TTL_MS = 60 * 60 * 1000;
 const LOCK_TTL_MS = 5000;
 const LOCK_MAX_ATTEMPTS = 25;
 const LOCK_MICROTASK_ATTEMPTS = 4;
-const LOCK_RETRY_DELAY_MS = 10;
+const LOCK_INITIAL_RETRY_DELAY_MS = 10;
+const LOCK_MAX_RETRY_DELAY_MS = 200;
 const currentTurn = new AsyncLocalStorage<Turn | undefined>();
 
 function scopeKey(
@@ -104,6 +105,11 @@ export class CancellationScopes {
   }
 
   private async recordStop(key: string, stoppedAt: number): Promise<void> {
+    if (this.state.setMax) {
+      await this.state.setMax(key, stoppedAt, STOP_TTL_MS);
+      return;
+    }
+    // Fallback for custom StateAdapter implementations without atomic setMax.
     const lockKey = `${key}:lock`;
     let lock: Lock | null = null;
     for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt += 1) {
@@ -118,9 +124,12 @@ export class CancellationScopes {
       if (attempt < LOCK_MICROTASK_ATTEMPTS) {
         await Promise.resolve();
       } else {
-        await new Promise((resolve) =>
-          setTimeout(resolve, LOCK_RETRY_DELAY_MS)
+        const delayMs = Math.min(
+          LOCK_INITIAL_RETRY_DELAY_MS *
+            2 ** (attempt - LOCK_MICROTASK_ATTEMPTS),
+          LOCK_MAX_RETRY_DELAY_MS
         );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     }
     if (!lock) {

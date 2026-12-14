@@ -1096,6 +1096,13 @@ export interface StateAdapter {
   /** Atomically set a value only if the key does not already exist. Returns true if set, false if key existed. */
   setIfNotExists(key: string, value: unknown, ttlMs?: number): Promise<boolean>;
 
+  /**
+   * Atomically store the greater of the existing live numeric value and `value`,
+   * refreshing TTL when written. Optional: callers fall back to a locked
+   * read-modify-write when omitted.
+   */
+  setMax?(key: string, value: number, ttlMs?: number): Promise<void>;
+
   /** Subscribe to a thread (persists across restarts) */
   subscribe(threadId: string): Promise<void>;
 

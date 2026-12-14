@@ -241,6 +241,25 @@ describe("RedisStateAdapter", () => {
     );
   });
 
+  it("atomically updates a numeric key with setMax via Lua", async () => {
+    const { adapter, client } = await createConnectedAdapter();
+    client.eval.mockResolvedValue(1);
+
+    await adapter.setMax("abort-scope:1", 100, 60000);
+
+    expect(client.eval).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("tonumber(ARGV[1])"),
+      {
+        keys: ["bot:cache:abort-scope:1"],
+        arguments: ["100", "60000"],
+      }
+    );
+
+    await expect(adapter.setMax("abort-scope:1", Number.NaN)).rejects.toThrow(
+      "finite number"
+    );
+  });
+
   it("decodes list entries in stored order", async () => {
     const { adapter, client } = await createConnectedAdapter();
     client.lRange.mockResolvedValue(['{"id":"b"}', '{"id":"a"}']);
