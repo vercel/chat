@@ -1,0 +1,39 @@
+{
+  "type": "messageUpdate",
+  "timestamp": "2022-10-28T17:19:39.4615413Z",
+  "localTimestamp": "2022-10-28T10:19:39.4615413-07:00",
+  "id": "1666977568748",
+  "channelId": "msteams",
+  "serviceUrl": "https://smba.trafficmanager.net/amer/",
+  "from": {
+    "id": "29:1xXxFakeUserBase64IdStringForTeamsPlatformAbcDeFgHiJkLmNoPqRsTuVwXyZ012345ABCDEF",
+    "name": "Test User",
+    "aadObjectId": "00000000-1111-2222-3333-444444444444"
+  },
+  "conversation": {
+    "conversationType": "personal",
+    "tenantId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "id": "a:1xXxFakePersonalConversationIdForTeamsPlatformAbcDeFgHiJkLmNoPqRsTuVwXyZ"
+  },
+  "recipient": {
+    "id": "28:11111111-2222-3333-4444-555555555555",
+    "name": "Chat SDK Demo"
+  },
+  "entities": [
+    {
+      "locale": "en-US",
+      "country": "US",
+      "platform": "Web",
+      "timezone": "America/Los_Angeles",
+      "type": "clientInfo"
+    }
+  ],
+  "channelData": {
+    "eventType": "editMessage",
+    "tenant": {
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+    }
+  },
+  "locale": "en-US",
+  "localTimezone": "America/Los_Angeles"
+}

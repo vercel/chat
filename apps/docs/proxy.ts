@@ -4,12 +4,11 @@ import { trackMdRequest } from "@/lib/geistdocs/md-tracking";
 
 const proxy = createProxy({
   config: geistdocsConfig,
-  // The docs and adapters sections use different markdown route handlers, so
-  // map each family explicitly instead of relying on inference from
-  // `config.content`.
+  // Each section has its own Markdown route handler.
   markdownRoutes: [
     { from: "/docs/*path", to: "/[lang]/llms.mdx/*path" },
     { from: "/adapters/*path", to: "/[lang]/adapters.mdx/*path" },
+    { from: "/prompts/*path", to: "/[lang]/prompts.mdx/*path" },
   ],
   trackMarkdownRequest: trackMdRequest,
   // `createProxy` tracks /llms.txt itself; keep tracking the legacy

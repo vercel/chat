@@ -9453,7 +9453,7 @@ describe("resolveInlineMentions", () => {
 
   it("does not flag a code-styled user element", async () => {
     // Slack stores a bot reference composed inside inline code as a `user`
-    // element carrying `style.code` (see sample-messages.md).
+    // element carrying `style.code`.
     const message = await parseIncoming({
       type: "app_mention",
       user: "U_SENDER",

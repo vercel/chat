@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
 import type { WebhookOptions } from "chat";
 import { vi } from "vitest";
+import searchInvoke from "../fixtures/search-invoke.json";
 import { TeamsAdapter } from "./index";
 
 export const appId = "11111111-2222-3333-4444-555555555555";
@@ -17,32 +17,9 @@ export const token = {
   toString: () => "test-token",
 };
 
-const SAMPLE_SEARCH_INVOKE_PATTERN =
-  /^\{"type":"invoke","name":"application\/search".+\}$/m;
-
-export interface SampleSearchInvoke {
-  from: { aadObjectId: string; id: string; name: string };
-  name: "application/search";
-  serviceUrl: string;
-  type: "invoke";
-  value: {
-    dataset: string;
-    queryOptions: { skip: number; top: number };
-    queryText: string;
-  };
-  [key: string]: unknown;
-}
-
-/** The `application/search` invoke recorded in sample-messages.md. */
-export function sampleSearchInvoke(): SampleSearchInvoke {
-  const json = readFileSync(
-    new URL("../sample-messages.md", import.meta.url),
-    "utf8"
-  ).match(SAMPLE_SEARCH_INVOKE_PATTERN)?.[0];
-  if (!json) {
-    throw new Error("sample-messages.md has no application/search invoke");
-  }
-  return JSON.parse(json) as SampleSearchInvoke;
+/** Modeled on Microsoft's dynamic search example, not a captured invoke. */
+export function sampleSearchInvoke() {
+  return structuredClone(searchInvoke);
 }
 
 /** TeamsAdapter with hooks to drive the Microsoft SDK router without a network. */
