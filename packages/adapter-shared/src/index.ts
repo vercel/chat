@@ -74,6 +74,8 @@ export {
   ValidationError,
 } from "./errors";
 
+export { markdownMentionsUser } from "./markdown-mentions";
+
 // Bare @mention resolution (skips code, URLs, hosts, and existing tokens)
 export {
   type MentionReplacer,
