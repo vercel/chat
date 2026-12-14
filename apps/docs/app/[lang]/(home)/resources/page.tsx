@@ -11,7 +11,7 @@ import {
   webPageNode,
 } from "@/lib/geistdocs/jsonld";
 import localData from "@/resources-edge-config.json";
-import { type Resource, ResourceCard } from "./components/resource-card";
+import { type Resource, ResourceIndex } from "./components/resource-index";
 
 const RESOURCES_PATH = "/resources";
 const RESOURCES_DESCRIPTION =
@@ -51,8 +51,17 @@ const getResources = async (): Promise<Resource[]> => {
   }
 };
 
+const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+
 const ResourcesPage = async () => {
   const resources = await getResources();
+  // Use the first sentence for display but keep full descriptions for search and JSON-LD.
+  const entries = resources.map((resource) => ({
+    ...resource,
+    summary:
+      sentences.segment(resource.description).containing(0)?.segment.trim() ??
+      resource.description,
+  }));
   const pageUrl = absoluteUrl(RESOURCES_PATH);
   const itemListId = `${pageUrl}#resources`;
   const jsonLd = jsonLdGraph([
@@ -85,19 +94,7 @@ const ResourcesPage = async () => {
       <JsonLd data={jsonLd} />
       <ListingHeader description={RESOURCES_DESCRIPTION} title="Resources" />
 
-      <section className="pb-16">
-        {resources && resources.length > 0 ? (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {resources.map((resource) => (
-              <ResourceCard key={resource.href} {...resource} />
-            ))}
-          </div>
-        ) : (
-          <p className="py-12 text-center text-muted-foreground">
-            No resources available yet. Check back soon.
-          </p>
-        )}
-      </section>
+      <ResourceIndex resources={entries} />
     </ListingContainer>
   );
 };
