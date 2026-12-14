@@ -585,6 +585,32 @@ describe("XAdapter", () => {
       expect(secondBody.reply.in_reply_to_tweet_id).toBe("600");
     });
 
+    it("drops the least recently updated reply target after 1,000 conversations", async () => {
+      const { adapter } = await createInitializedAdapter();
+      const data = Array.from(
+        { length: 1000 },
+        (_, i) =>
+          mentionEnvelope({
+            conversation_id: String(1000 + i),
+            id: String(2000 + i),
+          }).data
+      );
+      await adapter.handleWebhook(webhookRequest({ data }));
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { id: "3000" } }));
+      await adapter.postMessage("x:post:1000", "first");
+
+      await adapter.handleWebhook(webhookRequest(mentionEnvelope()));
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { id: "3001" } }));
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { id: "3002" } }));
+      await adapter.postMessage("x:post:1001", "back to the root");
+      await adapter.postMessage("x:post:1000", "second");
+
+      const targets = mockFetch.mock.calls.map(
+        ([, init]) => JSON.parse(String(init?.body)).reply.in_reply_to_tweet_id
+      );
+      expect(targets).toEqual(["2000", "1001", "3000"]);
+    });
+
     it("sends DMs through the by-participant endpoint", async () => {
       const { adapter } = await createInitializedAdapter();
       mockFetch.mockResolvedValueOnce(
@@ -864,6 +890,34 @@ describe("XAdapter", () => {
       expect(init?.method).toBe("DELETE");
     });
 
+    it("removes a deleted reply from history and stops targeting it", async () => {
+      const { adapter } = await createInitializedAdapter();
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { id: "600" } }));
+      await adapter.postMessage("x:post:500", "first");
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { deleted: true } }));
+      await adapter.deleteMessage("x:post:500", "600");
+
+      expect((await adapter.fetchMessages("x:post:500")).messages).toEqual([]);
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { id: "601" } }));
+      await adapter.postMessage("x:post:500", "second");
+      const body = JSON.parse(String(mockFetch.mock.calls[2][1]?.body));
+      expect(body.reply.in_reply_to_tweet_id).toBe("500");
+    });
+
+    it("only removes a cached DM when X confirms deletion", async () => {
+      const { adapter } = await createInitializedAdapter();
+      await adapter.handleWebhook(
+        webhookRequest(dmEnvelope({ id: "9002", text: "hi" }))
+      );
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { deleted: false } }));
+      await adapter.deleteMessage("x:dm:111", "9002");
+      expect((await adapter.fetchMessage("x:dm:111", "9002"))?.text).toBe("hi");
+
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { deleted: true } }));
+      await adapter.deleteMessage("x:dm:111", "9002");
+      expect(await adapter.fetchMessage("x:dm:111", "9002")).toBeNull();
+    });
+
     it("deletes DM events", async () => {
       const { adapter } = await createInitializedAdapter();
       mockFetch.mockResolvedValueOnce(apiOk({ data: { deleted: true } }));
@@ -1057,6 +1111,51 @@ describe("XAdapter", () => {
       expect(String(mockFetch.mock.calls[0][0])).toContain(
         "pagination_token=cursor-1"
       );
+    });
+
+    it("shares the cache budget across DM threads", async () => {
+      const adapter = createAdapter();
+      // Each message weighs about 4 MB across its text and formatted tree.
+      const large = "x".repeat(1_000_000);
+      for (let i = 1; i <= 17; i++) {
+        adapter.parseMessage({
+          dmEvent: { id: String(i), sender_id: String(i), text: large },
+          kind: "dm",
+        });
+      }
+
+      const retained = await Promise.all(
+        Array.from({ length: 17 }, (_, i) =>
+          adapter.fetchMessage(`x:dm:${i + 1}`, String(i + 1))
+        )
+      );
+      expect(retained).toContain(null);
+      expect(retained.at(-1)?.id).toBe("17");
+    });
+
+    it("keeps the newest 100 posts by send time across pages", async () => {
+      const adapter = createAdapter();
+      for (let id = 101; id >= 1; id--) {
+        adapter.parseMessage({
+          kind: "post",
+          post: {
+            conversation_id: "500",
+            created_at: new Date(id * 1000).toISOString(),
+            id: String(id),
+            text: "hello",
+          },
+        });
+      }
+
+      const recent = await adapter.fetchMessages("x:post:500");
+      expect(recent.nextCursor).toBe("52");
+      const older = await adapter.fetchMessages("x:post:500", {
+        cursor: recent.nextCursor,
+      });
+      expect(older.nextCursor).toBeUndefined();
+      expect(
+        [...older.messages, ...recent.messages].map((message) => message.id)
+      ).toEqual(Array.from({ length: 100 }, (_, i) => String(i + 2)));
     });
 
     it("serves post threads from the inbound cache", async () => {
