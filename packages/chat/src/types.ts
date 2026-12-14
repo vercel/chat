@@ -71,6 +71,9 @@ export interface ChatConfig<
    *   latest message with `context.skipped` containing earlier burst messages
    * - `'concurrent'` — no locking; all messages processed in parallel
    * - `ConcurrencyConfig` — fine-grained control over strategy and parameters
+   *
+   * Adapters that set `supportsQueuedMessages` to `false` (such as Web)
+   * use `concurrent` instead of `queue`, `debounce`, or `burst`.
    */
   concurrency?: ConcurrencyStrategy | ConcurrencyConfig;
   /**
@@ -631,6 +634,12 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
     textStream: AsyncIterable<string | StreamChunk>,
     options?: StreamOptions
   ): Promise<RawMessage<TRawMessage> | null>;
+  /**
+   * Set to `false` if replies must go through the original request. Chat
+   * then uses `concurrent` instead of letting another request drain the
+   * queue for `queue`, `debounce`, or `burst`. Defaults to `true`.
+   */
+  readonly supportsQueuedMessages?: boolean;
   /**
    * Whether `stream()` handles `reasoning` chunks. Unless this is `true`,
    * `thread.post()` removes them from the stream before the adapter sees it.

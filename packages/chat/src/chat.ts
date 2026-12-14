@@ -114,6 +114,12 @@ interface LockHeartbeat {
   stop: () => Promise<void>;
 }
 
+function isQueuedStrategy(strategy: ConcurrencyStrategy) {
+  return (
+    strategy === "queue" || strategy === "debounce" || strategy === "burst"
+  );
+}
+
 /** Promise-based sleep for debounce timing. */
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -441,7 +447,10 @@ export class Chat<
         this._concurrencyStrategy = concurrency.strategy;
         this._concurrencyConfig = {
           debounceMs: concurrency.debounceMs ?? 1500,
-          maxConcurrent: concurrency.maxConcurrent ?? Number.POSITIVE_INFINITY,
+          maxConcurrent:
+            concurrency.strategy === "concurrent"
+              ? (concurrency.maxConcurrent ?? Number.POSITIVE_INFINITY)
+              : Number.POSITIVE_INFINITY,
           maxLockLifetimeMs:
             concurrency.maxLockLifetimeMs ?? DEFAULT_MAX_LOCK_LIFETIME_MS,
           maxQueueSize: concurrency.maxQueueSize ?? 10,
@@ -496,6 +505,13 @@ export class Chat<
     const webhooks = {} as Record<string, WebhookHandler>;
     for (const [name, adapter] of Object.entries(config.adapters)) {
       this.adapters.set(name, adapter);
+      if (
+        this.resolveConcurrencyStrategy(adapter) !== this._concurrencyStrategy
+      ) {
+        this.logger.warn(
+          `The ${adapter.name} adapter doesn't support queued messages. Using "concurrent" instead of "${this._concurrencyStrategy}" for this adapter.`
+        );
+      }
       // Create webhook handler for each adapter
       webhooks[name] = async (request: Request, options?: WebhookOptions) => {
         // Initialize before the span starts: listeners that adapters start
@@ -2788,6 +2804,17 @@ export class Chat<
     );
   }
 
+  private resolveConcurrencyStrategy(adapter: Adapter): ConcurrencyStrategy {
+    const strategy = this._concurrencyStrategy;
+    if (
+      adapter.supportsQueuedMessages === false &&
+      isQueuedStrategy(strategy)
+    ) {
+      return "concurrent";
+    }
+    return strategy;
+  }
+
   private resolveConcurrencyScope(adapter: Adapter): string | undefined {
     return adapter.getConcurrencyScope?.();
   }
@@ -2837,7 +2864,7 @@ export class Chat<
       {
         "chat.platform": adapter.name,
         "chat.event": "message",
-        "chat.concurrency": this._concurrencyStrategy,
+        "chat.concurrency": this.resolveConcurrencyStrategy(adapter),
       },
       () => runAsOwnDelivery(() => process(delivery)),
       () => (delivery.dropped ? dropped : undefined),
@@ -2943,18 +2970,14 @@ export class Chat<
     const lockKey = await this.getLockKey(adapter, threadId, scope);
 
     // Route to the appropriate concurrency strategy
-    const strategy = this._concurrencyStrategy;
+    const strategy = this.resolveConcurrencyStrategy(adapter);
 
     if (strategy === "concurrent") {
       await this.handleConcurrent(adapter, threadId, message, scope);
       return;
     }
 
-    if (
-      strategy === "queue" ||
-      strategy === "debounce" ||
-      strategy === "burst"
-    ) {
+    if (isQueuedStrategy(strategy)) {
       await this.handleQueueOrDebounce(
         adapter,
         threadId,
@@ -3693,7 +3716,7 @@ export class Chat<
         this.record({
           type: "message.processed",
           platform: adapter.name,
-          strategy: this._concurrencyStrategy,
+          strategy: this.resolveConcurrencyStrategy(adapter),
           outcome: failed ? "error" : "success",
         });
       }

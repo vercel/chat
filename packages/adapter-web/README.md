@@ -234,6 +234,10 @@ adapter.decodeThreadId("web:u1:abc");
 // → { userId: "u1", conversationId: "abc" }
 ```
 
+## Overlapping messages
+
+Set `concurrency: "concurrent"` on `Chat` to let overlapping requests in the same conversation each receive their own reply. The default `"drop"` strategy returns a stream error on lock conflicts. Web uses `"concurrent"` instead of `"queue"`, `"debounce"`, or `"burst"` because each reply must stream over the original HTTP response.
+
 ## Streaming
 
 `thread.post` accepts an `AsyncIterable<string | StreamChunk>` and pumps deltas straight onto the SSE response body — no edit loop, no rate limiting. Handlers can use any model library. For example, with the AI SDK's `streamText`:

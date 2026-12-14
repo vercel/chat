@@ -4739,6 +4739,44 @@ describe("Chat", () => {
   });
 
   describe("concurrency: queue", () => {
+    it("only bypasses the queue for adapters that opt out", async () => {
+      const state = createMockState();
+      const inline = {
+        ...createMockAdapter("inline"),
+        supportsQueuedMessages: false,
+      };
+      const record = vi.fn();
+      const bot = new Chat({
+        userName: "testbot",
+        adapters: { inline, slack: mockAdapter },
+        state,
+        logger: mockLogger,
+        concurrency: "queue",
+        telemetry: { record, startSpan: () => undefined },
+      });
+      await bot.initialize();
+      bot.onDirectMessage(async () => {});
+
+      for (const adapter of [inline, mockAdapter]) {
+        const threadId = `${adapter.name}:D123:1`;
+        await state.acquireLock(threadId, 30_000);
+        await bot.handleIncomingMessage(
+          adapter,
+          threadId,
+          createTestMessage(adapter.name, "hello", { threadId })
+        );
+      }
+
+      expect(await state.queueDepth("inline:D123:1")).toBe(0);
+      expect(await state.queueDepth("slack:D123:1")).toBe(1);
+      expect(record).toHaveBeenCalledWith({
+        type: "message.processed",
+        platform: "inline",
+        strategy: "concurrent",
+        outcome: "success",
+      });
+    });
+
     it("should process queued messages with skipped context after handler finishes", async () => {
       const state = createMockState();
       const adapter = createMockAdapter("slack");

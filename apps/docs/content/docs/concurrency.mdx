@@ -12,6 +12,8 @@ related:
 
 When a message arrives on a thread while a handler is still processing an earlier one, the SDK drops the new message by default. The `concurrency` option on `ChatConfig` lets you choose a different strategy.
 
+The [Web adapter](/adapters/official/web#overlapping-messages) uses `"concurrent"` instead of `"queue"`, `"debounce"`, or `"burst"` so each reply streams over the original HTTP response.
+
 ## Strategies
 
 ### Drop (default)
@@ -123,7 +125,7 @@ C arrives  → lock busy → overwrite pending with C (B dropped)
            → process C → release lock
 ```
 
-Debounce also works well for rapid corrections ("wait, I meant...") and multi-part messages on any platform.
+Debounce also works well for rapid corrections ("wait, I meant...") and multi-part messages.
 
 ### Concurrent
 

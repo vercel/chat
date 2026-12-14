@@ -14,6 +14,7 @@ import {
   CardText,
   Chart,
   Chat,
+  type ConcurrencyConfig,
   LinkButton,
   type Message,
   NotImplementedError,
@@ -184,6 +185,7 @@ async function streamDirectly(
 }
 
 function buildChat(opts: {
+  concurrency?: ConcurrencyConfig;
   getUser?: WebAdapter["resolveUser"] | null;
   userName?: string;
 }) {
@@ -195,6 +197,7 @@ function buildChat(opts: {
   const chat = new Chat({
     userName: opts.userName ?? "testbot",
     adapters: { web: adapter },
+    concurrency: opts.concurrency,
     state,
   });
   return { chat, adapter, state };
@@ -612,6 +615,47 @@ describe("WebAdapter — end-to-end handler dispatch", () => {
     expect(message.author.userId).toBe("u-test");
     expect(message.author.isMe).toBe(false);
     expect(thread.id).toBe("web:u-test:conv-1");
+  });
+
+  it.each([
+    "queue",
+    "debounce",
+    "burst",
+  ] as const)("keeps overlapping replies on their own responses with %s", async (strategy) => {
+    const { chat } = buildChat({ concurrency: { strategy, debounceMs: 1 } });
+    let started!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    chat.onDirectMessage(async (thread, message) => {
+      async function* reply() {
+        yield `reply:${message.text}`;
+        if (message.text === "A") {
+          started();
+          await gate;
+        }
+      }
+      await thread.post(reply());
+    });
+
+    async function send(text: string) {
+      const response = await chat.webhooks.web(
+        makeWebRequest({ id: "same", messages: [makeUserMessage(text, text)] })
+      );
+      const events = (await readSseEvents(response)) as UIMessageChunk[];
+      return events
+        .filter((event) => event.type === "text-delta")
+        .map((event) => event.delta);
+    }
+
+    const first = send("A");
+    await firstStarted;
+    const second = await send("B").finally(release);
+    expect([await first, second]).toEqual([["reply:A"], ["reply:B"]]);
   });
 
   it("streams an async-iterable thread.post via text-start/delta/end", async () => {
