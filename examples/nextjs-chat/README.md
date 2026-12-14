@@ -54,6 +54,16 @@ Set the event and interactivity URLs in [the Slack manifest](slack-manifest.yml)
 
 Mention the bot in a new Slack conversation or send `post-card` in a DM. Choose **Open Code Channel** on your own card. Slack links the new channel to your original message. Send a follow-up there without mentioning the bot, or type `enable AI` to try streaming responses. **Slack Code Docs** opens the [adapter guide](https://chat-sdk.dev/adapters/official/slack#slack-code).
 
+### Try code channel views
+
+Use the buttons in the new channel's greeting. If you started the code channel in Slack, mention the bot to get its welcome card.
+
+- **Set Context** replaces the channel's context bar with the `vercel/chat` repository and the branch for [PR #1285](https://github.com/vercel/chat/pull/1285).
+- **Show Diff** adds a tab with the `adapters.ts` change from that PR.
+- **Show PR** requests a pull request tab. If GitHub isn't connected or Slack rejects the view type, the bot shows the same diff excerpt in a separate tab. Slack can keep the PR tab even when it can't load the PR.
+- **List Views** shows you the channel's tabs, including tabs outside the demo.
+- **Remove Demo Views** removes only tabs whose IDs the bot recorded for this demo. It leaves the channel context in place.
+
 ## Test multiple selections in Slack
 
 Mention the bot in a new Slack thread or send `post-card` in a DM. Select **Multi-select & Checkboxes**, choose up to two projects, and clear all the alert checkboxes. Select **Show choices**. The bot posts the selected projects and **None** for alert types in the original thread. The demo doesn't change any alert settings.

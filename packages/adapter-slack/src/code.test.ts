@@ -302,6 +302,114 @@ describe("Slack Code", () => {
     expect(handler.mock.calls[0][0].id).toBe(THREAD);
   });
 
+  it("scopes context and views to the created channel and exposes the same views to its buttons", async () => {
+    const { bot, deliver, deliverAction, slack } = worker();
+    const properties = "agents.conversations.setProperties";
+    const setView = "agents.conversations.setView";
+    const list = "agents.conversations.listViews";
+    const remove = "agents.conversations.removeView";
+    const diff = { view_id: "code", type: "diff", content_version: 1 };
+    respond(properties, () => ({ ok: true }));
+    respond(setView, () => ({ ok: true, ...diff }));
+    respond(list, () => ({
+      ok: true,
+      session_views: [{ ...diff, date_added: 123 }],
+    }));
+    respond(remove, () => ({ ok: true, view_id: "code" }));
+    bot.onNewMention(async (_thread, message) => {
+      const session = await slack.code.create({ origin: message });
+      await session.setContext([{ key: "repo", label: "acme/web" }]);
+      await session.setPrStatus("open");
+      await session.setView({
+        type: "diff",
+        diff: "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n",
+      });
+    });
+    const seen: boolean[] = [];
+    bot.onAction(async (event) => {
+      const views = await slack.code.viewsFromAction(event);
+      seen.push(Boolean(views));
+      if (!views) {
+        return;
+      }
+      const [view] = await views.listViews();
+      await views.removeView({ viewId: view.viewId });
+    });
+    await deliver(origin);
+    await deliverAction(codeAction);
+    await deliverAction({
+      ...codeAction,
+      channel: { id: CODE },
+      container: { ...codeAction.container, channel_id: CODE },
+    });
+    expect(seen).toEqual([false, true]);
+    expect(calls(properties)).toHaveLength(2);
+    expect(calls(remove)).toMatchObject([{ view_id: "code" }]);
+    for (const method of [properties, setView, list, remove]) {
+      expect(calls(method).length).toBeGreaterThan(0);
+      for (const args of calls(method)) {
+        expect(args).toMatchObject({
+          channel_id: CODE,
+          token: "xoxb-test-token",
+        });
+        expect(args).not.toHaveProperty("thread_ts");
+      }
+    }
+  });
+
+  it("does not send a fallback if Stop arrives while the PR tab is saving", async () => {
+    const { bot, deliver, slack } = worker();
+    const method = "agents.conversations.setView";
+    respond(method, async () => {
+      await deliver(stop);
+      return {
+        ok: true,
+        view_id: "CtPR",
+        type: "pull_request",
+        content_version: 1,
+        warning: "github_not_connected",
+      };
+    });
+    let failure: unknown;
+    bot.onNewMention(async (thread) => {
+      const session = await slack.code.from(thread);
+      if (!session) {
+        throw new Error("Expected a session");
+      }
+      failure = await session
+        .setView({
+          type: "pull_request",
+          key: "repo#1",
+          prUrl: "https://github.com/acme/web/pull/1",
+          fallbackDiff: { diff: "changes" },
+        })
+        .catch((error) => error);
+    });
+    await deliver(mention);
+    expect(failure).toMatchObject({ name: "AbortError" });
+    expect(calls(method)).toHaveLength(1);
+  });
+
+  it("sends view calls with each installation's token", async () => {
+    const { bot, slack } = installations();
+    const method = "agents.conversations.listViews";
+    respond(method, () => ({ ok: true, session_views: [] }));
+    bot.onNewMention(async (thread) => {
+      const session = await slack.code.from(thread);
+      await session?.listViews();
+    });
+    await bot.initialize();
+    await Promise.all([
+      slack.deliver("T1", mention),
+      slack.deliver("T2", mention),
+    ]);
+    expect(
+      calls(method)
+        .map((args) => args?.token)
+        .sort()
+    ).toEqual(["xoxb-test-T1", "xoxb-test-T2"]);
+  });
+
   it("links a session to the exact reply and manages it without a thread timestamp", async () => {
     const { bot, deliver, slack } = worker();
     bot.onNewMention(async (thread, message) => {
@@ -1502,6 +1610,26 @@ describe("Slack Code", () => {
     }
 
     it.each<[string, string, (turn: Turn) => Promise<unknown>]>([
+      [
+        "a context bar update",
+        "agents.conversations.setProperties",
+        ({ session }) => session.setContext([]),
+      ],
+      [
+        "a PR status update",
+        "agents.conversations.setProperties",
+        ({ session }) => session.setPrStatus("merged"),
+      ],
+      [
+        "a diff",
+        "agents.conversations.setView",
+        ({ session }) => session.setView({ type: "diff", diff: "late" }),
+      ],
+      [
+        "a view removal",
+        "agents.conversations.removeView",
+        ({ session }) => session.removeView("diff"),
+      ],
       ["a post", "chat.postMessage", ({ thread }) => thread.post("late")],
       [
         "a stream",

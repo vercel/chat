@@ -137,8 +137,93 @@ export interface SlackCodeCreateOptions {
   sessionId?: string;
 }
 
+/** An informational item above the Slack Code composer. */
+export interface SlackCodeContextItem {
+  icon?:
+    | "branch"
+    | "folder"
+    | "hierarchy"
+    | "life-ring"
+    | "link"
+    | "globe"
+    | "terminal"
+    | "code"
+    | "search"
+    | "lock";
+  key: string;
+  label: string;
+  url?: string;
+}
+
+export type SlackCodePrStatus =
+  | "open"
+  | "draft"
+  | "merged"
+  | "closed"
+  | "blocked";
+
+export interface SlackCodeDiff {
+  baseBranch?: string;
+  /** Unified diff, up to 1,000,000 UTF-8 bytes. */
+  diff: string;
+  headBranch?: string;
+  /** Omit to use the channel's shared Code tab. */
+  key?: string;
+  name?: string;
+}
+
+export type SlackCodeViewInput =
+  | ({ type: "diff" } & SlackCodeDiff)
+  | {
+      type: "pull_request";
+      key: string;
+      prUrl: string;
+      name?: string;
+      /** Opt in to sharing this diff with the channel if Slack can't display the PR. */
+      fallbackDiff?: SlackCodeDiff;
+    };
+
+/** Metadata from Slack's session_views, including tabs created by other agents. */
+export interface SlackCodeView {
+  contentVersion: number;
+  dateAdded: number;
+  fileId?: string;
+  key?: string;
+  name?: string;
+  ownerBotUserId?: string;
+  prUrl?: string;
+  type: string;
+  viewId: string;
+}
+
+/** Describes the diff instead of the PR when a fallback was published. */
+export interface SlackCodeViewResult {
+  contentVersion: number;
+  fallbackReason?: "github_not_connected" | "invalid_view_type";
+  fileId?: string;
+  prUrl?: string;
+  /** ID of a PR tab Slack saved alongside a fallback diff. */
+  savedPrViewId?: string;
+  type: "diff" | "pull_request";
+  viewId: string;
+  warnings: string[];
+}
+
+export interface SlackCodeViews {
+  listViews(): Promise<SlackCodeView[]>;
+  /** Pass a key or an exact ID. Use { viewId: "code" } for the built-in diff. */
+  removeView(target: string | { viewId: string }): Promise<void>;
+  /** Replace the context bar with up to five items. Pass [] to clear it. */
+  setContext(items: readonly SlackCodeContextItem[]): Promise<void>;
+  /** Set the channel-wide rollup, or clear it with null. */
+  setPrStatus(status: SlackCodePrStatus | null): Promise<void>;
+  /** Create or update a tab by type and key. */
+  setView(view: SlackCodeViewInput): Promise<SlackCodeViewResult>;
+}
+
 /** A code channel bound to the current handler's cancellation signal. */
-export interface SlackCodeSession<TState = Record<string, unknown>> {
+export interface SlackCodeSession<TState = Record<string, unknown>>
+  extends SlackCodeViews {
   archive(options?: { summaryMessageId?: string }): Promise<void>;
   readonly channelId: string;
   readonly post: Thread<TState>["post"];
@@ -162,6 +247,8 @@ export interface SlackCode {
     event: ActionEvent,
     options: SlackCodeActionOptions
   ): Promise<string>;
+  /** Access tabs and context from a button in a known code channel. */
+  viewsFromAction(event: ActionEvent): Promise<SlackCodeViews | null>;
 }
 
 export interface SlackAdapterConfig {
