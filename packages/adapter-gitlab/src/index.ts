@@ -4,6 +4,7 @@ import {
   AuthenticationError,
   extractCard,
   extractFiles,
+  markdownMentionsUser,
   NetworkError,
   PermissionError,
   ResourceNotFoundError,
@@ -15,7 +16,6 @@ import type {
   Author,
   ChannelInfo,
   ChatInstance,
-  Content,
   EmojiValue,
   FetchOptions,
   FetchResult,
@@ -26,7 +26,6 @@ import type {
   Logger,
   MessageSubject,
   RawMessage,
-  Root,
   StreamChunk,
   StreamOptions,
   ThreadInfo,
@@ -97,17 +96,6 @@ const NOTE_ID_PATTERN = /^\d+$/;
 const PAGE_PATTERN = /^[1-9]\d*$/;
 const DETECT_RETRY_COOLDOWN_MS = 30_000;
 const DETECT_TIMEOUT_MS = 5000;
-const REGEX_SPECIAL_PATTERN = /[.*+?^${}()|[\]\\]/g;
-const INLINE_PARENT_TYPES = new Set([
-  "paragraph",
-  "heading",
-  "emphasis",
-  "strong",
-  "delete",
-  "link",
-  "linkReference",
-  "tableCell",
-]);
 
 /**
  * GitLab award emoji names for normalized emoji whose Slack-style shortcode
@@ -838,7 +826,7 @@ export class GitLabAdapter
       formatted,
       raw,
       author: this.parseAuthor(note.author),
-      isMention: mentionsUser(formatted, this._userName),
+      isMention: markdownMentionsUser(formatted, this._userName),
       metadata: {
         dateSent: parseGitLabDate(note.created_at),
         // Webhooks only dispatch newly created notes. For REST notes, GitLab
@@ -1497,44 +1485,6 @@ function trimTrailingSlashes(url: string): string {
 function parseGitLabDate(value: string): Date {
   const legacy = value.match(LEGACY_DATE_PATTERN);
   return new Date(legacy ? `${legacy[1]}T${legacy[2]}Z` : value);
-}
-
-/**
- * Whether markdown mentions `@userName` outside code and block quotes, so
- * code samples and quoted replies don't count as mentions.
- */
-function mentionsUser(ast: Root, userName: string): boolean {
-  const pattern = new RegExp(
-    `(?<!\\w)@${userName.replace(REGEX_SPECIAL_PATTERN, "\\$&")}(?![\\w-])`,
-    "i"
-  );
-  return pattern.test(mentionableText(ast));
-}
-
-function mentionableText(node: Content | Root): string {
-  // Excluded and opaque nodes still separate their neighbors, so
-  // `x<br>@bot` or a hard line break before `@bot` still reads as a mention.
-  if (
-    node.type === "code" ||
-    node.type === "inlineCode" ||
-    node.type === "blockquote" ||
-    node.type === "html"
-  ) {
-    return " ";
-  }
-  if (node.type === "break") {
-    return "\n";
-  }
-  if (node.type === "text") {
-    return node.value;
-  }
-  if (!("children" in node)) {
-    return " ";
-  }
-  const separator = INLINE_PARENT_TYPES.has(node.type) ? "" : "\n";
-  return node.children
-    .map((child) => mentionableText(child as Content))
-    .join(separator);
 }
 
 /**

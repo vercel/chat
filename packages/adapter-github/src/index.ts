@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   AuthenticationError,
   extractCard,
+  markdownMentionsUser,
   ValidationError,
 } from "@chat-adapter/shared";
 import { createAppAuth } from "@octokit/auth-app";
@@ -850,6 +851,15 @@ export class GitHubAdapter
     this.chat.processMessage(this, threadId, message, options);
   }
 
+  private parseCommentBody(body: string) {
+    const { formatted, text } = this.formatConverter.parseIncoming(body);
+    return {
+      formatted,
+      text,
+      isMention: markdownMentionsUser(formatted, this.userName, this.botUserId),
+    };
+  }
+
   /**
    * Parse an issue comment into a normalized Message.
    */
@@ -865,7 +875,7 @@ export class GitHubAdapter
     return new Message({
       id: comment.id.toString(),
       threadId,
-      ...this.formatConverter.parseIncoming(comment.body),
+      ...this.parseCommentBody(comment.body),
       raw: {
         type: "issue_comment",
         comment,
@@ -905,7 +915,7 @@ export class GitHubAdapter
     return new Message({
       id: comment.id.toString(),
       threadId,
-      ...this.formatConverter.parseIncoming(comment.body),
+      ...this.parseCommentBody(comment.body),
       raw: {
         type: "review_comment",
         comment,

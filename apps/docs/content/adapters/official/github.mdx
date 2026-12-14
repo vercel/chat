@@ -248,6 +248,8 @@ For repository or organization webhooks:
 
 You configure GitHub App webhooks when you create the app. Make sure to select `application/json` there too.
 
+In issue and pull request comments, including review comments, `onNewMention` ignores bot names in inline code, code blocks, block quotes, and HTML comments. A mention outside those sections still counts, even in the same comment.
+
 ## Reactions
 
 | SDK emoji | GitHub reaction |

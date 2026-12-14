@@ -2157,7 +2157,7 @@ describe("GitHubAdapter", () => {
     }
   });
 
-  describe("inbound markdown bounds (via handleWebhook)", () => {
+  describe("inbound markdown (via handleWebhook)", () => {
     async function dispatchComment(
       eventType: "issue_comment" | "pull_request_review_comment",
       body: string
@@ -2202,6 +2202,32 @@ describe("GitHubAdapter", () => {
         parseMarkdown(inboundMarkdownSample.body)
       );
     });
+
+    for (const eventType of [
+      "issue_comment",
+      "pull_request_review_comment",
+    ] as const) {
+      it.each([
+        ["@test-bot please review", true],
+        ["run `@test-bot review`", false],
+        ["```\n@test-bot review\n```", false],
+        ["~~~js\n@test-bot\n~~~", false],
+        ["> > **@test-bot**", false],
+        ["<!-- @test-bot -->", false],
+        ["<div>\n@test-bot\n</div>", false],
+        ["> @test-bot\n\n**@TEST-BOT**, review", true],
+        ["@test-botx hi", false],
+        ["@test-bot-extra", false],
+        ["mail jane@test-bot.com", false],
+        ["@777 please review", true],
+        ["`@777`", false],
+      ] as const)(`sets isMention for ${eventType}: %j`, async (body, expected) => {
+        const message = await dispatchComment(eventType, body);
+
+        expect(message.isMention).toBe(expected);
+        expect(message.formatted).toEqual(parseMarkdown(body));
+      });
+    }
 
     const verbatimBodies = [
       ["a maximum-length (65,536-character) body", "`x` ".repeat(16_384)],
