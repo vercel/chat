@@ -916,7 +916,12 @@ describe("handleWebhook - interactive payloads", () => {
       "application/x-www-form-urlencoded"
     );
     const [event] = vi.mocked(chat.processModalSubmit).mock.calls[0];
-    expect(event.values).toEqual({ notes: "", region: "iad1" });
+    expect(event.values).toEqual({
+      constructor: "Acme",
+      notes: "",
+      prototype: "v2",
+      region: "iad1",
+    });
     expect(event.multiValues).toEqual({
       projects: ["web,docs", "api"],
       options: [],

@@ -41,6 +41,20 @@
               "value": "iad1"
             }
           }
+        },
+        "e": {
+          "constructor": {
+            "type": "plain_text_input",
+            "value": "Acme"
+          }
+        },
+        "f": {
+          "prototype": {
+            "type": "static_select",
+            "selected_option": {
+              "value": "v2"
+            }
+          }
         }
       }
     }

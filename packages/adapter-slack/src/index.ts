@@ -1004,7 +1004,7 @@ interface SlackWebhookPayload {
   type: string;
 }
 
-const RESERVED_STATE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const RESERVED_ACTION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 interface SlackBlockStateInput {
   selected_date?: string | null;
@@ -1057,11 +1057,12 @@ function extractSlackStateValues(
       continue;
     }
     for (const [actionId, input] of Object.entries(blockValues)) {
-      if (
-        RESERVED_STATE_KEYS.has(actionId) ||
-        !input ||
-        typeof input !== "object"
-      ) {
+      // Modal submissions have always accepted constructor and prototype as field IDs.
+      const reserved =
+        mode === "action"
+          ? RESERVED_ACTION_KEYS.has(actionId)
+          : actionId === "__proto__";
+      if (reserved || !input || typeof input !== "object") {
         continue;
       }
       const selected = selectedOptionValues(input.selected_options);
@@ -2789,7 +2790,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       const selected = selectedOptionValues(action.selected_options);
       if (
         selected !== undefined &&
-        !RESERVED_STATE_KEYS.has(action.action_id) &&
+        !RESERVED_ACTION_KEYS.has(action.action_id) &&
         !state.ambiguous.has(action.action_id)
       ) {
         multiValues[action.action_id] = selected;
