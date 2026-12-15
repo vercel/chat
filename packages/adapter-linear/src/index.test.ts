@@ -1,6 +1,7 @@
 import type { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac } from "node:crypto";
 import { ValidationError } from "@chat-adapter/shared";
+import { createMemoryState } from "@chat-adapter/state-memory";
 import {
   connectWebhookContract,
   createMockChatInstance,
@@ -14,7 +15,7 @@ import {
   type LinearClient,
   RatelimitedLinearError,
 } from "@linear/sdk";
-import { Chat, type Message, parseMarkdown } from "chat";
+import { Chat, type Message, parseMarkdown, type Thread } from "chat";
 import { createChatTools } from "chat/ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import stopEvent from "../fixtures/agent-session-stop.json";
@@ -29,6 +30,8 @@ import { createLinearAdapter, LinearAdapter } from "./index";
 const WEBHOOK_SECRET = "test-webhook-secret";
 const BYTES_32_PATTERN = /32 bytes/;
 const NO_LINEAR_TOKEN_PATTERN = /No Linear access token available/;
+const NO_INSTALLATION_CONTEXT_PATTERN =
+  /No Linear installation context available/;
 const ISSUE_UUID = "2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9";
 
 afterEach(() => {
@@ -452,6 +455,7 @@ function createAgentSessionPayload(overrides?: {
     agentSession: {
       id: overrides?.sessionId ?? "agent-session-1",
       appUserId: overrides?.appUserId ?? "bot-user-id",
+      createdAt: "2025-06-01T12:00:00.000Z",
       issueId: overrides?.issueId ?? "issue-123",
       commentId: overrides?.commentId ?? "comment-root",
       sourceCommentId,
@@ -1497,116 +1501,6 @@ describe("handleWebhook - agent session events", () => {
     expect(message.text).toBe("Can you elaborate?");
   });
 
-  it("stops a locked turn from another Chat instance without starting a new mention", async () => {
-    const state = createMockState();
-    const logger = createMockLogger();
-    const createBot = () =>
-      new Chat({
-        adapters: {
-          linear: createMultiTenantAdapter(logger, "agent-sessions"),
-        },
-        state,
-        logger,
-        userName: "test-bot",
-      });
-    const worker = createBot();
-    const receiver = createBot();
-    const stopped = vi.fn();
-    receiver.onAgentSessionStopped(stopped);
-    const mention = vi.fn();
-    receiver.onNewMention(mention);
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let signal: AbortSignal | undefined;
-    worker.onNewMention(async (thread) => {
-      signal = thread.signal;
-      await pending;
-    });
-    const tasks: Promise<unknown>[] = [];
-    const options = { waitUntil: (task: Promise<unknown>) => tasks.push(task) };
-    await worker.initialize();
-    await receiver.initialize();
-    try {
-      await worker
-        .getAdapter("linear")
-        .setInstallation("org-123", createInstallation());
-      const start = JSON.stringify(createAgentSessionPayload());
-      await worker.webhooks.linear(
-        buildWebhookRequest(start, signPayload(start)),
-        options
-      );
-      await vi.waitFor(() => expect(signal?.aborted).toBe(false));
-
-      const body = JSON.stringify({
-        ...stopEvent,
-        webhookTimestamp: Date.now(),
-      });
-      const response = await receiver.webhooks.linear(
-        buildWebhookRequest(body, signPayload(body)),
-        options
-      );
-      expect(response.status).toBe(200);
-      await vi.waitFor(() => expect(signal?.aborted).toBe(true));
-      expect(stopped).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          threadId: "linear:issue-123:s:agent-session-1",
-          channelId: "linear:issue-123",
-          userId: "user-456",
-        })
-      );
-    } finally {
-      release();
-      await Promise.all(tasks);
-      await worker.shutdown();
-      await receiver.shutdown();
-    }
-    expect(mention).not.toHaveBeenCalled();
-  });
-
-  it("dispatches a stop outside the message path even if cancellation fails", async () => {
-    const adapter = createMultiTenantAdapter(
-      createMockLogger(),
-      "agent-sessions"
-    );
-    const chat = createMockChatInstance();
-    await adapter.initialize(chat);
-    await adapter.setInstallation("org-123", createInstallation());
-    vi.mocked(chat.abortTurn).mockRejectedValueOnce(
-      new Error("State unavailable")
-    );
-    const body = JSON.stringify({ ...stopEvent, webhookTimestamp: Date.now() });
-    const tasks: Promise<unknown>[] = [];
-    await adapter.handleWebhook(buildWebhookRequest(body, signPayload(body)), {
-      waitUntil: (task) => tasks.push(task),
-    });
-    await Promise.all(tasks);
-    expect(chat.abortTurn).toHaveBeenCalledWith(
-      "linear:issue-123:s:agent-session-1"
-    );
-    expect(chat.processAgentSessionStopped).toHaveBeenCalledTimes(1);
-    expect(chat.processMessage).not.toHaveBeenCalled();
-  });
-
-  it("ignores stop signals for another bot", async () => {
-    const adapter = createMultiTenantAdapter(
-      createMockLogger(),
-      "agent-sessions"
-    );
-    const chat = createMockChatInstance();
-    await adapter.initialize(chat);
-    await adapter.setInstallation(
-      "org-123",
-      createInstallation({ botUserId: "another-bot" })
-    );
-    const body = JSON.stringify({ ...stopEvent, webhookTimestamp: Date.now() });
-    await adapter.handleWebhook(buildWebhookRequest(body, signPayload(body)));
-    expect(chat.abortTurn).not.toHaveBeenCalled();
-    expect(chat.processAgentSessionStopped).not.toHaveBeenCalled();
-    expect(chat.processMessage).not.toHaveBeenCalled();
-  });
-
   it("routes prompted events without a source comment", async () => {
     const logger = createMockLogger();
     const adapter = createWebhookAdapter(logger, "agent-sessions");
@@ -1826,6 +1720,1041 @@ describe("handleWebhook - agent session events", () => {
 // =============================================================================
 // Webhook - reaction handling
 // =============================================================================
+
+describe("agent session stop requests", () => {
+  const SESSION_THREAD = "linear:issue-123:s:agent-session-1";
+  const OTHER_SESSION_THREAD = "linear:issue-999:s:other-session";
+  const PROMPT_SKIPPED =
+    "Linear prompt skipped because the session was stopped after it was sent";
+
+  /**
+   * Chat instances that share one state adapter, as separate serverless
+   * instances do. Each adapter writes to the same recorded Linear client.
+   */
+  function createStopHarness(
+    config: {
+      concurrency?: ConstructorParameters<typeof Chat>[0]["concurrency"];
+      state?: ReturnType<typeof createMemoryState>;
+    } = {}
+  ) {
+    const state = config.state ?? createMemoryState();
+    const enqueue = vi.spyOn(state, "enqueue");
+    const logger = createMockLogger();
+    const createAgentActivity = vi.fn(
+      async (input: { content: Record<string, unknown> }) =>
+        createMockAgentActivityPayload("activity-1", input.content)
+    );
+    const updateAgentSession = vi.fn(async () => ({ success: true }));
+    const bots: Chat[] = [];
+    const tasks: Promise<unknown>[] = [];
+    const options = { waitUntil: (task: Promise<unknown>) => tasks.push(task) };
+
+    const createBot = async (
+      mode: "agent-sessions" | "comments" = "agent-sessions"
+    ) => {
+      const adapter = createMultiTenantAdapter(logger, mode);
+      vi.spyOn(adapter as never, "getClient" as never).mockReturnValue({
+        createAgentActivity,
+        updateAgentSession,
+      } as never);
+      const bot = new Chat({
+        adapters: { linear: adapter },
+        state,
+        logger,
+        userName: "test-bot",
+        ...(config.concurrency ? { concurrency: config.concurrency } : {}),
+      });
+      await bot.initialize();
+      if (bots.length === 0) {
+        await adapter.setInstallation("org-123", createInstallation());
+      }
+      bots.push(bot);
+      return bot;
+    };
+
+    const deliver = async (
+      bot: Chat,
+      payload: object,
+      webhookOptions: Record<string, unknown> = {}
+    ) => {
+      const body = JSON.stringify({ ...payload, webhookTimestamp: Date.now() });
+      const response = await bot.webhooks.linear(
+        buildWebhookRequest(body, signPayload(body)),
+        { ...options, ...webhookOptions }
+      );
+      if (response.status !== 200) {
+        throw new Error(`Webhook was rejected with ${response.status}`);
+      }
+    };
+
+    const settle = async () => {
+      let settled = 0;
+      while (settled < tasks.length) {
+        settled = tasks.length;
+        await Promise.allSettled(tasks);
+      }
+    };
+
+    const shutdown = async () => {
+      await settle();
+      for (const bot of bots) {
+        await bot.shutdown();
+      }
+    };
+
+    /** Bodies of the `response` activities written to the session. */
+    const responses = () =>
+      createAgentActivity.mock.calls
+        .map(([input]) => input.content)
+        .filter((content) => content.type === "response")
+        .map((content) => content.body);
+
+    return {
+      createAgentActivity,
+      createBot,
+      deliver,
+      enqueue,
+      logger,
+      responses,
+      settle,
+      shutdown,
+      state,
+      tasks,
+      updateAgentSession,
+    };
+  }
+
+  /** A follow-up prompt in the session, created at the given Linear time. */
+  function promptAt(id: string, createdAt: string) {
+    const payload = createAgentSessionPayload({
+      action: "prompted",
+      activityId: id,
+      sourceCommentId: null,
+    });
+    return {
+      ...payload,
+      createdAt,
+      agentActivity: {
+        ...payload.agentActivity,
+        createdAt,
+        updatedAt: createdAt,
+      },
+    };
+  }
+
+  /** Resolves when the signal aborts, with the abort reason as the rejection. */
+  function untilAborted(signal: AbortSignal): Promise<never> {
+    return new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      });
+    });
+  }
+
+  it("stops a locked turn from another Chat instance without starting a new mention", async () => {
+    const harness = createStopHarness();
+    const worker = await harness.createBot();
+    const receiver = await harness.createBot();
+    const stopped = vi.fn();
+    receiver.onAgentSessionStopped(stopped);
+    const mention = vi.fn();
+    receiver.onNewMention(mention);
+    let signal: AbortSignal | undefined;
+    worker.onNewMention(async (thread) => {
+      signal = thread.signal;
+      await untilAborted(thread.signal);
+    });
+    try {
+      await harness.deliver(worker, createAgentSessionPayload());
+      await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+
+      await harness.deliver(receiver, stopEvent);
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+      expect(stopped).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          threadId: SESSION_THREAD,
+          channelId: "linear:issue-123",
+          streamingMessageTs: [],
+          threadTs: "",
+          userId: "user-456",
+        })
+      );
+    } finally {
+      await harness.shutdown();
+    }
+    expect(mention).not.toHaveBeenCalled();
+    expect(harness.logger.error).not.toHaveBeenCalled();
+  });
+
+  it("skips a debounced prompt when the stop arrives before its turn starts", async () => {
+    const harness = createStopHarness({
+      concurrency: { strategy: "debounce", debounceMs: 200 },
+    });
+    const bot = await harness.createBot();
+    const mention = vi.fn();
+    bot.onNewMention(mention);
+    const stopped = vi.fn();
+    bot.onAgentSessionStopped(stopped);
+    try {
+      await harness.deliver(bot, createAgentSessionPayload());
+      await vi.waitFor(() => expect(harness.enqueue).toHaveBeenCalledTimes(1));
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(stopped).toHaveBeenCalledTimes(1);
+    expect(mention).not.toHaveBeenCalled();
+    expect(harness.logger.info).toHaveBeenCalledWith(
+      PROMPT_SKIPPED,
+      expect.objectContaining({ agentSessionId: "agent-session-1" })
+    );
+  });
+
+  it("ends a stopped turn without an error and skips prompts queued before the stop", async () => {
+    const harness = createStopHarness({ concurrency: "queue" });
+    const worker = await harness.createBot();
+    const receiver = await harness.createBot();
+    const handled: string[] = [];
+    worker.onNewMention(async (thread, message) => {
+      handled.push(message.text);
+      if (handled.length === 1) {
+        await untilAborted(thread.signal);
+      }
+    });
+    try {
+      await harness.deliver(
+        worker,
+        createAgentSessionPayload({ sourceCommentBody: "first" })
+      );
+      await vi.waitFor(() => expect(handled).toEqual(["first"]));
+      await harness.deliver(worker, {
+        ...promptAt("queued", "2025-06-01T12:00:05.000Z"),
+      });
+      await vi.waitFor(() => expect(harness.enqueue).toHaveBeenCalledTimes(1));
+
+      await harness.deliver(receiver, stopEvent);
+      await vi.waitFor(() =>
+        expect(harness.logger.info).toHaveBeenCalledWith(
+          PROMPT_SKIPPED,
+          expect.objectContaining({ messageId: "queued" })
+        )
+      );
+
+      const later = promptAt("later", "2026-01-01T12:00:02.000Z");
+      later.agentActivity.content.body = "after the stop";
+      await harness.deliver(worker, later);
+      await vi.waitFor(() =>
+        expect(handled).toEqual(["first", "after the stop"])
+      );
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.logger.error).not.toHaveBeenCalled();
+  });
+
+  it("leaves a prompt running when the stop was sent before it", async () => {
+    const harness = createStopHarness();
+    const worker = await harness.createBot();
+    const receiver = await harness.createBot();
+    const stopped = vi.fn();
+    receiver.onAgentSessionStopped(stopped);
+    let signal: AbortSignal | undefined;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    worker.onNewMention(async (thread) => {
+      signal = thread.signal;
+      await held;
+    });
+    try {
+      // The stop fixture's activity was created at 2026-01-01T12:00:01.000Z.
+      await harness.deliver(
+        worker,
+        promptAt("newer", "2026-01-01T12:00:02.000Z")
+      );
+      await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+
+      // Linear built this delivery after the prompt. The activity time decides.
+      await harness.deliver(receiver, {
+        ...stopEvent,
+        createdAt: "2026-01-01T12:00:05.000Z",
+      });
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+      // Longer than two of Chat's 250 ms cancellation polls.
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(signal?.aborted).toBe(false);
+      // Every stop request is acknowledged, including one that cancels nothing.
+      expect(harness.responses()).toEqual(["Stopped."]);
+    } finally {
+      release();
+      await harness.shutdown();
+    }
+  });
+
+  it("stops every turn running in the session from another Chat instance", async () => {
+    const harness = createStopHarness({ concurrency: "concurrent" });
+    const worker = await harness.createBot();
+    const receiver = await harness.createBot();
+    const signals: AbortSignal[] = [];
+    worker.onNewMention(async (thread) => {
+      signals.push(thread.signal);
+      await untilAborted(thread.signal);
+    });
+    try {
+      await harness.deliver(worker, createAgentSessionPayload());
+      await harness.deliver(
+        worker,
+        promptAt("second", "2025-06-01T12:00:05.000Z")
+      );
+      await vi.waitFor(() => expect(signals).toHaveLength(2));
+
+      await harness.deliver(receiver, stopEvent);
+      await vi.waitFor(() =>
+        expect(signals.map((signal) => signal.aborted)).toEqual([true, true])
+      );
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.logger.error).not.toHaveBeenCalled();
+  });
+
+  it("handles a redelivered stop once and a second stop separately", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const stopped = vi.fn();
+    bot.onAgentSessionStopped(stopped);
+    try {
+      await harness.deliver(bot, stopEvent);
+      await harness.deliver(bot, stopEvent);
+      await harness.settle();
+      expect(stopped).toHaveBeenCalledTimes(1);
+      expect(harness.responses()).toEqual(["Stopped."]);
+
+      await harness.deliver(bot, {
+        ...stopEvent,
+        agentActivity: { ...stopEvent.agentActivity, id: "stop-2" },
+      });
+    } finally {
+      await harness.shutdown();
+    }
+    expect(stopped).toHaveBeenCalledTimes(2);
+  });
+
+  it("posts a final response when no stop handler replies", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    try {
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.createAgentActivity).toHaveBeenCalledExactlyOnceWith({
+      agentSessionId: "agent-session-1",
+      content: { type: "response", body: "Stopped." },
+    });
+  });
+
+  it("leaves the final response to a stop handler that posts one", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    bot.onAgentSessionStopped(async ({ threadId }) => {
+      await bot.thread(threadId).post("Cancelled at your request.");
+    });
+    try {
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toEqual(["Cancelled at your request."]);
+  });
+
+  it.each([
+    ["a post", (thread: Thread) => thread.post("Late answer")],
+    ["a typing update", (thread: Thread) => thread.startTyping("Working")],
+    [
+      "a streamed task",
+      (thread: Thread) =>
+        thread.post(
+          (async function* () {
+            yield {
+              type: "task_update" as const,
+              id: "task",
+              title: "Search",
+              status: "in_progress" as const,
+            };
+          })()
+        ),
+    ],
+    [
+      "a streamed failed task",
+      (thread: Thread) =>
+        thread.post(
+          (async function* () {
+            yield {
+              type: "task_update" as const,
+              id: "task",
+              title: "Search",
+              status: "error" as const,
+              output: "Failed",
+            };
+          })()
+        ),
+    ],
+    [
+      "a streamed plan",
+      (thread: Thread) =>
+        thread.post(
+          (async function* () {
+            yield { type: "plan_update" as const, title: "Next" };
+          })()
+        ),
+    ],
+  ])("rejects %s from the stopped turn before Chat polls for the stop", async (_name, write) => {
+    const harness = createStopHarness();
+    const worker = await harness.createBot();
+    const receiver = await harness.createBot();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = false;
+    let abortedBeforeWrite: boolean | undefined;
+    let outcome: Promise<unknown> | undefined;
+    worker.onNewMention(async (thread) => {
+      started = true;
+      await held;
+      abortedBeforeWrite = thread.signal.aborted;
+      outcome = write(thread);
+      await outcome;
+    });
+    try {
+      await harness.deliver(worker, createAgentSessionPayload());
+      await vi.waitFor(() => expect(started).toBe(true));
+      await harness.deliver(receiver, stopEvent);
+      await vi.waitFor(() => expect(harness.responses()).toEqual(["Stopped."]));
+      release();
+      await vi.waitFor(() => expect(outcome).toBeDefined());
+      await expect(outcome).rejects.toMatchObject({ name: "AbortError" });
+    } finally {
+      release();
+      await harness.shutdown();
+    }
+    // Chat's poll had not reached the turn, so the adapter read the stop itself.
+    expect(abortedBeforeWrite).toBe(false);
+    expect(harness.createAgentActivity).toHaveBeenCalledTimes(1);
+    expect(harness.updateAgentSession).not.toHaveBeenCalled();
+    expect(harness.logger.error).not.toHaveBeenCalled();
+  });
+
+  it("rejects a write the stopped turn starts after its handler returns", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    let late: Promise<unknown> | undefined;
+    let started = false;
+    bot.onNewMention(async (thread) => {
+      started = true;
+      await untilAborted(thread.signal).catch(() => undefined);
+      setTimeout(() => {
+        late = thread.post("Late answer");
+        late.catch(() => undefined);
+      }, 20);
+    });
+    try {
+      await harness.deliver(bot, createAgentSessionPayload());
+      await vi.waitFor(() => expect(started).toBe(true));
+      await harness.deliver(bot, stopEvent);
+      await vi.waitFor(() => expect(late).toBeDefined());
+      await expect(late).rejects.toMatchObject({ name: "AbortError" });
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toEqual(["Stopped."]);
+  });
+
+  it.each([
+    ["a new session", "comment-root", () => createAgentSessionPayload()],
+    [
+      "a follow-up prompt",
+      "early",
+      () => promptAt("early", "2025-06-01T12:00:05.000Z"),
+    ],
+  ])("stops %s whose delivery was built after the stop", async (_name, messageId, prompt) => {
+    const harness = createStopHarness({
+      concurrency: { strategy: "debounce", debounceMs: 200 },
+    });
+    const bot = await harness.createBot();
+    const mention = vi.fn();
+    bot.onNewMention(mention);
+    try {
+      // The prompt predates the stop fixture. Only the delivery is later.
+      await harness.deliver(bot, {
+        ...prompt(),
+        createdAt: "2026-01-01T12:00:05.000Z",
+      });
+      await vi.waitFor(() => expect(harness.enqueue).toHaveBeenCalledTimes(1));
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(mention).not.toHaveBeenCalled();
+    expect(harness.logger.info).toHaveBeenCalledWith(
+      PROMPT_SKIPPED,
+      expect.objectContaining({ messageId })
+    );
+  });
+
+  it("stops a prompt created in the same millisecond as the stop", async () => {
+    const harness = createStopHarness();
+    const worker = await harness.createBot();
+    const receiver = await harness.createBot();
+    let signal: AbortSignal | undefined;
+    worker.onNewMention(async (thread) => {
+      signal = thread.signal;
+      await untilAborted(thread.signal);
+    });
+    try {
+      await harness.deliver(
+        worker,
+        promptAt("same", stopEvent.agentActivity.createdAt)
+      );
+      await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+      await harness.deliver(receiver, stopEvent);
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    } finally {
+      await harness.shutdown();
+    }
+  });
+
+  it("stops a prompt that has no usable timestamp", async () => {
+    const harness = createStopHarness();
+    const worker = await harness.createBot();
+    const receiver = await harness.createBot();
+    let signal: AbortSignal | undefined;
+    let sent: number | undefined;
+    worker.onNewMention(async (thread, message) => {
+      signal = thread.signal;
+      sent = message.metadata.dateSent.getTime();
+      await untilAborted(thread.signal);
+    });
+    const stoppedAt = new Date(Date.now() + 60_000).toISOString();
+    try {
+      await harness.deliver(worker, promptAt("undated", "not a date"));
+      await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+      expect(sent).toBeNaN();
+      await harness.deliver(receiver, {
+        ...stopEvent,
+        agentActivity: { ...stopEvent.agentActivity, createdAt: stoppedAt },
+      });
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("dates a new session by its delivery when the session has no creation time", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    let sent: string | undefined;
+    bot.onNewMention((_thread, message) => {
+      sent = message.metadata.dateSent.toISOString();
+    });
+    const payload = createAgentSessionPayload();
+    const { createdAt: _createdAt, ...agentSession } = payload.agentSession;
+    try {
+      await harness.deliver(bot, { ...payload, agentSession });
+      await vi.waitFor(() => expect(sent).toBe("2025-06-01T12:00:00.000Z"));
+    } finally {
+      await harness.shutdown();
+    }
+  });
+
+  it("orders a stop by its delivery time when the activity has no timestamp", async () => {
+    const harness = createStopHarness({
+      concurrency: { strategy: "debounce", debounceMs: 200 },
+    });
+    const bot = await harness.createBot();
+    const mention = vi.fn();
+    bot.onNewMention(mention);
+    const { createdAt: _createdAt, ...activity } = stopEvent.agentActivity;
+    try {
+      await harness.deliver(bot, createAgentSessionPayload());
+      await vi.waitFor(() => expect(harness.enqueue).toHaveBeenCalledTimes(1));
+      await harness.deliver(bot, { ...stopEvent, agentActivity: activity });
+    } finally {
+      await harness.shutdown();
+    }
+    expect(mention).not.toHaveBeenCalled();
+    expect(harness.logger.info).toHaveBeenCalledWith(
+      PROMPT_SKIPPED,
+      expect.objectContaining({ messageId: "comment-root" })
+    );
+  });
+
+  it("ends a stopped turn quietly when its handler throws another abort error", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    let thrown: unknown;
+    let started = false;
+    bot.onNewMention(async (thread) => {
+      started = true;
+      await untilAborted(thread.signal).catch(() => undefined);
+      thrown = new DOMException("The model request was aborted", "AbortError");
+      throw thrown;
+    });
+    try {
+      await harness.deliver(bot, createAgentSessionPayload());
+      await vi.waitFor(() => expect(started).toBe(true));
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(thrown).toBeInstanceOf(DOMException);
+    expect(harness.responses()).toEqual(["Stopped."]);
+    expect(harness.logger.error).not.toHaveBeenCalled();
+  });
+
+  it("reports an unrelated error from a stopped turn", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const failure = new TypeError("Cannot read the tool result");
+    let started = false;
+    bot.onNewMention(async (thread) => {
+      started = true;
+      await untilAborted(thread.signal).catch(() => undefined);
+      throw failure;
+    });
+    try {
+      await harness.deliver(bot, createAgentSessionPayload());
+      await vi.waitFor(() => expect(started).toBe(true));
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.logger.error).toHaveBeenCalledWith(
+      "Message processing error",
+      expect.objectContaining({ error: failure })
+    );
+  });
+
+  it("counts a streamed reply from the stop handler as the final response", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    bot.onAgentSessionStopped(async ({ threadId }) => {
+      await bot.thread(threadId).post(
+        (async function* () {
+          yield "Cancelled at your request.";
+        })()
+      );
+    });
+    try {
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toEqual(["Cancelled at your request."]);
+  });
+
+  it("reports an abort error thrown by a turn that was not stopped", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const failure = new DOMException(
+      "The model request was aborted",
+      "AbortError"
+    );
+    bot.onNewMention(() => {
+      throw failure;
+    });
+    try {
+      await harness.deliver(bot, createAgentSessionPayload());
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.logger.error).toHaveBeenCalledWith(
+      "Message processing error",
+      expect.objectContaining({ error: failure })
+    );
+  });
+
+  it("lets a stopped turn write to a different session", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    let started = false;
+    let outcome: Promise<unknown> | undefined;
+    bot.onNewMention(async (thread) => {
+      started = true;
+      await untilAborted(thread.signal).catch(() => undefined);
+      outcome = bot.thread(OTHER_SESSION_THREAD).post("Elsewhere");
+      await outcome;
+    });
+    try {
+      await harness.deliver(bot, createAgentSessionPayload());
+      await vi.waitFor(() => expect(started).toBe(true));
+      await harness.deliver(bot, stopEvent);
+      await vi.waitFor(() => expect(outcome).toBeDefined());
+      await expect(outcome).resolves.toBeDefined();
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toContain("Elsewhere");
+  });
+
+  it("still posts the final response when the stop handler replies in another session", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    bot.onAgentSessionStopped(async () => {
+      await bot.thread(OTHER_SESSION_THREAD).post("Note");
+    });
+    try {
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toEqual(["Note", "Stopped."]);
+  });
+
+  it.each([
+    ["post", "Cancelled." as const],
+    [
+      "stream",
+      (async function* () {
+        yield "Cancelled.";
+      })(),
+    ],
+  ])("still posts the final response when the stop handler's %s fails", async (_name, reply) => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    harness.createAgentActivity.mockRejectedValueOnce(
+      new Error("Linear is unavailable")
+    );
+    bot.onAgentSessionStopped(async ({ threadId }) => {
+      await bot.thread(threadId).post(reply);
+    });
+    try {
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toEqual(["Cancelled.", "Stopped."]);
+  });
+
+  it("runs the handler when the turn cannot be bound to stop requests", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const mention = vi.fn();
+    bot.onNewMention(mention);
+    const get = harness.state.get.bind(harness.state);
+    vi.spyOn(harness.state, "get").mockImplementation(async (key: string) => {
+      if (key.startsWith("abort-scope:")) {
+        throw new Error("State unavailable");
+      }
+      return await get(key);
+    });
+    try {
+      await harness.deliver(bot, createAgentSessionPayload());
+    } finally {
+      await harness.shutdown();
+    }
+    expect(mention).toHaveBeenCalledTimes(1);
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      "Could not bind Linear turn to stop requests",
+      expect.objectContaining({ agentSessionId: "agent-session-1" })
+    );
+  });
+
+  it("writes when the stop state cannot be read", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    let fail = false;
+    const get = harness.state.get.bind(harness.state);
+    vi.spyOn(harness.state, "get").mockImplementation(async (key: string) => {
+      if (fail && key.startsWith("abort-scope:")) {
+        throw new Error("State unavailable");
+      }
+      return await get(key);
+    });
+    bot.onNewMention(async (thread) => {
+      fail = true;
+      await thread.post("Answer");
+    });
+    try {
+      await harness.deliver(bot, createAgentSessionPayload());
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toEqual(["Answer"]);
+    expect(harness.logger.error).not.toHaveBeenCalled();
+  });
+
+  it("cancels the active turn when the stop cannot be recorded", async () => {
+    const harness = createStopHarness();
+    const worker = await harness.createBot();
+    const receiver = await harness.createBot();
+    let signal: AbortSignal | undefined;
+    worker.onNewMention(async (thread) => {
+      signal = thread.signal;
+      await untilAborted(thread.signal);
+    });
+    try {
+      await harness.deliver(worker, createAgentSessionPayload());
+      await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+      vi.spyOn(harness.state, "setMax").mockRejectedValueOnce(
+        new Error("State unavailable")
+      );
+      await harness.deliver(receiver, stopEvent);
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      "Could not record Linear stop request",
+      expect.objectContaining({ threadId: SESSION_THREAD })
+    );
+    expect(harness.responses()).toEqual(["Stopped."]);
+  });
+
+  it("handles a stop when its delivery cannot be deduplicated", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const stopped = vi.fn();
+    bot.onAgentSessionStopped(stopped);
+    vi.spyOn(harness.state, "setIfNotExists").mockRejectedValueOnce(
+      new Error("State unavailable")
+    );
+    try {
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(stopped).toHaveBeenCalledTimes(1);
+    expect(harness.responses()).toEqual(["Stopped."]);
+  });
+
+  it.each([
+    [true, "rejects"],
+    [false, "resolves"],
+  ] as const)("with propagateHandlerErrors %s, a failed final response %s the background task", async (propagateHandlerErrors) => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const failure = new Error("Linear is unavailable");
+    harness.createAgentActivity.mockRejectedValueOnce(failure);
+    await harness.deliver(bot, stopEvent, { propagateHandlerErrors });
+    const [result] = await Promise.allSettled(harness.tasks);
+    await harness.shutdown();
+    expect(result).toEqual(
+      propagateHandlerErrors
+        ? { status: "rejected", reason: failure }
+        : { status: "fulfilled", value: undefined }
+    );
+    expect(harness.logger.error).toHaveBeenCalledWith(
+      "Failed to process Linear stop event",
+      expect.objectContaining({ error: failure, threadId: SESSION_THREAD })
+    );
+  });
+
+  it("dispatches comment mentions when the adapter is not in agent-sessions mode", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot("comments");
+    const texts: string[] = [];
+    bot.onNewMention((_thread, message) => {
+      texts.push(message.text);
+    });
+    try {
+      await harness.deliver(
+        bot,
+        createCommentPayload({ body: "@test-bot summarize this issue" })
+      );
+      await vi.waitFor(() =>
+        expect(texts).toEqual(["@test-bot summarize this issue"])
+      );
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.logger.error).not.toHaveBeenCalled();
+  });
+
+  it("falls back to cancelling the active turn when the state adapter has no setMax", async () => {
+    const state = createMemoryState();
+    Object.defineProperty(state, "setMax", { value: undefined });
+    const harness = createStopHarness({ state });
+    const worker = await harness.createBot();
+    const receiver = await harness.createBot();
+    let signal: AbortSignal | undefined;
+    worker.onNewMention(async (thread) => {
+      signal = thread.signal;
+      await untilAborted(thread.signal);
+    });
+    try {
+      await harness.deliver(worker, createAgentSessionPayload());
+      await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+      await harness.deliver(receiver, stopEvent);
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toEqual(["Stopped."]);
+    expect(harness.logger.error).not.toHaveBeenCalled();
+  });
+
+  it("requires an installation to cancel a turn outside a webhook", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    let signal: AbortSignal | undefined;
+    bot.onNewMention(async (thread) => {
+      signal = thread.signal;
+      await untilAborted(thread.signal);
+    });
+    try {
+      await harness.deliver(bot, createAgentSessionPayload());
+      await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+
+      await expect(bot.abortTurn(SESSION_THREAD)).rejects.toThrow(
+        NO_INSTALLATION_CONTEXT_PATTERN
+      );
+      expect(signal?.aborted).toBe(false);
+
+      await bot
+        .getAdapter("linear")
+        .withInstallation("org-123", () => bot.abortTurn(SESSION_THREAD));
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      await harness.shutdown();
+    }
+  });
+
+  it("still acknowledges a stop when cancellation fails", async () => {
+    const logger = createMockLogger();
+    const adapter = createMultiTenantAdapter(logger, "agent-sessions");
+    const createAgentActivity = vi.fn(
+      async (input: { content: Record<string, unknown> }) =>
+        createMockAgentActivityPayload("activity-1", input.content)
+    );
+    vi.spyOn(adapter as never, "getClient" as never).mockReturnValue({
+      createAgentActivity,
+    } as never);
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+    await adapter.setInstallation("org-123", createInstallation());
+    vi.mocked(chat.abortTurn).mockRejectedValueOnce(
+      new Error("State unavailable")
+    );
+    const body = JSON.stringify({ ...stopEvent, webhookTimestamp: Date.now() });
+    const tasks: Promise<unknown>[] = [];
+    await adapter.handleWebhook(buildWebhookRequest(body, signPayload(body)), {
+      waitUntil: (task) => tasks.push(task),
+    });
+    await Promise.all(tasks);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Failed to abort Linear agent session",
+      expect.objectContaining({ threadId: SESSION_THREAD })
+    );
+    expect(chat.processAgentSessionStopped).toHaveBeenCalledTimes(1);
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(createAgentActivity).toHaveBeenCalledExactlyOnceWith({
+      agentSessionId: "agent-session-1",
+      content: { type: "response", body: "Stopped." },
+    });
+  });
+
+  it("scopes concurrency by organization only for multi-tenant agent sessions", async () => {
+    expect(
+      createWebhookAdapter(
+        createMockLogger(),
+        "agent-sessions"
+      ).getConcurrencyScope()
+    ).toBeUndefined();
+    expect(
+      createMultiTenantAdapter(
+        createMockLogger(),
+        "comments"
+      ).getConcurrencyScope()
+    ).toBeUndefined();
+
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const adapter = bot.getAdapter("linear");
+    try {
+      await expect(
+        adapter.withInstallation("org-123", () => adapter.getConcurrencyScope())
+      ).resolves.toBe("org-123");
+    } finally {
+      await harness.shutdown();
+    }
+  });
+
+  it("handles a stop that carries the issue as a nested object", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const stopped = vi.fn();
+    bot.onAgentSessionStopped(stopped);
+    const { issueId: _issueId, ...agentSession } = stopEvent.agentSession;
+    try {
+      await harness.deliver(bot, {
+        ...stopEvent,
+        agentSession: { ...agentSession, issue: { id: "issue-123" } },
+      });
+    } finally {
+      await harness.shutdown();
+    }
+    expect(stopped).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ threadId: SESSION_THREAD })
+    );
+  });
+
+  it("ignores a stop for a session without an issue", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const stopped = vi.fn();
+    bot.onAgentSessionStopped(stopped);
+    const { issueId: _issueId, ...agentSession } = stopEvent.agentSession;
+    try {
+      await harness.deliver(bot, { ...stopEvent, agentSession });
+    } finally {
+      await harness.shutdown();
+    }
+    expect(stopped).not.toHaveBeenCalled();
+    expect(harness.createAgentActivity).not.toHaveBeenCalled();
+    expect(harness.logger.warn).toHaveBeenCalledWith(
+      "Ignoring Linear stop request without an issue",
+      { agentSessionId: "agent-session-1" }
+    );
+  });
+
+  it("ignores a stop and a prompt for a session that belongs to another app user", async () => {
+    const logger = createMockLogger();
+    const adapter = createMultiTenantAdapter(logger, "agent-sessions");
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+    await adapter.setInstallation(
+      "org-123",
+      createInstallation({ botUserId: "another-bot" })
+    );
+    const events = [
+      stopEvent,
+      createAgentSessionPayload({ action: "prompted" }),
+    ];
+    for (const event of events) {
+      const body = JSON.stringify({ ...event, webhookTimestamp: Date.now() });
+      const response = await adapter.handleWebhook(
+        buildWebhookRequest(body, signPayload(body))
+      );
+      expect(response.status).toBe(200);
+    }
+    expect(chat.abortTurn).not.toHaveBeenCalled();
+    expect(chat.processAgentSessionStopped).not.toHaveBeenCalled();
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Ignoring agent session event from another bot",
+      {
+        action: "prompted",
+        agentSessionId: "agent-session-1",
+        appUserId: "bot-user-id",
+      }
+    );
+  });
+});
 
 describe("handleWebhook - reaction events", () => {
   it("should log reaction events", async () => {
@@ -4264,7 +5193,7 @@ describe("runtime operations", () => {
     expect(createAgentActivity).not.toHaveBeenCalled();
   });
 
-  it("skips the task and subsequent plan when stopped during a thought", async () => {
+  it("skips the task when stopped during a thought", async () => {
     const adapter = createWebhookAdapter(createMockLogger(), "agent-sessions");
     const controller = new AbortController();
     const createAgentActivity = vi.fn().mockImplementation(async () => {
@@ -4274,8 +5203,7 @@ describe("runtime operations", () => {
         body: "Working",
       });
     });
-    const updateAgentSession = vi.fn();
-    setDefaultClient(adapter, { createAgentActivity, updateAgentSession });
+    setDefaultClient(adapter, { createAgentActivity });
     async function* stream() {
       yield "Working\n";
       yield {
@@ -4284,7 +5212,6 @@ describe("runtime operations", () => {
         title: "Search",
         status: "in_progress" as const,
       };
-      yield { type: "plan_update" as const, title: "Next" };
     }
     await expect(
       adapter.stream("linear:issue-123:s:session-789", stream(), {
@@ -4292,7 +5219,6 @@ describe("runtime operations", () => {
       })
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(createAgentActivity).toHaveBeenCalledTimes(1);
-    expect(updateAgentSession).not.toHaveBeenCalled();
   });
 
   it("stream creates action activities for task updates and returns the final response activity", async () => {

@@ -239,7 +239,7 @@ Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter tre
 - `thread.post(stream)` uses agent activities and session plan updates
 - Session threads are append-only, so `sent.edit()` / `sent.delete()` are not supported there
 
-When a user presses **Stop**, the adapter cancels the active turn and calls `onAgentSessionStopped` instead of treating the request as a message. Pass `thread.signal` to your model and tools. Use the [stop handler](https://chat-sdk.dev/adapters/official/linear#handling-stop-requests) to post a final response.
+When a user presses **Stop**, the adapter cancels every turn in the session whose prompt was sent before the stop and calls `onAgentSessionStopped` instead of treating the request as a message. Pass `thread.signal` to your model and tools. If no stop handler posts to the session, the adapter posts `Stopped.` as the final response. See [Handling stop requests](https://chat-sdk.dev/adapters/official/linear#handling-stop-requests) for queued prompts, streams, and custom responses.
 
 See the [Linear Agents docs](https://linear.app/developers/agents) for full details.
 

@@ -140,6 +140,10 @@ await adapter.withInstallation(organizationId, async () => {
 });
 ```
 
+In `agent-sessions` mode, message deduplication, locks, queues, and turn cancellation are scoped to the organization. To call `bot.abortTurn(threadId)` outside webhook handling, wrap it in `withInstallation()`. Without an installation, message dispatch and cancellation throw `AuthenticationError`.
+
+When you upgrade from a version that didn't scope these keys, restart all workers together. Prompts queued under the previous keys aren't migrated, and old and new workers don't exclude each other.
+
 ### Single-tenant client credentials
 
 Client credentials give the bot an app identity without multi-tenant installs. The adapter fetches and refreshes the token automatically.
@@ -276,17 +280,23 @@ See the [Linear Agents docs](https://linear.app/developers/agents) for full deta
 
 ### Handling stop requests
 
-When a user presses **Stop**, the adapter requests cancellation of the active turn and calls `onAgentSessionStopped` instead of starting another message. Pass `thread.signal` to your model and tools so they stop work when the signal aborts. An interrupted `thread.post(stream)` rejects with `AbortError` instead of posting the buffered text.
+When a user presses **Stop**, the adapter cancels the session's work and calls `onAgentSessionStopped` instead of starting another message. It aborts `thread.signal` for every turn whose prompt was sent before the stop, including a turn running on another instance that shares the same state adapter. A prompt still waiting in a queue or debounce window doesn't start a turn of its own, and the adapter logs each turn it skips at `info` level. Prompts sent after the stop run as usual. If one of them is queued behind a cancelled prompt, its handler still receives the cancelled prompt in [`context.skipped`](/docs/concurrency), as it does for any message the queue collapses.
 
-Use the stop handler to send the [final activity Linear expects](https://linear.app/developers/agent-signals#stop). Posting to the session creates a `response` activity:
+Pass `thread.signal` to your model and tools so they stop work when the signal aborts. From then on, the stopped turn's handler gets an `AbortError` from `thread.post()` and `thread.startTyping()`, and an interrupted `thread.post(stream)` rejects without posting the buffered text. The adapter treats that error as the end of the turn, so your handler doesn't need to catch it. A stream rejects the same way when `bot.abortTurn()` cancels the turn.
+
+Linear expects a [final `response` or `error` activity](https://linear.app/developers/agent-signals#stop) after a stop. The adapter calls `onAgentSessionStopped` once for each stop request, including a stop that arrives after the work it targeted has finished. If no handler posts to the session, the adapter posts `Stopped.` as a `response` activity. To send your own message, post from the handler:
 
 ```typescript
 bot.onAgentSessionStopped(async ({ adapter, threadId }) => {
   if (adapter.name === "linear") {
-    await bot.thread(threadId).post("Stopped.");
+    await bot.thread(threadId).post("Stopped. Mention me to pick this up again.");
   }
 });
 ```
+
+Send that message from the stop handler, not from an `abort` listener on `thread.signal`. A listener runs outside the turn, so its post isn't rejected and the adapter still posts `Stopped.`.
+
+The adapter compares Linear's timestamps for the stop and each prompt through the state adapter's `setMax` method, which the official state adapters implement. With a state adapter that lacks `setMax`, a stop cancels the active turn but doesn't skip prompts that are still queued.
 
 ## Token encryption
 

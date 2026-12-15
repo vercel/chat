@@ -2,24 +2,32 @@
   "type": "AgentSessionEvent",
   "action": "prompted",
   "organizationId": "org-123",
+  "oauthClientId": "oauth-client-123",
   "appUserId": "bot-user-id",
+  "webhookId": "webhook-agent-1",
   "createdAt": "2026-01-01T12:00:01.000Z",
   "agentSession": {
     "id": "agent-session-1",
     "issueId": "issue-123",
     "appUserId": "bot-user-id",
+    "organizationId": "org-123",
     "createdAt": "2026-01-01T12:00:00.000Z",
-    "status": "active"
+    "updatedAt": "2026-01-01T12:00:01.000Z",
+    "status": "active",
+    "type": "commentThread"
   },
   "agentActivity": {
     "id": "stop-1",
     "agentSessionId": "agent-session-1",
     "createdAt": "2026-01-01T12:00:01.000Z",
+    "updatedAt": "2026-01-01T12:00:01.000Z",
     "signal": "stop",
     "content": { "type": "prompt", "body": "Stop" },
+    "userId": "user-456",
     "user": {
       "id": "user-456",
       "name": "Test User",
+      "email": "test.user@example.com",
       "url": "https://linear.app/test/profiles/test-user"
     }
   }

@@ -367,10 +367,10 @@ For button clicks, slash commands, and modal forms, see the dedicated guides:
 ## Handling agent session stop requests
 
 `onAgentSessionStopped` fires when a user stops a Slack or Linear agent session.
-Pass `thread.signal` to your model and tools so they can cancel work. On Linear,
-[post a final response](/adapters/official/linear#handling-stop-requests) from
-this handler. On Slack, Chat SDK moves the session out of `processing` before
-calling your handler.
+Pass `thread.signal` to your model and tools so they can cancel work. On Slack,
+Chat SDK moves the session out of `processing` before calling your handler. On
+Linear, the adapter posts `Stopped.` unless your handler
+[posts a final response](/adapters/official/linear#handling-stop-requests).
 
 ```typescript title="lib/bot.ts" lineNumbers
 bot.onAgentSessionStopped(async (event) => {

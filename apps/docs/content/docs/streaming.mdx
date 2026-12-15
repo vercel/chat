@@ -62,10 +62,11 @@ bot.onNewMention(async (thread, message) => {
   </CodeBlockTab>
 </CodeBlockTabs>
 
-Use `thread.signal` to stop generation when the platform cancels a reply. In
-Slack Agent messaging, clicking the native stop button aborts this signal even
-when the stop webhook is handled by another serverless instance using the same
-state adapter.
+Use `thread.signal` to stop generation when the platform cancels a reply.
+Stopping a Slack or Linear agent session aborts this signal, even when another
+serverless instance using the same state adapter handles the stop webhook. On
+Linear, the interrupted `thread.post(stream)` rejects with an `AbortError`
+[without posting the buffered text](/adapters/official/linear#handling-stop-requests).
 
 ## AI SDK integration
 

@@ -32,6 +32,7 @@
     "chat": "workspace:*"
   },
   "devDependencies": {
+    "@chat-adapter/state-memory": "workspace:*",
     "@chat-adapter/tests": "workspace:*",
     "@types/node": "^25.3.2",
     "tsup": "^8.3.5",

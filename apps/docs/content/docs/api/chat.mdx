@@ -505,8 +505,9 @@ The event shape is identical to `onAssistantThreadStarted`.
 
 Fires when a user stops a Slack or Linear agent session. Chat SDK requests
 cancellation of the active turn before calling your handler. On Slack, it also
-moves the session out of `processing`. On Linear, use the handler to
-[post a final response](/adapters/official/linear#handling-stop-requests).
+moves the session out of `processing`. On Linear, the adapter posts `Stopped.`
+unless your handler
+[posts a final response](/adapters/official/linear#handling-stop-requests).
 
 ```typescript
 bot.onAgentSessionStopped(async (event) => {
@@ -648,6 +649,13 @@ await bot.abortTurn(thread.id);
 
 Platform adapters normally invoke this for native cancellation events. Model
 and tool calls must receive `thread.signal` to stop their own upstream work.
+
+Adapters that scope turns to an installation need that installation in context.
+Outside webhook handling, call `abortTurn` inside
+[`withBotToken`](/adapters/official/slack#using-the-adapter-outside-webhooks) on
+Slack or
+[`withInstallation`](/adapters/official/linear#multi-tenant-oauth-installs)
+on Linear.
 
 ### webhooks
 
