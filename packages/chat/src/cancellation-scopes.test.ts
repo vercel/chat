@@ -6,7 +6,13 @@ import {
   createTestMessage,
   mockLogger,
 } from "./mock-adapter";
-import type { StateAdapter, StreamOptions } from "./types";
+import type {
+  ConcurrencyConfig,
+  ConcurrencyStrategy,
+  MessageContext,
+  StateAdapter,
+  StreamOptions,
+} from "./types";
 
 function worker(state: StateAdapter, installation = "T1", name = "slack") {
   const adapter = {
@@ -383,5 +389,276 @@ describe("turn cancellation scopes", () => {
       createTestMessage("a", "hello", { isMention: true })
     );
     expect(signal?.aborted).toBe(true);
+  });
+});
+
+describe("queued messages cancelled by a stop", () => {
+  /** A worker whose message IDs are the times the messages were sent. */
+  function queueWorker(
+    state: StateAdapter,
+    concurrency: ConcurrencyStrategy | ConcurrencyConfig
+  ) {
+    const adapter = {
+      ...createMockAdapter("slack"),
+      getConcurrencyScope: () => "T1",
+      getMessageCancellationScope: (message: { id: string }) => ({
+        id: room,
+        startedAt: Number(message.id),
+      }),
+      supportsTurnCancellation: true,
+    };
+    const chat = new Chat({
+      adapters: { slack: adapter },
+      userName: "bot",
+      state,
+      concurrency,
+      logger: mockLogger,
+    });
+    const handled: { id: string; skipped: string[] }[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    chat.onNewMention(async (_thread, message, context?: MessageContext) => {
+      handled.push({
+        id: message.id,
+        skipped: context?.skipped.map((skipped) => skipped.id) ?? [],
+      });
+      if (handled.length === 1) {
+        await held;
+      }
+    });
+    const send = (time: number) =>
+      chat.processMessage(
+        adapter,
+        origin,
+        createTestMessage(String(time), "hello", {
+          threadId: origin,
+          isMention: true,
+        })
+      );
+    return { adapter, chat, handled, release, send };
+  }
+
+  beforeEach(() => {
+    vi.mocked(mockLogger.info).mockClear();
+    vi.mocked(mockLogger.warn).mockClear();
+  });
+
+  it.each([
+    ["the stop arrives before the messages", "before"],
+    ["the stop arrives after the messages are queued", "after"],
+  ])("runs a message sent after the stop when an earlier one is queued behind it and %s", async (_name, stopArrives) => {
+    const state = createMockState();
+    const { adapter, chat, handled, release, send } = queueWorker(
+      state,
+      "queue"
+    );
+    const stop = () => chat.abortScope(adapter, room, 4);
+    const first = send(1);
+    await vi.waitFor(() => expect(handled).toHaveLength(1));
+    if (stopArrives === "before") {
+      await stop();
+    }
+    // The message sent at 5 is delivered before the one sent at 3.
+    await send(5);
+    await send(3);
+    if (stopArrives === "after") {
+      await stop();
+    }
+    release();
+    await first;
+
+    expect(handled).toEqual([
+      { id: "1", skipped: [] },
+      { id: "5", skipped: [] },
+    ]);
+    expect(mockLogger.info).toHaveBeenCalledWith(
+      "message-cancelled",
+      expect.objectContaining({ messageId: "3", threadId: origin })
+    );
+  });
+
+  it("drops every queued message sent before the stop", async () => {
+    const state = createMockState();
+    const { adapter, chat, handled, release, send } = queueWorker(
+      state,
+      "queue"
+    );
+    const first = send(1);
+    await vi.waitFor(() => expect(handled).toHaveLength(1));
+    await send(2);
+    await send(3);
+    await chat.abortScope(adapter, room, 4);
+    release();
+    await first;
+
+    expect(handled).toEqual([{ id: "1", skipped: [] }]);
+  });
+
+  it("debounces to a message sent after the stop when a cancelled one arrives last", async () => {
+    const state = createMockState();
+    const { adapter, chat, handled, release, send } = queueWorker(state, {
+      strategy: "debounce",
+      debounceMs: 100,
+    });
+    release();
+    await chat.abortScope(adapter, room, 4);
+    const first = send(5);
+    await vi.waitFor(() => expect(state.enqueue).toHaveBeenCalledTimes(1));
+    // The message sent at 3 is delivered inside the debounce window.
+    await send(3);
+    await first;
+
+    expect(handled).toEqual([{ id: "5", skipped: [] }]);
+    expect(mockLogger.info).toHaveBeenCalledWith(
+      "message-cancelled",
+      expect.objectContaining({ messageId: "3" })
+    );
+  });
+
+  it("runs the next newest message when a stop cancels the newest after it left the queue", async () => {
+    const state = createMockState();
+    const { adapter, chat, handled, release, send } = queueWorker(
+      state,
+      "queue"
+    );
+    // Bind each turn to the room, as an adapter does before its handlers run.
+    // The stop arrives while the message sent at 3 is being bound.
+    Object.assign(adapter, {
+      runMessageTurn: async (
+        thread: { signal: AbortSignal },
+        message: { id: string },
+        _hasMention: boolean,
+        dispatch: () => Promise<boolean>
+      ) => {
+        if (message.id === "3") {
+          await chat.abortScope(adapter, room, 4);
+        }
+        await chat.addCancellationScope(adapter, room, Number(message.id));
+        return thread.signal.aborted ? true : await dispatch();
+      },
+    });
+    const first = send(1);
+    await vi.waitFor(() => expect(handled).toHaveLength(1));
+    await send(2);
+    await send(5);
+    await send(3);
+    release();
+    await first;
+
+    expect(handled).toEqual([
+      { id: "1", skipped: [] },
+      { id: "5", skipped: [] },
+    ]);
+  });
+
+  it("keeps the earlier messages of a burst as skipped context across debounce windows", async () => {
+    const state = createMockState();
+    const { handled, release, send } = queueWorker(state, {
+      strategy: "debounce",
+      debounceMs: 60,
+    });
+    release();
+    // A message arrives after the window's queue was read.
+    vi.mocked(state.queueDepth).mockImplementationOnce(async () => {
+      await send(6);
+      return 1;
+    });
+    await send(5);
+
+    expect(handled).toEqual([{ id: "6", skipped: ["5"] }]);
+  });
+
+  it("drops a message carried from an earlier debounce window when a stop cancels it", async () => {
+    const state = createMockState();
+    const { adapter, chat, handled, release, send } = queueWorker(state, {
+      strategy: "debounce",
+      debounceMs: 60,
+    });
+    release();
+    // After the window's queue was read, a newer message and the stop arrive.
+    vi.mocked(state.queueDepth).mockImplementationOnce(async () => {
+      await send(5);
+      await chat.abortScope(adapter, room, 4);
+      return 1;
+    });
+    await send(3);
+
+    expect(handled).toEqual([{ id: "5", skipped: [] }]);
+    expect(mockLogger.info).toHaveBeenCalledWith(
+      "message-cancelled",
+      expect.objectContaining({ messageId: "3" })
+    );
+  });
+
+  it("keeps the queue when the adapter cannot name a message's stop target", async () => {
+    const state = createMockState();
+    const { adapter, handled, release, send } = queueWorker(state, "queue");
+    const scope = adapter.getMessageCancellationScope;
+    adapter.getMessageCancellationScope = (message) => {
+      if (message.id === "3") {
+        throw new Error("Unknown thread");
+      }
+      return scope(message);
+    };
+    const first = send(1);
+    await vi.waitFor(() => expect(handled).toHaveLength(1));
+    await send(2);
+    await send(3);
+    await send(5);
+    release();
+    await first;
+
+    expect(handled).toEqual([
+      { id: "1", skipped: [] },
+      { id: "5", skipped: ["2", "3"] },
+    ]);
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      "Could not read cancellation state for queued message",
+      expect.objectContaining({ messageId: "3" })
+    );
+  });
+
+  it("keeps a queued message when the stop cannot be read", async () => {
+    const state = createMockState();
+    const { adapter, chat, handled, release, send } = queueWorker(
+      state,
+      "queue"
+    );
+    const first = send(1);
+    await vi.waitFor(() => expect(handled).toHaveLength(1));
+    await send(3);
+    await chat.abortScope(adapter, room, 4);
+    const get = vi.mocked(state.get).getMockImplementation();
+    vi.mocked(state.get).mockImplementation(async (key: string) => {
+      if (key.startsWith("abort-scope:")) {
+        throw new Error("State unavailable");
+      }
+      return await get?.(key);
+    });
+    release();
+    await first;
+
+    expect(handled).toEqual([
+      { id: "1", skipped: [] },
+      { id: "3", skipped: [] },
+    ]);
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      "Could not read cancellation state for queued message",
+      expect.objectContaining({ messageId: "3" })
+    );
+  });
+
+  it("keeps a stop for one hour unless the adapter asks for longer", async () => {
+    const state = createMockState();
+    const { adapter, chat } = queueWorker(state, "queue");
+    await chat.abortScope(adapter, room, 4);
+    await chat.abortScope(adapter, "room:long", 4, 8 * 60 * 60 * 1000);
+
+    expect(vi.mocked(state.setMax).mock.calls.map((call) => call[2])).toEqual([
+      60 * 60 * 1000,
+      8 * 60 * 60 * 1000,
+    ]);
   });
 });

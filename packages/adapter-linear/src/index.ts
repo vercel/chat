@@ -77,8 +77,11 @@ const ISSUE_IDENTIFIER_PATTERN = /^[A-Z][A-Z0-9]*-\d+$/;
 const ENTITY_NOT_FOUND_PATTERN = /entity not found|could not find referenced/i;
 const INSTALLATION_KEY_PREFIX = "linear:installation";
 const INSTALLATION_REFRESH_BUFFER_MS = 5 * 60 * 1000;
-// Linear retries a webhook delivery for up to seven hours.
-const STOP_DEDUPE_TTL_MS = 8 * 60 * 60 * 1000;
+// Linear retries a webhook delivery for up to seven hours. A stop has to
+// outlive the retries of itself and of every prompt sent before it.
+const STOP_RETENTION_MS = 8 * 60 * 60 * 1000;
+// Shorter than Linear's first retry, one minute after a failed delivery.
+const STOP_LEASE_TTL_MS = 30 * 1000;
 const DEFAULT_STOP_RESPONSE = "Stopped.";
 
 function isEntityNotFoundError(error: unknown): boolean {
@@ -1663,51 +1666,13 @@ export class LinearAdapter
       issueId,
       agentSessionId: agentSession.id,
     });
-    const task = (async () => {
-      if (!(await this.claimStop(chat, payload.organizationId, activity.id))) {
-        this.logger.debug("Ignoring duplicate Linear stop request", {
-          agentActivityId: activity.id,
-          threadId,
-        });
-        return;
-      }
-      try {
-        await this.cancelSession(chat, threadId, payload, activity);
-      } catch (error) {
-        this.logger.warn("Failed to abort Linear agent session", {
-          error,
-          threadId,
-        });
-      }
-
-      const handling: LinearStopHandling = {
-        agentSessionId: agentSession.id,
-        replied: false,
-      };
-      let handlers: Promise<unknown> | undefined;
-      this.stopHandling.run(handling, () =>
-        chat.processAgentSessionStopped(
-          {
-            adapter: this,
-            channelId: this.channelIdFromThreadId(threadId),
-            streamingMessageTs: [],
-            threadId,
-            threadTs: "",
-            userId: activity.user.id,
-          },
-          {
-            ...options,
-            waitUntil: (handlerTask) => {
-              handlers = handlerTask;
-            },
-          }
-        )
-      );
-      await handlers;
-      if (!handling.replied) {
-        await this.postMessage(threadId, DEFAULT_STOP_RESPONSE);
-      }
-    })().catch((error) => {
+    const task = this.processStop(
+      chat,
+      threadId,
+      payload,
+      activity,
+      options
+    ).catch((error) => {
       this.logger.error("Failed to process Linear stop event", {
         error,
         threadId,
@@ -1720,57 +1685,190 @@ export class LinearAdapter
   }
 
   /**
-   * Cancel the session's turns that started at or before the stop. Linear's
-   * clock orders the stop against prompts sent before and after it. Without
-   * that ordering, cancel the turn that is active now.
+   * Cancel the session's work, call the stop handlers once, and make sure the
+   * session gets a final response. A redelivery of a stop that was handled but
+   * not acknowledged retries only the response.
    */
-  private async cancelSession(
+  private async processStop(
     chat: ChatInstance,
     threadId: string,
     payload: AgentSessionEventWebhookPayload,
-    activity: NonNullable<AgentSessionEventWebhookPayload["agentActivity"]>
+    activity: NonNullable<AgentSessionEventWebhookPayload["agentActivity"]>,
+    options?: WebhookOptions
   ): Promise<void> {
-    const stoppedAt =
-      Date.parse(activity.createdAt) || new Date(payload.createdAt).getTime();
-    if (
-      chat.abortScope &&
-      chat.getState().setMax &&
-      Number.isFinite(stoppedAt)
-    ) {
-      try {
-        await chat.abortScope(this, payload.agentSession.id, stoppedAt);
-        return;
-      } catch (error) {
-        this.logger.warn("Could not record Linear stop request", {
-          error,
+    const state = chat.getState();
+    const key = `linear:stop:${payload.organizationId}:${activity.id}`;
+    const leaseKey = `${key}:lease`;
+    const agentSessionId = payload.agentSession.id;
+    const readStatus = () =>
+      this.stopState(threadId, null, () =>
+        state.get<"acknowledged" | "handled">(key)
+      );
+
+    // Linear's time for the stop orders it against every prompt, so recording
+    // it again for a redelivery cannot cancel a newer turn.
+    const stoppedAt = Date.parse(activity.createdAt);
+    let recorded =
+      Number.isFinite(stoppedAt) &&
+      (await this.recordStop(chat, threadId, agentSessionId, stoppedAt));
+
+    const leasedAt = Date.now();
+    const leaseLapsed = () => Date.now() - leasedAt >= STOP_LEASE_TTL_MS;
+    const leased = await this.stopState(threadId, true, () =>
+      state.setIfNotExists(leaseKey, true, STOP_LEASE_TTL_MS)
+    );
+    if (!leased) {
+      this.logger.debug("Ignoring Linear stop request that is being handled", {
+        agentActivityId: activity.id,
+        threadId,
+      });
+      return;
+    }
+    try {
+      const status = await readStatus();
+      if (status === "acknowledged") {
+        this.logger.debug("Ignoring duplicate Linear stop request", {
+          agentActivityId: activity.id,
           threadId,
         });
+        return;
+      }
+
+      let replied = false;
+      if (status !== "handled") {
+        await this.stopState(threadId, undefined, () =>
+          state.set(key, "handled", STOP_RETENTION_MS)
+        );
+        if (!recorded) {
+          // Without Linear's time for the stop, fall back to the delivery's
+          // time and then to the active turn. Neither is repeated for a
+          // redelivery, where it could cancel a newer turn.
+          recorded = await this.recordStop(
+            chat,
+            threadId,
+            agentSessionId,
+            new Date(payload.createdAt).getTime()
+          );
+        }
+        if (!recorded) {
+          try {
+            await chat.abortTurn(threadId);
+          } catch (error) {
+            this.logger.warn("Failed to abort Linear agent session", {
+              error,
+              threadId,
+            });
+          }
+        }
+        replied = await this.runStopHandlers(
+          chat,
+          threadId,
+          agentSessionId,
+          activity.user.id,
+          options
+        );
+      }
+      if (!replied) {
+        // A redelivery may have taken over while the handlers ran.
+        if (leaseLapsed() && (await readStatus()) === "acknowledged") {
+          return;
+        }
+        await this.postMessage(threadId, DEFAULT_STOP_RESPONSE);
+      }
+      await this.stopState(threadId, undefined, () =>
+        state.set(key, "acknowledged", STOP_RETENTION_MS)
+      );
+    } finally {
+      if (!leaseLapsed()) {
+        await this.stopState(threadId, undefined, () => state.delete(leaseKey));
       }
     }
-    await chat.abortTurn(threadId);
   }
 
-  /** Whether this is the first delivery of a stop request. */
-  private async claimStop(
+  /**
+   * Record the stop for every turn in the session that started at or before
+   * it. Returns false when the stop could not be recorded.
+   */
+  private async recordStop(
     chat: ChatInstance,
-    organizationId: string,
-    activityId: string
+    threadId: string,
+    agentSessionId: string,
+    stoppedAt: number
   ): Promise<boolean> {
-    try {
-      return await chat
-        .getState()
-        .setIfNotExists(
-          `linear:stop:${organizationId}:${activityId}`,
-          true,
-          STOP_DEDUPE_TTL_MS
-        );
-    } catch (error) {
-      this.logger.warn("Could not deduplicate Linear stop request", {
-        agentActivityId: activityId,
-        error,
-      });
-      return true;
+    if (
+      !(chat.abortScope && chat.getState().setMax && Number.isFinite(stoppedAt))
+    ) {
+      return false;
     }
+    try {
+      await chat.abortScope(this, agentSessionId, stoppedAt, STOP_RETENTION_MS);
+      return true;
+    } catch (error) {
+      this.logger.warn("Could not record Linear stop request", {
+        error,
+        threadId,
+      });
+      return false;
+    }
+  }
+
+  /** Call the stop handlers. Returns whether one posted a final response. */
+  private async runStopHandlers(
+    chat: ChatInstance,
+    threadId: string,
+    agentSessionId: string,
+    userId: string,
+    options?: WebhookOptions
+  ): Promise<boolean> {
+    const handling: LinearStopHandling = { agentSessionId, replied: false };
+    let handlers: Promise<unknown> | undefined;
+    this.stopHandling.run(handling, () =>
+      chat.processAgentSessionStopped(
+        {
+          adapter: this,
+          channelId: this.channelIdFromThreadId(threadId),
+          streamingMessageTs: [],
+          threadId,
+          threadTs: "",
+          userId,
+        },
+        {
+          ...options,
+          waitUntil: (handlerTask) => {
+            handlers = handlerTask;
+          },
+        }
+      )
+    );
+    await handlers;
+    return handling.replied;
+  }
+
+  /** Run a stop bookkeeping call. A state failure must not block the stop. */
+  private async stopState<T>(
+    threadId: string,
+    fallback: T,
+    run: () => Promise<T>
+  ): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      this.logger.warn("Could not track Linear stop request", {
+        error,
+        threadId,
+      });
+      return fallback;
+    }
+  }
+
+  getMessageCancellationScope(
+    message: Message
+  ): { id: string; startedAt: number } | undefined {
+    const { agentSessionId } = this.decodeThreadId(message.threadId);
+    const startedAt = message.metadata.dateSent.getTime();
+    return agentSessionId && Number.isFinite(startedAt)
+      ? { id: agentSessionId, startedAt }
+      : undefined;
   }
 
   /**

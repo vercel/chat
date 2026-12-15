@@ -397,6 +397,17 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
   getConcurrencyScope?(): string | undefined;
 
   /**
+   * The stop target a message belongs to, with the same ID and start time the
+   * adapter passes to `addCancellationScope`. Chat reads it for messages taken
+   * from a `queue`, `debounce`, or `burst` queue, and drops a message whose
+   * scope was stopped at or after `startedAt` before choosing which queued
+   * message to dispatch.
+   */
+  getMessageCancellationScope?(
+    message: Message
+  ): { id: string; startedAt: number } | undefined;
+
+  /**
    * Look up user information by user ID.
    * Optional — not all platforms support this.
    *
@@ -580,6 +591,10 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
   /**
    * Wrap message handlers in adapter-specific context for this dispatched turn.
    * Runs inside the cancellation scope, including for messages drained from a queue.
+   * Returning without calling `dispatch` when `thread.signal` is aborted tells
+   * Chat the message was cancelled. If it came from a queue and the adapter
+   * implements `getMessageCancellationScope`, Chat dispatches the newest queued
+   * message that can still run.
    */
   runMessageTurn?(
     thread: Thread<unknown>,
@@ -756,8 +771,17 @@ export type TurnAbortSource = { type: "turn" } | { id: string; type: "scope" };
 
 /** Internal interface for Chat instance passed to adapters */
 export interface ChatInstance {
-  /** Stop turns in this installation that joined the scope at or before the event. */
-  abortScope?(adapter: Adapter, id: string, stoppedAt: number): Promise<void>;
+  /**
+   * Stop turns in this installation that joined the scope at or before the
+   * event. The stop is kept for `ttlMs`, one hour by default. Keep it for as
+   * long as the platform can redeliver a message sent before the stop.
+   */
+  abortScope?(
+    adapter: Adapter,
+    id: string,
+    stoppedAt: number,
+    ttlMs?: number
+  ): Promise<void>;
 
   /**
    * Abort active work for a conversation, including work running in another

@@ -280,11 +280,11 @@ See the [Linear Agents docs](https://linear.app/developers/agents) for full deta
 
 ### Handling stop requests
 
-When a user presses **Stop**, the adapter cancels the session's work and calls `onAgentSessionStopped` instead of starting another message. It aborts `thread.signal` for every turn whose prompt was sent before the stop, including a turn running on another instance that shares the same state adapter. A prompt still waiting in a queue or debounce window doesn't start a turn of its own, and the adapter logs each turn it skips at `info` level. Prompts sent after the stop run as usual. If one of them is queued behind a cancelled prompt, its handler still receives the cancelled prompt in [`context.skipped`](/docs/concurrency), as it does for any message the queue collapses.
+When a user presses **Stop**, the adapter cancels the session's work and calls `onAgentSessionStopped` instead of starting another message. It aborts `thread.signal` for every turn whose prompt was sent before the stop, including a turn running on another instance that shares the same state adapter. A prompt still waiting in a queue or debounce window is dropped before its turn starts, with an `info` log, and it doesn't appear in a later prompt's [`context.skipped`](/docs/concurrency). Prompts sent after the stop run as usual, including one that Linear delivers ahead of an older prompt.
 
 Pass `thread.signal` to your model and tools so they stop work when the signal aborts. From then on, the stopped turn's handler gets an `AbortError` from `thread.post()` and `thread.startTyping()`, and an interrupted `thread.post(stream)` rejects without posting the buffered text. The adapter treats that error as the end of the turn, so your handler doesn't need to catch it. A stream rejects the same way when `bot.abortTurn()` cancels the turn.
 
-Linear expects a [final `response` or `error` activity](https://linear.app/developers/agent-signals#stop) after a stop. The adapter calls `onAgentSessionStopped` once for each stop request, including a stop that arrives after the work it targeted has finished. If no handler posts to the session, the adapter posts `Stopped.` as a `response` activity. To send your own message, post from the handler:
+Linear expects a [final `response` or `error` activity](https://linear.app/developers/agent-signals#stop) after a stop. The adapter calls `onAgentSessionStopped` for each stop request, including a stop that arrives after the work it targeted has finished. If no handler posts to the session, the adapter posts `Stopped.` as a `response` activity. When Linear redelivers a stop, the adapter doesn't call your handlers again. It posts `Stopped.` only if the session didn't get a final response the first time. To send your own message, post from the handler:
 
 ```typescript
 bot.onAgentSessionStopped(async ({ adapter, threadId }) => {
@@ -296,7 +296,7 @@ bot.onAgentSessionStopped(async ({ adapter, threadId }) => {
 
 Send that message from the stop handler, not from an `abort` listener on `thread.signal`. A listener runs outside the turn, so its post isn't rejected and the adapter still posts `Stopped.`.
 
-The adapter compares Linear's timestamps for the stop and each prompt through the state adapter's `setMax` method, which the official state adapters implement. With a state adapter that lacks `setMax`, a stop cancels the active turn but doesn't skip prompts that are still queued.
+The adapter compares Linear's timestamps for the stop and each prompt through the state adapter's `setMax` method, which the official state adapters implement. It keeps each stop for eight hours, longer than Linear retries a delivery, so a prompt sent before the stop stays cancelled when it is redelivered. With a state adapter that lacks `setMax`, a stop cancels the active turn but doesn't skip prompts that are still queued.
 
 ## Token encryption
 

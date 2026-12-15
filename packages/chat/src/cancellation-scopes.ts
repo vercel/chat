@@ -87,7 +87,12 @@ export class CancellationScopes {
     await this.check(turn, key, scope);
   }
 
-  async abort(adapter: Adapter, id: string, stoppedAt: number): Promise<void> {
+  async abort(
+    adapter: Adapter,
+    id: string,
+    stoppedAt: number,
+    ttlMs = STOP_TTL_MS
+  ): Promise<void> {
     const key = scopeKey(
       adapter,
       adapter.getConcurrencyScope?.(),
@@ -106,7 +111,25 @@ export class CancellationScopes {
         "UNSUPPORTED_STATE_ADAPTER"
       );
     }
-    await this.state.setMax(key, stoppedAt, STOP_TTL_MS);
+    await this.state.setMax(key, stoppedAt, ttlMs);
+  }
+
+  /** Whether the scope was stopped at or after `startedAt`. */
+  async isStopped(
+    adapter: Adapter,
+    installation: string | undefined,
+    id: string,
+    startedAt: number
+  ): Promise<boolean> {
+    return await this.stoppedSince(
+      scopeKey(adapter, installation, id, startedAt),
+      startedAt
+    );
+  }
+
+  private async stoppedSince(key: string, start: number): Promise<boolean> {
+    const latest = await this.state.get<number>(key);
+    return latest !== null && latest >= start;
   }
 
   async poll(controller: AbortController): Promise<void> {
@@ -123,11 +146,9 @@ export class CancellationScopes {
     key: string,
     scope: { id: string; start: number }
   ): Promise<void> {
-    const latest = await this.state.get<number>(key);
     if (
-      this.active.has(turn.controller) &&
-      latest !== null &&
-      latest >= scope.start
+      (await this.stoppedSince(key, scope.start)) &&
+      this.active.has(turn.controller)
     ) {
       turn.controller.abort(turnAbortReason({ type: "scope", id: scope.id }));
     }

@@ -107,6 +107,12 @@ const ACTIVE_TURN_TTL_MS = 60 * 60 * 1000; // 1 hour
 const ABORT_POLL_INTERVAL_MS = 250;
 
 /** Handle returned by startLockHeartbeat for the duration of a held lock. */
+/** A message taken from a thread's queue, with the time its entry expires. */
+interface QueuedMessage {
+  expiresAt: number;
+  message: Message;
+}
+
 interface LockHeartbeat {
   /** True once this instance can no longer assume it still owns the lock. */
   isOwnershipLost: () => boolean;
@@ -1682,8 +1688,13 @@ export class Chat<
   }
 
   /** @internal Stop matching turns on this instance and others sharing state. */
-  abortScope(adapter: Adapter, id: string, stoppedAt: number): Promise<void> {
-    return this.cancellationScopes.abort(adapter, id, stoppedAt);
+  abortScope(
+    adapter: Adapter,
+    id: string,
+    stoppedAt: number,
+    ttlMs?: number
+  ): Promise<void> {
+    return this.cancellationScopes.abort(adapter, id, stoppedAt, ttlMs);
   }
 
   /** @internal Build a thread for another conversation the current turn works in. */
@@ -3158,9 +3169,9 @@ export class Chat<
       token: lock.token,
     });
 
-    await this.withHeldLock(adapter, lock, threadId, lockKey, () =>
-      this.dispatchToHandlers(adapter, threadId, message, scope)
-    );
+    await this.withHeldLock(adapter, lock, threadId, lockKey, async () => {
+      await this.dispatchToHandlers(adapter, threadId, message, scope);
+    });
   }
 
   /**
@@ -3423,7 +3434,8 @@ export class Chat<
     scope: string | undefined
   ): Promise<void> {
     const { debounceMs } = this._concurrencyConfig;
-    const skipped: Message[] = [];
+    // Messages of the current burst that can still run, oldest first.
+    let burst: QueuedMessage[] = [];
 
     while (true) {
       await sleep(debounceMs);
@@ -3436,73 +3448,160 @@ export class Chat<
         return;
       }
 
-      // Atomically take pending messages
-      const pending: Array<{ message: Message; expiresAt: number }> = [];
-      while (true) {
-        const entry = await this._stateAdapter.dequeue(lockKey);
-        if (!entry) {
-          break;
-        }
-        const msg = this.rehydrateMessage(entry.message, adapter);
-        if (Date.now() <= entry.expiresAt) {
-          pending.push({ message: msg, expiresAt: entry.expiresAt });
-        } else {
-          this.logger.info("message-expired", {
-            threadId: msg.threadId,
-            lockKey,
-            messageId: msg.id,
-          });
-        }
-      }
-
-      if (pending.length === 0) {
-        break;
-      }
-
-      const latest = pending.at(-1);
+      // Recheck the messages carried from an earlier window as well. One may
+      // have expired or been cancelled while the burst was superseded.
+      burst = await this.dropStale(adapter, lockKey, scope, [
+        ...burst,
+        ...(await this.takeQueued(adapter, lockKey)),
+      ]);
+      const latest = burst.at(-1)?.message;
       if (!latest) {
         break;
       }
-      skipped.push(...pending.slice(0, -1).map((entry) => entry.message));
 
       // Check if anything new arrived during sleep
       const depth = await this._stateAdapter.queueDepth(lockKey);
       if (depth > 0) {
         // Newer message superseded this one — loop again
-        skipped.push(latest.message);
         this.logger.info("message-superseded", {
-          threadId: latest.message.threadId,
+          threadId: latest.threadId,
           lockKey,
-          droppedId: latest.message.id,
+          droppedId: latest.id,
         });
         continue;
       }
 
       // Nothing new — this is the final message in the burst
-      const messageThreadId = latest.message.threadId;
-      const messageSkipped = skipped.filter(
-        (message) => message.threadId === messageThreadId
-      );
+      await this.dispatchLatest(adapter, lockKey, scope, burst);
+      burst = [];
+      // Loop again: a message enqueued while the handler ran must be
+      // debounced and processed, not stranded until the next webhook.
+    }
+  }
+
+  /** Atomically take every queued message, oldest first. */
+  private async takeQueued(
+    adapter: Adapter,
+    lockKey: string
+  ): Promise<QueuedMessage[]> {
+    const queued: QueuedMessage[] = [];
+    while (true) {
+      const entry = await this._stateAdapter.dequeue(lockKey);
+      if (!entry) {
+        return queued;
+      }
+      queued.push({
+        expiresAt: entry.expiresAt,
+        // Rehydrate after the JSON roundtrip
+        message: this.rehydrateMessage(entry.message, adapter),
+      });
+    }
+  }
+
+  /**
+   * Drop messages that expired, or that the platform cancelled while they
+   * waited, so neither can displace a message that should run.
+   */
+  private async dropStale(
+    adapter: Adapter,
+    lockKey: string,
+    scope: string | undefined,
+    queued: QueuedMessage[]
+  ): Promise<QueuedMessage[]> {
+    const kept: QueuedMessage[] = [];
+    for (const entry of queued) {
+      const { message } = entry;
+      let dropped: string | undefined;
+      if (Date.now() > entry.expiresAt) {
+        dropped = "message-expired";
+      } else if (await this.isCancelledWhileQueued(adapter, scope, message)) {
+        dropped = "message-cancelled";
+      }
+      if (dropped) {
+        this.logger.info(dropped, {
+          threadId: message.threadId,
+          lockKey,
+          messageId: message.id,
+        });
+      } else {
+        kept.push(entry);
+      }
+    }
+    return kept;
+  }
+
+  private async isCancelledWhileQueued(
+    adapter: Adapter,
+    scope: string | undefined,
+    message: Message
+  ): Promise<boolean> {
+    try {
+      const target = adapter.getMessageCancellationScope?.(message);
+      return target
+        ? await this.cancellationScopes.isStopped(
+            adapter,
+            scope,
+            target.id,
+            target.startedAt
+          )
+        : false;
+    } catch (error) {
+      this.logger.warn("Could not read cancellation state for queued message", {
+        error,
+        messageId: message.id,
+        threadId: message.threadId,
+      });
+      return false;
+    }
+  }
+
+  /**
+   * Dispatch the newest message, with the earlier ones as skipped context. If
+   * the adapter cancels it before its handlers run, a stop arrived after the
+   * messages left the queue, so the newest one that can still run takes its
+   * place.
+   */
+  private async dispatchLatest(
+    adapter: Adapter,
+    lockKey: string,
+    scope: string | undefined,
+    queued: QueuedMessage[]
+  ): Promise<void> {
+    let candidates = queued;
+    while (true) {
+      const latest = candidates.at(-1)?.message;
+      if (!latest) {
+        return;
+      }
+      const messageThreadId = latest.threadId;
+      const skipped = candidates
+        .slice(0, -1)
+        .map((entry) => entry.message)
+        .filter((message) => message.threadId === messageThreadId);
+
       this.logger.info("message-dequeued", {
         threadId: messageThreadId,
         lockKey,
-        messageId: latest.message.id,
+        messageId: latest.id,
+        skippedCount: skipped.length,
+        totalSinceLastHandler: skipped.length + 1,
       });
-      await runInConversation(messageThreadId, () =>
-        this.dispatchToHandlers(
-          adapter,
-          messageThreadId,
-          latest.message,
-          scope,
-          {
-            skipped: messageSkipped,
-            totalSinceLastHandler: messageSkipped.length + 1,
-          }
-        )
+
+      const cancelled = await runInConversation(messageThreadId, () =>
+        this.dispatchToHandlers(adapter, messageThreadId, latest, scope, {
+          skipped,
+          totalSinceLastHandler: skipped.length + 1,
+        })
       );
-      skipped.length = 0;
-      // Loop again: a message enqueued while the handler ran must be
-      // debounced and processed, not stranded until the next webhook.
+      if (!(cancelled && adapter.getMessageCancellationScope)) {
+        return;
+      }
+      candidates = await this.dropStale(
+        adapter,
+        lockKey,
+        scope,
+        candidates.slice(0, -1)
+      );
     }
   }
 
@@ -3525,62 +3624,18 @@ export class Chat<
         return;
       }
 
-      // Collect all pending messages, rehydrating after JSON roundtrip
-      const pending: Array<{ message: Message; expiresAt: number }> = [];
-      while (true) {
-        const entry = await this._stateAdapter.dequeue(lockKey);
-        if (!entry) {
-          break;
-        }
-        const msg = this.rehydrateMessage(entry.message, adapter);
-        if (Date.now() <= entry.expiresAt) {
-          pending.push({ message: msg, expiresAt: entry.expiresAt });
-        } else {
-          this.logger.info("message-expired", {
-            threadId: msg.threadId,
-            lockKey,
-            messageId: msg.id,
-          });
-        }
-      }
-
+      const pending = await this.dropStale(
+        adapter,
+        lockKey,
+        scope,
+        await this.takeQueued(adapter, lockKey)
+      );
       if (pending.length === 0) {
         return;
       }
 
       // Latest message is the one we process
-      const latest = pending.at(-1);
-      if (!latest) {
-        return;
-      }
-      const messageThreadId = latest.message.threadId;
-      const skipped = pending
-        .slice(0, -1)
-        .map((entry) => entry.message)
-        .filter((message) => message.threadId === messageThreadId);
-
-      this.logger.info("message-dequeued", {
-        threadId: messageThreadId,
-        lockKey,
-        messageId: latest.message.id,
-        skippedCount: skipped.length,
-        totalSinceLastHandler: skipped.length + 1,
-      });
-
-      const context: MessageContext = {
-        skipped,
-        totalSinceLastHandler: skipped.length + 1,
-      };
-
-      await runInConversation(messageThreadId, () =>
-        this.dispatchToHandlers(
-          adapter,
-          messageThreadId,
-          latest.message,
-          scope,
-          context
-        )
-      );
+      await this.dispatchLatest(adapter, lockKey, scope, pending);
 
       // After processing, check if MORE messages arrived during this handler
       // (loop continues)
@@ -3650,7 +3705,8 @@ export class Chat<
 
   /**
    * Dispatch a message to the appropriate handler chain based on
-   * subscription status, mention detection, and pattern matching.
+   * subscription status, mention detection, and pattern matching. Resolves to
+   * true when the adapter cancelled the message before its handlers ran.
    */
   private async dispatchToHandlers(
     adapter: Adapter,
@@ -3658,7 +3714,7 @@ export class Chat<
     message: Message,
     scope: string | undefined,
     context?: MessageContext
-  ): Promise<void> {
+  ): Promise<boolean> {
     const turnId = randomUUID();
     const controller = new AbortController();
     const key = this.concurrencyKey(adapter, threadId, scope);
@@ -3695,9 +3751,10 @@ export class Chat<
         )
       : Promise.resolve();
     let matched = false;
+    let cancelled = false;
     let failed = true;
     try {
-      matched = await this.cancellationScopes.run(
+      ({ matched, cancelled } = await this.cancellationScopes.run(
         adapter,
         scope,
         controller,
@@ -3709,7 +3766,7 @@ export class Chat<
             controller.signal,
             context
           )
-      );
+      ));
       failed = false;
     } finally {
       if (failed || matched) {
@@ -3730,6 +3787,7 @@ export class Chat<
         await this.clearTurnMarkers(threadId, key, turnId);
       }
     }
+    return cancelled;
   }
 
   private activeTurnKey(threadId: string): string {
@@ -3808,7 +3866,7 @@ export class Chat<
     message: Message,
     signal: AbortSignal,
     context?: MessageContext
-  ): Promise<boolean> {
+  ): Promise<{ cancelled: boolean; matched: boolean }> {
     const hasMention = this.setMentionFlags(adapter, message, context);
 
     // Check subscription status (needed for createThread optimization)
@@ -3830,17 +3888,22 @@ export class Chat<
 
     await this.resolveMessageIdentity(adapter, threadId, message);
 
-    const dispatch = () =>
-      this.runMessageHandlers(
+    let started = false;
+    const dispatch = () => {
+      started = true;
+      return this.runMessageHandlers(
         thread,
         message,
         hasMention,
         isSubscribed,
         context
       );
-    return adapter.runMessageTurn
+    };
+    const matched = await (adapter.runMessageTurn
       ? adapter.runMessageTurn(thread, message, hasMention, dispatch)
-      : dispatch();
+      : dispatch());
+    // The adapter stopped the turn without running its handlers.
+    return { matched, cancelled: !started && signal.aborted };
   }
 
   private async runMessageHandlers(
