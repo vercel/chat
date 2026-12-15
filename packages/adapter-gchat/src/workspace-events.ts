@@ -16,7 +16,7 @@ import {
   auth as googleAuth,
   workspaceevents,
 } from "@googleapis/workspaceevents";
-import type { GoogleChatMessage } from "./index";
+import type { GoogleChatMessage, GoogleChatSpace } from "./index";
 
 /** Options for creating a space subscription */
 export interface CreateSpaceSubscriptionOptions {
@@ -75,10 +75,7 @@ export interface WorkspaceEventNotification {
   /** Present for reaction.created/deleted events */
   reaction?: GoogleChatReaction;
   /** Space info */
-  space?: {
-    name: string;
-    type: string;
-  };
+  space?: GoogleChatSpace;
   /** The subscription that triggered this event */
   subscription: string;
   /** The resource being watched (e.g., "//chat.googleapis.com/spaces/AAAA") */
@@ -304,6 +301,7 @@ export function decodePubSubMessage(
   const payload = JSON.parse(data) as {
     message?: GoogleChatMessage;
     reaction?: GoogleChatReaction;
+    space?: GoogleChatSpace;
   };
 
   // Extract CloudEvents metadata from attributes
@@ -316,5 +314,6 @@ export function decodePubSubMessage(
     eventTime: attributes["ce-time"] || pushMessage.message.publishTime,
     message: payload.message,
     reaction: payload.reaction,
+    space: payload.space,
   };
 }
