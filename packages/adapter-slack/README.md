@@ -168,9 +168,13 @@ If your install flow uses a specific redirect URI, pass the same value here that
 
 For Enterprise Grid org-wide installs (`is_enterprise_install`), Slack returns no `team` and the installation is keyed by the enterprise ID instead. The returned `teamId` is always the storage key — the enterprise ID for org-wide installs — so it round-trips with `getInstallation` and `deleteInstallation` for both install types. The result also includes `enterpriseId` and `isEnterpriseInstall` when you need to distinguish them.
 
+#### Identify the installation in a handler
+
+Read `slackAdapter.currentInstallation` for the `installationId` and `botToken` the adapter resolved for this delivery, without another lookup. In Slack Connect, the sender's workspace can differ from the receiving installation. The getter returns `undefined` when no installation ID is in scope. Don't log the result or send it to clients.
+
 #### Using the adapter outside webhooks
 
-During webhook handling, the adapter resolves tokens automatically from `team_id`. Outside that context (e.g. cron jobs or background workers), use `getInstallation` and `withBotToken`:
+In cron jobs or background workers, use `getInstallation` and `withBotToken`:
 
 ```typescript
 const install = await slackAdapter.getInstallation(teamId);

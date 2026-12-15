@@ -4146,6 +4146,65 @@ describe("multi-workspace mode", () => {
 describe("installationProvider", () => {
   const secret = "test-signing-secret";
 
+  it.each([
+    { team_id: "T_RECIPIENT", is_enterprise_install: false, id: "T_RECIPIENT" },
+    { team_id: null, is_enterprise_install: true, id: "E_ORG" },
+  ])("exposes the resolved installation $id in a mention handler", async ({
+    id,
+    ...authorization
+  }) => {
+    const getInstallation = vi.fn().mockResolvedValue({
+      botToken: "xoxb-recipient",
+      botUserId: "U_BOT",
+    });
+    const slack = createSlackAdapter({
+      signingSecret: secret,
+      installationProvider: { getInstallation },
+      logger: mockLogger,
+    });
+    mockUserLookup(slack);
+    const bot = new Chat({
+      userName: "bot",
+      adapters: { slack },
+      state: createMockState(),
+      logger: mockLogger,
+    });
+    onTestFinished(() => bot.shutdown());
+    const capture = vi.fn();
+    bot.onNewMention(() => {
+      capture(bot.getAdapter("slack").currentInstallation);
+    });
+
+    const body = JSON.stringify({
+      type: "event_callback",
+      team_id: "T_SENDER",
+      authorizations: [{ enterprise_id: "E_ORG", ...authorization }],
+      event: {
+        type: "app_mention",
+        team: "T_SENDER",
+        channel: "C_SHARED",
+        user: "U_USER",
+        text: "<@U_BOT> hello",
+        ts: "1234567890.123456",
+      },
+    });
+    const tasks: Promise<unknown>[] = [];
+    await bot.webhooks.slack(createWebhookRequest(body, secret), {
+      waitUntil: (task) => tasks.push(task),
+    });
+    await Promise.all(tasks);
+
+    expect(capture).toHaveBeenCalledWith({
+      installationId: id,
+      botToken: "xoxb-recipient",
+    });
+    expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+      id,
+      authorization.is_enterprise_install
+    );
+    expect(slack.currentInstallation).toBeUndefined();
+  });
+
   it("uses installationProvider for token resolution in event_callback", async () => {
     const mockProvider = {
       getInstallation: vi.fn().mockResolvedValue({
@@ -5201,28 +5260,35 @@ describe("withBotToken", () => {
     expect(callbackRan).toBe(true);
   });
 
-  it("concurrent calls with different tokens are isolated", async () => {
-    const state = createMockState();
+  it("isolates currentInstallation across concurrent and nested calls", async () => {
     const adapter = createSlackAdapter({
       signingSecret: secret,
+      botToken: "xoxb-default",
       logger: mockLogger,
     });
-    await adapter.initialize(createMockChatInstance({ state }));
+    const installations = await Promise.all(
+      ["T_A", "T_B"].map((installationId) =>
+        adapter.withBotToken(
+          `xoxb-${installationId}`,
+          async () => {
+            await Promise.resolve();
+            const inner = adapter.withBotToken(
+              "xoxb-unscoped",
+              () => adapter.currentInstallation
+            );
+            expect(inner).toBeUndefined();
+            return adapter.currentInstallation;
+          },
+          { installationId }
+        )
+      )
+    );
 
-    const tokens: string[] = [];
-
-    await Promise.all([
-      adapter.withBotToken("xoxb-token-A", async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        tokens.push("A");
-      }),
-      adapter.withBotToken("xoxb-token-B", () => {
-        tokens.push("B");
-      }),
+    expect(installations).toEqual([
+      { installationId: "T_A", botToken: "xoxb-T_A" },
+      { installationId: "T_B", botToken: "xoxb-T_B" },
     ]);
-
-    expect(tokens).toContain("A");
-    expect(tokens).toContain("B");
+    expect(adapter.currentInstallation).toBeUndefined();
   });
 
   it("recognizes the bot's own messages when botUserId is passed", async () => {

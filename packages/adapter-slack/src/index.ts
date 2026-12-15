@@ -332,6 +332,7 @@ import type {
   SlackCode,
   SlackFeedbackButtonsOptions,
   SlackInstallation,
+  SlackInstallationContext,
   SlackSessionTitle,
   SlackStreamResult,
   SlackSuggestedPrompts,
@@ -497,6 +498,7 @@ export type {
   SlackCodeViews,
   SlackFeedbackButtonsOptions,
   SlackInstallation,
+  SlackInstallationContext,
   SlackSessionTitle,
   SlackSessionTitleContext,
   SlackStreamResult,
@@ -1372,6 +1374,20 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return ctx.botUserId;
     }
     return this._botUserId || undefined;
+  }
+
+  /**
+   * The installation resolved for this delivery, without another lookup.
+   * In a Slack Connect channel, this can differ from the sender's workspace.
+   * Returns `undefined` when no installation ID is in scope, including when
+   * using a default bot token or calling `withBotToken` without `installationId`.
+   */
+  get currentInstallation(): SlackInstallationContext | undefined {
+    const ctx = this.requestContext.getStore();
+    if (!ctx?.installationId) {
+      return undefined;
+    }
+    return { installationId: ctx.installationId, botToken: ctx.token };
   }
 
   get isSocketMode(): boolean {

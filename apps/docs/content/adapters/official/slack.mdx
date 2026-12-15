@@ -223,6 +223,24 @@ For Enterprise Grid org-wide installs (`is_enterprise_install`), Slack returns n
 
 The adapter handles the other Enterprise Grid mechanics automatically: API calls during event handling pass the event's `team_id` explicitly (required for workspace-scoped methods on org-wide tokens), `context_team_id` from away-hosted shared channels is echoed back as `client_context_team_id`, retried event deliveries are deduplicated by `event_id`, and user caches are scoped per installation.
 
+#### Identify the installation in a handler
+
+Read `slackAdapter.currentInstallation` to get the `installationId` and `botToken` the adapter resolved for this delivery. The getter doesn't query your state adapter or `installationProvider` again. In a Slack Connect channel, `message.raw.team` can identify the sender's workspace instead of the installation that received the event.
+
+`installationId` is the workspace ID for a workspace installation or the enterprise ID for an org-wide installation. Keep the bot token on the server. Don't log the installation object or include it in a reply.
+
+```typescript
+bot.onNewMention(async () => {
+  const installation = slackAdapter.currentInstallation;
+  if (!installation) return;
+
+  const { installationId, botToken } = installation;
+  await syncWorkspace(installationId, botToken);
+});
+```
+
+Here, `syncWorkspace` is your server-side function. The getter returns `undefined` when there's no installation ID in scope, including in single-workspace handlers. Inside `withBotToken`, it returns the token and ID you pass if you supply `installationId`.
+
 #### Using the adapter outside webhooks
 
 During webhook handling, the adapter resolves tokens automatically. Outside that context (cron jobs, background workers), use `getInstallation` and `withBotToken`:
