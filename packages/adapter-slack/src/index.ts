@@ -1994,11 +1994,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    * @param installationId - team_id or enterprise_id depending on install type
    * @param isEnterpriseInstall - true if this is an Enterprise Grid org-wide install
    * @param options.logMiss - set to false when the caller has another ID to try
+   * @param options.throwOnError - rethrow a failed lookup instead of returning
+   *   `null`, so the caller can tell it apart from a missing installation
    */
   protected async resolveTokenForTeam(
     installationId: string,
     isEnterpriseInstall = false,
-    options?: { logMiss?: boolean }
+    options?: { logMiss?: boolean; throwOnError?: boolean }
   ): Promise<{ token: string; botUserId?: string } | null> {
     const logMiss = options?.logMiss ?? true;
     try {
@@ -2043,6 +2045,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         isEnterpriseInstall,
         error,
       });
+      if (options?.throwOnError) {
+        throw error;
+      }
       return null;
     }
   }
@@ -2132,7 +2137,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   /**
    * Resolve the multi-workspace request context for an interactive payload.
    * Shared by the HTTP webhook path and the socket-mode path. Returns `null`
-   * when no installation is found.
+   * when no installation is found or a lookup fails.
    */
   protected async resolveInteractiveRequestContext(
     installation: SlackInteractiveInstallation
@@ -2166,24 +2171,30 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       );
     }
 
-    for (const installationId of [
-      installation.installationId,
-      fallbackInstallationId,
-    ]) {
-      const resolved = await this.resolveTokenForTeam(
-        installationId,
-        isEnterpriseInstall,
-        { logMiss: false }
-      );
-      if (resolved) {
-        return {
-          ...resolved,
-          enterpriseId,
-          isEnterpriseInstall,
+    // Only a missing installation moves on to the fallback. A failed lookup
+    // says nothing about which workspace the app is installed on.
+    try {
+      for (const installationId of [
+        installation.installationId,
+        fallbackInstallationId,
+      ]) {
+        const resolved = await this.resolveTokenForTeam(
           installationId,
-          teamId,
-        };
+          isEnterpriseInstall,
+          { logMiss: false, throwOnError: true }
+        );
+        if (resolved) {
+          return {
+            ...resolved,
+            enterpriseId,
+            isEnterpriseInstall,
+            installationId,
+            teamId,
+          };
+        }
       }
+    } catch {
+      return null;
     }
     this.logger.warn("No installation found for interactive payload", {
       installationId: installation.installationId,

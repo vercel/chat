@@ -4656,15 +4656,19 @@ describe("installationProvider", () => {
   describe("modal payloads from a Slack Connect channel", () => {
     async function deliverInteractive(
       payload: Record<string, unknown>,
-      installed: string[]
+      installed: string[],
+      failing: string[] = []
     ) {
       const logger = createMockLogger();
       // Each ID gets its own token, so the token shows which lookup was used.
-      const getInstallation = vi.fn(async (installationId: string) =>
-        installed.includes(installationId)
+      const getInstallation = vi.fn(async (installationId: string) => {
+        if (failing.includes(installationId)) {
+          throw new Error(`lookup timed out for ${installationId}`);
+        }
+        return installed.includes(installationId)
           ? { botToken: `xoxb-${installationId}`, botUserId: "U_BOT" }
-          : null
-      );
+          : null;
+      });
       const slack = createSlackAdapter({
         signingSecret: secret,
         installationProvider: { getInstallation },
@@ -4755,6 +4759,47 @@ describe("installationProvider", () => {
         ],
         ["Could not resolve token for interactive payload"],
       ]);
+    });
+
+    it.each([
+      "view_submission",
+      "view_closed",
+    ])("drops %s when the lookup for the view's ID fails", async (type) => {
+      const { getInstallation, logger, observed, response } =
+        await deliverInteractive(
+          { ...slackConnectViewSubmission, type },
+          ["T00FAKE00BB"],
+          ["T00FAKE00AA"]
+        );
+
+      expect(response.status).toBe(200);
+      expect(observed).not.toHaveBeenCalled();
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "T00FAKE00AA",
+        false
+      );
+      expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+        "Failed to resolve token for team",
+        expect.objectContaining({ installationId: "T00FAKE00AA" })
+      );
+    });
+
+    it("drops the payload when the fallback lookup fails", async () => {
+      const { getInstallation, logger, observed } = await deliverInteractive(
+        slackConnectViewSubmission,
+        [],
+        ["T00FAKE00BB"]
+      );
+
+      expect(observed).not.toHaveBeenCalled();
+      expect(getInstallation.mock.calls).toEqual([
+        ["T00FAKE00AA", false],
+        ["T00FAKE00BB", false],
+      ]);
+      expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+        "Failed to resolve token for team",
+        expect.objectContaining({ installationId: "T00FAKE00BB" })
+      );
     });
 
     // Slack's Work Objects guide shows a workspace-install view_submission
@@ -17072,6 +17117,33 @@ describe("socket mode - multi-workspace token resolution", () => {
       botToken: "xoxb-submitter",
     });
     expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("drops a Slack Connect view_submission when the lookup for the view's ID fails", async () => {
+    const { adapter, chatInstance, routing } =
+      await createMultiWorkspaceAdapter();
+    await adapter.setInstallation("T00FAKE00BB", {
+      botToken: "xoxb-submitter",
+    });
+    const getInstallation = adapter.getInstallation.bind(adapter);
+    const lookups = vi
+      .spyOn(adapter, "getInstallation")
+      .mockImplementation((teamId) =>
+        teamId === "T00FAKE00AA"
+          ? Promise.reject(new Error("state read timed out"))
+          : getInstallation(teamId)
+      );
+    const ack = vi.fn().mockResolvedValue(undefined);
+
+    await routing.routeSocketEvent(
+      slackConnectViewSubmission,
+      "interactive",
+      ack
+    );
+
+    expect(lookups.mock.calls).toEqual([["T00FAKE00AA"]]);
+    expect(chatInstance).not.toHaveDispatched("processModalSubmit");
+    expect(ack).toHaveBeenCalledOnce();
   });
 
   it("drops socket interactive payloads with no installation", async () => {

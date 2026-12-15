@@ -345,10 +345,12 @@ falling back to `appToken`).
   modal opened from a Slack Connect channel can be submitted from the other
   workspace, so `view_submission` and `view_closed` on a workspace install
   resolve `view.app_installed_team_id` first and fall back to `team.id`
-  (`resolveInteractiveRequestContext`). Slack doesn't document the field, so
-  the adapter only takes a `T…` workspace ID from it. Its value on org-wide
-  installs is unconfirmed, so those still resolve by `enterprise.id`.
-  `block_actions`, `block_suggestion`, and slash commands resolve by team.
+  (`resolveInteractiveRequestContext`). Only a missing installation falls
+  back; a lookup that throws drops the payload. Slack doesn't document the
+  field, so the adapter only takes a `T…` workspace ID from it. Its value on
+  org-wide installs is unconfirmed, so those still resolve by
+  `enterprise.id`. `block_actions`, `block_suggestion`, and slash commands
+  resolve by team.
 - **Uninstalls arrive after token revocation.** `app_uninstalled` is
   dispatched to `onUninstalled` without resolving an installation token, so
   a missing installation can't drop it. `tokens_revoked` also skips token
