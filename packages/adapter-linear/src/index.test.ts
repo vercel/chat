@@ -1782,15 +1782,18 @@ describe("agent session stop requests", () => {
     const deliver = async (
       bot: Chat,
       payload: object,
-      webhookOptions: Record<string, unknown> = {}
+      webhookOptions: Record<string, unknown> = {},
+      expectedStatus = 200
     ) => {
       const body = JSON.stringify({ ...payload, webhookTimestamp: Date.now() });
       const response = await bot.webhooks.linear(
         buildWebhookRequest(body, signPayload(body)),
         { ...options, ...webhookOptions }
       );
-      if (response.status !== 200) {
-        throw new Error(`Webhook was rejected with ${response.status}`);
+      if (response.status !== expectedStatus) {
+        throw new Error(
+          `Expected HTTP ${expectedStatus}, received ${response.status}`
+        );
       }
     };
 
@@ -2264,7 +2267,7 @@ describe("agent session stop requests", () => {
     expect(stopped).toHaveBeenCalledTimes(2);
   });
 
-  it("ignores a redelivery while the first delivery is still being handled", async () => {
+  it("requests a retry for a redelivery while the first delivery is still being handled", async () => {
     const harness = createStopHarness();
     const bot = await harness.createBot();
     let release!: () => void;
@@ -2273,19 +2276,14 @@ describe("agent session stop requests", () => {
     });
     const stopped = vi.fn(() => held);
     bot.onAgentSessionStopped(stopped);
+    const first = harness.deliver(bot, stopEvent);
     try {
-      await harness.deliver(bot, stopEvent);
       await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
-      await harness.deliver(bot, stopEvent);
-      await vi.waitFor(() =>
-        expect(harness.logger.debug).toHaveBeenCalledWith(
-          "Ignoring Linear stop request that is being handled",
-          expect.objectContaining({ agentActivityId: "stop-1" })
-        )
-      );
-      release();
+      await harness.deliver(bot, stopEvent, {}, 500);
+      expect(harness.responses()).toEqual([]);
     } finally {
       release();
+      await first;
       await harness.shutdown();
     }
     expect(stopped).toHaveBeenCalledTimes(1);
@@ -2335,7 +2333,7 @@ describe("agent session stop requests", () => {
       });
     }
     try {
-      await harness.deliver(bot, stopEvent);
+      await harness.deliver(bot, stopEvent, {}, kind === "default" ? 500 : 200);
       await harness.settle();
       await harness.deliver(bot, stopEvent);
       await harness.settle();
@@ -2349,6 +2347,28 @@ describe("agent session stop requests", () => {
     ]);
   });
 
+  it("returns a retryable failure without waitUntil and only retries the response", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const stopped = vi.fn();
+    bot.onAgentSessionStopped(stopped);
+    harness.createAgentActivity.mockRejectedValueOnce(
+      new Error("Linear returned 503")
+    );
+    const body = JSON.stringify({ ...stopEvent, webhookTimestamp: Date.now() });
+    const deliver = () =>
+      bot.webhooks.linear(buildWebhookRequest(body, signPayload(body)));
+    try {
+      expect((await deliver()).status).toBe(500);
+      expect((await deliver()).status).toBe(200);
+      expect((await deliver()).status).toBe(200);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(stopped).toHaveBeenCalledTimes(1);
+    expect(harness.createAgentActivity).toHaveBeenCalledTimes(2);
+  });
+
   it("retries only the final response when a stop is redelivered after the response failed", async () => {
     const harness = createStopHarness();
     const bot = await harness.createBot();
@@ -2357,7 +2377,7 @@ describe("agent session stop requests", () => {
     const failure = new Error("Linear returned 503");
     harness.createAgentActivity.mockRejectedValueOnce(failure);
     try {
-      await harness.deliver(bot, stopEvent);
+      await harness.deliver(bot, stopEvent, {}, 500);
       await harness.settle();
       expect(harness.logger.error).toHaveBeenCalledExactlyOnceWith(
         "Failed to process Linear stop event",
@@ -2399,7 +2419,7 @@ describe("agent session stop requests", () => {
       await held;
     });
     try {
-      await harness.deliver(bot, stopEvent);
+      await harness.deliver(bot, stopEvent, {}, 500);
       await harness.settle();
       await harness.deliver(bot, promptAt("newer", "2026-01-01T12:00:02.000Z"));
       await vi.waitFor(() => expect(signal?.aborted).toBe(false));
@@ -2484,17 +2504,18 @@ describe("agent session stop requests", () => {
     });
     const stopped = vi.fn(() => held);
     bot.onAgentSessionStopped(stopped);
+    const first = harness.deliver(bot, stopEvent);
+    let second: Promise<void> | undefined;
     try {
-      await harness.deliver(bot, stopEvent);
       await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
-      await harness.deliver(bot, {
+      second = harness.deliver(bot, {
         ...stopEvent,
         agentActivity: { ...stopEvent.agentActivity, id: "stop-2" },
       });
       await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(2));
-      release();
     } finally {
       release();
+      await Promise.all([first, second]);
       await harness.shutdown();
     }
     expect(harness.responses()).toEqual(["Stopped.", "Stopped."]);
@@ -2522,35 +2543,94 @@ describe("agent session stop requests", () => {
     expect(harness.responses()).toEqual(["Stopped."]);
   });
 
-  it("acknowledges a redelivered stop once when the first delivery stalled", async () => {
+  it.each([
+    "default",
+    "post",
+    "stream",
+  ] as const)("prevents a late %s reply from duplicating a redelivery's response", async (kind) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const harness = createStopHarness();
     const bot = await harness.createBot();
+    const receiver = await harness.createBot();
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const stopped = vi.fn(() => held);
+    const stopped = vi.fn(async () => {
+      await held;
+      if (kind === "default") {
+        return;
+      }
+      async function* stream() {
+        yield "Custom.";
+      }
+      await bot
+        .thread(SESSION_THREAD)
+        .post(kind === "post" ? "Custom." : stream());
+    });
     bot.onAgentSessionStopped(stopped);
+    receiver.onAgentSessionStopped(stopped);
+    const first = harness.deliver(bot, stopEvent);
     try {
-      await harness.deliver(bot, stopEvent);
-      while (stopped.mock.calls.length === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      vi.setSystemTime(Date.now() + 31_000);
-      await harness.deliver(bot, stopEvent);
-      while (harness.responses().length === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      release();
-      await harness.settle();
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+      vi.setSystemTime(Date.now() + 61_000);
+      await harness.deliver(receiver, stopEvent);
+      expect(harness.responses()).toEqual(["Stopped."]);
     } finally {
       release();
       vi.useRealTimers();
+      await first;
       await harness.shutdown();
     }
     expect(stopped).toHaveBeenCalledTimes(1);
     expect(harness.responses()).toEqual(["Stopped."]);
+  });
+
+  it("lets a slow handler reclaim its expired lease when there was no redelivery", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    bot.onAgentSessionStopped(async ({ threadId }) => {
+      vi.setSystemTime(Date.now() + 61_000);
+      await bot.thread(threadId).post("Custom.");
+    });
+    try {
+      await harness.deliver(bot, stopEvent);
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      vi.useRealTimers();
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toEqual(["Custom."]);
+  });
+
+  it("records a custom response before a slow handler finishes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const receiver = await harness.createBot();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let sent = false;
+    bot.onAgentSessionStopped(async ({ threadId }) => {
+      await bot.thread(threadId).post("Custom.");
+      sent = true;
+      await held;
+    });
+    const first = harness.deliver(bot, stopEvent);
+    try {
+      await vi.waitFor(() => expect(sent).toBe(true));
+      vi.setSystemTime(Date.now() + 61_000);
+      await harness.deliver(receiver, stopEvent);
+    } finally {
+      release();
+      vi.useRealTimers();
+      await first;
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toEqual(["Custom."]);
   });
 
   it("posts a final response when no stop handler replies", async () => {
@@ -3064,7 +3144,7 @@ describe("agent session stop requests", () => {
     const bot = await harness.createBot();
     const stopped = vi.fn();
     bot.onAgentSessionStopped(stopped);
-    vi.spyOn(harness.state, "setIfNotExists").mockRejectedValueOnce(
+    vi.spyOn(harness.state, "acquireLock").mockRejectedValueOnce(
       new Error("State unavailable")
     );
     try {
@@ -3084,7 +3164,7 @@ describe("agent session stop requests", () => {
     const bot = await harness.createBot();
     const failure = new Error("Linear is unavailable");
     harness.createAgentActivity.mockRejectedValueOnce(failure);
-    await harness.deliver(bot, stopEvent, { propagateHandlerErrors });
+    await harness.deliver(bot, stopEvent, { propagateHandlerErrors }, 500);
     const [result] = await Promise.allSettled(harness.tasks);
     await harness.shutdown();
     expect(result).toEqual(

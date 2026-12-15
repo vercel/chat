@@ -284,7 +284,7 @@ When a user presses **Stop**, the adapter cancels the session's work and calls `
 
 Pass `thread.signal` to your model and tools so they stop work when the signal aborts. From then on, the stopped turn's handler gets an `AbortError` from `thread.post()` and `thread.startTyping()`, and an interrupted `thread.post(stream)` rejects without posting the buffered text. The adapter treats that error as the end of the turn, so your handler doesn't need to catch it. A stream rejects the same way when `bot.abortTurn()` cancels the turn.
 
-Linear expects a [final `response` or `error` activity](https://linear.app/developers/agent-signals#stop) after a stop. The adapter calls `onAgentSessionStopped` for each stop request, including a stop that arrives after the work it targeted has finished. If no handler posts to the session, the adapter posts `Stopped.` as a `response` activity. When Linear redelivers a stop, the adapter doesn't call your handlers again. It posts `Stopped.` only if the session didn't get a final response the first time. To send your own message, post from the handler:
+Linear expects a [final `response` or `error` activity](https://linear.app/developers/agent-signals#stop) after a stop. The adapter calls `onAgentSessionStopped` for each stop request, including a stop that arrives after the work it targeted has finished. If no handler posts to the session, the adapter posts `Stopped.` as a `response` activity. To send your own message, post from the handler:
 
 ```typescript
 bot.onAgentSessionStopped(async ({ adapter, threadId }) => {
@@ -293,6 +293,8 @@ bot.onAgentSessionStopped(async ({ adapter, threadId }) => {
   }
 });
 ```
+
+The stop webhook waits for the final response even when you use `waitUntil`. If the response fails, the webhook returns HTTP 500 so [Linear can retry the delivery](https://linear.app/developers/webhooks). A retry doesn't call your handlers again. It posts `Stopped.` only if the session still needs a response. Keep the handler short: if a retry has already acknowledged the stop, a late reply from the original handler rejects.
 
 Send that message from the stop handler, not from an `abort` listener on `thread.signal`. A listener runs outside the turn, so its post isn't rejected and the adapter still posts `Stopped.`.
 

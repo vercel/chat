@@ -132,9 +132,9 @@ interface LinearSessionTurn {
 
 /** A stop request whose handlers are running. */
 interface LinearStopHandling {
+  acknowledge: () => Promise<void>;
   agentSessionId: string;
-  /** Whether a handler posted the final response Linear expects. */
-  replied: boolean;
+  canReply: () => Promise<boolean>;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -1499,7 +1499,7 @@ export class LinearAdapter
         return;
       }
 
-      this.handleAgentSessionEvent(payload, options);
+      return this.handleAgentSessionEvent(payload, options);
     });
   }
 
@@ -1608,7 +1608,7 @@ export class LinearAdapter
   protected handleAgentSessionEvent(
     payload: AgentSessionEventWebhookPayload,
     options?: WebhookOptions
-  ): void {
+  ): void | Promise<void> {
     if (!this.chat) {
       this.logger.warn(
         "Chat instance not initialized, ignoring agent session event"
@@ -1631,8 +1631,12 @@ export class LinearAdapter
       payload.action === "prompted" &&
       agentActivity?.signal === AgentActivitySignal.Stop
     ) {
-      this.handleAgentSessionStop(this.chat, payload, agentActivity, options);
-      return;
+      return this.handleAgentSessionStop(
+        this.chat,
+        payload,
+        agentActivity,
+        options
+      );
     }
 
     const message = this.parseMessageFromAgentSessionEvent(payload);
@@ -1648,12 +1652,12 @@ export class LinearAdapter
     this.chat.processMessage(this, message.threadId, message, options);
   }
 
-  private handleAgentSessionStop(
+  private async handleAgentSessionStop(
     chat: ChatInstance,
     payload: AgentSessionEventWebhookPayload,
     activity: NonNullable<AgentSessionEventWebhookPayload["agentActivity"]>,
     options?: WebhookOptions
-  ): void {
+  ): Promise<void> {
     const { agentSession } = payload;
     const issueId = agentSession.issueId ?? agentSession.issue?.id;
     if (!issueId) {
@@ -1666,22 +1670,16 @@ export class LinearAdapter
       issueId,
       agentSessionId: agentSession.id,
     });
-    const task = this.processStop(
-      chat,
-      threadId,
-      payload,
-      activity,
-      options
-    ).catch((error) => {
+    const task = this.processStop(chat, threadId, payload, activity, options);
+    const tracked = task.catch((error) => {
       this.logger.error("Failed to process Linear stop event", {
         error,
         threadId,
       });
-      if (options?.propagateHandlerErrors && options.waitUntil) {
-        throw error;
-      }
     });
-    options?.waitUntil?.(task);
+    options?.waitUntil?.(options.propagateHandlerErrors ? task : tracked);
+    // A 200 ends Linear's retries. Both webhook verifiers return 500 on rejection.
+    await task;
   }
 
   /**
@@ -1712,29 +1710,49 @@ export class LinearAdapter
       Number.isFinite(stoppedAt) &&
       (await this.recordStop(chat, threadId, agentSessionId, stoppedAt));
 
-    const leasedAt = Date.now();
-    const leaseLapsed = () => Date.now() - leasedAt >= STOP_LEASE_TTL_MS;
-    const leased = await this.stopState(threadId, true, () =>
-      state.setIfNotExists(leaseKey, true, STOP_LEASE_TTL_MS)
-    );
-    if (!leased) {
-      this.logger.debug("Ignoring Linear stop request that is being handled", {
-        agentActivityId: activity.id,
-        threadId,
-      });
-      return;
+    const acquire = () => state.acquireLock(leaseKey, STOP_LEASE_TTL_MS);
+    let lease = await this.stopState(threadId, undefined, acquire);
+    if (lease === null) {
+      if ((await readStatus()) === "acknowledged") {
+        return;
+      }
+      throw new AdapterError("Linear stop response is still pending", "linear");
     }
     try {
       const status = await readStatus();
       if (status === "acknowledged") {
-        this.logger.debug("Ignoring duplicate Linear stop request", {
-          agentActivityId: activity.id,
-          threadId,
-        });
         return;
       }
 
       let replied = false;
+      const acknowledge = async () => {
+        replied = true;
+        await this.stopState(threadId, undefined, () =>
+          state.set(key, "acknowledged", STOP_RETENTION_MS)
+        );
+      };
+      // A handler may outlive its lease. Renew by token before writing, or
+      // reacquire and check whether another delivery already sent the reply.
+      const canReply = async () => {
+        if (replied) {
+          return false;
+        }
+        if (lease && !(await state.extendLock(lease, STOP_LEASE_TTL_MS))) {
+          const replacement = await acquire();
+          if (!replacement) {
+            throw new AdapterError(
+              "Lost the Linear stop response lease",
+              "linear"
+            );
+          }
+          lease = replacement;
+          if ((await readStatus()) === "acknowledged") {
+            replied = true;
+            return false;
+          }
+        }
+        return true;
+      };
       if (status !== "handled") {
         await this.stopState(threadId, undefined, () =>
           state.set(key, "handled", STOP_RETENTION_MS)
@@ -1761,30 +1779,29 @@ export class LinearAdapter
             });
           }
         }
-        replied = await this.runStopHandlers(
+        await this.runStopHandlers(
           chat,
           threadId,
-          agentSessionId,
+          { agentSessionId, acknowledge, canReply },
           activity.user.id,
           options
         );
       }
       if (!replied) {
-        // A redelivery may have taken over while the handlers ran.
-        if (leaseLapsed() && (await readStatus()) === "acknowledged") {
+        await this.ensureValidToken();
+        if (!(await canReply())) {
           return;
         }
-        // The mutation confirms delivery. Fetching the activity and its comment
-        // here would make a failed read look like a failed write on redelivery.
-        await this.ensureValidToken();
+        // Confirm delivery from the mutation, without a follow-up activity read.
         await this.createSessionResponse(agentSessionId, DEFAULT_STOP_RESPONSE);
+        await acknowledge();
       }
-      await this.stopState(threadId, undefined, () =>
-        state.set(key, "acknowledged", STOP_RETENTION_MS)
-      );
     } finally {
-      if (!leaseLapsed()) {
-        await this.stopState(threadId, undefined, () => state.delete(leaseKey));
+      const held = lease;
+      if (held) {
+        await this.stopState(threadId, undefined, () =>
+          state.releaseLock(held)
+        );
       }
     }
   }
@@ -1816,15 +1833,13 @@ export class LinearAdapter
     }
   }
 
-  /** Call the stop handlers. Returns whether one posted a final response. */
   private async runStopHandlers(
     chat: ChatInstance,
     threadId: string,
-    agentSessionId: string,
+    handling: LinearStopHandling,
     userId: string,
     options?: WebhookOptions
-  ): Promise<boolean> {
-    const handling: LinearStopHandling = { agentSessionId, replied: false };
+  ): Promise<void> {
     let handlers: Promise<unknown> | undefined;
     this.stopHandling.run(handling, () =>
       chat.processAgentSessionStopped(
@@ -1845,7 +1860,6 @@ export class LinearAdapter
       )
     );
     await handlers;
-    return handling.replied;
   }
 
   /** Run a stop bookkeeping call. A state failure must not block the stop. */
@@ -1944,6 +1958,16 @@ export class LinearAdapter
    * next poll.
    */
   private async assertSessionRunning(agentSessionId: string): Promise<void> {
+    const handling = this.stopHandling.getStore();
+    if (
+      handling?.agentSessionId === agentSessionId &&
+      !(await handling.canReply())
+    ) {
+      throw new AdapterError(
+        "Linear stop request already acknowledged",
+        "linear"
+      );
+    }
     const turn = this.sessionTurn.getStore();
     if (turn?.agentSessionId !== agentSessionId) {
       return;
@@ -1974,14 +1998,14 @@ export class LinearAdapter
       agentSessionId,
       content: { type: AgentActivityType.Response, body },
     });
-    this.confirmSessionResponse(agentSessionId, result);
+    await this.confirmSessionResponse(agentSessionId, result);
     return result;
   }
 
-  private confirmSessionResponse(
+  private async confirmSessionResponse(
     agentSessionId: string,
     result: AgentActivityPayload
-  ): void {
+  ): Promise<void> {
     if (!result.success) {
       throw new AdapterError(
         `Failed to create Linear agent activity for session ${agentSessionId}`,
@@ -1990,7 +2014,7 @@ export class LinearAdapter
     }
     const handling = this.stopHandling.getStore();
     if (handling?.agentSessionId === agentSessionId) {
-      handling.replied = true;
+      await handling.acknowledge();
     }
   }
 
@@ -2435,7 +2459,7 @@ export class LinearAdapter
         "Failed to flush final markdown delta for agent session stream"
       );
     }
-    this.confirmSessionResponse(decoded.agentSessionId, finalActivity);
+    await this.confirmSessionResponse(decoded.agentSessionId, finalActivity);
 
     return await this.parseMessageFromAgentActivity(decoded, finalActivity);
   }
