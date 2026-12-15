@@ -3450,19 +3450,22 @@ export class Chat<
 
       // Recheck the messages carried from an earlier window as well. One may
       // have expired or been cancelled while the burst was superseded.
-      burst = await this.dropStale(adapter, lockKey, scope, [
-        ...burst,
-        ...(await this.takeQueued(adapter, lockKey)),
-      ]);
+      const queued = [...burst, ...(await this.takeQueued(adapter, lockKey))];
+      burst = await this.dropStale(adapter, lockKey, scope, queued);
       const latest = burst.at(-1)?.message;
       if (!latest) {
+        // A new message may have arrived while we filtered the entire batch.
+        if (
+          queued.length > 0 &&
+          (await this._stateAdapter.queueDepth(lockKey)) > 0
+        ) {
+          continue;
+        }
         break;
       }
 
-      // Check if anything new arrived during sleep
       const depth = await this._stateAdapter.queueDepth(lockKey);
       if (depth > 0) {
-        // Newer message superseded this one — loop again
         this.logger.info("message-superseded", {
           threadId: latest.threadId,
           lockKey,
@@ -3624,17 +3627,13 @@ export class Chat<
         return;
       }
 
-      const pending = await this.dropStale(
-        adapter,
-        lockKey,
-        scope,
-        await this.takeQueued(adapter, lockKey)
-      );
-      if (pending.length === 0) {
+      const queued = await this.takeQueued(adapter, lockKey);
+      if (queued.length === 0) {
         return;
       }
 
-      // Latest message is the one we process
+      // Even if the entire batch was cancelled, drain arrivals during the checks.
+      const pending = await this.dropStale(adapter, lockKey, scope, queued);
       await this.dispatchLatest(adapter, lockKey, scope, pending);
 
       // After processing, check if MORE messages arrived during this handler

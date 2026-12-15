@@ -2292,6 +2292,63 @@ describe("agent session stop requests", () => {
     expect(harness.responses()).toEqual(["Stopped."]);
   });
 
+  it("does not repeat a successful stop response when the activity cannot be read", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    const receiver = await harness.createBot();
+    harness.createAgentActivity.mockResolvedValueOnce({
+      success: true,
+      get agentActivity(): never {
+        throw new Error("Linear returned 503 on the activity lookup");
+      },
+    });
+    try {
+      await harness.deliver(bot, stopEvent);
+      await harness.settle();
+      await harness.deliver(receiver, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toEqual(["Stopped."]);
+    expect(harness.logger.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "default",
+    "post",
+    "stream",
+  ] as const)("does not count an unsuccessful %s mutation as a stop response", async (kind) => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    harness.createAgentActivity.mockResolvedValueOnce({
+      ...createMockAgentActivityPayload("failed", {}),
+      success: false,
+    });
+    if (kind !== "default") {
+      bot.onAgentSessionStopped(async ({ threadId }) => {
+        async function* stream() {
+          yield "Cancelled.";
+        }
+        await bot
+          .thread(threadId)
+          .post(kind === "stream" ? stream() : "Cancelled.");
+      });
+    }
+    try {
+      await harness.deliver(bot, stopEvent);
+      await harness.settle();
+      await harness.deliver(bot, stopEvent);
+      await harness.settle();
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(harness.responses()).toEqual([
+      kind === "default" ? "Stopped." : "Cancelled.",
+      "Stopped.",
+    ]);
+  });
+
   it("retries only the final response when a stop is redelivered after the response failed", async () => {
     const harness = createStopHarness();
     const bot = await harness.createBot();
@@ -2940,6 +2997,39 @@ describe("agent session stop requests", () => {
     }
     expect(harness.responses()).toEqual(["Answer"]);
     expect(harness.logger.error).not.toHaveBeenCalled();
+  });
+
+  it("preserves the stop time when retrying a failed stop write", async () => {
+    const harness = createStopHarness();
+    const receiver = await harness.createBot();
+    const worker = await harness.createBot();
+    const handled: string[] = [];
+    worker.onNewMention((_thread, message) => {
+      handled.push(message.id);
+    });
+    vi.spyOn(harness.state, "setMax").mockRejectedValueOnce(
+      new Error("State unavailable")
+    );
+    try {
+      // The stop was sent at :01, before the newer prompt but delivered after it.
+      await harness.deliver(receiver, {
+        ...stopEvent,
+        createdAt: "2026-01-01T12:00:03.000Z",
+      });
+      await harness.settle();
+      await harness.deliver(
+        worker,
+        promptAt("older", "2026-01-01T12:00:00.000Z")
+      );
+      await harness.settle();
+      await harness.deliver(
+        worker,
+        promptAt("newer", "2026-01-01T12:00:02.000Z")
+      );
+    } finally {
+      await harness.shutdown();
+    }
+    expect(handled).toEqual(["newer"]);
   });
 
   it("cancels the active turn when the stop cannot be recorded", async () => {

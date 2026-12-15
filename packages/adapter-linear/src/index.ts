@@ -1740,14 +1740,15 @@ export class LinearAdapter
           state.set(key, "handled", STOP_RETENTION_MS)
         );
         if (!recorded) {
-          // Without Linear's time for the stop, fall back to the delivery's
-          // time and then to the active turn. Neither is repeated for a
-          // redelivery, where it could cancel a newer turn.
+          // Retrying a failed write must not move the stop past a newer prompt.
+          // Only use the delivery time if the activity has no usable timestamp.
           recorded = await this.recordStop(
             chat,
             threadId,
             agentSessionId,
-            new Date(payload.createdAt).getTime()
+            Number.isFinite(stoppedAt)
+              ? stoppedAt
+              : new Date(payload.createdAt).getTime()
           );
         }
         if (!recorded) {
@@ -1773,7 +1774,10 @@ export class LinearAdapter
         if (leaseLapsed() && (await readStatus()) === "acknowledged") {
           return;
         }
-        await this.postMessage(threadId, DEFAULT_STOP_RESPONSE);
+        // The mutation confirms delivery. Fetching the activity and its comment
+        // here would make a failed read look like a failed write on redelivery.
+        await this.ensureValidToken();
+        await this.createSessionResponse(agentSessionId, DEFAULT_STOP_RESPONSE);
       }
       await this.stopState(threadId, undefined, () =>
         state.set(key, "acknowledged", STOP_RETENTION_MS)
@@ -1961,8 +1965,29 @@ export class LinearAdapter
     turn.signal.throwIfAborted();
   }
 
-  /** Record a final response posted by an `onAgentSessionStopped` handler. */
-  private markStopReply(agentSessionId: string): void {
+  private async createSessionResponse(
+    agentSessionId: string,
+    body: string
+  ): Promise<AgentActivityPayload> {
+    await this.assertSessionRunning(agentSessionId);
+    const result = await this.getClient().createAgentActivity({
+      agentSessionId,
+      content: { type: AgentActivityType.Response, body },
+    });
+    this.confirmSessionResponse(agentSessionId, result);
+    return result;
+  }
+
+  private confirmSessionResponse(
+    agentSessionId: string,
+    result: AgentActivityPayload
+  ): void {
+    if (!result.success) {
+      throw new AdapterError(
+        `Failed to create Linear agent activity for session ${agentSessionId}`,
+        "linear"
+      );
+    }
     const handling = this.stopHandling.getStore();
     if (handling?.agentSessionId === agentSessionId) {
       handling.replied = true;
@@ -2004,27 +2029,21 @@ export class LinearAdapter
     message: AdapterPostableMessage
   ): Promise<RawMessage<LinearRawMessage>> {
     await this.ensureValidToken();
-    const client = this.getClient();
     const decoded = this.decodeThreadId(threadId);
     const body = renderMessageToLinearMarkdown(message, this.formatConverter);
 
     if (decoded.agentSessionId) {
       assertAgentSessionThread(decoded);
-      await this.assertSessionRunning(decoded.agentSessionId);
-      const activity = await client.createAgentActivity({
-        agentSessionId: decoded.agentSessionId,
-        content: {
-          type: AgentActivityType.Response,
-          body,
-        },
-      });
-      this.markStopReply(decoded.agentSessionId);
+      const activity = await this.createSessionResponse(
+        decoded.agentSessionId,
+        body
+      );
       return await this.parseMessageFromAgentActivity(decoded, activity);
     }
 
     // Create the comment via Linear SDK
     // If commentId is present, reply under that comment (comment-level thread)
-    const commentPayload = await client.createComment({
+    const commentPayload = await this.getClient().createComment({
       issueId: decoded.issueId,
       body,
       parentId: decoded.commentId,
@@ -2416,7 +2435,7 @@ export class LinearAdapter
         "Failed to flush final markdown delta for agent session stream"
       );
     }
-    this.markStopReply(decoded.agentSessionId);
+    this.confirmSessionResponse(decoded.agentSessionId, finalActivity);
 
     return await this.parseMessageFromAgentActivity(decoded, finalActivity);
   }

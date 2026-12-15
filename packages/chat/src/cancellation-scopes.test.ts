@@ -479,6 +479,43 @@ describe("queued messages cancelled by a stop", () => {
     );
   });
 
+  it.each([
+    "queue",
+    "debounce",
+    "burst",
+  ] as const)("%s drains a new arrival while filtering a fully cancelled batch", async (strategy) => {
+    const state = createMockState();
+    const { adapter, chat, handled, release, send } = queueWorker(state, {
+      strategy,
+      debounceMs: 10,
+    });
+    await chat.abortScope(adapter, room, 4);
+    const get = vi.mocked(state.get).getMockImplementation();
+    let arrived = false;
+    vi.mocked(state.get).mockImplementation(async (key: string) => {
+      if (!arrived && key.startsWith("abort-scope:")) {
+        // The worker has dequeued the last entry but still owns the lock.
+        arrived = true;
+        await send(5);
+      }
+      return await get?.(key);
+    });
+    if (strategy === "queue") {
+      const first = send(1);
+      try {
+        await vi.waitFor(() => expect(handled).toHaveLength(1));
+        await send(3);
+      } finally {
+        release();
+        await first;
+      }
+    } else {
+      release();
+      await send(3);
+    }
+    expect(handled.at(-1)).toEqual({ id: "5", skipped: [] });
+  });
+
   it("drops every queued message sent before the stop", async () => {
     const state = createMockState();
     const { adapter, chat, handled, release, send } = queueWorker(
