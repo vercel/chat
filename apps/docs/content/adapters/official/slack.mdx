@@ -223,6 +223,26 @@ For Enterprise Grid org-wide installs (`is_enterprise_install`), Slack returns n
 
 The adapter handles the other Enterprise Grid mechanics automatically: API calls during event handling pass the event's `team_id` explicitly (required for workspace-scoped methods on org-wide tokens), `context_team_id` from away-hosted shared channels is echoed back as `client_context_team_id`, retried event deliveries are deduplicated by `event_id`, and user caches are scoped per installation.
 
+#### Identify the installation in a handler
+
+Read `slackAdapter.currentInstallation` to get the `installationId` and `botToken` the adapter is using in the current handler. The getter doesn't query your state adapter or `installationProvider` again. In a Slack Connect channel, `message.raw.team` can identify the sender's workspace instead of the installation that received the event. The same applies to a modal that someone in the other workspace submits or closes. For a workspace install, the handler runs under the installation Slack names in `view.app_installed_team_id`, or under the payload's `team` when your app has no installation for that workspace. If the installation lookup fails, the adapter doesn't run the handler.
+
+`installationId` is the workspace ID for a workspace installation or the enterprise ID for an org-wide installation. Keep the bot token on the server. Don't log the installation object or include it in a reply.
+
+```typescript
+bot.onNewMention(async () => {
+  const installation = slackAdapter.currentInstallation;
+  if (!installation) return;
+
+  const { installationId, botToken } = installation;
+  await syncWorkspace(installationId, botToken);
+});
+```
+
+Here, `syncWorkspace` is your server-side function. The getter returns `undefined` when there's no installation ID or bot token in scope. That includes webhook handlers in single-workspace mode and [`onUninstalled`](#uninstalls) handlers, which run without a bot token. In `onUninstalled`, read the installation key from `event.conversationId` instead. Inside `withBotToken`, the getter returns the token and ID you pass if you supply `installationId`.
+
+With the `queue`, `debounce`, or `burst` [concurrency strategy](/docs/concurrency), the adapter handles a queued message with the token it resolved for the delivery that holds the thread lock. The installation is the same, but `botToken` can be older than the one your `installationProvider` returned for the queued delivery.
+
 #### Using the adapter outside webhooks
 
 During webhook handling, the adapter resolves tokens automatically. Outside that context (cron jobs, background workers), use `getInstallation` and `withBotToken`:

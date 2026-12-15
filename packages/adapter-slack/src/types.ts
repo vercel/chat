@@ -36,6 +36,14 @@ export interface SlackInstallation {
   teamName?: string;
 }
 
+/** The installation bound to the current Slack handler or `withBotToken` call. */
+export interface SlackInstallationContext {
+  /** Bot token for this installation. Keep it private to your server. */
+  readonly botToken: string;
+  /** Workspace ID, or enterprise ID for an org-wide installation. */
+  readonly installationId: string;
+}
+
 /** Options for the feedback buttons appended to streamed replies. */
 export interface SlackFeedbackButtonsOptions {
   /**

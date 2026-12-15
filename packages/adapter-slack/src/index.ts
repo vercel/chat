@@ -116,6 +116,7 @@ import { selectedOptionValues } from "./webhook/utils";
 
 // Enterprise Grid users can have W-prefixed IDs anywhere a U-prefixed ID appears
 const SLACK_USER_ID_EXACT_PATTERN = /^[UW][A-Z0-9]+$/;
+const SLACK_WORKSPACE_ID_PATTERN = /^T[A-Z0-9]+$/;
 const SLACK_RESPONSE_URL_HOSTS = new Set([
   "hooks.slack-gov.com",
   "hooks.slack.com",
@@ -332,6 +333,7 @@ import type {
   SlackCode,
   SlackFeedbackButtonsOptions,
   SlackInstallation,
+  SlackInstallationContext,
   SlackSessionTitle,
   SlackStreamResult,
   SlackSuggestedPrompts,
@@ -368,6 +370,11 @@ const MAYBE_APPLIED_ERRORS = new Set([
 const TOKEN_LIFECYCLE_EVENT_TYPES = new Set([
   "app_uninstalled",
   "tokens_revoked",
+]);
+/** Interactive payloads Slack sends for a modal's submit and close. */
+const VIEW_LIFECYCLE_PAYLOAD_TYPES = new Set([
+  "view_submission",
+  "view_closed",
 ]);
 /** Fenced code block delimiter: up to three spaces, then 3+ backticks or tildes. */
 const FENCE_LINE_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
@@ -497,6 +504,7 @@ export type {
   SlackCodeViews,
   SlackFeedbackButtonsOptions,
   SlackInstallation,
+  SlackInstallationContext,
   SlackSessionTitle,
   SlackSessionTitleContext,
   SlackStreamResult,
@@ -1234,6 +1242,17 @@ type SlackInteractivePayload =
   | SlackViewSubmissionPayload
   | SlackViewClosedPayload;
 
+/** The installation an interactive payload names. */
+interface SlackInteractiveInstallation {
+  enterpriseId?: string;
+  /** Second ID to look up when `installationId` has no installation. */
+  fallbackInstallationId?: string;
+  /** Workspace ID, or enterprise ID for an org-wide installation. */
+  installationId: string;
+  isEnterpriseInstall: boolean;
+  teamId?: string;
+}
+
 /** Cached user info */
 interface CachedUser {
   avatarUrl?: string;
@@ -1372,6 +1391,28 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return ctx.botUserId;
     }
     return this._botUserId || undefined;
+  }
+
+  /**
+   * The installation ID and bot token the adapter is using in the current
+   * handler or `withBotToken` call, without another lookup. In a Slack Connect
+   * channel, this can differ from the sender's workspace.
+   *
+   * Returns `undefined` when no installation ID or bot token is in scope:
+   * in webhook handlers of a single-workspace adapter, in `withBotToken`
+   * without `installationId` or with an empty token, and in `onUninstalled`
+   * handlers, where `event.conversationId` is the installation key.
+   *
+   * With the `queue`, `debounce`, or `burst` concurrency strategy, a queued
+   * message is handled with the token of the delivery that holds the thread
+   * lock.
+   */
+  get currentInstallation(): SlackInstallationContext | undefined {
+    const ctx = this.requestContext.getStore();
+    if (!(ctx?.installationId && ctx.token)) {
+      return undefined;
+    }
+    return { installationId: ctx.installationId, botToken: ctx.token };
   }
 
   get isSocketMode(): boolean {
@@ -1952,11 +1993,16 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    * Resolve the bot token for an installation from the external provider or state adapter.
    * @param installationId - team_id or enterprise_id depending on install type
    * @param isEnterpriseInstall - true if this is an Enterprise Grid org-wide install
+   * @param options.logMiss - set to false when the caller has another ID to try
+   * @param options.throwOnError - rethrow a failed lookup instead of returning
+   *   `null`, so the caller can tell it apart from a missing installation
    */
   protected async resolveTokenForTeam(
     installationId: string,
-    isEnterpriseInstall = false
+    isEnterpriseInstall = false,
+    options?: { logMiss?: boolean; throwOnError?: boolean }
   ): Promise<{ token: string; botUserId?: string } | null> {
+    const logMiss = options?.logMiss ?? true;
     try {
       // Check external installation provider first (e.g., Vercel Connect)
       if (this.installationProvider) {
@@ -1970,10 +2016,12 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
             botUserId: installation.botUserId,
           };
         }
-        this.logger.warn("No installation found from provider", {
-          installationId,
-          isEnterpriseInstall,
-        });
+        if (logMiss) {
+          this.logger.warn("No installation found from provider", {
+            installationId,
+            isEnterpriseInstall,
+          });
+        }
         return null;
       }
       // Fall back to internal state adapter
@@ -1984,10 +2032,12 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           botUserId: installation.botUserId,
         };
       }
-      this.logger.warn("No installation found for team", {
-        installationId,
-        isEnterpriseInstall,
-      });
+      if (logMiss) {
+        this.logger.warn("No installation found for team", {
+          installationId,
+          isEnterpriseInstall,
+        });
+      }
       return null;
     } catch (error) {
       this.logger.error("Failed to resolve token for team", {
@@ -1995,20 +2045,22 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         isEnterpriseInstall,
         error,
       });
+      if (options?.throwOnError) {
+        throw error;
+      }
       return null;
     }
   }
 
   /**
    * Extract installation info from an interactive payload (form-urlencoded).
-   * For Enterprise Grid org-wide installs, returns enterprise_id; otherwise team_id.
+   * For Enterprise Grid org-wide installs, returns enterprise_id. Otherwise
+   * returns `view.app_installed_team_id` for modal submits and closes when it
+   * holds a workspace ID, and team_id for everything else.
    */
-  protected extractInstallationFromInteractive(body: string): {
-    installationId: string;
-    isEnterpriseInstall: boolean;
-    enterpriseId?: string;
-    teamId?: string;
-  } | null {
+  protected extractInstallationFromInteractive(
+    body: string
+  ): SlackInteractiveInstallation | null {
     try {
       const params = new URLSearchParams(body);
       const payloadStr = params.get("payload");
@@ -2029,12 +2081,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    */
   protected extractInstallationFromInteractivePayload(
     payload: Record<string, unknown>
-  ): {
-    installationId: string;
-    isEnterpriseInstall: boolean;
-    enterpriseId?: string;
-    teamId?: string;
-  } | null {
+  ): SlackInteractiveInstallation | null {
     const isEnterpriseInstall =
       payload.is_enterprise_install === true ||
       payload.is_enterprise_install === "true";
@@ -2046,12 +2093,115 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       undefined;
     const teamId: string | undefined =
       team?.id || (payload.team_id as string | null | undefined) || undefined;
-    const installationId = isEnterpriseInstall ? enterpriseId : teamId;
+    if (isEnterpriseInstall) {
+      return enterpriseId
+        ? {
+            installationId: enterpriseId,
+            isEnterpriseInstall,
+            enterpriseId,
+            teamId,
+          }
+        : null;
+    }
 
+    // A modal opened from a Slack Connect channel can be submitted from another
+    // workspace. `team` then names the submitter's workspace, and
+    // `view.app_installed_team_id` the workspace the app is installed on.
+    // Slack doesn't document that field, so only a workspace ID is taken from
+    // it, and `team` stays as the fallback.
+    const view = payload.view as
+      | { app_installed_team_id?: unknown }
+      | null
+      | undefined;
+    const viewInstalledTeamId =
+      VIEW_LIFECYCLE_PAYLOAD_TYPES.has(String(payload.type)) &&
+      typeof view?.app_installed_team_id === "string" &&
+      SLACK_WORKSPACE_ID_PATTERN.test(view.app_installed_team_id)
+        ? view.app_installed_team_id
+        : undefined;
+    const installationId = viewInstalledTeamId ?? teamId;
     if (!installationId) {
       return null;
     }
-    return { installationId, isEnterpriseInstall, enterpriseId, teamId };
+    return {
+      installationId,
+      isEnterpriseInstall,
+      enterpriseId,
+      teamId,
+      ...(teamId && teamId !== installationId
+        ? { fallbackInstallationId: teamId }
+        : {}),
+    };
+  }
+
+  /**
+   * Resolve the multi-workspace request context for an interactive payload.
+   * Shared by the HTTP webhook path and the socket-mode path. Returns `null`
+   * when no installation is found or a lookup fails.
+   */
+  protected async resolveInteractiveRequestContext(
+    installation: SlackInteractiveInstallation
+  ): Promise<{
+    token: string;
+    botUserId?: string;
+    enterpriseId?: string;
+    isEnterpriseInstall: boolean;
+    installationId: string;
+    teamId?: string;
+  } | null> {
+    const {
+      enterpriseId,
+      fallbackInstallationId,
+      isEnterpriseInstall,
+      teamId,
+    } = installation;
+    if (!fallbackInstallationId) {
+      const resolved = await this.resolveTokenForTeam(
+        installation.installationId,
+        isEnterpriseInstall
+      );
+      return (
+        resolved && {
+          ...resolved,
+          enterpriseId,
+          isEnterpriseInstall,
+          installationId: installation.installationId,
+          teamId,
+        }
+      );
+    }
+
+    // Only a missing installation moves on to the fallback. A failed lookup
+    // says nothing about which workspace the app is installed on.
+    try {
+      for (const installationId of [
+        installation.installationId,
+        fallbackInstallationId,
+      ]) {
+        const resolved = await this.resolveTokenForTeam(
+          installationId,
+          isEnterpriseInstall,
+          { logMiss: false, throwOnError: true }
+        );
+        if (resolved) {
+          return {
+            ...resolved,
+            enterpriseId,
+            isEnterpriseInstall,
+            installationId,
+            teamId,
+          };
+        }
+      }
+    } catch {
+      return null;
+    }
+    this.logger.warn("No installation found for interactive payload", {
+      installationId: installation.installationId,
+      fallbackInstallationId,
+      isEnterpriseInstall,
+    });
+    return null;
   }
 
   /**
@@ -2516,24 +2666,14 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       }
       // In multi-workspace mode, resolve token before processing interactive payloads
       if (!this.defaultBotTokenProvider) {
-        const installationInfo = this.extractInstallationFromInteractive(body);
-        if (installationInfo) {
-          const ctx = await this.resolveTokenForTeam(
-            installationInfo.installationId,
-            installationInfo.isEnterpriseInstall
+        const installation = this.extractInstallationFromInteractive(body);
+        const context = installation
+          ? await this.resolveInteractiveRequestContext(installation)
+          : null;
+        if (context) {
+          return this.requestContext.run(context, () =>
+            this.handleInteractivePayload(body, options)
           );
-          if (ctx) {
-            return this.requestContext.run(
-              {
-                ...ctx,
-                enterpriseId: installationInfo.enterpriseId,
-                isEnterpriseInstall: installationInfo.isEnterpriseInstall,
-                installationId: installationInfo.installationId,
-                teamId: installationInfo.teamId,
-              },
-              () => this.handleInteractivePayload(body, options)
-            );
-          }
         }
         this.logger.warn("Could not resolve token for interactive payload");
         return new Response("", { status: 200 });
@@ -3426,24 +3566,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         if (this.defaultBotTokenProvider) {
           result = dispatch();
         } else {
-          const info = this.extractInstallationFromInteractivePayload(body);
-          const ctx = info
-            ? await this.resolveTokenForTeam(
-                info.installationId,
-                info.isEnterpriseInstall
-              )
+          const installation =
+            this.extractInstallationFromInteractivePayload(body);
+          const context = installation
+            ? await this.resolveInteractiveRequestContext(installation)
             : null;
-          if (info && ctx) {
-            result = this.requestContext.run(
-              {
-                ...ctx,
-                enterpriseId: info.enterpriseId,
-                isEnterpriseInstall: info.isEnterpriseInstall,
-                installationId: info.installationId,
-                teamId: info.teamId,
-              },
-              dispatch
-            );
+          if (context) {
+            result = this.requestContext.run(context, dispatch);
           } else {
             this.logger.warn(
               "Could not resolve token for socket interactive payload"
