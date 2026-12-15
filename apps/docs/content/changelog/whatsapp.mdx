@@ -1,6 +1,6 @@
 ---
 title: Reply to customers on WhatsApp
-description: "Connect your bot to the WhatsApp Business Cloud API to handle messages and reactions."
+description: "Handle messages and reactions through the WhatsApp Business Cloud API and offer reply buttons in chat."
 date: "2026-03-11"
 version: "4.20.0"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/whatsapp%404.20.0
@@ -8,9 +8,9 @@ release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/whatsapp%40
 
 Customers can now reply to your bot on WhatsApp by tapping a button. The adapter uses Meta's WhatsApp Business Cloud API to deliver messages and reactions to your handlers.
 
-When someone orders flowers, ask how they want to receive the bouquet. For pickup, you can send the shop address and opening hours. For delivery, check whether you serve their area first.
+When a customer orders flowers, ask how they want to receive them. For pickup, send the shop address and hours. For delivery, check whether you serve their area.
 
-With the WhatsApp adapter configured, post this card to the customer's `thread` in your order handler:
+Post this card in your WhatsApp order handler using the customer's `thread`:
 
 ```ts
 import { Actions, Button, Card, CardText } from "chat";

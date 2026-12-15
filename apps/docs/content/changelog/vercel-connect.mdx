@@ -8,7 +8,7 @@ release: https://github.com/vercel/chat/releases/tag/create-chat-sdk%400.2.0
 
 Pass `--connect` to `create-chat-sdk` to use Vercel Connect for Slack, GitHub, and Linear. The CLI adds helpers from `@vercel/connect/chat` to request tokens at runtime.
 
-If your team reports bugs in Slack and tracks them in Linear, generate a project with both adapters:
+To triage Slack bug reports in Linear, generate a project with both adapters:
 
 ```bash
 npm create chat-sdk@0.2.0 -- bug-triage \
@@ -19,7 +19,7 @@ npm create chat-sdk@0.2.0 -- bug-triage \
 
 The CLI lists `SLACK_CONNECTOR` and `LINEAR_CONNECTOR` in `.env.example`. Set each variable to the connector ID from your Vercel project.
 
-If an adapter doesn't support Connect, the CLI lists the provider credentials you need in the same file.
+For adapters without Connect, see `.env.example` for required credentials.
 
 You can test outgoing requests locally with a development OIDC token. Connect forwards incoming webhooks only to deployed URLs, so use a preview deployment to test what happens when someone reports a bug.
 

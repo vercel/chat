@@ -54,7 +54,7 @@ export default function ChangelogPage() {
                   <h2 className="text-balance font-[550] text-[20px] leading-[1.3] tracking-[-0.035em] decoration-1 decoration-gray-600 underline-offset-4 group-hover:underline group-focus-visible:underline md:text-[23px]">
                     {story.title}
                   </h2>
-                  <p className="mt-2 max-w-[34rem] text-balance text-[15px] text-gray-900 leading-[1.55] tracking-[-0.012em] md:text-base">
+                  <p className="mt-2 max-w-[34rem] text-balance text-[15px] text-gray-900 leading-[1.55] tracking-[-0.012em] md:text-base lg:text-pretty">
                     {story.description}
                   </p>
                 </Link>

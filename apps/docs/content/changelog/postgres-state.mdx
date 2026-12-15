@@ -6,13 +6,13 @@ version: "4.18.0"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/state-pg%404.18.0
 ---
 
-Your support bot asks a customer for an order number. You deploy a new version before the customer replies with `1042`. How does the new instance know to answer without another mention?
+Your support bot asks for an order number. You deploy a new version before the customer replies with `1042`. How does the new instance know to respond?
 
 When your handler calls `thread.subscribe()`, Chat SDK saves the subscription in its state adapter. With the in-memory adapter, the subscription ends when the process stops.
 
 The PostgreSQL adapter stores the subscription in a shared table. The new instance can look it up and route `1042` to your `onSubscribedMessage` handler after the deployment.
 
-If your app already uses PostgreSQL, you can reuse its `pg.Pool` instead of running Redis for bot state. Here, `pool` is your existing connection pool and `slack` is your configured Slack adapter:
+If you already use PostgreSQL, pass your `pg.Pool` to the adapter instead of adding Redis. Here, `pool` is that connection pool and `slack` is your Slack adapter:
 
 ```ts
 import { createPostgresState } from "@chat-adapter/state-pg";

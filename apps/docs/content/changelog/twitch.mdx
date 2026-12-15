@@ -25,8 +25,8 @@ If the viewer replies "Which font?", the adapter treats the reply as a mention. 
 
 Check `message.replyTo` for the original text and author to handle follow-ups like this one.
 
-Answer private whispers with `onDirectMessage` and a bot user token with `user:manage:whispers`.
+Use `onDirectMessage` for whispers. To reply, request the `user:manage:whispers` scope for your bot user token.
 
 Only moderators and broadcasters can delete messages. The bot also needs the `moderator:manage:chat_messages` scope to remove spam.
 
-After deploying your webhook, [subscribe to Twitch chat events](/adapters/official/twitch#subscribe-to-chat-events) for each channel your bot joins.
+Deploy your webhook, then [subscribe to each channel's chat events](/adapters/official/twitch#subscribe-to-chat-events).

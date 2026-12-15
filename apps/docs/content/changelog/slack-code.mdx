@@ -8,7 +8,7 @@ release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/slack%404.4
 
 Your bot can move a bug investigation into a dedicated Slack code channel. Teammates can share test cases there without filling the original thread with debugging updates.
 
-Enable code channels in your Slack app manifest and reinstall with the new scopes. Set `code: true` on the Slack adapter. Cancellation needs a state adapter that supports `setMax`.
+Enable code channels in your app manifest and reinstall with the new scopes. Set `code: true` on the Slack adapter. To cancel work, use a state adapter with `setMax`.
 
 Here, `slack` is your configured adapter. The handler looks for the word "investigate" before it opens or joins a session:
 
@@ -23,7 +23,7 @@ bot.onNewMention(async (thread, message) => {
 });
 ```
 
-Inside a code channel, `slack.code.from(thread)` returns the session. Elsewhere, the new channel inherits the original conversation's privacy. Retrying with the same message reuses it.
+In a code channel, `slack.code.from(thread)` returns the session. New channels inherit the original conversation's privacy. Retries reuse the same channel.
 
 The adapter subscribes in either case, so `onSubscribedMessage` receives follow-ups even when teammates leave out the mention.
 

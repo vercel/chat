@@ -28,8 +28,8 @@ bot.onNewMention(async (thread) => {
 });
 ```
 
-Other participants share the `user` role. Pass `{ includeNames: true }` to `toTanStackMessages()` as the second argument to prefix each person's message with their username.
+Other participants share the `user` role. Pass `{ includeNames: true }` as the second argument to `toTanStackMessages()` to identify each speaker by name.
 
 If you give the model a search tool, it might write a sentence before the search and a comparison afterward. Chat SDK inserts a paragraph break between the two turns.
 
-See the [TanStack AI integration guide](/docs/ai/tanstack-ai#giving-the-agent-tools) to give your agent tools for reading and replying to messages.
+[Give your TanStack AI agent tools](/docs/ai/tanstack-ai#giving-the-agent-tools) to read messages and reply in chat.

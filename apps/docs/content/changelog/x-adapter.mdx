@@ -8,7 +8,7 @@ release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/x%404.33.0
 
 Your bot can now answer mentions and DMs from one X account. During a train delay, a transit bot can post a public service alert and offer directions in private.
 
-The X adapter uses the public conversation ID to group mentions and the other person's user ID to group DMs. In both handlers, `thread.post()` replies in the thread where the message arrived.
+The X adapter groups mentions by conversation ID and DMs by the other person's user ID. In either case, `thread.post()` replies in the original thread.
 
 This example assumes the bot uses the X adapter, checks for rider consent before replying, and has access to the agency's service alerts and route planner:
 

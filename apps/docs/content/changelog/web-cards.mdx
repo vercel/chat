@@ -1,6 +1,6 @@
 ---
 title: Update cards in web chat
-description: "Show a selection in the original card without sending another chat message."
+description: "Replace a card in place after someone clicks a button."
 date: "2026-12-11"
 version: "4.48.0"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/web%404.48.0
@@ -10,7 +10,7 @@ When someone picks an appointment time in web chat, your bot can replace the lis
 
 In your AI SDK client, get `sendAction` from the Web adapter's `useChat` helper. Each `pick-time` button stores a time in its `value` field.
 
-When someone clicks, use the `data-card` part's ID for `cardId` instead of the surrounding message ID:
+Use the `data-card` part's ID for `cardId`, not the surrounding message ID:
 
 ```ts
 await sendAction({

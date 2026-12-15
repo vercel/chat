@@ -28,6 +28,6 @@ Almost all the delay happened before the bot tried to send anything. Instrument 
 
 If the post starts immediately and takes most of those 4 seconds, check what you passed to `thread.post()`. For a streamed answer, that span includes the time spent waiting for the stream to finish.
 
-To see how often handlers run slowly, register a meter provider and reader. The `chat.handler.duration` histogram includes requests even when you sample only a fraction of traces.
+With a meter provider and reader, `chat.handler.duration` records handler times even for requests you don't sample for tracing.
 
 [Run the local tracing example](/docs/observability/opentelemetry#try-it-locally) to inspect the spans without connecting a messaging account.

@@ -21,7 +21,7 @@ const { threads } = await bot.history.channel.listThreadsWithMessages(
 
 Each entry pairs a `threadId` with its `messages`. For longer discussions, use `for await` with `bot.history.thread.collect()` to read beyond the first page.
 
-For saved transcripts, `bot.history.user` replaces `bot.transcripts`, which still works as a deprecated alias.
+`bot.history.user` replaces `bot.transcripts` for saved transcripts. Existing calls to the deprecated alias still work.
 
 Posting a reply doesn't add it to a user's transcript. Call `bot.history.user.append()` for each reply you want to keep.
 

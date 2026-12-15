@@ -26,6 +26,6 @@ bot.onNewMention(async (thread) => {
 
 By default, the adapter uses `Reply-To` when present and falls back to `From`. It doesn't copy the original `Cc` list into the reply.
 
-Gmail labels apply to individual messages. If the customer writes back to ask about a refund, leave `Returns` off that message so your team can answer without the bot sending the instructions again.
+Gmail labels apply to individual messages. If the customer asks about a refund, leave `Returns` off that reply so the bot won't repeat the shipping instructions.
 
 [Choose the Gmail label to watch](/adapters/official/gmail#select-the-intake-label) and set `GMAIL_LABEL_ID` to its ID, not its display name.

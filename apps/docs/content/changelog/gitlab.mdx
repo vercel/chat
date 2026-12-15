@@ -25,8 +25,8 @@ bot.onSubscribedMessage(async (thread, message) => {
 });
 ```
 
-When the reviewer replies with `failed`, Chat SDK calls `onSubscribedMessage`. Anyone in that discussion can report the result. The same word in the other discussion won't trigger the bot.
+When anyone in that thread replies with `failed`, Chat SDK calls `onSubscribedMessage`. The same word in another discussion won't trigger this handler.
 
 If a reviewer edits an earlier comment to say `failed`, the bot stays silent. The adapter skips comment edits, so post the result as a new reply.
 
-[Enable comment webhooks](/adapters/official/gitlab#webhooks) for your project or group on GitLab.com, GitLab Self-Managed, or GitLab Dedicated.
+On GitLab.com, GitLab Self-Managed, or GitLab Dedicated, [enable comment webhooks](/adapters/official/gitlab#webhooks) for the project or group your bot follows.
