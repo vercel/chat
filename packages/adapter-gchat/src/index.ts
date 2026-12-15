@@ -1344,6 +1344,19 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
     }
   }
 
+  private encodeWebhookThreadId(
+    space: GoogleChatSpace,
+    message?: GoogleChatMessage
+  ): string {
+    // In a DM, both events must match the space-only ID returned by openDM().
+    const isDM = space.type === "DM" || space.spaceType === "DIRECT_MESSAGE";
+    return this.encodeThreadId({
+      spaceName: space.name,
+      threadName: isDM ? undefined : message?.thread?.name || message?.name,
+      isDM,
+    });
+  }
+
   /**
    * Handle card button clicks.
    * For HTTP endpoint apps, the actionId is passed via parameters (since function is the URL).
@@ -1389,11 +1402,7 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
       return;
     }
 
-    const threadName = message?.thread?.name || message?.name;
-    const threadId = this.encodeThreadId({
-      spaceName: space.name,
-      threadName,
-    });
+    const threadId = this.encodeWebhookThreadId(space, message);
 
     const actionEvent: Omit<ActionEvent, "thread" | "openModal"> & {
       adapter: GoogleChatAdapter;
@@ -1449,19 +1458,10 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
       return;
     }
 
-    const message = messagePayload.message;
-    // For DMs, use space-only thread ID so all messages in the DM
-    // match the DM subscription created by openDM(). This treats the entire DM
-    // conversation as a single "thread" for subscription purposes.
-    const isDM =
-      messagePayload.space.type === "DM" ||
-      messagePayload.space.spaceType === "DIRECT_MESSAGE";
-    const threadName = isDM ? undefined : message.thread?.name || message.name;
-    const threadId = this.encodeThreadId({
-      spaceName: messagePayload.space.name,
-      threadName,
-      isDM,
-    });
+    const threadId = this.encodeWebhookThreadId(
+      messagePayload.space,
+      messagePayload.message
+    );
 
     // Let Chat class handle async processing and waitUntil
     this.chat.processMessage(
