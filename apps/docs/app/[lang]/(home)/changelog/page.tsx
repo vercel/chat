@@ -32,7 +32,7 @@ export default function ChangelogPage() {
           action={
             <Button
               asChild
-              className="rounded-lg border-gray-400 bg-background-100 hover:bg-gray-100"
+              className="rounded-lg border-gray-400 bg-background-100 hover:bg-gray-100 dark:border-gray-500 dark:bg-gray-200 dark:hover:bg-gray-400"
               size="sm"
               variant="outline"
             >
