@@ -2633,6 +2633,36 @@ describe("agent session stop requests", () => {
     expect(harness.responses()).toEqual(["Custom."]);
   });
 
+  it("allows the responding stop handler to keep writing without a default reply", async () => {
+    const harness = createStopHarness();
+    const bot = await harness.createBot();
+    bot.onAgentSessionStopped(async ({ threadId }) => {
+      const thread = bot.thread(threadId);
+      await thread.post("Stopped.");
+      await thread.startTyping("Preparing summary");
+      await thread.post("No changes saved.");
+      async function* summary() {
+        yield "Ready for another request.";
+      }
+      await thread.post(summary());
+    });
+    try {
+      await harness.deliver(bot, stopEvent);
+      await harness.deliver(bot, stopEvent);
+    } finally {
+      await harness.shutdown();
+    }
+    expect(
+      harness.createAgentActivity.mock.calls.map(([input]) => input.content)
+    ).toEqual([
+      { type: "response", body: "Stopped." },
+      { type: "thought", body: "Preparing summary" },
+      { type: "response", body: "No changes saved." },
+      { type: "response", body: "Ready for another request." },
+    ]);
+    expect(harness.logger.error).not.toHaveBeenCalled();
+  });
+
   it("posts a final response when no stop handler replies", async () => {
     const harness = createStopHarness();
     const bot = await harness.createBot();

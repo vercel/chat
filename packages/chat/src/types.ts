@@ -591,10 +591,10 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
   /**
    * Wrap message handlers in adapter-specific context for this dispatched turn.
    * Runs inside the cancellation scope, including for messages drained from a queue.
-   * Returning without calling `dispatch` when `thread.signal` is aborted tells
-   * Chat the message was cancelled. If it came from a queue and the adapter
-   * implements `getMessageCancellationScope`, Chat dispatches the newest queued
-   * message that can still run.
+   * If a scope stop aborts `thread.signal` before `dispatch`, return without
+   * calling it. For adapters with `getMessageCancellationScope`, Chat then
+   * dispatches the newest eligible message in the batch. A direct `abortTurn`
+   * ends the batch without dispatching a skipped message.
    */
   runMessageTurn?(
     thread: Thread<unknown>,

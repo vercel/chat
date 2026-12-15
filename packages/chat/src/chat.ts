@@ -94,6 +94,7 @@ import type {
   SubscribedMessageHandler,
   Thread,
   TranscriptsApi,
+  TurnAbortSource,
   UninstalledEvent,
   UninstalledHandler,
   UserInfo,
@@ -3560,9 +3561,8 @@ export class Chat<
 
   /**
    * Dispatch the newest message, with the earlier ones as skipped context. If
-   * the adapter cancels it before its handlers run, a stop arrived after the
-   * messages left the queue, so the newest one that can still run takes its
-   * place.
+   * a scope stop cancels it before its handlers run, pick the newest message
+   * outside the cutoff. A direct turn abort ends the whole batch.
    */
   private async dispatchLatest(
     adapter: Adapter,
@@ -3705,7 +3705,7 @@ export class Chat<
   /**
    * Dispatch a message to the appropriate handler chain based on
    * subscription status, mention detection, and pattern matching. Resolves to
-   * true when the adapter cancelled the message before its handlers ran.
+   * true when a scope stop cancelled the message before its handlers ran.
    */
   private async dispatchToHandlers(
     adapter: Adapter,
@@ -3901,8 +3901,9 @@ export class Chat<
     const matched = await (adapter.runMessageTurn
       ? adapter.runMessageTurn(thread, message, hasMention, dispatch)
       : dispatch());
-    // The adapter stopped the turn without running its handlers.
-    return { matched, cancelled: !started && signal.aborted };
+    // Only a scope stop can leave a newer prompt eligible in the same batch.
+    const source: TurnAbortSource | undefined = signal.reason?.turnAbort;
+    return { matched, cancelled: !started && source?.type === "scope" };
   }
 
   private async runMessageHandlers(

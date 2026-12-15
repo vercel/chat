@@ -1724,9 +1724,12 @@ export class LinearAdapter
         return;
       }
 
-      let replied = false;
+      let reply: "local" | "superseded" | undefined;
       const acknowledge = async () => {
-        replied = true;
+        if (reply === "local") {
+          return;
+        }
+        reply = "local";
         await this.stopState(threadId, undefined, () =>
           state.set(key, "acknowledged", STOP_RETENTION_MS)
         );
@@ -1734,8 +1737,9 @@ export class LinearAdapter
       // A handler may outlive its lease. Renew by token before writing, or
       // reacquire and check whether another delivery already sent the reply.
       const canReply = async () => {
-        if (replied) {
-          return false;
+        // Our own reply suppresses the default, not the handler's later writes.
+        if (reply) {
+          return reply === "local";
         }
         if (lease && !(await state.extendLock(lease, STOP_LEASE_TTL_MS))) {
           const replacement = await acquire();
@@ -1747,7 +1751,7 @@ export class LinearAdapter
           }
           lease = replacement;
           if ((await readStatus()) === "acknowledged") {
-            replied = true;
+            reply = "superseded";
             return false;
           }
         }
@@ -1787,7 +1791,7 @@ export class LinearAdapter
           options
         );
       }
-      if (!replied) {
+      if (!reply) {
         await this.ensureValidToken();
         if (!(await canReply())) {
           return;

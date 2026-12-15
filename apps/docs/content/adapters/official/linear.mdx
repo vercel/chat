@@ -294,7 +294,7 @@ bot.onAgentSessionStopped(async ({ adapter, threadId }) => {
 });
 ```
 
-The stop webhook waits for the final response even when you use `waitUntil`. If the response fails, the webhook returns HTTP 500 so [Linear can retry the delivery](https://linear.app/developers/webhooks). A retry doesn't call your handlers again. It posts `Stopped.` only if the session still needs a response. Keep the handler short: if a retry has already acknowledged the stop, a late reply from the original handler rejects.
+The stop webhook waits for the final response even when you use `waitUntil`. If the response fails, the webhook returns HTTP 500 so [Linear can retry the delivery](https://linear.app/developers/webhooks). A retry doesn't call your handlers again. It posts `Stopped.` only if the session still needs a response. Your handler can keep posting after its own response. If a retry acknowledges the stop first, the original handler's late writes to that session reject.
 
 Send that message from the stop handler, not from an `abort` listener on `thread.signal`. A listener runs outside the turn, so its post isn't rejected and the adapter still posts `Stopped.`.
 

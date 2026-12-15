@@ -554,6 +554,44 @@ describe("queued messages cancelled by a stop", () => {
     );
   });
 
+  it.each([
+    "queue",
+    "debounce",
+    "burst",
+  ] as const)("%s does not revive skipped messages after abortTurn during turn setup", async (strategy) => {
+    const state = createMockState();
+    const { adapter, chat, handled, release, send } = queueWorker(state, {
+      strategy,
+      debounceMs: 10,
+    });
+    const prepared: string[] = [];
+    Object.assign(adapter, {
+      runMessageTurn: async (
+        thread: { signal: AbortSignal },
+        message: { id: string },
+        _hasMention: boolean,
+        dispatch: () => Promise<boolean>
+      ) => {
+        prepared.push(message.id);
+        if (message.id === "3") {
+          await chat.abortTurn(origin);
+        }
+        return thread.signal.aborted ? true : await dispatch();
+      },
+    });
+    const first = send(1);
+    try {
+      await vi.waitFor(() => expect(handled).toHaveLength(1));
+      await send(2);
+      await send(3);
+    } finally {
+      release();
+      await first;
+    }
+    expect(prepared).toEqual(["1", "3"]);
+    expect(handled).toEqual([{ id: "1", skipped: [] }]);
+  });
+
   it("runs the next newest message when a stop cancels the newest after it left the queue", async () => {
     const state = createMockState();
     const { adapter, chat, handled, release, send } = queueWorker(
