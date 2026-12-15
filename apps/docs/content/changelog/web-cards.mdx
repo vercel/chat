@@ -1,0 +1,36 @@
+---
+title: Update cards in web chat
+description: "Show a selection in the original card without sending another chat message."
+date: "2026-12-11"
+version: "4.48.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/web%404.48.0
+---
+
+When someone picks an appointment time, your bot can replace the list of available times with their selection. The Web adapter streams the updated interactive card back to the browser without adding another message.
+
+In an AI SDK client, call `sendAction` from the Web adapter's `useChat` helper when someone clicks a time slot. Here `cardId` is the `data-card` part's ID, and `button.value` holds the appointment time:
+
+```ts
+await sendAction({
+  actionId: "pick-time",
+  messageId: cardId,
+  value: button.value,
+});
+```
+
+On the server, this handler edits the original card while the action request is open. The Web adapter can't send the edit after the response closes.
+
+```ts
+import { Card } from "chat";
+
+bot.onAction("pick-time", async (event) => {
+  if (!event.value) return;
+  await event.adapter.editMessage(
+    event.threadId,
+    event.messageId,
+    Card({ title: `Time selected: ${event.value}`, children: [] })
+  );
+});
+```
+
+Follow the [Web adapter example](/adapters/official/web#rendering-cards-and-sending-actions) to render the buttons and connect them to `sendAction`.

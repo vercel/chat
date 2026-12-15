@@ -1,0 +1,27 @@
+---
+title: Customize approval cards
+description: "Let reviewers compare latency and choose a target region in the same card they use to approve a rollout."
+date: "2026-12-11"
+version: "4.48.0"
+release: https://github.com/vercel/chat/releases/tag/chat%404.48.0
+---
+
+Reviewers can now choose where to deploy a release as they approve it. Pass a custom card to `requestApproval` from `chat/workflow` to show a latency table and a region selector in Slack or Microsoft Teams.
+
+Inside your workflow, give the `Select` field the ID `region` and pass the IDs of the people who can approve the rollout as `reviewerIds`. The selection comes back in `values.region`:
+
+```ts
+const { approved, values } = await requestApproval(thread, {
+  card,
+  approvers: reviewerIds,
+  timeout: "24h",
+});
+const region = values?.region;
+if (approved && (region === "iad1" || region === "sfo1")) {
+  await promote(region);
+}
+```
+
+The workflow skips your `promote` step if the reviewer denies the request, the request times out, or the selection is missing or outside the two allowed regions.
+
+See the [complete rollout example](/docs/approvals#custom-cards) to build the card with a latency table and region selector.

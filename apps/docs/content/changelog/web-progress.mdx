@@ -1,0 +1,27 @@
+---
+title: Show task progress in web chat
+description: "Stream a plan and update individual tasks without mixing progress notes into the answer."
+date: "2026-11-13"
+version: "4.45.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/web%404.45.0
+---
+
+Show a live checklist alongside a streaming reply in your web app. While a bot reviews a pull request, the checklist can show that tests passed and lint checks are still running.
+
+On the AI SDK protocol, the Web adapter sends plan and task updates as `data-plan` and `data-task` parts. When your bot reuses a task ID, `useChat` updates that task in place. Reasoning streams separately and only if your bot yields `reasoning` chunks.
+
+In your React client, this helper collects progress lines from an assistant message:
+
+```ts
+import type { WebUIMessage } from "@chat-adapter/web/react";
+
+function progress(message: WebUIMessage) {
+  return message.parts.flatMap((part) => {
+    if (part.type === "data-plan") return [part.data.title];
+    if (part.type !== "data-task") return [];
+    return [`${part.data.title}: ${part.data.status}`];
+  });
+}
+```
+
+See [how to render task and plan updates](/adapters/official/web#task-and-plan-updates) alongside the streaming reply.

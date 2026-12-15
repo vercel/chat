@@ -1,0 +1,22 @@
+---
+title: Give AI SDK agents tools to act in chat
+description: "Choose which chat actions an agent can take and require approval before it posts."
+date: "2026-05-18"
+version: "4.29.0"
+release: https://github.com/vercel/chat/releases/tag/chat%404.29.0
+---
+
+`createChatTools` from `chat/ai` gives AI SDK agents built-in tools to read messages and act on them through your bot. For example, an agent can read a Slack thread about a release, post a summary of the remaining blockers, and add a check mark reaction to each resolved item.
+
+The `messenger` preset leaves out tools for editing and deleting messages. This excerpt from `lib/agent.ts` creates the toolset using your existing `Chat` instance, `bot`:
+
+```ts
+import { createChatTools } from "chat/ai";
+
+const tools = createChatTools({
+  chat: bot,
+  preset: "messenger",
+});
+```
+
+By default, the AI SDK waits for user approval before posting a reply or adding a reaction. Your app handles the request. [Choose which tools need approval](/docs/ai/ai-sdk-tools#approval-control) for your agent.

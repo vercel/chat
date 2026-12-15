@@ -1,0 +1,24 @@
+---
+title: Build a bot for Twitch chat
+description: "Answer viewers in channel chat, handle private whispers, and remove spam with moderator permissions."
+date: "2026-10-14"
+version: "4.42.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/twitch%404.42.0
+---
+
+Your bot can answer a viewer's question during a Twitch livestream without keeping a socket open. The Twitch adapter receives messages through EventSub webhooks and sends replies through the Helix Chat API.
+
+Viewers can also send private whispers. Answering them requires a bot user token with `user:manage:whispers`. To remove spam with `deleteMessage()`, the bot needs `moderator:manage:chat_messages` and must be a channel moderator or the broadcaster.
+
+When a viewer mentions your bot to ask which editor you're using, `thread.reply()` keeps the answer attached to the question as chat scrolls past:
+
+```ts
+bot.onNewMention(async (thread, message) => {
+  if (thread.adapter.name !== "twitch" || thread.isDM) return;
+  if (/\beditor\b/i.test(message.text)) {
+    await thread.reply(message, "VS Code with the GitHub Dark theme.");
+  }
+});
+```
+
+After deploying your webhook, [subscribe to Twitch chat events](/adapters/official/twitch#subscribe-to-chat-events) for each channel your bot joins.

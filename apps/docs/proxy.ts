@@ -9,6 +9,7 @@ const proxy = createProxy({
     { from: "/docs/*path", to: "/[lang]/llms.mdx/*path" },
     { from: "/adapters/*path", to: "/[lang]/adapters.mdx/*path" },
     { from: "/prompts/*path", to: "/[lang]/prompts.mdx/*path" },
+    { from: "/changelog/*path", to: "/[lang]/changelog.mdx/*path" },
   ],
   trackMarkdownRequest: trackMdRequest,
   // `createProxy` tracks /llms.txt itself; keep tracking the legacy

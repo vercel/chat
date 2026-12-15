@@ -1,0 +1,27 @@
+---
+title: Control what happens when messages overlap
+description: "Queue follow-ups in a busy thread or wait for a correction before your bot responds."
+date: "2026-03-24"
+version: "4.22.0"
+release: https://github.com/vercel/chat/releases/tag/chat%404.22.0
+---
+
+You can now queue follow-ups while your bot is still answering a message. Set `concurrency` to `"queue"` on `Chat` and use a state adapter that supports queues.
+
+Say someone asks about trains to Paris in a thread your bot subscribes to. While the bot responds, they add "From London" and then "Next Friday". Once the bot finishes, `onSubscribedMessage` gets "Next Friday" in `message.text` and "From London" in `context.skipped`.
+
+This example builds on your existing `config` and passes both details to your app's `searchTrains` function in one request:
+
+```ts
+import { Chat } from "chat";
+
+const bot = new Chat({ ...config, concurrency: "queue" });
+bot.onSubscribedMessage(async (thread, message, context) => {
+  const updates = [...(context?.skipped ?? []), message];
+  const query = updates.map((update) => update.text).join(" ");
+  const results = await searchTrains(thread.id, query);
+  await thread.post(results);
+});
+```
+
+The default remains `"drop"`. Choose `"concurrent"` to process messages in parallel, or [use debounce](/docs/concurrency#debounce) to wait for a correction and process only the latest message.

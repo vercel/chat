@@ -1,0 +1,28 @@
+---
+title: Build a bot for Messenger
+description: "Handle direct messages, button clicks, and reactions on your Facebook Page."
+date: "2026-05-08"
+version: "4.28.1"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/messenger%404.28.1
+---
+
+Your bot can now reply to people who message your Facebook Page. The Messenger adapter turns Chat SDK cards into native templates, so someone asking about a concert can choose a showtime without leaving the conversation.
+
+On a bot configured for Messenger, this handler offers two showtimes:
+
+```ts
+import { Actions, Button, Card } from "chat";
+
+bot.onDirectMessage(async (thread) => {
+  const times = Actions([
+    Button({ id: "show", label: "6 PM", value: "early" }),
+    Button({ id: "show", label: "9 PM", value: "late" }),
+  ]);
+  const card = Card({ title: "Friday shows", children: [times] });
+  await thread.post(card);
+});
+```
+
+Both buttons share the `show` action ID. In your `onAction` handler, read `event.value` to send the ticket link for the selected show.
+
+See how the [Messenger adapter renders interactive messages](/adapters/official/messenger#interactive-messages).

@@ -1,0 +1,24 @@
+---
+title: Build a Telegram bot with Chat SDK
+description: "Receive Telegram updates through webhooks and turn card actions into inline keyboard buttons."
+date: "2026-02-26"
+version: "4.15.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/telegram%404.15.0
+---
+
+The Telegram adapter delivers direct messages and group mentions to your bot through a webhook. You can reply, edit a message, or react to it.
+
+Send a weekly forecast card with a button for each day. Telegram displays the buttons in an inline keyboard. Give them all the ID `hourly` and set each `value` to the day.
+
+When someone taps **Friday**, this handler on your Telegram `bot` replaces the forecast with the hourly breakdown from your `getHourlyForecast` function:
+
+```ts
+bot.onAction("hourly", async (event) => {
+  const { adapter, threadId, messageId, value } = event;
+  if (!value) return;
+  const forecast = await getHourlyForecast(value);
+  await adapter.editMessage(threadId, messageId, forecast);
+});
+```
+
+See how to [pass data with buttons](/docs/actions#pass-data-with-buttons) so one handler can serve the whole week.

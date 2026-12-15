@@ -1,0 +1,26 @@
+---
+title: Store bot state in PostgreSQL
+description: "Share thread subscriptions, locks, and cached values across bot instances without adding Redis."
+date: "2026-03-07"
+version: "4.18.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/state-pg%404.18.0
+---
+
+If your app already uses PostgreSQL, you can store bot state in the same database without adding Redis. When one instance of your support bot subscribes to a thread, another can pick up the next reply without the customer mentioning the bot again.
+
+For a Slack bot, pass your existing `pg.Pool` as `client` and your configured Slack adapter as `slack`:
+
+```ts
+import { createPostgresState } from "@chat-adapter/state-pg";
+import { Chat } from "chat";
+
+const bot = new Chat({
+  userName: "support",
+  adapters: { slack },
+  state: createPostgresState({ client: pool, keyPrefix: "support" }),
+});
+```
+
+Use a different `keyPrefix` for each bot that shares these tables.
+
+To connect with a database URL instead, see the [PostgreSQL adapter configuration](/adapters/official/postgres#configuration).

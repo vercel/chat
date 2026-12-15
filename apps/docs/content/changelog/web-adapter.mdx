@@ -1,0 +1,25 @@
+---
+title: Bring an existing bot to your website
+description: "Reuse your direct message handler and stream replies to a React chat interface."
+date: "2026-05-08"
+version: "4.28.1"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/web%404.28.1
+---
+
+If your bot answers questions in Slack direct messages, you can now reuse its `onDirectMessage` handler in your help center. The Web adapter calls `getUser` on your server to identify the visitor. If it returns `null`, the adapter rejects the request with HTTP 401.
+
+With both adapters and an AI SDK `model` configured, pass the answer to `thread.post()` as a text stream:
+
+```ts
+import { streamText } from "ai";
+
+bot.onDirectMessage(async (thread, message) => {
+  const { textStream } = streamText({
+    model,
+    prompt: message.text,
+  });
+  await thread.post(textStream);
+});
+```
+
+In your help center, [connect the React `useChat` hook](/adapters/official/web#react) to your Web adapter route so visitors can read the answer as it arrives.

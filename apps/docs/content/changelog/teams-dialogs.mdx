@@ -1,0 +1,29 @@
+---
+title: Open a form from a Microsoft Teams card
+description: "Collect a bug report in a native Teams dialog and read each answer by field ID."
+date: "2026-04-07"
+version: "4.24.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/teams%404.24.0
+---
+
+Microsoft Teams users can open a native dialog directly from a card. When your bot announces a release, the **Report a bug** button can open a form that asks which platform the bug affects and how to reproduce it.
+
+Give the button the ID `report-bug` and set `actionType="modal"`. This handler asks for the platform and the steps to reproduce the bug:
+
+```ts
+import { Modal, Select, SelectOption, TextInput } from "chat";
+
+bot.onAction("report-bug", async (event) => {
+  const options = ["iOS", "Android"].map((label) =>
+    SelectOption({ label, value: label })
+  );
+  const children = [
+    Select({ id: "platform", label: "Platform", options }),
+    TextInput({ id: "steps", label: "Steps to reproduce" }),
+  ];
+  const form = Modal({ callbackId: "bug", title: "Bug", children });
+  await event.openModal(form);
+});
+```
+
+Register `onModalSubmit` with the callback ID `bug` to [read the submitted values](/docs/modals#handle-submissions) from `event.values.platform` and `event.values.steps`.

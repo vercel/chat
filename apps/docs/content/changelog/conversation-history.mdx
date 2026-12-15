@@ -1,0 +1,22 @@
+---
+title: Read conversation history through one API
+description: "Look up a saved user transcript, read a thread, or fetch channel conversations by ID."
+date: "2026-08-28"
+version: "4.39.0"
+release: https://github.com/vercel/chat/releases/tag/chat%404.39.0
+---
+
+Use `bot.history` to read messages by user, thread, or channel. If you have a thread ID, `bot.history.thread.list(threadId)` now works outside a message handler.
+
+To prepare a daily digest, you can fetch several threads and their replies in one call. On adapters that support thread listing, this example reads up to 5 threads from `channelId` and up to 10 messages per thread:
+
+```ts
+const { threads } = await bot.history.channel.listThreadsWithMessages(
+  channelId,
+  { maxThreads: 5, messagesPerThread: 10 }
+);
+```
+
+For saved transcripts, `bot.history.user` replaces `bot.transcripts`, which still works as a deprecated alias.
+
+[Map accounts across platforms](/docs/history#identity-resolution) to store messages from the same person under one ID.

@@ -1,0 +1,29 @@
+---
+title: Respond to Instagram DMs and story replies
+description: "Use the story ID in a direct message to look up the product a customer is asking about."
+date: "2026-08-07"
+version: "4.37.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/instagram%404.37.0
+---
+
+When a customer replies to an Instagram story with "Does this come in blue?", your bot can look up the product in the photo. The Instagram adapter delivers story replies as direct messages for Business and Creator accounts.
+
+This Instagram-only bot looks up the story ID when Instagram includes it. Your shop supplies `bluePhotos`, a map from story IDs to public HTTPS URLs for photos of the blue versions:
+
+```ts
+import type { InstagramRawMessage } from "@chat-adapter/instagram";
+
+bot.onDirectMessage(async (thread, message) => {
+  if (!/\bblue\b/i.test(message.text)) return;
+  const event = message.raw as InstagramRawMessage;
+  const id = event.message?.reply_to?.story?.id;
+  const url = id && bluePhotos.get(id);
+  if (!url) return;
+  await thread.post({
+    raw: "Yes!",
+    attachments: [{ type: "image", url }],
+  });
+});
+```
+
+To offer a choice of sizes in the same conversation, see [how Instagram handles card buttons](/adapters/official/instagram#supported-messaging).

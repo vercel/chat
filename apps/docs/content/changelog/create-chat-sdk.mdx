@@ -1,0 +1,19 @@
+---
+title: Start a bot with create-chat-sdk
+description: "Generate a Next.js project with webhook routes and sample handlers for the adapters you choose."
+date: "2026-06-16"
+version: "0.1.0"
+release: https://github.com/vercel/chat/releases/tag/create-chat-sdk%400.1.0
+---
+
+Choose your chat platforms and a state adapter to generate a Next.js bot with the `create-chat-sdk` CLI. The CLI configures the adapters, adds a webhook route, and lists the environment variables you need in `.env.example`.
+
+To skip the prompts, pass your choices together. This command creates a bot for Slack and Teams with Redis for state:
+
+```bash
+pnpm create chat-sdk@latest help-desk --adapter slack teams redis -y
+```
+
+Once you configure credentials and webhooks, mention the bot on either platform. The bot subscribes to the thread and echoes follow-up messages.
+
+[Customize the generated handlers](/docs/create-chat-sdk#customize-your-bot) in `src/lib/bot.ts` to replace the echo with your own reply.

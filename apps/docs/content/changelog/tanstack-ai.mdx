@@ -1,0 +1,29 @@
+---
+title: Stream TanStack AI responses into chat
+description: "Give TanStack AI the conversation so far and post its response without parsing stream events yourself."
+date: "2026-09-18"
+version: "4.41.0"
+release: https://github.com/vercel/chat/releases/tag/chat%404.41.0
+---
+
+Pass the stream from TanStack AI's `chat()` straight to `thread.post()`. Chat SDK extracts the text and inserts a paragraph break between model turns, so you don't have to process individual stream events.
+
+Suppose someone asks your bot for a list of note-taking apps, then asks which ones work offline. The model needs the original list to answer the follow-up. Use `toTanStackMessages()` to convert the thread history into model input. It sorts messages by time and marks the bot's replies as assistant messages.
+
+This excerpt from `lib/bot.ts` assumes a Chat SDK bot named `bot` and a configured TanStack AI model adapter named `adapter`:
+
+```ts
+import { chat } from "@tanstack/ai";
+import { toTanStackMessages } from "chat/ai/tanstack";
+
+bot.onNewMention(async (thread) => {
+  const page = await bot.history.thread.list(thread.id, {
+    limit: 20,
+  });
+  const messages = await toTanStackMessages(page.messages);
+  const stream = chat({ adapter, messages });
+  await thread.post(stream);
+});
+```
+
+See the [TanStack AI integration guide](/docs/ai/tanstack-ai#giving-the-agent-tools) to give your agent tools for reading and replying to messages.
