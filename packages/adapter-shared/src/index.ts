@@ -105,5 +105,12 @@ export {
   verifyMetaWebhookChallenge,
 } from "./meta";
 
+// Outbound plain text for platforms without inline links
+export { formatPlainTextLink, toPlainTextWithLinks } from "./plain-text";
+
 // Retry-After header parsing (delay in seconds or an HTTP date)
 export { parseRetryAfter } from "./retry-after";
+export {
+  truncateText as truncateTextWithLinks,
+  truncateUtf8 as truncateUtf8WithLinks,
+} from "./truncate";

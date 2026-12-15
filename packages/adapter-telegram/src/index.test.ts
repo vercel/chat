@@ -4,6 +4,7 @@ import {
   AuthenticationError,
   NetworkError,
   PermissionError,
+  toPlainTextWithLinks,
   ValidationError,
 } from "@chat-adapter/shared";
 import {
@@ -22,7 +23,6 @@ import {
   Message,
   parseMarkdown,
   stringifyMarkdown,
-  toPlainText,
 } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import updates from "../fixtures/updates.json";
@@ -3539,7 +3539,10 @@ describe("TelegramAdapter", () => {
     "markdown",
     "plain",
   ] as const)("renders plain text only when selected for %s native drafts", async (format) => {
-    const plainText = vi.spyOn(await import("chat"), "markdownToPlainText");
+    const plainText = vi.spyOn(
+      await import("@chat-adapter/shared"),
+      "toPlainTextWithLinks"
+    );
     mockFetch.mockImplementation((url, init) => {
       const method = new URL(String(url)).pathname.split("/").at(-1);
       const body = JSON.parse(String(init?.body)) as {
@@ -5322,7 +5325,14 @@ describe("TelegramAdapter", () => {
     expect(plainEditBody.text).toBe("**");
   });
 
-  it("falls back to plain-text draft and final send when Telegram can't parse streamed markdown", async () => {
+  it.each([
+    ["**broken", "**broken**", "**broken"],
+    [
+      "See [docs](https://example.com)",
+      "See [docs](https://example.com)",
+      "See docs (https://example.com)",
+    ],
+  ])("falls back to plain-text draft and final send for %s", async (markdown, rich, plain) => {
     mockFetch
       .mockResolvedValueOnce(
         telegramOk({
@@ -5346,7 +5356,7 @@ describe("TelegramAdapter", () => {
       .mockResolvedValueOnce(
         telegramOk(
           sampleMessage({
-            text: "**broken",
+            text: plain,
           })
         )
       );
@@ -5362,7 +5372,7 @@ describe("TelegramAdapter", () => {
     await adapter.initialize(createMockChat());
 
     async function* textStream(): AsyncIterable<string> {
-      yield "**broken";
+      yield markdown;
     }
 
     const result = await adapter.stream("telegram:123", textStream(), {
@@ -5384,12 +5394,12 @@ describe("TelegramAdapter", () => {
       String((mockFetch.mock.calls[4]?.[1] as RequestInit).body)
     ) as { parse_mode?: string; text: string };
 
-    expect(richDraftBody.rich_message.markdown).toBe("**broken**");
+    expect(richDraftBody.rich_message.markdown).toBe(rich);
     expect(markdownDraftBody.parse_mode).toBe("MarkdownV2");
     expect(retryDraftBody.parse_mode).toBeUndefined();
-    expect(retryDraftBody.text).toBe("**broken");
+    expect(retryDraftBody.text).toBe(plain);
     expect(finalSendBody.parse_mode).toBeUndefined();
-    expect(finalSendBody.text).toBe("**broken");
+    expect(finalSendBody.text).toBe(plain);
   });
 
   it("reuses original text when streamed plain-text fallback would be empty", async () => {
@@ -7608,7 +7618,7 @@ describe("polling checkpoint bounds", () => {
   });
 });
 
-describe("message length limits", () => {
+describe("message length limits and formatting fallbacks", () => {
   function getMeOk(): Response {
     return telegramOk({
       id: 999,
@@ -7719,6 +7729,66 @@ describe("message length limits", () => {
     const ellipsis = text.endsWith("\\.\\.\\.") ? "\\.\\.\\." : "...";
     const beforeEllipsis = text.slice(0, -ellipsis.length);
     expect(endsWithOrphanBackslash(beforeEllipsis)).toBe(false);
+  });
+
+  it.each([
+    "post",
+    "edit",
+  ])("keeps link and image URLs in a plain %s retry", async (operation) => {
+    const adapter = await createInitializedAdapter();
+    const markdown =
+      "See [**docs**](https://example.com) and <https://auto.example> plus ![logo](https://example.com/logo.png)";
+    mockFetch
+      .mockResolvedValueOnce(
+        telegramError(400, 400, "Bad Request: rich message is unsupported")
+      )
+      .mockResolvedValueOnce(
+        telegramError(400, 400, "Bad Request: can't parse entities")
+      )
+      .mockResolvedValueOnce(telegramOk(sampleMessage()));
+
+    if (operation === "post") {
+      await adapter.postMessage("telegram:123", { markdown });
+    } else {
+      const ast = parseMarkdown(markdown);
+      await adapter.editMessage("telegram:123", "123:11", { ast });
+      expect(ast).toEqual(parseMarkdown(markdown));
+    }
+
+    expect(readSentBody(2).parse_mode).toBe("MarkdownV2");
+    expect(readSentBody(3).parse_mode).toBeUndefined();
+    expect(readSentBody(3).text).toBe(
+      "See docs (https://example.com) and https://auto.example plus logo (https://example.com/logo.png)"
+    );
+  });
+
+  it.each([
+    TELEGRAM_CAPTION_LIMIT,
+    TELEGRAM_MESSAGE_LIMIT,
+  ])("keeps whole links but not partial URLs in a %i-character retry", async (limit) => {
+    const adapter = await createInitializedAdapter();
+    const caption = limit === TELEGRAM_CAPTION_LIMIT;
+    if (!caption) {
+      mockFetch.mockResolvedValueOnce(
+        telegramError(404, 404, "Not Found: method not found")
+      );
+    }
+    mockFetch
+      .mockResolvedValueOnce(
+        telegramError(400, 400, "Bad Request: can't parse entities")
+      )
+      .mockResolvedValueOnce(telegramOk(sampleMessage()));
+    const padding = "x".repeat(limit - 45);
+    await adapter.postMessage("telegram:123", {
+      markdown: `[one](https://one.dev) ${padding} [two](https://two.dev/long/path)`,
+      ...(caption
+        ? { files: [{ filename: "report.txt", data: Buffer.from("abc") }] }
+        : {}),
+    });
+    const retry = caption
+      ? readFormData(2).get("caption")
+      : readSentBody(3).text;
+    expect(retry).toBe(`one (https://one.dev) ${padding} two...`);
   });
 
   it("preserves URL backticks and trailing text in a legacy MarkdownV2 post", async () => {
@@ -10225,6 +10295,26 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
     );
   });
 
+  it("splits when only the resolved reference URLs push the plain retry over the limit", async () => {
+    mockTelegram({
+      respond: (method, priorCalls) =>
+        method === "sendMessage" && priorCalls % 2 === 0
+          ? telegramError(400, 400, "Bad Request: can't parse entities")
+          : undefined,
+    });
+    const { adapter } = await createSplitAdapter();
+    const url = `https://example.com/${"x".repeat(1400)}`;
+    const markdown = `[one][doc]\n\n[two][doc]\n\n[three][doc]\n\n[doc]: ${url}`;
+    await adapter.postMessage("telegram:123", { markdown });
+
+    expect(sentTexts().join("\n\n")).toBe(
+      `one (${url})\n\ntwo (${url})\n\nthree (${url})`
+    );
+    for (const text of sentTexts()) {
+      expect(text.length).toBeLessThanOrEqual(TELEGRAM_MESSAGE_LIMIT);
+    }
+  });
+
   it("keeps the original markdown as the plain-text fallback when the post fits once rendered", async () => {
     mockTelegram({
       respond: (method, priorCalls) =>
@@ -10233,13 +10323,13 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
           : undefined,
     });
     const { adapter } = await createSplitAdapter();
-    // Images have no plain text, so the fallback is the markdown source,
-    // which is over the limit even though the MarkdownV2 body fits.
+    // Relative images without alt text have no plain text. The source
+    // exceeds the limit even though the MarkdownV2 body fits.
     const markdown = Array.from(
       { length: 80 },
-      (_, index) => `![](https://example.com/images/${index}/picture-0000.png)`
+      (_, index) => `![](/some/relative/path/images/${index}/picture-0000.png)`
     ).join(" ");
-    expect(toPlainText(parseMarkdown(markdown)).trim()).toBe("");
+    expect(toPlainTextWithLinks(parseMarkdown(markdown)).trim()).toBe("");
     expect(markdown.length).toBeGreaterThan(TELEGRAM_MESSAGE_LIMIT);
     expect(converter.fromMarkdown(markdown).length).toBeLessThanOrEqual(
       TELEGRAM_MESSAGE_LIMIT

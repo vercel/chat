@@ -29,11 +29,15 @@ export function truncateUtf8(text: string, maxBytes: number): string {
 }
 
 /**
- * Truncate text to at most `maxLength` UTF-16 code units, ending with `…` when
+ * Truncate text to at most `maxLength` UTF-16 code units, ending with `suffix` when
  * it is cut. A URL that the cut would split is left out: see {@link truncate}.
  */
-export function truncateText(text: string, maxLength: number): string {
-  return truncate(text, maxLength, "…", (value) => value.length);
+export function truncateText(
+  text: string,
+  maxLength: number,
+  suffix: "…" | "..." = "…"
+): string {
+  return truncate(text, maxLength, suffix, (value) => value.length);
 }
 
 /**
@@ -52,6 +56,9 @@ function truncate(
     return text;
   }
   const available = limit - measure(suffix);
+  if (available <= 0) {
+    return suffix.slice(0, Math.max(0, limit));
+  }
   let end = 0;
   let used = 0;
   for (const character of text) {

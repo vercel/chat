@@ -10,6 +10,8 @@ import {
   NetworkError,
   PermissionError,
   ResourceNotFoundError,
+  toPlainTextWithLinks,
+  truncateTextWithLinks,
   ValidationError,
 } from "@chat-adapter/shared";
 import type {
@@ -40,7 +42,6 @@ import {
   getEmoji,
   LockError,
   Message,
-  markdownToPlainText,
   NotImplementedError,
   StreamingMarkdownRenderer,
   stringifyMarkdown,
@@ -1696,10 +1697,15 @@ export class TelegramAdapter
     const replyMarkup = card ? cardToTelegramInlineKeyboard(card) : undefined;
     const parseMode = this.resolveParseMode(message, card);
     const bodies = this.renderUntruncatedBodies(message, card);
-    const { text, plainText } = this.truncateMessageBodies(bodies, parseMode);
-
     const files = extractFiles(message);
     const attachments = extractPostableAttachments(message);
+    const { text, plainText } = this.truncateMessageBodies(
+      bodies,
+      parseMode,
+      files.length > 0 || attachments.length > 0
+        ? TELEGRAM_CAPTION_LIMIT
+        : TELEGRAM_MESSAGE_LIMIT
+    );
 
     if (files.length > 0 && attachments.length > 0) {
       throw new ValidationError(
@@ -2404,10 +2410,10 @@ export class TelegramAdapter
       );
 
     const renderPlainText = (text: string): string =>
-      truncateForTelegram(
-        this.resolveTelegramFallbackText(text, markdownToPlainText(text)),
+      truncateTextWithLinks(
+        this.renderPlainTextMessage({ markdown: text }, null),
         TELEGRAM_MESSAGE_LIMIT,
-        "plain"
+        "..."
       );
 
     const sendDraft = async (
@@ -2583,10 +2589,10 @@ export class TelegramAdapter
       }
     }
 
+    const plainText = renderPlainText(accumulated);
     const regularText = streamUsesMarkdown
       ? renderMarkdownText(finalMarkdown)
-      : renderPlainText(accumulated);
-    const plainText = renderPlainText(accumulated);
+      : plainText;
     const raw = await this.sendRegularMessage(
       parsedThread,
       regularText,
@@ -4006,11 +4012,11 @@ export class TelegramAdapter
     if ("markdown" in message) {
       return this.resolveTelegramFallbackText(
         message.markdown,
-        markdownToPlainText(message.markdown)
+        toPlainTextWithLinks(this.formatConverter.toAst(message.markdown))
       );
     }
     if ("ast" in message) {
-      return toPlainText(message.ast);
+      return toPlainTextWithLinks(message.ast);
     }
     return this.formatConverter.renderPostable(message);
   }
@@ -4032,14 +4038,11 @@ export class TelegramAdapter
 
   protected truncateMessageBodies(
     bodies: TelegramMessageBodies,
-    parseMode: TelegramParseMode
+    parseMode: TelegramParseMode,
+    plainTextLimit = TELEGRAM_MESSAGE_LIMIT
   ): TelegramMessageBodies {
     return {
-      plainText: truncateForTelegram(
-        bodies.plainText,
-        TELEGRAM_MESSAGE_LIMIT,
-        "plain"
-      ),
+      plainText: truncateTextWithLinks(bodies.plainText, plainTextLimit, "..."),
       text: truncateForTelegram(bodies.text, TELEGRAM_MESSAGE_LIMIT, parseMode),
     };
   }

@@ -2,6 +2,9 @@ import {
   decodeCallbackData,
   encodeCallbackData,
   findCardActions,
+  formatPlainTextLink,
+  toPlainTextWithLinks,
+  truncateTextWithLinks,
   truncateWithEllipsis,
 } from "@chat-adapter/shared";
 import type {
@@ -12,8 +15,6 @@ import type {
   LinkButtonElement,
 } from "chat";
 import { cardChildToFallbackText, parseMarkdown } from "chat";
-import { astToInstagramText, linkToInstagramText } from "./markdown";
-import { truncateText } from "./truncate";
 import type {
   InstagramButton,
   InstagramQuickReply,
@@ -81,9 +82,14 @@ export function cardToInstagram(card: CardElement): InstagramCardResult {
             template_type: "generic",
             elements: [
               {
-                title: truncateText(title, MAX_TITLE_LENGTH),
+                title: truncateTextWithLinks(title, MAX_TITLE_LENGTH),
                 ...(subtitle
-                  ? { subtitle: truncateText(subtitle, MAX_SUBTITLE_LENGTH) }
+                  ? {
+                      subtitle: truncateTextWithLinks(
+                        subtitle,
+                        MAX_SUBTITLE_LENGTH
+                      ),
+                    }
                   : {}),
                 ...(card.imageUrl ? { image_url: card.imageUrl } : {}),
                 buttons,
@@ -98,7 +104,7 @@ export function cardToInstagram(card: CardElement): InstagramCardResult {
           type: "template",
           payload: {
             template_type: "button",
-            text: truncateText(text, MAX_BUTTON_TEMPLATE_TEXT_LENGTH),
+            text: truncateTextWithLinks(text, MAX_BUTTON_TEMPLATE_TEXT_LENGTH),
             buttons,
           },
         };
@@ -121,7 +127,7 @@ export function cardToInstagramText(card: CardElement): string {
 function cardChildToInstagramText(child: CardChild): string {
   switch (child.type) {
     case "link":
-      return linkToInstagramText(markdownToPlainText(child.label), child.url);
+      return formatPlainTextLink(markdownToPlainText(child.label), child.url);
     case "section":
       return child.children
         .map((nested) => cardChildToInstagramText(nested))
@@ -135,7 +141,7 @@ function cardChildToInstagramText(child: CardChild): string {
 }
 
 function markdownToPlainText(text: string): string {
-  return astToInstagramText(parseMarkdown(text));
+  return toPlainTextWithLinks(parseMarkdown(text)).trim();
 }
 
 function extractQuickReplies(actions: ActionsElement): InstagramQuickReply[] {
