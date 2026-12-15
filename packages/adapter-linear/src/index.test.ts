@@ -17,6 +17,7 @@ import {
 import { Chat, type Message, parseMarkdown } from "chat";
 import { createChatTools } from "chat/ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import stopEvent from "../fixtures/agent-session-stop.json";
 import type {
   LinearAgentSessionCommentRawMessage,
   LinearCommentRawMessage,
@@ -1494,6 +1495,116 @@ describe("handleWebhook - agent session events", () => {
     const message = chat.processMessage.mock.calls[0][2];
     expect(message.threadId).toBe("linear:issue-123:s:agent-session-1");
     expect(message.text).toBe("Can you elaborate?");
+  });
+
+  it("stops a locked turn from another Chat instance without starting a new mention", async () => {
+    const state = createMockState();
+    const logger = createMockLogger();
+    const createBot = () =>
+      new Chat({
+        adapters: {
+          linear: createMultiTenantAdapter(logger, "agent-sessions"),
+        },
+        state,
+        logger,
+        userName: "test-bot",
+      });
+    const worker = createBot();
+    const receiver = createBot();
+    const stopped = vi.fn();
+    receiver.onAgentSessionStopped(stopped);
+    const mention = vi.fn();
+    receiver.onNewMention(mention);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let signal: AbortSignal | undefined;
+    worker.onNewMention(async (thread) => {
+      signal = thread.signal;
+      await pending;
+    });
+    const tasks: Promise<unknown>[] = [];
+    const options = { waitUntil: (task: Promise<unknown>) => tasks.push(task) };
+    await worker.initialize();
+    await receiver.initialize();
+    try {
+      await worker
+        .getAdapter("linear")
+        .setInstallation("org-123", createInstallation());
+      const start = JSON.stringify(createAgentSessionPayload());
+      await worker.webhooks.linear(
+        buildWebhookRequest(start, signPayload(start)),
+        options
+      );
+      await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+
+      const body = JSON.stringify({
+        ...stopEvent,
+        webhookTimestamp: Date.now(),
+      });
+      const response = await receiver.webhooks.linear(
+        buildWebhookRequest(body, signPayload(body)),
+        options
+      );
+      expect(response.status).toBe(200);
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+      expect(stopped).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          threadId: "linear:issue-123:s:agent-session-1",
+          channelId: "linear:issue-123",
+          userId: "user-456",
+        })
+      );
+    } finally {
+      release();
+      await Promise.all(tasks);
+      await worker.shutdown();
+      await receiver.shutdown();
+    }
+    expect(mention).not.toHaveBeenCalled();
+  });
+
+  it("dispatches a stop outside the message path even if cancellation fails", async () => {
+    const adapter = createMultiTenantAdapter(
+      createMockLogger(),
+      "agent-sessions"
+    );
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+    await adapter.setInstallation("org-123", createInstallation());
+    vi.mocked(chat.abortTurn).mockRejectedValueOnce(
+      new Error("State unavailable")
+    );
+    const body = JSON.stringify({ ...stopEvent, webhookTimestamp: Date.now() });
+    const tasks: Promise<unknown>[] = [];
+    await adapter.handleWebhook(buildWebhookRequest(body, signPayload(body)), {
+      waitUntil: (task) => tasks.push(task),
+    });
+    await Promise.all(tasks);
+    expect(chat.abortTurn).toHaveBeenCalledWith(
+      "linear:issue-123:s:agent-session-1"
+    );
+    expect(chat.processAgentSessionStopped).toHaveBeenCalledTimes(1);
+    expect(chat.processMessage).not.toHaveBeenCalled();
+  });
+
+  it("ignores stop signals for another bot", async () => {
+    const adapter = createMultiTenantAdapter(
+      createMockLogger(),
+      "agent-sessions"
+    );
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+    await adapter.setInstallation(
+      "org-123",
+      createInstallation({ botUserId: "another-bot" })
+    );
+    const body = JSON.stringify({ ...stopEvent, webhookTimestamp: Date.now() });
+    await adapter.handleWebhook(buildWebhookRequest(body, signPayload(body)));
+    expect(chat.abortTurn).not.toHaveBeenCalled();
+    expect(chat.processAgentSessionStopped).not.toHaveBeenCalled();
+    expect(chat.processMessage).not.toHaveBeenCalled();
   });
 
   it("routes prompted events without a source comment", async () => {
@@ -4134,6 +4245,54 @@ describe("runtime operations", () => {
         body: "Looking things up...",
       },
     });
+  });
+
+  it("discards buffered text when a stopped stream ends", async () => {
+    const adapter = createWebhookAdapter(createMockLogger(), "agent-sessions");
+    const controller = new AbortController();
+    const createAgentActivity = vi.fn();
+    setDefaultClient(adapter, { createAgentActivity });
+    async function* stream() {
+      yield "Unfinished answer";
+      controller.abort();
+    }
+    await expect(
+      adapter.stream("linear:issue-123:s:session-789", stream(), {
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(createAgentActivity).not.toHaveBeenCalled();
+  });
+
+  it("skips the task and subsequent plan when stopped during a thought", async () => {
+    const adapter = createWebhookAdapter(createMockLogger(), "agent-sessions");
+    const controller = new AbortController();
+    const createAgentActivity = vi.fn().mockImplementation(async () => {
+      controller.abort();
+      return createMockAgentActivityPayload("thought", {
+        type: "thought",
+        body: "Working",
+      });
+    });
+    const updateAgentSession = vi.fn();
+    setDefaultClient(adapter, { createAgentActivity, updateAgentSession });
+    async function* stream() {
+      yield "Working\n";
+      yield {
+        type: "task_update" as const,
+        id: "task",
+        title: "Search",
+        status: "in_progress" as const,
+      };
+      yield { type: "plan_update" as const, title: "Next" };
+    }
+    await expect(
+      adapter.stream("linear:issue-123:s:session-789", stream(), {
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(createAgentActivity).toHaveBeenCalledTimes(1);
+    expect(updateAgentSession).not.toHaveBeenCalled();
   });
 
   it("stream creates action activities for task updates and returns the final response activity", async () => {

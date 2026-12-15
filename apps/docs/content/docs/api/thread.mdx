@@ -216,9 +216,9 @@ await thread.startTyping("Searching documents...");
 
 ## signal
 
-An `AbortSignal` for the active turn. Slack aborts it when the user clicks the
-native agent-session stop button, including when the stop webhook reaches a
-different serverless instance sharing the same state adapter.
+An `AbortSignal` for the active turn. Chat SDK aborts it when a user stops a
+Slack or Linear agent session, even if the stop webhook reaches a different
+instance that shares the same state adapter.
 
 Pass it to model and tool APIs so cancellation stops upstream work:
 

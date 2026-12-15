@@ -16,6 +16,7 @@ import type {
   Comment,
 } from "@linear/sdk";
 import {
+  AgentActivitySignal,
   AgentActivityType,
   InvalidInputLinearError,
   LinearClient,
@@ -206,6 +207,7 @@ export class LinearAdapter
   implements Adapter<LinearThreadId, LinearRawMessage>
 {
   readonly name = "linear";
+  readonly supportsTurnCancellation: boolean;
   readonly userName: string;
 
   /**
@@ -291,6 +293,7 @@ export class LinearAdapter
     this.webhookVerifier = webhookVerifier;
     this.logger = config.logger ?? new ConsoleLogger("info").child("linear");
     this.mode = config.mode ?? "comments";
+    this.supportsTurnCancellation = this.mode === "agent-sessions";
     this.shouldRecommendAgentSessions =
       config.mode === undefined &&
       typeof config.accessToken === "function" &&
@@ -610,6 +613,12 @@ export class LinearAdapter
     }
 
     return id;
+  }
+
+  getConcurrencyScope(): string | undefined {
+    if (this.supportsTurnCancellation && this.isMultiTenantMode()) {
+      return this.requestContext.getStore()?.installation.organizationId;
+    }
   }
 
   protected isMultiTenantMode(): boolean {
@@ -1562,11 +1571,7 @@ export class LinearAdapter
     this.chat.processMessage(this, threadId, message, options);
   }
 
-  /**
-   * Handle a new event in an agent session thread. This can be either:
-   * - A user posting a new message in an existing agent session thread (prompted action)
-   * - A user mentioning the bot in an issue, creating a new agent session and posting the first message (created action)
-   */
+  /** Handle session creation, follow-up prompts, and stop requests. */
   protected handleAgentSessionEvent(
     payload: AgentSessionEventWebhookPayload,
     options?: WebhookOptions
@@ -1575,6 +1580,57 @@ export class LinearAdapter
       this.logger.warn(
         "Chat instance not initialized, ignoring agent session event"
       );
+      return;
+    }
+
+    // A stop must bypass the message lock held by the turn it cancels.
+    const { agentSession, agentActivity } = payload;
+    if (
+      payload.action === "prompted" &&
+      agentActivity?.signal === AgentActivitySignal.Stop
+    ) {
+      const issueId = agentSession.issueId ?? agentSession.issue?.id;
+      if (
+        !(issueId && agentSession.id) ||
+        agentSession.appUserId !== this.botUserId
+      ) {
+        return;
+      }
+      const chat = this.chat;
+      const threadId = this.encodeThreadId({
+        issueId,
+        agentSessionId: agentSession.id,
+      });
+      const task = (async () => {
+        try {
+          await chat.abortTurn(threadId);
+        } catch (error) {
+          this.logger.warn("Failed to abort Linear agent session", {
+            error,
+            threadId,
+          });
+        }
+        chat.processAgentSessionStopped(
+          {
+            adapter: this,
+            channelId: this.channelIdFromThreadId(threadId),
+            streamingMessageTs: [],
+            threadId,
+            threadTs: "",
+            userId: agentActivity.user.id,
+          },
+          options
+        );
+      })().catch((error) => {
+        this.logger.error("Failed to process Linear stop event", {
+          error,
+          threadId,
+        });
+        if (options?.propagateHandlerErrors && options.waitUntil) {
+          throw error;
+        }
+      });
+      options?.waitUntil?.(task);
       return;
     }
 
@@ -1930,8 +1986,10 @@ export class LinearAdapter
   protected async streamInAgentSession(
     decoded: LinearAgentSessionThreadId,
     textStream: AsyncIterable<string | StreamChunk>,
-    _options?: StreamOptions
+    options?: StreamOptions
   ): Promise<RawMessage<LinearRawMessage>> {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
     const renderer = new StreamingMarkdownRenderer();
     const client = this.getClient();
     assertAgentSessionThread(decoded);
@@ -1958,6 +2016,7 @@ export class LinearAdapter
     };
 
     for await (const chunk of textStream) {
+      signal?.throwIfAborted();
       if (typeof chunk === "string") {
         renderer.push(chunk);
         continue;
@@ -1973,6 +2032,7 @@ export class LinearAdapter
         // We push it as thought to differentiate it from the main response content
         // This is a design choice and we might want to allow the caller to specify the type in the future
         await flushMarkdown(AgentActivityType.Thought);
+        signal?.throwIfAborted();
 
         if (chunk.status === "error") {
           await client.createAgentActivity({
@@ -2011,6 +2071,8 @@ export class LinearAdapter
       }
     }
 
+    // Chat closes the iterable on abort. Leave the final reply to the stop handler.
+    signal?.throwIfAborted();
     const finalActivity = await flushMarkdown(
       AgentActivityType.Response,
       renderer.finish(),

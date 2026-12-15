@@ -274,6 +274,20 @@ Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter tre
 
 See the [Linear Agents docs](https://linear.app/developers/agents) for full details.
 
+### Handling stop requests
+
+When a user presses **Stop**, the adapter requests cancellation of the active turn and calls `onAgentSessionStopped` instead of starting another message. Pass `thread.signal` to your model and tools so they stop work when the signal aborts. An interrupted `thread.post(stream)` rejects with `AbortError` instead of posting the buffered text.
+
+Use the stop handler to send the [final activity Linear expects](https://linear.app/developers/agent-signals#stop). Posting to the session creates a `response` activity:
+
+```typescript
+bot.onAgentSessionStopped(async ({ adapter, threadId }) => {
+  if (adapter.name === "linear") {
+    await bot.thread(threadId).post("Stopped.");
+  }
+});
+```
+
 ## Token encryption
 
 For multi-tenant OAuth installs, pass a base64-encoded 32-byte key as `encryptionKey` (or set `LINEAR_ENCRYPTION_KEY`) to encrypt stored access and refresh tokens at rest:

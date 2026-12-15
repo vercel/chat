@@ -1,0 +1,26 @@
+{
+  "type": "AgentSessionEvent",
+  "action": "prompted",
+  "organizationId": "org-123",
+  "appUserId": "bot-user-id",
+  "createdAt": "2026-01-01T12:00:01.000Z",
+  "agentSession": {
+    "id": "agent-session-1",
+    "issueId": "issue-123",
+    "appUserId": "bot-user-id",
+    "createdAt": "2026-01-01T12:00:00.000Z",
+    "status": "active"
+  },
+  "agentActivity": {
+    "id": "stop-1",
+    "agentSessionId": "agent-session-1",
+    "createdAt": "2026-01-01T12:00:01.000Z",
+    "signal": "stop",
+    "content": { "type": "prompt", "body": "Stop" },
+    "user": {
+      "id": "user-456",
+      "name": "Test User",
+      "url": "https://linear.app/test/profiles/test-user"
+    }
+  }
+}
