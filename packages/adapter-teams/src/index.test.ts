@@ -13,10 +13,14 @@ import {
 import type { IStreamer } from "@microsoft/teams.apps";
 import {
   type AdapterPostableMessage,
+  Card,
+  CardText,
   Chat,
   type ChatInstance,
   ConsoleLogger,
   DEFAULT_MAX_INCOMING_PARSE_LENGTH,
+  Field,
+  Fields,
   getEmoji,
   type Logger,
   type Message,
@@ -51,7 +55,13 @@ import {
   SEARCH_CONTEXT_REFRESH_INTERVAL_MS,
   SEARCH_INVOKE_TIMEOUT_MS,
 } from "./search";
-import { appId, sampleSearchInvoke, TestTeamsAdapter } from "./test-utils";
+import {
+  appId,
+  sampleQueryLinkInvoke,
+  sampleSearchInvoke,
+  TestTeamsAdapter,
+} from "./test-utils";
+import { LINK_UNFURL_TIMEOUT_MS } from "./unfurl";
 
 const WHITESPACE_START_PATTERN = /^\s/;
 const WHITESPACE_END_PATTERN = /\s$/;
@@ -5482,6 +5492,344 @@ describe("dynamic typeahead search invokes (application/search)", () => {
       },
       channelData: {
         ...(sampleSearchActivity.channelData as Record<string, unknown>),
+        tenant: { id: "guest-tenant-id" },
+      },
+    };
+
+    await adapter.receive(sharedChannelInvoke);
+
+    expect(
+      (observedRaw as { channelData?: { tenant?: { id?: string } } })
+        ?.channelData?.tenant?.id
+    ).toBe("guest-tenant-id");
+  });
+});
+
+describe("link unfurling invokes (composeExtension/queryLink)", () => {
+  const sampleQueryLinkActivity = sampleQueryLinkInvoke();
+  const sampleUserId = sampleQueryLinkActivity.from.id;
+
+  const emptyUnfurlResponse = {
+    status: 200,
+    body: {
+      composeExtension: {
+        attachmentLayout: "list",
+        attachments: [],
+        type: "result",
+      },
+    },
+  };
+
+  function makeWebhookRequest(activity: Record<string, unknown>): Request {
+    return new Request("https://example.com/api/webhooks/teams", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(activity),
+    });
+  }
+
+  function createUnfurlBot(
+    onLinkUnfurl?: Parameters<typeof createTeamsAdapter>[0] extends infer C
+      ? C extends { onLinkUnfurl?: infer H }
+        ? H
+        : never
+      : never,
+    botLogger: Logger = logger
+  ) {
+    const adapter = new TestTeamsAdapter({
+      appId,
+      appPassword: "test",
+      logger: botLogger,
+      ...(onLinkUnfurl ? { onLinkUnfurl } : {}),
+    });
+    const state = createMockState();
+    const bot = new Chat({
+      userName: "Chat SDK Demo",
+      adapters: { teams: adapter },
+      state,
+      logger: botLogger,
+    });
+    return { adapter, bot, state };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("routes verified composeExtension/queryLink invokes through config.onLinkUnfurl and caches user context", async () => {
+    const state = createMockState();
+    const received: unknown[] = [];
+    const adapter = new TestTeamsAdapter({
+      appId,
+      appPassword: "test",
+      logger,
+      webhookVerifier: () => true,
+      onLinkUnfurl: async (event) => {
+        received.push(event);
+        return {
+          card: Card({
+            title: "Checkout Button",
+            width: "full",
+            children: [
+              Fields([
+                Field({ label: "Visitors", value: "1,240" }),
+                Field({ label: "Clicks", value: "4,812" }),
+              ]),
+              CardText("Snapshot as of posting.", { style: "muted" }),
+            ],
+          }),
+          preview: {
+            imageUrl: "https://cdn.example.com/logo.png",
+            text: "View feature metrics",
+            title: "Checkout Button",
+          },
+        };
+      },
+    });
+    adapter.stubUserToken();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("no network in tests"));
+    const bot = new Chat({
+      userName: "Chat SDK Demo",
+      adapters: { teams: adapter },
+      state,
+      logger,
+    });
+    await bot.initialize();
+
+    const response = await adapter.handleWebhook(
+      makeWebhookRequest(sampleQueryLinkActivity)
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      composeExtension: {
+        attachmentLayout: string;
+        attachments: Array<{
+          content: Record<string, unknown>;
+          contentType: string;
+          preview?: { content: Record<string, unknown>; contentType: string };
+        }>;
+        type: string;
+      };
+    };
+    expect(body.composeExtension.type).toBe("result");
+    expect(body.composeExtension.attachmentLayout).toBe("list");
+    expect(body.composeExtension.attachments).toHaveLength(1);
+    expect(body.composeExtension.attachments[0]?.contentType).toBe(
+      "application/vnd.microsoft.card.adaptive"
+    );
+    expect(body.composeExtension.attachments[0]?.content).toMatchObject({
+      type: "AdaptiveCard",
+      version: "1.5",
+      msteams: { width: "full" },
+    });
+    expect(body.composeExtension.attachments[0]?.preview).toStrictEqual({
+      contentType: "application/vnd.microsoft.card.thumbnail",
+      content: {
+        images: [{ url: "https://cdn.example.com/logo.png" }],
+        text: "View feature metrics",
+        title: "Checkout Button",
+      },
+    });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      adapter,
+      raw: sampleQueryLinkActivity,
+      url: "https://app.example.com/features/checkout-button",
+      user: {
+        userId: sampleUserId,
+        userName: "Test User",
+        fullName: "Test User",
+        isBot: false,
+        isMe: false,
+      },
+    });
+
+    expect(await state.get(`teams:serviceUrl:${sampleUserId}`)).toBe(
+      sampleQueryLinkActivity.serviceUrl
+    );
+    expect(await state.get(`teams:aadObjectId:${sampleUserId}`)).toBe(
+      "00000000-1111-2222-3333-444444444444"
+    );
+    expect(await state.get(`teams:tenantId:${sampleUserId}`)).toBe(
+      "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects unverified composeExtension/queryLink invokes without calling onLinkUnfurl", async () => {
+    const handler = vi.fn().mockResolvedValue(Card({ title: "Nope" }));
+    const adapter = createTeamsAdapter({
+      appId,
+      appPassword: "test",
+      logger,
+      onLinkUnfurl: handler,
+      webhookVerifier: () => false,
+    });
+    const bot = new Chat({
+      userName: "Chat SDK Demo",
+      adapters: { teams: adapter },
+      state: createMockState(),
+      logger,
+    });
+    await bot.initialize();
+
+    const response = await adapter.handleWebhook(
+      makeWebhookRequest(sampleQueryLinkActivity)
+    );
+
+    expect(response.status).toBe(401);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("returns an empty 200 composeExtension result when no onLinkUnfurl callback is configured", async () => {
+    const { adapter, bot } = createUnfurlBot();
+    await bot.initialize();
+
+    const response = await adapter.receive(sampleQueryLinkActivity);
+
+    expect(response).toStrictEqual(emptyUnfurlResponse);
+  });
+
+  it("returns an empty 200 composeExtension result when onLinkUnfurl returns null or undefined", async () => {
+    const testLogger = createMockLogger();
+    const { adapter: undefAdapter, bot: undefBot } = createUnfurlBot(
+      () => undefined,
+      testLogger
+    );
+    await undefBot.initialize();
+    expect(await undefAdapter.receive(sampleQueryLinkActivity)).toStrictEqual(
+      emptyUnfurlResponse
+    );
+
+    const { adapter: nullAdapter, bot: nullBot } = createUnfurlBot(
+      () => null,
+      testLogger
+    );
+    await nullBot.initialize();
+    expect(await nullAdapter.receive(sampleQueryLinkActivity)).toStrictEqual(
+      emptyUnfurlResponse
+    );
+    expect(testLogger.error).not.toHaveBeenCalled();
+  });
+
+  it("returns an empty 200 result and skips onLinkUnfurl when value.url is missing", async () => {
+    const handler = vi.fn().mockResolvedValue(Card({ title: "Unused" }));
+    const { adapter, bot } = createUnfurlBot(handler);
+    await bot.initialize();
+
+    const response = await adapter.receive({
+      ...sampleQueryLinkActivity,
+      value: {},
+    });
+
+    expect(response).toStrictEqual(emptyUnfurlResponse);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("returns an empty 200 result and logs only the host when onLinkUnfurl throws", async () => {
+    const testLogger = createMockLogger();
+    const { adapter, bot } = createUnfurlBot(({ url }) => {
+      throw new Error(`Could not preview ${url}`);
+    }, testLogger);
+    await bot.initialize();
+
+    const response = await adapter.receive(sampleQueryLinkActivity);
+
+    expect(response).toStrictEqual(emptyUnfurlResponse);
+    expect(testLogger.error).toHaveBeenCalledExactlyOnceWith(
+      "Teams message.ext.query-link failed",
+      { host: "app.example.com" }
+    );
+  });
+
+  it("returns an empty 200 result when onLinkUnfurl rejects asynchronously", async () => {
+    const testLogger = createMockLogger();
+    const { adapter, bot } = createUnfurlBot(
+      vi.fn().mockRejectedValue(new Error("transport err")),
+      testLogger
+    );
+    await bot.initialize();
+
+    const response = await adapter.receive(sampleQueryLinkActivity);
+
+    expect(response).toStrictEqual(emptyUnfurlResponse);
+    expect(testLogger.error).toHaveBeenCalledExactlyOnceWith(
+      "Teams message.ext.query-link failed",
+      { host: "app.example.com" }
+    );
+  });
+
+  it("returns an empty 200 result and logs when onLinkUnfurl returns an invalid card", async () => {
+    const testLogger = createMockLogger();
+    const { adapter, bot } = createUnfurlBot(
+      () => ({}) as unknown as ReturnType<typeof Card>,
+      testLogger
+    );
+    await bot.initialize();
+
+    const response = await adapter.receive(sampleQueryLinkActivity);
+
+    expect(response).toStrictEqual(emptyUnfurlResponse);
+    expect(testLogger.error).toHaveBeenCalledWith(
+      "Teams message.ext.query-link returned an invalid card",
+      expect.objectContaining({ host: "app.example.com" })
+    );
+  });
+
+  it("returns an empty 200 result when onLinkUnfurl exceeds LINK_UNFURL_TIMEOUT_MS", async () => {
+    vi.useFakeTimers();
+    const testLogger = createMockLogger();
+    let rejectLate: ((err: Error) => void) | undefined;
+    const { adapter, bot } = createUnfurlBot(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectLate = reject;
+        }),
+      testLogger
+    );
+    await bot.initialize();
+
+    const pending = adapter.receive(sampleQueryLinkActivity);
+    await vi.advanceTimersByTimeAsync(LINK_UNFURL_TIMEOUT_MS);
+    const response = await pending;
+
+    expect(response).toStrictEqual(emptyUnfurlResponse);
+    expect(testLogger.warn).toHaveBeenCalledWith(
+      "Teams message.ext.query-link timed out",
+      expect.objectContaining({
+        host: "app.example.com",
+        timeoutMs: LINK_UNFURL_TIMEOUT_MS,
+      })
+    );
+
+    rejectLate?.(new Error("too late"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(testLogger.error).toHaveBeenCalledExactlyOnceWith(
+      "Teams message.ext.query-link failed after timeout",
+      { host: "app.example.com" }
+    );
+  });
+
+  it("preserves raw channelData.tenant.id when conversation.tenantId differs", async () => {
+    let observedRaw: unknown;
+    const { adapter, bot } = createUnfurlBot((event) => {
+      observedRaw = event.raw;
+      return Card({ title: "OK" });
+    });
+    await bot.initialize();
+
+    const sharedChannelInvoke = {
+      ...sampleQueryLinkActivity,
+      conversation: {
+        ...(sampleQueryLinkActivity.conversation as Record<string, unknown>),
+        tenantId: "host-tenant-id",
+      },
+      channelData: {
+        ...(sampleQueryLinkActivity.channelData as Record<string, unknown>),
         tenant: { id: "guest-tenant-id" },
       },
     };

@@ -66,6 +66,7 @@ All options are auto-detected from environment variables when not provided. Inte
 | `appTenantId` | For SingleTenant | Azure AD Tenant ID. Auto-detected from `TEAMS_APP_TENANT_ID` |
 | `userName` | No | Bot display name (default: `"bot"`) |
 | `apiUrl` | No | Override the Teams API base URL (e.g. for GCC-High or sovereign-cloud deployments). Auto-detected from `TEAMS_API_URL` |
+| `onLinkUnfurl` | No | Callback for Teams link unfurling (`composeExtension/queryLink` invokes). Returns a Chat SDK card, `{ card, preview }`, `{ adaptiveCard, preview }`, or `null`/`undefined` |
 | `logger` | No | Logger instance (defaults to `ConsoleLogger("info")`) |
 
 \*`appId` is required — either via config or `TEAMS_APP_ID` env var.
