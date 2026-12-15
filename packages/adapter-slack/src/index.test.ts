@@ -47,6 +47,7 @@ import {
   vi,
 } from "vitest";
 import multiValueSubmission from "../fixtures/multi-value-submission.json";
+import slackConnectViewSubmission from "../fixtures/slack-connect-view-submission.json";
 import { cardToBlockKit, cardToFallbackText } from "./cards";
 import type {
   SlackAdapterConfig,
@@ -4205,6 +4206,82 @@ describe("installationProvider", () => {
     expect(slack.currentInstallation).toBeUndefined();
   });
 
+  it("handles a queued message with the token of the delivery that holds the lock", async () => {
+    const getInstallation = vi
+      .fn()
+      .mockResolvedValueOnce({ botToken: "xoxb-first", botUserId: "U_BOT" })
+      .mockResolvedValueOnce({ botToken: "xoxb-second", botUserId: "U_BOT" });
+    const slack = createSlackAdapter({
+      signingSecret: secret,
+      installationProvider: { getInstallation },
+      logger: mockLogger,
+    });
+    mockUserLookup(slack);
+    const bot = new Chat({
+      userName: "bot",
+      adapters: { slack },
+      state: createMockState(),
+      logger: mockLogger,
+      concurrency: "queue",
+    });
+    onTestFinished(() => bot.shutdown());
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const observed: unknown[] = [];
+    bot.onNewMention(async (_thread, message) => {
+      observed.push([message.id, slack.currentInstallation]);
+      if (observed.length === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      }
+    });
+
+    const deliver = async (ts: string) => {
+      const tasks: Promise<unknown>[] = [];
+      await bot.webhooks.slack(
+        createWebhookRequest(
+          JSON.stringify({
+            type: "event_callback",
+            team_id: "T_QUEUE",
+            authorizations: [{ team_id: "T_QUEUE" }],
+            event: {
+              type: "app_mention",
+              channel: "C_QUEUE",
+              user: "U_USER",
+              text: "<@U_BOT> hello",
+              ts,
+              thread_ts: "1700000000.000100",
+            },
+          }),
+          secret
+        ),
+        { waitUntil: (task) => tasks.push(task) }
+      );
+      return Promise.all(tasks);
+    };
+
+    const first = deliver("1700000000.000100");
+    await firstStarted.promise;
+    // The second delivery resolves its own token, finds the thread locked,
+    // and returns after queueing the message.
+    await deliver("1700000000.000200");
+    expect(getInstallation).toHaveBeenCalledTimes(2);
+    expect(observed).toHaveLength(1);
+    releaseFirst.resolve();
+    await first;
+
+    expect(observed).toEqual([
+      [
+        "1700000000.000100",
+        { installationId: "T_QUEUE", botToken: "xoxb-first" },
+      ],
+      [
+        "1700000000.000200",
+        { installationId: "T_QUEUE", botToken: "xoxb-first" },
+      ],
+    ]);
+  });
+
   it("uses installationProvider for token resolution in event_callback", async () => {
     const mockProvider = {
       getInstallation: vi.fn().mockResolvedValue({
@@ -4570,6 +4647,203 @@ describe("installationProvider", () => {
       "T_INTER_PROVIDER",
       false
     );
+  });
+
+  // The fixture follows the Slack Connect payload in Bolt for Python's
+  // test_view_submission.py with sanitized IDs. It is not captured traffic.
+  // `team` is the submitter's workspace (T00FAKE00BB) and
+  // `view.app_installed_team_id` the workspace with the app (T00FAKE00AA).
+  describe("modal payloads from a Slack Connect channel", () => {
+    async function deliverInteractive(
+      payload: Record<string, unknown>,
+      installed: string[]
+    ) {
+      const logger = createMockLogger();
+      // Each ID gets its own token, so the token shows which lookup was used.
+      const getInstallation = vi.fn(async (installationId: string) =>
+        installed.includes(installationId)
+          ? { botToken: `xoxb-${installationId}`, botUserId: "U_BOT" }
+          : null
+      );
+      const slack = createSlackAdapter({
+        signingSecret: secret,
+        installationProvider: { getInstallation },
+        logger,
+      });
+      const bot = new Chat({
+        userName: "bot",
+        adapters: { slack },
+        state: createMockState(),
+        logger,
+      });
+      onTestFinished(() => bot.shutdown());
+      const observed = vi.fn();
+      const observe = () => {
+        observed(slack.currentInstallation);
+      };
+      bot.onModalSubmit(observe);
+      bot.onModalClose(observe);
+      bot.onAction(observe);
+
+      const tasks: Promise<unknown>[] = [];
+      const response = await bot.webhooks.slack(
+        createWebhookRequest(
+          new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+          secret,
+          { contentType: "application/x-www-form-urlencoded" }
+        ),
+        { waitUntil: (task) => tasks.push(task) }
+      );
+      await Promise.all(tasks);
+      return { getInstallation, logger, observed, response };
+    }
+
+    it.each([
+      "view_submission",
+      "view_closed",
+    ])("runs %s under the installation the view names", async (type) => {
+      const { getInstallation, observed } = await deliverInteractive(
+        { ...slackConnectViewSubmission, type },
+        ["T00FAKE00AA", "T00FAKE00BB"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "T00FAKE00AA",
+        botToken: "xoxb-T00FAKE00AA",
+      });
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "T00FAKE00AA",
+        false
+      );
+    });
+
+    it("falls back to the team when the view's ID has no installation", async () => {
+      const { getInstallation, logger, observed } = await deliverInteractive(
+        slackConnectViewSubmission,
+        ["T00FAKE00BB"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "T00FAKE00BB",
+        botToken: "xoxb-T00FAKE00BB",
+      });
+      expect(getInstallation.mock.calls).toEqual([
+        ["T00FAKE00AA", false],
+        ["T00FAKE00BB", false],
+      ]);
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it("drops the payload when neither ID has an installation", async () => {
+      const { getInstallation, logger, observed, response } =
+        await deliverInteractive(slackConnectViewSubmission, []);
+
+      expect(response.status).toBe(200);
+      expect(observed).not.toHaveBeenCalled();
+      expect(getInstallation.mock.calls).toEqual([
+        ["T00FAKE00AA", false],
+        ["T00FAKE00BB", false],
+      ]);
+      expect(logger.warn.mock.calls).toEqual([
+        [
+          "No installation found for interactive payload",
+          {
+            installationId: "T00FAKE00AA",
+            fallbackInstallationId: "T00FAKE00BB",
+            isEnterpriseInstall: false,
+          },
+        ],
+        ["Could not resolve token for interactive payload"],
+      ]);
+    });
+
+    // Slack's Work Objects guide shows a workspace-install view_submission
+    // whose `app_installed_team_id` is the enterprise ID.
+    it("ignores a view ID that isn't a workspace ID", async () => {
+      const { getInstallation, observed } = await deliverInteractive(
+        {
+          ...slackConnectViewSubmission,
+          view: {
+            ...slackConnectViewSubmission.view,
+            app_installed_team_id: "E00FAKEORG01",
+          },
+        },
+        ["E00FAKEORG01", "T00FAKE00BB"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "T00FAKE00BB",
+        botToken: "xoxb-T00FAKE00BB",
+      });
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "T00FAKE00BB",
+        false
+      );
+    });
+
+    it("resolves a payload without a team by the view's ID", async () => {
+      const { getInstallation, observed } = await deliverInteractive(
+        { ...slackConnectViewSubmission, team: null },
+        ["T00FAKE00AA"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "T00FAKE00AA",
+        botToken: "xoxb-T00FAKE00AA",
+      });
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "T00FAKE00AA",
+        false
+      );
+    });
+
+    // Synthetic org-wide shape, unverified against live traffic.
+    it("keeps resolving an org-wide install by its enterprise ID", async () => {
+      const { getInstallation, observed } = await deliverInteractive(
+        {
+          ...slackConnectViewSubmission,
+          team: null,
+          enterprise: { id: "E00FAKEORG01", name: "Installed Org" },
+          is_enterprise_install: true,
+        },
+        ["E00FAKEORG01", "T00FAKE00AA"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "E00FAKEORG01",
+        botToken: "xoxb-E00FAKEORG01",
+      });
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "E00FAKEORG01",
+        true
+      );
+    });
+
+    // Synthetic payload: a button in a view whose installed team differs.
+    it("resolves block_actions by the team", async () => {
+      const { getInstallation, observed } = await deliverInteractive(
+        {
+          type: "block_actions",
+          team: slackConnectViewSubmission.team,
+          user: slackConnectViewSubmission.user,
+          trigger_id: "111.222.xxx",
+          view: slackConnectViewSubmission.view,
+          container: { type: "view", view_id: "V00FAKEVIEW1" },
+          actions: [{ type: "button", action_id: "approve", value: "v" }],
+          is_enterprise_install: false,
+        },
+        ["T00FAKE00AA", "T00FAKE00BB"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "T00FAKE00BB",
+        botToken: "xoxb-T00FAKE00BB",
+      });
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "T00FAKE00BB",
+        false
+      );
+    });
   });
 
   it("drops interactive payloads when no installation is found", async () => {
@@ -5289,6 +5563,30 @@ describe("withBotToken", () => {
       { installationId: "T_B", botToken: "xoxb-T_B" },
     ]);
     expect(adapter.currentInstallation).toBeUndefined();
+  });
+
+  it("reports no currentInstallation when the bound token is empty", () => {
+    const adapter = createSlackAdapter({
+      signingSecret: secret,
+      botToken: "xoxb-default",
+      logger: mockLogger,
+    });
+
+    const observed = adapter.withBotToken(
+      "",
+      () => ({
+        installation: adapter.currentInstallation,
+        clientToken: adapter.webClient.token,
+      }),
+      { installationId: "T_A" }
+    );
+
+    // API calls fall back to the default token, so there is no installation
+    // token to report.
+    expect(observed).toEqual({
+      installation: undefined,
+      clientToken: "xoxb-default",
+    });
   });
 
   it("recognizes the bot's own messages when botUserId is passed", async () => {
@@ -16717,6 +17015,63 @@ describe("socket mode - multi-workspace token resolution", () => {
 
     expect(resolveSpy).toHaveBeenCalledWith("T_SOCK_2", false);
     expect(chatInstance).toHaveDispatched("processAction");
+  });
+
+  it("runs a Slack Connect view_submission under the installation the view names", async () => {
+    const { adapter, chatInstance, routing } =
+      await createMultiWorkspaceAdapter();
+    await adapter.setInstallation("T00FAKE00AA", {
+      botToken: "xoxb-installed",
+    });
+    await adapter.setInstallation("T00FAKE00BB", {
+      botToken: "xoxb-submitter",
+    });
+    const observed = vi.fn();
+    chatInstance.processModalSubmit = vi.fn(async () => {
+      observed(adapter.currentInstallation);
+      return undefined;
+    });
+
+    await routing.routeSocketEvent(
+      slackConnectViewSubmission,
+      "interactive",
+      vi.fn().mockResolvedValue(undefined)
+    );
+
+    expect(observed).toHaveBeenCalledExactlyOnceWith({
+      installationId: "T00FAKE00AA",
+      botToken: "xoxb-installed",
+    });
+  });
+
+  it("falls back to the team without a warning when the view's ID isn't stored", async () => {
+    const logger = createMockLogger();
+    const chatInstance = createMockChatInstance({ state: createMockState() });
+    const adapter = createSlackAdapter({
+      signingSecret: "test-signing-secret",
+      logger,
+    });
+    await adapter.initialize(chatInstance);
+    await adapter.setInstallation("T00FAKE00BB", {
+      botToken: "xoxb-submitter",
+    });
+    const observed = vi.fn();
+    chatInstance.processModalSubmit = vi.fn(async () => {
+      observed(adapter.currentInstallation);
+      return undefined;
+    });
+
+    await (adapter as unknown as SocketRoutingAdapter).routeSocketEvent(
+      slackConnectViewSubmission,
+      "interactive",
+      vi.fn().mockResolvedValue(undefined)
+    );
+
+    expect(observed).toHaveBeenCalledExactlyOnceWith({
+      installationId: "T00FAKE00BB",
+      botToken: "xoxb-submitter",
+    });
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it("drops socket interactive payloads with no installation", async () => {

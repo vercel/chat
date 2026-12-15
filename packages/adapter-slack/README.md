@@ -170,7 +170,7 @@ For Enterprise Grid org-wide installs (`is_enterprise_install`), Slack returns n
 
 #### Identify the installation in a handler
 
-Read `slackAdapter.currentInstallation` for the `installationId` and `botToken` the adapter resolved for this delivery, without another lookup. In Slack Connect, the sender's workspace can differ from the receiving installation. The getter returns `undefined` when no installation ID is in scope. Don't log the result or send it to clients.
+Read `slackAdapter.currentInstallation` for the `installationId` and `botToken` the adapter is using in the current handler, without another lookup. In Slack Connect, the sender's workspace can differ from the receiving installation. The getter returns `undefined` when no installation ID or bot token is in scope, which includes single-workspace webhook handlers and `onUninstalled` handlers. Don't log the result or send it to clients.
 
 #### Using the adapter outside webhooks
 
