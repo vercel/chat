@@ -298,7 +298,7 @@ jobs:
       - name: Build docs
         run: pnpm turbo build --filter=docs
 
-      - name: Run accessibility checks
+      - name: Check changelog links and accessibility
         run: |
           pnpm --filter docs start > docs-server.log 2>&1 &
           for _ in $(seq 1 60); do
@@ -307,6 +307,7 @@ jobs:
             fi
             sleep 1
           done
+          pnpm --filter docs exec node --test scripts/changelog-links.test.mts
           pnpm --filter docs a11y http://localhost:3000
 
       - name: Show docs server log
