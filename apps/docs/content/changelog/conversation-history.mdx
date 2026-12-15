@@ -6,9 +6,11 @@ version: "4.39.0"
 release: https://github.com/vercel/chat/releases/tag/chat%404.39.0
 ---
 
-Use `bot.history` to read messages by user, thread, or channel. If you have a thread ID, `bot.history.thread.list(threadId)` now works outside a message handler.
+Read messages by user, thread, or channel with `bot.history`. Save a thread ID in your handler and a scheduled job can fetch that conversation later.
 
-To prepare a daily digest, you can fetch several threads and their replies in one call. On adapters that support thread listing, this example reads up to 5 threads from `channelId` and up to 10 messages per thread:
+Suppose you want a daily digest of support questions and answers. Listing top-level messages alone misses the answers people posted in threads.
+
+On adapters that support thread listing, `listThreadsWithMessages` fetches both in one call. Here the bot requests up to 5 threads and 10 messages per thread:
 
 ```ts
 const { threads } = await bot.history.channel.listThreadsWithMessages(
@@ -17,6 +19,10 @@ const { threads } = await bot.history.channel.listThreadsWithMessages(
 );
 ```
 
+Each entry pairs a `threadId` with its `messages`. For longer discussions, use `for await` with `bot.history.thread.collect()` to read beyond the first page.
+
 For saved transcripts, `bot.history.user` replaces `bot.transcripts`, which still works as a deprecated alias.
+
+Posting a reply doesn't add it to a user's transcript. Call `bot.history.user.append()` for each reply you want to keep.
 
 [Map accounts across platforms](/docs/history#identity-resolution) to store messages from the same person under one ID.

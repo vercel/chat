@@ -6,11 +6,13 @@ version: "4.41.0"
 release: https://github.com/vercel/chat/releases/tag/chat%404.41.0
 ---
 
-Pass the stream from TanStack AI's `chat()` straight to `thread.post()`. Chat SDK extracts the text and inserts a paragraph break between model turns, so you don't have to process individual stream events.
+Pass the stream from TanStack AI's `chat()` straight to `thread.post()`. Chat SDK now extracts the text for you and skips tool calls and reasoning events as it builds the reply.
 
-Suppose someone asks your bot for a list of note-taking apps, then asks which ones work offline. The model needs the original list to answer the follow-up. Use `toTanStackMessages()` to convert the thread history into model input. It sorts messages by time and marks the bot's replies as assistant messages.
+Someone asks your bot for a list of note-taking apps, then mentions it again to ask, "Which ones work offline?" The model needs the original list to know which apps to compare.
 
-This excerpt from `lib/bot.ts` assumes a Chat SDK bot named `bot` and a configured TanStack AI model adapter named `adapter`:
+The handler requests 20 messages. `toTanStackMessages()` orders them by time and marks the bot's replies as `assistant` messages so the model sees the list before the question.
+
+Here, `bot` is your Chat SDK bot and `adapter` is the TanStack AI model adapter you use to generate the reply:
 
 ```ts
 import { chat } from "@tanstack/ai";
@@ -25,5 +27,9 @@ bot.onNewMention(async (thread) => {
   await thread.post(stream);
 });
 ```
+
+Other participants share the `user` role. Pass `{ includeNames: true }` to `toTanStackMessages()` as the second argument to prefix each person's message with their username.
+
+If you give the model a search tool, it might write a sentence before the search and a comparison afterward. Chat SDK inserts a paragraph break between the two turns.
 
 See the [TanStack AI integration guide](/docs/ai/tanstack-ai#giving-the-agent-tools) to give your agent tools for reading and replying to messages.

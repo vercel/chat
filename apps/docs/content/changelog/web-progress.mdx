@@ -8,9 +8,9 @@ release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/web%404.45.
 
 Show a live checklist alongside a streaming reply in your web app. While a bot reviews a pull request, the checklist can show that tests passed and lint checks are still running.
 
-On the AI SDK protocol, the Web adapter sends plan and task updates as `data-plan` and `data-task` parts. When your bot reuses a task ID, `useChat` updates that task in place. Reasoning streams separately and only if your bot yields `reasoning` chunks.
+The Web adapter sends `plan_update` and `task_update` chunks as `data-plan` and `data-task` parts on the AI SDK protocol.
 
-In your React client, this helper collects progress lines from an assistant message:
+In React, call `useChat<WebUIMessage>()` and pass the assistant message to this helper:
 
 ```ts
 import type { WebUIMessage } from "@chat-adapter/web/react";
@@ -23,5 +23,9 @@ function progress(message: WebUIMessage) {
   });
 }
 ```
+
+Keep the task ID as the tests move from `in_progress` to `complete`. The `useChat` hook replaces the matching part in that reply. Give lint its own ID to keep both lines visible.
+
+Each `plan_update` replaces the plan title for the current reply. Reasoning stays separate and only reaches the browser if your bot yields `reasoning` chunks in the stream.
 
 See [how to render task and plan updates](/adapters/official/web#task-and-plan-updates) alongside the streaming reply.

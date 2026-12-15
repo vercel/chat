@@ -6,9 +6,11 @@ version: "4.30.0"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/twilio%404.30.0
 ---
 
-Texts and photos sent to your Twilio number can now reach your bot's `onDirectMessage` handler. For example, a bike shop can ask customers to text a photo of a broken part to open a repair ticket.
+Texts and photos sent to your Twilio number can now reach your bot's `onDirectMessage` handler. At a bike shop, a customer can text a photo of a broken part to open a repair ticket.
 
-With the Twilio adapter configured, `fetchData()` downloads the photo using your Twilio credentials. This handler passes the image to the shop's `openRepairTicket` function and replies with the ticket number:
+The Twilio adapter lists MMS files in `message.attachments`. Your handler can check the file type, then call `fetchData()` to download the first image using your Twilio credentials.
+
+This example assumes `bot` uses the Twilio adapter and the shop's `openRepairTicket` function accepts an image buffer and returns a ticket number:
 
 ```ts
 bot.onDirectMessage(async (thread, { attachments }) => {
@@ -22,5 +24,7 @@ bot.onDirectMessage(async (thread, { attachments }) => {
   await thread.post(`Your repair ticket is #${ticket}.`);
 });
 ```
+
+If the customer texts first, the bot asks for a photo without opening a ticket. The adapter groups messages by the pair of phone numbers, keeping the photo in the same thread.
 
 To show the customer a replacement part, [attach a public image URL](/adapters/official/twilio#media) that Twilio can fetch.

@@ -6,11 +6,13 @@ version: "4.22.0"
 release: https://github.com/vercel/chat/releases/tag/chat%404.22.0
 ---
 
-You can now queue follow-ups while your bot is still answering a message. Set `concurrency` to `"queue"` on `Chat` and use a state adapter that supports queues.
+Someone asks about trains to Paris, then adds "From London" and "Next Friday". The default `"drop"` strategy discards both updates while the first handler holds the thread lock.
 
-Say someone asks about trains to Paris in a thread your bot subscribes to. While the bot responds, they add "From London" and then "Next Friday". Once the bot finishes, `onSubscribedMessage` gets "Next Friday" in `message.text` and "From London" in `context.skipped`.
+With a state adapter that supports queues, set `concurrency` to `"queue"`. When the search ends, Chat SDK calls your handler once for both updates.
 
-This example builds on your existing `config` and passes both details to your app's `searchTrains` function in one request:
+The latest message, "Next Friday", arrives in `message.text`. The `context.skipped` array holds earlier messages, including "From London".
+
+This example uses your existing `config` and assumes the bot already subscribes to the thread. Your app's `searchTrains` function uses the thread ID to look up the destination from the first search:
 
 ```ts
 import { Chat } from "chat";
@@ -24,4 +26,6 @@ bot.onSubscribedMessage(async (thread, message, context) => {
 });
 ```
 
-The default remains `"drop"`. Choose `"concurrent"` to process messages in parallel, or [use debounce](/docs/concurrency#debounce) to wait for a correction and process only the latest message.
+The second search gets "From London Next Friday" in one request. If you read only `message.text`, you lose the departure city.
+
+Choose `"concurrent"` for independent requests. For corrections, [use debounce](/docs/concurrency#debounce). If the rider changes Friday to Saturday during the pause, the bot searches only for Saturday.

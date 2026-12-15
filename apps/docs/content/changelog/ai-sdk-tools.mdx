@@ -6,9 +6,11 @@ version: "4.29.0"
 release: https://github.com/vercel/chat/releases/tag/chat%404.29.0
 ---
 
-`createChatTools` from `chat/ai` gives AI SDK agents built-in tools to read messages and act on them through your bot. For example, an agent can read a Slack thread about a release, post a summary of the remaining blockers, and add a check mark reaction to each resolved item.
+Give an AI SDK agent the ID of a release thread in Slack. With `createChatTools` from `chat/ai`, it can read the discussion, summarize blockers, and react to resolved items.
 
-The `messenger` preset leaves out tools for editing and deleting messages. This excerpt from `lib/agent.ts` creates the toolset using your existing `Chat` instance, `bot`:
+For a draft summary, the `reader` preset gives the agent read access without a way to post. The `messenger` preset adds replies and reactions but leaves out edits and deletions.
+
+This excerpt from `lib/agent.ts` uses your existing `Chat` instance, `bot`, to create the tools for your agent:
 
 ```ts
 import { createChatTools } from "chat/ai";
@@ -19,4 +21,6 @@ const tools = createChatTools({
 });
 ```
 
-By default, the AI SDK waits for user approval before posting a reply or adding a reaction. Your app handles the request. [Choose which tools need approval](/docs/ai/ai-sdk-tools#approval-control) for your agent.
+Pass `tools` to your AI SDK agent. It can read the thread by default. Before it posts or reacts, the AI SDK pauses the tool call for approval. If the reviewer declines, the call stops.
+
+[Choose which tools need approval](/docs/ai/ai-sdk-tools#approval-control) for your agent.

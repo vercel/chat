@@ -6,11 +6,11 @@ version: "4.42.0"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/twitch%404.42.0
 ---
 
-Your bot can answer a viewer's question during a Twitch livestream without keeping a socket open. The Twitch adapter receives messages through EventSub webhooks and sends replies through the Helix Chat API.
+Your bot can now join a Twitch livestream without keeping a socket open. The adapter receives EventSub webhooks and replies through the Helix Chat API.
 
-Viewers can also send private whispers. Answering them requires a bot user token with `user:manage:whispers`. To remove spam with `deleteMessage()`, the bot needs `moderator:manage:chat_messages` and must be a channel moderator or the broadcaster.
+Chat SDK treats the whole room as one thread. If a viewer asks which editor you use, `thread.post()` sends a regular message. The question may already be off screen.
 
-When a viewer mentions your bot to ask which editor you're using, `thread.reply()` keeps the answer attached to the question as chat scrolls past:
+With the Twitch adapter configured on `bot`, use `thread.reply()` to attach the answer to the viewer's question:
 
 ```ts
 bot.onNewMention(async (thread, message) => {
@@ -20,5 +20,13 @@ bot.onNewMention(async (thread, message) => {
   }
 });
 ```
+
+If the viewer replies "Which font?", the adapter treats the reply as a mention. The handler runs again but skips the question because the text doesn't include `editor`.
+
+Check `message.replyTo` for the original text and author to handle follow-ups like this one.
+
+Answer private whispers with `onDirectMessage` and a bot user token with `user:manage:whispers`.
+
+Only moderators and broadcasters can delete messages. The bot also needs the `moderator:manage:chat_messages` scope to remove spam.
 
 After deploying your webhook, [subscribe to Twitch chat events](/adapters/official/twitch#subscribe-to-chat-events) for each channel your bot joins.

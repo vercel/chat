@@ -6,9 +6,9 @@ version: "4.24.0"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/teams%404.24.0
 ---
 
-Microsoft Teams users can open a native dialog directly from a card. When your bot announces a release, the **Report a bug** button can open a form that asks which platform the bug affects and how to reproduce it.
+People can now report a bug directly from a Microsoft Teams release card. Add a **Report a bug** button to collect details in a native dialog without posting them in the channel.
 
-Give the button the ID `report-bug` and set `actionType="modal"`. This handler asks for the platform and the steps to reproduce the bug:
+Give the button the ID `report-bug` and set `actionType="modal"`. When Teams requests the dialog, this handler asks which platform the bug affects and how to reproduce it:
 
 ```ts
 import { Modal, Select, SelectOption, TextInput } from "chat";
@@ -26,4 +26,6 @@ bot.onAction("report-bug", async (event) => {
 });
 ```
 
-Register `onModalSubmit` with the callback ID `bug` to [read the submitted values](/docs/modals#handle-submissions) from `event.values.platform` and `event.values.steps`.
+By default, the Teams adapter waits up to 5 seconds for `event.openModal()`. Check for duplicate reports after submission so a slow lookup won't prevent the dialog from opening.
+
+The callback ID `bug` routes the answers to `onModalSubmit`. [Read the submitted values](/docs/modals#handle-submissions) in `event.values.platform` and `event.values.steps` to file the report.

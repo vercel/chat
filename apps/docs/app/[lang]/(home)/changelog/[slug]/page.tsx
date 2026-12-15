@@ -46,7 +46,7 @@ export default async function UpdatePage({ params }: Props) {
         </h1>
         <StoryDate detail story={story} />
       </header>
-      <div className="prose max-w-none text-base leading-[1.65] tracking-[-0.015em] [&_p]:text-pretty [&_p_code]:[overflow-wrap:anywhere] sm:[&_p_code]:whitespace-nowrap">
+      <div className="prose max-w-none text-base leading-[1.65] tracking-[-0.015em] [&_p]:text-balance [&_p_code]:[overflow-wrap:anywhere] sm:[&_p_code]:whitespace-nowrap">
         <Body components={getMDXComponents()} />
       </div>
     </article>

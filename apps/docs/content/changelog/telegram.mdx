@@ -6,11 +6,11 @@ version: "4.15.0"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/telegram%404.15.0
 ---
 
-The Telegram adapter delivers direct messages and group mentions to your bot through a webhook. You can reply, edit a message, or react to it.
+With the new Telegram adapter, your bot can edit a reply in place or react to a message in the chat. Telegram sends direct messages and group mentions to your bot through a webhook.
 
-Send a weekly forecast card with a button for each day. Telegram displays the buttons in an inline keyboard. Give them all the ID `hourly` and set each `value` to the day.
+Your hiking group wants to know when the rain will stop. Add a **Show hourly forecast** button to Friday's weather card. Telegram puts it in an inline keyboard below the forecast.
 
-When someone taps **Friday**, this handler on your Telegram `bot` replaces the forecast with the hourly breakdown from your `getHourlyForecast` function:
+Set the button ID to `hourly` and its `value` to the date of the hike. When someone taps it, your `getHourlyForecast` function receives that date:
 
 ```ts
 bot.onAction("hourly", async (event) => {
@@ -21,4 +21,8 @@ bot.onAction("hourly", async (event) => {
 });
 ```
 
-See how to [pass data with buttons](/docs/actions#pass-data-with-buttons) so one handler can serve the whole week.
+The action identifies the original message, so `editMessage` replaces the forecast for everyone. Returning plain text also removes the keyboard.
+
+If the group still needs the summary and button, send the hourly forecast as a separate reply.
+
+See how to [pass the date with the button](/docs/actions#pass-data-with-buttons) so the bot can look up the right day.

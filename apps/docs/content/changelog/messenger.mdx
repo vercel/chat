@@ -8,7 +8,7 @@ release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/messenger%4
 
 Someone messages your Facebook Page asking about Friday's concert. There are two shows. With the new Messenger adapter, your bot can offer both times as buttons and send the ticket link for the one they pick.
 
-Start with a Chat SDK card. This example assumes `bot` uses the Messenger adapter and your Page subscribes to the `messages` and `messaging_postbacks` events:
+Subscribe your Page to `messages` and `messaging_postbacks`. With the Messenger adapter configured on `bot`, post a card for the two shows:
 
 ```ts
 import { Actions, Button, Card } from "chat";
@@ -23,7 +23,7 @@ bot.onDirectMessage(async (thread) => {
 });
 ```
 
-The adapter sees a title and buttons, so it sends a Messenger Generic Template. The fan sees **6 PM** and **9 PM**. When they tap **9 PM**, Messenger sends a postback. The adapter turns it into a `show` action with the value `late`.
+The title and buttons become a Messenger Generic Template. When the fan taps **9 PM**, Messenger sends a postback. The adapter turns it into a `show` action with the value `late`.
 
 Both buttons share an action ID, so one handler can send either link. Here `ticketLinks` holds your two booking URLs:
 

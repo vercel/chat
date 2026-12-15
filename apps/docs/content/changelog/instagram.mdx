@@ -6,9 +6,11 @@ version: "4.37.0"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/instagram%404.37.0
 ---
 
-When a customer replies to an Instagram story with "Does this come in blue?", your bot can look up the product in the photo. The Instagram adapter delivers story replies as direct messages for Business and Creator accounts.
+When a customer replies to an Instagram story with "Does this come in blue?", the bot can look up the product. Business and Creator accounts receive story replies as DMs.
 
-This Instagram-only bot looks up the story ID when Instagram includes it. Your shop supplies `bluePhotos`, a map from story IDs to public HTTPS URLs for photos of the blue versions:
+Your shop posts a jacket and a backpack in separate stories. Replies from the same customer share a DM thread. To identify the product, look for the story ID in `message.raw`.
+
+This Instagram-only bot uses `bluePhotos`, a map your shop maintains from story IDs to public HTTPS URLs for photos of each item in blue:
 
 ```ts
 import type { InstagramRawMessage } from "@chat-adapter/instagram";
@@ -26,4 +28,6 @@ bot.onDirectMessage(async (thread, message) => {
 });
 ```
 
-To offer a choice of sizes in the same conversation, see [how Instagram handles card buttons](/adapters/official/instagram#supported-messaging).
+If the story ID is missing or there's no matching photo, the handler skips the reply. Otherwise, the adapter sends the photo first and then sends "Yes!" as a separate message.
+
+[Offer a button for each size](/adapters/official/instagram#supported-messaging). The adapter sends the buttons as `quick_replies` and passes the choice to your `bot.onAction` handler.

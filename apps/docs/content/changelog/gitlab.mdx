@@ -6,9 +6,11 @@ version: "4.43.0"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/gitlab%404.43.0
 ---
 
-Mention your bot in a GitLab issue or merge request comment and it can reply in the same discussion. The GitLab adapter maps each discussion to a separate Chat SDK thread, even when it starts with a top-level comment.
+Mention your bot in a GitLab issue or merge request and it can reply in the same discussion. Each discussion maps to its own thread, even when it starts with a top-level comment.
 
-For example, a reviewer can ask how to test a change, then reply with `failed` without mentioning the bot again. This GitLab-only bot subscribes to that discussion, so comments elsewhere on the merge request won't trigger the follow-up:
+Suppose two reviewers are working through the same merge request. One asks the bot how to test the change. The other is discussing a flaky build on a different line of code.
+
+This GitLab-only bot calls `thread.subscribe()` before posting the test command so the first reviewer can reply without mentioning the bot again:
 
 ```ts
 bot.onNewMention(async (thread, message) => {
@@ -22,5 +24,9 @@ bot.onSubscribedMessage(async (thread, message) => {
   await thread.post("Which test failed?");
 });
 ```
+
+When the reviewer replies with `failed`, Chat SDK calls `onSubscribedMessage`. Anyone in that discussion can report the result. The same word in the other discussion won't trigger the bot.
+
+If a reviewer edits an earlier comment to say `failed`, the bot stays silent. The adapter skips comment edits, so post the result as a new reply.
 
 [Enable comment webhooks](/adapters/official/gitlab#webhooks) for your project or group on GitLab.com, GitLab Self-Managed, or GitLab Dedicated.

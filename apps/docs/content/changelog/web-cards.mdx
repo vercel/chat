@@ -6,9 +6,11 @@ version: "4.48.0"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/web%404.48.0
 ---
 
-When someone picks an appointment time, your bot can replace the list of available times with their selection. The Web adapter streams the updated interactive card back to the browser without adding another message.
+When someone picks an appointment time in web chat, your bot can replace the list of time slots with their selection in the original message.
 
-In an AI SDK client, call `sendAction` from the Web adapter's `useChat` helper when someone clicks a time slot. Here `cardId` is the `data-card` part's ID, and `button.value` holds the appointment time:
+In your AI SDK client, get `sendAction` from the Web adapter's `useChat` helper. Each `pick-time` button stores a time in its `value` field.
+
+When someone clicks, use the `data-card` part's ID for `cardId` instead of the surrounding message ID:
 
 ```ts
 await sendAction({
@@ -18,7 +20,7 @@ await sendAction({
 });
 ```
 
-On the server, this handler edits the original card while the action request is open. The Web adapter can't send the edit after the response closes.
+The Web adapter streams the new card back in the action response. Call `editMessage` before your server closes that response:
 
 ```ts
 import { Card } from "chat";
@@ -32,5 +34,7 @@ bot.onAction("pick-time", async (event) => {
   );
 });
 ```
+
+The replacement card has no buttons, so the adapter clears the original actions from state. If someone clicks a button on the old card in another tab, the adapter returns HTTP `403` without calling your handler.
 
 Follow the [Web adapter example](/adapters/official/web#rendering-cards-and-sending-actions) to render the buttons and connect them to `sendAction`.
