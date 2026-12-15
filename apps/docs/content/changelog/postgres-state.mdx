@@ -1,14 +1,16 @@
 ---
 title: Store bot state in PostgreSQL
-description: "Share thread subscriptions, locks, and cached values across bot instances without adding Redis."
+description: "Keep a thread subscription across restarts and deployments using your existing PostgreSQL database."
 date: "2026-03-07"
 version: "4.18.0"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/state-pg%404.18.0
 ---
 
-If your app already uses PostgreSQL, you can store bot state in the same database without adding Redis. When one instance of your support bot subscribes to a thread, another can pick up the next reply without the customer mentioning the bot again.
+Your support bot asks a customer for an order number. While the customer looks it up, you deploy a new version of the bot. They reply with `1042` without mentioning the bot. The new instance needs to know which threads the bot was following.
 
-For a Slack bot, pass your existing `pg.Pool` as `client` and your configured Slack adapter as `slack`:
+When your handler calls `thread.subscribe()`, Chat SDK saves the subscription in its state adapter. The in-memory adapter keeps it in the process that handled the first message. With the new PostgreSQL adapter, any instance connected to the same database with the same key prefix can find it. Chat SDK routes `1042` to `onSubscribedMessage`.
+
+If your app already uses PostgreSQL, you can reuse its `pg.Pool` instead of running Redis for bot state. Here, `pool` is your existing connection pool and `slack` is your configured Slack adapter:
 
 ```ts
 import { createPostgresState } from "@chat-adapter/state-pg";
@@ -21,6 +23,8 @@ const bot = new Chat({
 });
 ```
 
-Use a different `keyPrefix` for each bot that shares these tables.
+Use the same prefix across instances of the support bot. Give a different bot its own prefix so the two don't share subscriptions, locks, or cached values.
 
-To connect with a database URL instead, see the [PostgreSQL adapter configuration](/adapters/official/postgres#configuration).
+If your bot already stores subscriptions in Redis, switching adapters won't copy them into Postgres. Keep using Redis until you're ready to move that state.
+
+See how to [configure the PostgreSQL adapter with a pool or connection URL](/adapters/official/postgres#configuration).

@@ -14,10 +14,7 @@ export const metadata: Metadata = {
   },
 };
 
-const releases = Map.groupBy(
-  stories,
-  (story) => `${story.date}/${story.version}`
-);
+const updatesByDate = Map.groupBy(stories, (story) => story.date);
 
 export default function ChangelogPage() {
   return (
@@ -40,10 +37,10 @@ export default function ChangelogPage() {
           </a>
         </Button>
       </header>
-      {Array.from(releases, ([key, updates]) => (
+      {Array.from(updatesByDate, ([date, updates]) => (
         <section
           className="grid gap-5 border-gray-400 border-t py-7 md:grid-cols-[172px_1fr] md:gap-6 md:py-10"
-          key={key}
+          key={date}
         >
           <StoryDate story={updates[0]} />
           <div className="space-y-7 md:space-y-9">

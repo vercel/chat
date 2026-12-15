@@ -52,8 +52,8 @@ Use these instructions when an AI coding agent edits this app.
 
 ## Changelog entries
 
-- Write one MDX file per developer-facing change. The filename sets the URL at `/changelog/<slug>`. The index groups entries by date and version. Leave routine package updates in the release notes.
-- Provide `title`, `description`, and a quoted `date` (`YYYY-MM-DD`). For a package release, include `version` without the `v` prefix and `release` with its GitHub release URL. Use the UTC date developers could first install that package. For an unversioned announcement, use its publication date and omit both release fields.
+- Write one MDX file per developer-facing change. The filename sets the URL at `/changelog/<slug>`. The index groups entries by date, even when packages have different versions. Leave routine package updates in the release notes.
+- Provide `title`, `description`, and a quoted `date` (`YYYY-MM-DD`). For a package release, include `version` without the `v` prefix and `release` with the package's GitHub release URL. The article uses the full tag (for example, `create-chat-sdk@0.2.0`) as its badge. Use the UTC date developers could first install that package. For an unversioned announcement, use its publication date and omit both release fields.
 - Lead with what developers can do. Show a short code example, name the setup it assumes, and check it against the published version. After the example, link to the docs section that helps the reader take the next step. The page supplies the heading, date, and release link.
 
 ## Routing and proxy guidelines

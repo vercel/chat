@@ -1,14 +1,14 @@
 ---
 title: Build a bot for Messenger
-description: "Handle direct messages, button clicks, and reactions on your Facebook Page."
+description: "Send a card from your Facebook Page and route each button click to the right response."
 date: "2026-05-08"
 version: "4.28.1"
 release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/messenger%404.28.1
 ---
 
-Your bot can now reply to people who message your Facebook Page. The Messenger adapter turns Chat SDK cards into native templates, so someone asking about a concert can choose a showtime without leaving the conversation.
+Someone messages your Facebook Page asking about Friday's concert. There are two shows. With the new Messenger adapter, your bot can offer both times as buttons and send the ticket link for the one they pick.
 
-On a bot configured for Messenger, this handler offers two showtimes:
+Start with a Chat SDK card. This example assumes `bot` uses the Messenger adapter and your Page subscribes to the `messages` and `messaging_postbacks` events:
 
 ```ts
 import { Actions, Button, Card } from "chat";
@@ -23,6 +23,17 @@ bot.onDirectMessage(async (thread) => {
 });
 ```
 
-Both buttons share the `show` action ID. In your `onAction` handler, read `event.value` to send the ticket link for the selected show.
+The adapter sees a title and buttons, so it sends a Messenger Generic Template. The fan sees **6 PM** and **9 PM**. When they tap **9 PM**, Messenger sends a postback. The adapter turns it into a `show` action with the value `late`.
 
-See how the [Messenger adapter renders interactive messages](/adapters/official/messenger#interactive-messages).
+Both buttons share an action ID, so one handler can send either link. Here `ticketLinks` holds your two booking URLs:
+
+```ts
+bot.onAction("show", async ({ thread, value }) => {
+  if (!thread || (value !== "early" && value !== "late")) return;
+  await thread.post(ticketLinks[value]);
+});
+```
+
+You can change the labels to **Matinee** and **Evening** without changing the handler. It reads the button value, not the text the fan sees.
+
+See [which cards Messenger renders as interactive messages](/adapters/official/messenger#interactive-messages) and when it falls back to text.

@@ -1,14 +1,14 @@
 ---
 title: Trace a message from webhook to reply
-description: "Use OpenTelemetry spans and metrics to see how much of a handler's time goes into posting a reply."
+description: "Compare the time your bot spends looking up an order with the time it takes to post the answer."
 date: "2026-12-14"
 version: "4.49.0"
 release: https://github.com/vercel/chat/releases/tag/chat%404.49.0
 ---
 
-Your webhook can respond long before a customer sees the reply. In a trace of a slow order lookup, compare the `chat.onDirectMessage` span with the `chat.thread.post` span inside it. If most of the delay comes before the post starts, check how long the handler waits for the order data.
+Your webhook returns `200 OK` almost immediately, but a customer waits several seconds for an order update. The webhook can finish while your bot is still looking up the order.
 
-OpenTelemetry tracing and metrics are opt-in. Install `@opentelemetry/api` and register your app's tracer and meter providers. Then add `telemetry` alongside your existing bot options in `config`:
+Chat SDK now records OpenTelemetry spans for the webhook, message processing, your handler, and the outgoing post. To enable them, install `@opentelemetry/api` and register a tracer provider and context manager when your app starts. Then add `telemetry` to your existing bot options:
 
 ```ts
 import { Chat } from "chat";
@@ -20,6 +20,10 @@ export const bot = new Chat({
 });
 ```
 
-The `chat.handler.duration` metric records handler times even for requests your app doesn't sample for tracing.
+In your trace viewer, find `chat.onDirectMessage` and the `chat.thread.post` span inside it. Suppose the handler takes 4 seconds and the post starts 3.9 seconds in. Almost all the delay happened before the bot tried to send anything. Instrument the order lookup next to see whether it accounts for that gap.
 
-[Try OpenTelemetry locally](/docs/observability/opentelemetry#try-it-locally) to inspect a trace without connecting a messaging account.
+If the post starts immediately and takes most of those 4 seconds, check what you passed to `thread.post()`. For a streamed answer, that span includes the time spent waiting for the stream to finish.
+
+To see how often handlers run slowly, register a meter provider and reader. The `chat.handler.duration` histogram includes requests even when you sample only a fraction of traces.
+
+[Run the local tracing example](/docs/observability/opentelemetry#try-it-locally) to inspect the spans without connecting a messaging account.

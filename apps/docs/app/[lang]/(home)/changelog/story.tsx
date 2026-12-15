@@ -19,28 +19,27 @@ export function StoryDate({
   story: Story;
   detail?: boolean;
 }) {
-  const { date: publishedAt, release, version } = story;
+  const { date: publishedAt, release, releaseTag } = story;
   const date = new Date(publishedAt);
   if (detail) {
     return (
-      <div className="flex items-center gap-3 text-gray-900 text-sm">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-gray-900 text-sm">
         <time dateTime={publishedAt}>{articleDate.format(date)}</time>
-        {version && release && (
+        {releaseTag && release && (
           <a
-            aria-label={`Release notes for v${version} on GitHub`}
-            className="rounded-full bg-gray-200 px-2.5 py-1 font-mono text-xs transition-colors hover:bg-gray-300 hover:text-gray-1000"
+            aria-label={`Release notes for ${releaseTag} on GitHub`}
+            className="rounded-full bg-gray-200 px-2.5 py-1 font-mono text-xs transition-colors [overflow-wrap:anywhere] hover:bg-gray-300 hover:text-gray-1000"
             href={release}
           >
-            v{version}
+            {releaseTag}
           </a>
         )}
       </div>
     );
   }
   return (
-    <div className="flex items-baseline gap-3 text-gray-900 text-sm md:flex-col md:gap-1 md:pt-1">
-      <time dateTime={publishedAt}>{dateFormat.format(date)}</time>
-      {version && <span className="font-mono text-xs">v{version}</span>}
-    </div>
+    <time className="text-gray-900 text-sm md:pt-1" dateTime={publishedAt}>
+      {dateFormat.format(date)}
+    </time>
   );
 }

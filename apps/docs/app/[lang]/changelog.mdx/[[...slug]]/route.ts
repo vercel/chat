@@ -11,11 +11,11 @@ export function generateStaticParams() {
 }
 
 async function markdown(story: Story, standalone: boolean) {
-  const { date, id, title, version, release } = story;
+  const { date, id, title, releaseTag, release } = story;
   const heading = standalone
     ? `# ${title}`
     : `## [${title}](${absoluteUrl(`/changelog/${id}.md`)})`;
-  const byline = version ? `${date} · [v${version}](${release})` : date;
+  const byline = releaseTag ? `${date} · [${releaseTag}](${release})` : date;
   return `${heading}\n\n${byline}\n\n${(await story.getText("processed")).trim()}`;
 }
 
