@@ -10,6 +10,7 @@ import {
   paginateMessages as paginateCachedMessages,
   parseRetryAfter,
   throwMetaGraphApiError,
+  truncateUtf8WithLinks,
   ValidationError,
   verifyMetaSignature,
   verifyMetaWebhookChallenge,
@@ -41,7 +42,6 @@ import {
 import { cardToInstagram, decodeInstagramCallbackData } from "./cards";
 import { downloadInstagramAttachment } from "./fetch";
 import { InstagramFormatConverter } from "./markdown";
-import { truncateUtf8 } from "./truncate";
 import type {
   InstagramAdapterConfig,
   InstagramAttachment,
@@ -434,7 +434,10 @@ export class InstagramAdapter
     options: InstagramPostOptions
   ): Promise<RawMessage<InstagramRawMessage>> {
     const converted = convertEmojiPlaceholders(text, "messenger");
-    const truncated = truncateUtf8(converted, INSTAGRAM_MESSAGE_BYTE_LIMIT);
+    const truncated = truncateUtf8WithLinks(
+      converted,
+      INSTAGRAM_MESSAGE_BYTE_LIMIT
+    );
     if (!truncated.trim()) {
       throw new ValidationError("instagram", "Message text cannot be empty");
     }
@@ -452,7 +455,10 @@ export class InstagramAdapter
     options: InstagramPostOptions
   ): Promise<RawMessage<InstagramRawMessage>> {
     const converted = convertEmojiPlaceholders(text, "messenger");
-    const truncated = truncateUtf8(converted, INSTAGRAM_MESSAGE_BYTE_LIMIT);
+    const truncated = truncateUtf8WithLinks(
+      converted,
+      INSTAGRAM_MESSAGE_BYTE_LIMIT
+    );
     const result = await this.sendApiRequest(threadId, {
       message: { text: truncated, quick_replies: quickReplies },
       ...this.deliveryFields(options),

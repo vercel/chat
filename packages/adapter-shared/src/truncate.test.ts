@@ -271,6 +271,13 @@ describe("truncateText", () => {
     expect(truncateText("x".repeat(81), 80)).toBe(`${"x".repeat(79)}…`);
   });
 
+  it("fits a three-dot suffix into small limits", () => {
+    expect(truncateText("abcdef", 0, "...")).toBe("");
+    expect(truncateText("abcdef", 2, "...")).toBe("..");
+    expect(truncateText("abcdef", 3, "...")).toBe("...");
+    expect(truncateText("abcdef", 4, "...")).toBe("a...");
+  });
+
   it("counts characters, not bytes", () => {
     expect(truncateText("é".repeat(10), 10)).toBe("é".repeat(10));
     expect(truncateText("é".repeat(11), 10)).toBe(`${"é".repeat(9)}…`);
