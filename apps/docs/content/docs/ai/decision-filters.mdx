@@ -44,6 +44,8 @@ By default, `shouldRespond()` accepts direct messages and explicit @-mentions of
 
 You can pass `{ filter }` before the handler on `onNewMention`, `onSubscribedMessage`, `onNewMessage`, and `onDirectMessage`. For rules you can express in code, use a [custom message filter](/docs/api/chat#message-filters) without a model.
 
+To try this in the [Next.js example](https://github.com/vercel/chat/tree/main/examples/nextjs-chat#try-decision-filters), set `ENABLE_DECISION_API=true` in the app's `.env.local` and restart the server. The example checks unmentioned follow-ups in subscribed threads that it would otherwise ignore. The flag is specific to the example, not a Chat SDK setting.
+
 ## Decide when to follow a thread
 
 Each helper returns an async function with the signature `(thread, message, context?) => Promise<boolean>`. Call it directly when you want to make a decision inside a handler. The helpers don't change subscriptions. Call `thread.subscribe()` or `thread.unsubscribe()` to change which [handler receives future messages](/docs/handling-events#how-routing-works).

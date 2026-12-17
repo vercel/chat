@@ -28,7 +28,7 @@ import {
   TextInput,
   toPromptEntries,
 } from "chat";
-import { type AiMessage, createChatTools, toAiMessages } from "chat/ai";
+import { type AiMessage, createChatTools, decide, toAiMessages } from "chat/ai";
 import { OpenTelemetry } from "chat/otel";
 import { start } from "workflow/api";
 import { buttonWorkflow } from "../workflows/button";
@@ -1816,8 +1816,15 @@ bot.onNewMessage(/help/i, async (thread, message) => {
   );
 });
 
+const shouldRespond =
+  process.env.ENABLE_DECISION_API === "true"
+    ? decide.shouldRespond({
+        onError: () => logger.warn("Could not decide whether to reply"),
+      })
+    : undefined;
+
 // Handle messages in subscribed threads
-bot.onSubscribedMessage(async (thread, message) => {
+bot.onSubscribedMessage(async (thread, message, context) => {
   chatEvent("subscribed_message");
   // Notion demo: exact "SUBJECT" works without an @-mention once subscribed
   if (await maybeReplyNotionSubject(thread, message)) {
@@ -1827,9 +1834,13 @@ bot.onSubscribedMessage(async (thread, message) => {
   const codeSession =
     thread.adapter.name === "slack" &&
     (await adapters.slack?.code.from(thread));
-  if (
-    !(codeSession || thread.adapter.name === "telegram" || message.isMention)
-  ) {
+  // Only ask the model about follow-ups the bot would otherwise ignore.
+  const respond =
+    codeSession ||
+    thread.adapter.name === "telegram" ||
+    message.isMention ||
+    (await shouldRespond?.(thread, message, context));
+  if (!respond) {
     return;
   }
 

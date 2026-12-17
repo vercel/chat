@@ -48,6 +48,14 @@ The app runs at `http://localhost:3000`. Platform webhooks should point to `/api
 - **File uploads** — attachment detection and display
 - **Multi-platform** — same bot logic across all six platforms
 
+## Try decision filters
+
+Set `ENABLE_DECISION_API=true` in `.env.local` and restart the app. For local development, set `AI_GATEWAY_API_KEY` if you don't use [Vercel OIDC](https://vercel.com/docs/ai-gateway/authentication-and-byok).
+
+Mention the bot in a regular Slack thread with `@mybot AI Explain how previews work`. Then ask `Can you give me an example?` without mentioning the bot. Try a side conversation with a teammate in the same thread. The bot uses [`decide.shouldRespond()`](https://chat-sdk.dev/docs/ai/decision-filters) to decide which follow-ups to answer. It stays subscribed even when it skips a reply.
+
+The decision sends up to eight messages of thread text to Gemini Decision 2 through AI Gateway. If the decision fails, the bot skips that reply. Direct messages, explicit mentions, Slack Code sessions, Telegram, and the Notion `SUBJECT` demo keep their existing behavior without a decision call. The flag doesn't turn on AI response generation by itself.
+
 ## Open a Slack Code channel
 
 Set the event and interactivity URLs in [the Slack manifest](slack-manifest.yml) to your deployed Slack webhook. Apply the manifest and reinstall the app to grant `code_channels:manage`.
@@ -104,6 +112,8 @@ Copy `.env.example` for the full list. At minimum, set `BOT_USERNAME` and creden
 | Variable | Description |
 |----------|-------------|
 | `BOT_USERNAME` | Bot display name |
+| `ENABLE_DECISION_API` | Set to `true` to [filter unmentioned follow-ups](#try-decision-filters). Off by default. |
+| `AI_GATEWAY_API_KEY` | AI Gateway API key for local development without Vercel OIDC. |
 | `SLACK_CONNECTOR` | Slack [Vercel Connect](https://vercel.com/docs/connect) connector UID (e.g. `slack/acme-slack`) |
 | `SLACK_AGENT_VIEW` | Set to `true` when your Slack manifest uses `agent_view` (see the commented blocks in `slack-manifest.yml`) — enables the Agent messaging experience with auto-applied suggested prompts |
 | `SLACK_NATIVE_STREAMING` | Set to `false` to stream via post-and-edit (`chat.update`) instead of Slack's native streaming API — useful on Slack flavours without `chat.startStream` (e.g. GovSlack) |
