@@ -1,5 +1,6 @@
 import { extractCard, ValidationError } from "@chat-adapter/shared";
-import type { AdapterPostableMessage } from "chat";
+import type { PageInfo } from "@linear/sdk";
+import type { AdapterPostableMessage, FetchOptions } from "chat";
 import { convertEmojiPlaceholders } from "chat";
 import { cardToLinearMarkdown } from "./cards";
 import type { LinearFormatConverter } from "./markdown";
@@ -51,4 +52,23 @@ export function getUserNameFromProfileUrl(url: string): string {
  */
 export function calculateExpiry(expiresIn?: number): number | null {
   return typeof expiresIn === "number" ? Date.now() + expiresIn * 1000 : null;
+}
+
+// See PaginationOrderBy and comments(orderBy:) in the Linear GraphQL schema.
+// Linear returns newest first with `first` and oldest first with `last`.
+// Both continue from the end of the returned page, before we reorder it.
+export function linearPageArgs(options?: FetchOptions) {
+  const limit = options?.limit ?? 50;
+  const cursor = options?.cursor;
+  return options?.direction === "forward"
+    ? { last: limit, ...(cursor && { before: cursor }) }
+    : { first: limit, ...(cursor && { after: cursor }) };
+}
+
+export function nextLinearCursor(page: PageInfo, options?: FetchOptions) {
+  const more =
+    options?.direction === "forward" ? page.hasPreviousPage : page.hasNextPage;
+  return more && page.endCursor !== options?.cursor
+    ? (page.endCursor ?? undefined)
+    : undefined;
 }
