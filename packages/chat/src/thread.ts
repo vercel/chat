@@ -5,6 +5,7 @@ import { cardToFallbackText } from "./cards";
 import { ChannelImpl, deriveChannelId } from "./channel";
 import { ChatBinding, type ChatSingleton } from "./chat-singleton";
 import { fromFullStream } from "./from-full-stream";
+import { hasNextPage } from "./history/pagination";
 import { type ChatElement, isJSX, toCardElement } from "./jsx-runtime";
 import type { Logger } from "./logger";
 import {
@@ -14,7 +15,12 @@ import {
   text as textNode,
   toPlainText,
 } from "./markdown";
-import { Message, type SerializedMessage, setMessageAdapter } from "./message";
+import {
+  Message,
+  type SerializedMessage,
+  sentMessageMetadata,
+  setMessageAdapter,
+} from "./message";
 import { isPostableObject, postPostableObject } from "./postable-object";
 import { StreamingMarkdownRenderer } from "./streaming-markdown";
 import { type ChatTelemetry, traceOperation } from "./telemetry";
@@ -27,6 +33,7 @@ import type {
   Channel,
   ChannelVisibility,
   EphemeralMessage,
+  MessageMetadata,
   PostableMarkdown,
   PostableMessage,
   PostableObject,
@@ -465,7 +472,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
             yield message;
           }
 
-          if (!result.nextCursor || result.messages.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.messages)) {
             break;
           }
 
@@ -510,8 +517,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
             yield message;
           }
 
-          // No more pages if no nextCursor or no messages returned
-          if (!result.nextCursor || result.messages.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.messages)) {
             break;
           }
 
@@ -1370,7 +1376,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
     messageId: string,
     postable: AdapterPostableMessage,
     threadIdOverride?: string,
-    replyTo?: Message
+    replyTo?: Message,
+    previousMetadata?: MessageMetadata
   ): SentMessage {
     const adapter = this.adapter;
     // Use the threadId returned by postMessage if available (may differ after thread creation)
@@ -1395,10 +1402,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
         isBot: true,
         isMe: true,
       },
-      metadata: {
-        dateSent: new Date(),
-        edited: false,
-      },
+      metadata: sentMessageMetadata(previousMetadata),
       attachments,
       replyTo,
 
@@ -1421,7 +1425,13 @@ export class ThreadImpl<TState = Record<string, unknown>>
         }
         postable = await self.processCallbackUrls(postable);
         await adapter.editMessage(threadId, messageId, postable);
-        return self.createSentMessage(messageId, postable, threadId, replyTo);
+        return self.createSentMessage(
+          messageId,
+          postable,
+          threadId,
+          replyTo,
+          sentMessage.metadata
+        );
       },
 
       async delete(): Promise<void> {
@@ -1482,7 +1492,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
           messageId,
           postable,
           threadId,
-          message.replyTo
+          message.replyTo,
+          message.metadata
         );
       },
 

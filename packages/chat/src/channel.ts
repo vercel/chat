@@ -3,6 +3,7 @@ import { processCardCallbackUrls } from "./callback-url";
 import { cardToFallbackText } from "./cards";
 import { ChatBinding, type ChatSingleton } from "./chat-singleton";
 import { fromFullStream } from "./from-full-stream";
+import { hasNextPage } from "./history/pagination";
 import { type ChatElement, isJSX, toCardElement } from "./jsx-runtime";
 import {
   paragraph,
@@ -11,7 +12,7 @@ import {
   text as textNode,
   toPlainText,
 } from "./markdown";
-import { Message } from "./message";
+import { Message, sentMessageMetadata } from "./message";
 import { isPostableObject, postPostableObject } from "./postable-object";
 import type { StreamingPlanData } from "./streaming-plan";
 import { type ChatTelemetry, traceOperation } from "./telemetry";
@@ -24,6 +25,7 @@ import type {
   ChannelInfo,
   ChannelVisibility,
   EphemeralMessage,
+  MessageMetadata,
   PostableMessage,
   PostableObject,
   PostEphemeralOptions,
@@ -219,7 +221,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
             yield message;
           }
 
-          if (!result.nextCursor || result.messages.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.messages)) {
             break;
           }
 
@@ -263,7 +265,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
             yield thread;
           }
 
-          if (!result.nextCursor || result.threads.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.threads)) {
             break;
           }
 
@@ -553,7 +555,8 @@ export class ChannelImpl<TState = Record<string, unknown>>
   private createSentMessage(
     messageId: string,
     postable: AdapterPostableMessage,
-    threadIdOverride?: string
+    threadIdOverride?: string,
+    previousMetadata?: MessageMetadata
   ): SentMessage {
     const adapter = this.adapter;
     const threadId = threadIdOverride || this.id;
@@ -575,10 +578,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
         isBot: true,
         isMe: true,
       },
-      metadata: {
-        dateSent: new Date(),
-        edited: false,
-      },
+      metadata: sentMessageMetadata(previousMetadata),
       attachments,
       links: [],
 
@@ -604,7 +604,12 @@ export class ChannelImpl<TState = Record<string, unknown>>
           type: "thread",
         });
         await adapter.editMessage(threadId, messageId, editPostable);
-        return self.createSentMessage(messageId, editPostable, threadId);
+        return self.createSentMessage(
+          messageId,
+          editPostable,
+          threadId,
+          sentMessage.metadata
+        );
       },
 
       async delete(): Promise<void> {
