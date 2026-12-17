@@ -1169,6 +1169,9 @@ importers:
         specifier: ^5.4.1
         version: 5.8.2
     devDependencies:
+      '@chat-adapter/tests':
+        specifier: workspace:*
+        version: link:../tests
       '@types/node':
         specifier: ^25.3.2
         version: 25.3.2
@@ -1188,6 +1191,9 @@ importers:
         specifier: workspace:*
         version: link:../chat
     devDependencies:
+      '@chat-adapter/tests':
+        specifier: workspace:*
+        version: link:../tests
       '@types/node':
         specifier: ^25.3.2
         version: 25.3.2
@@ -1210,6 +1216,9 @@ importers:
         specifier: ^8.20.0
         version: 8.20.0
     devDependencies:
+      '@chat-adapter/tests':
+        specifier: workspace:*
+        version: link:../tests
       '@types/node':
         specifier: ^25.3.2
         version: 25.3.2
@@ -1238,6 +1247,9 @@ importers:
         specifier: ^5.11.0
         version: 5.11.0
     devDependencies:
+      '@chat-adapter/tests':
+        specifier: workspace:*
+        version: link:../tests
       '@types/node':
         specifier: ^25.3.2
         version: 25.3.2

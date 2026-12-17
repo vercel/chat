@@ -1,5 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { type Lock, type Logger, Message, type QueueEntry } from "chat";
+import {
+  createMockLogger,
+  createTestQueueEntry,
+  mockLogger,
+} from "@chat-adapter/tests";
+import type { Lock } from "chat";
 import type pg from "pg";
 import {
   afterEach,
@@ -48,14 +53,6 @@ async function documentedSchemaStatements(path: string): Promise<string[]> {
     .map((statement) => statement.replaceAll(whitespace, " ").trim())
     .filter(Boolean);
 }
-
-const mockLogger: Logger = {
-  child: () => mockLogger,
-  debug: vi.fn(),
-  info: vi.fn(),
-  warn: vi.fn(),
-  error: vi.fn(),
-};
 
 function createMockPool(
   queryFn?: (text: string, params?: unknown[]) => { rows: unknown[] }
@@ -374,119 +371,43 @@ describe("PostgresStateAdapter", () => {
     });
   });
 
-  describe("ensureConnected", () => {
-    it("should throw when calling subscribe before connect", async () => {
-      const adapter = new PostgresStateAdapter({
-        client: createMockPool(),
-        logger: mockLogger,
-      });
-      await expect(adapter.subscribe("thread1")).rejects.toThrow(
-        "not connected"
-      );
-    });
-
-    it("should throw when calling unsubscribe before connect", async () => {
-      const adapter = new PostgresStateAdapter({
-        client: createMockPool(),
-        logger: mockLogger,
-      });
-      await expect(adapter.unsubscribe("thread1")).rejects.toThrow(
-        "not connected"
-      );
-    });
-
-    it("should throw when calling isSubscribed before connect", async () => {
-      const adapter = new PostgresStateAdapter({
-        client: createMockPool(),
-        logger: mockLogger,
-      });
-      await expect(adapter.isSubscribed("thread1")).rejects.toThrow(
-        "not connected"
-      );
-    });
-
-    it("should throw when calling acquireLock before connect", async () => {
-      const adapter = new PostgresStateAdapter({
-        client: createMockPool(),
-        logger: mockLogger,
-      });
-      await expect(adapter.acquireLock("thread1", 5000)).rejects.toThrow(
-        "not connected"
-      );
-    });
-
-    it("should throw when calling releaseLock before connect", async () => {
-      const adapter = new PostgresStateAdapter({
-        client: createMockPool(),
-        logger: mockLogger,
-      });
-      const fakeLock: Lock = {
-        threadId: "thread1",
-        token: "tok",
-        expiresAt: Date.now() + 5000,
-      };
-      await expect(adapter.releaseLock(fakeLock)).rejects.toThrow(
-        "not connected"
-      );
-    });
-
-    it("should throw when calling extendLock before connect", async () => {
-      const adapter = new PostgresStateAdapter({
-        client: createMockPool(),
-        logger: mockLogger,
-      });
-      const fakeLock: Lock = {
-        threadId: "thread1",
-        token: "tok",
-        expiresAt: Date.now() + 5000,
-      };
-      await expect(adapter.extendLock(fakeLock, 5000)).rejects.toThrow(
-        "not connected"
-      );
-    });
-
-    it("should throw when calling get before connect", async () => {
-      const adapter = new PostgresStateAdapter({
-        client: createMockPool(),
-        logger: mockLogger,
-      });
-      await expect(adapter.get("key")).rejects.toThrow("not connected");
-    });
-
-    it("should throw when calling set before connect", async () => {
-      const adapter = new PostgresStateAdapter({
-        client: createMockPool(),
-        logger: mockLogger,
-      });
-      await expect(adapter.set("key", "value")).rejects.toThrow(
-        "not connected"
-      );
-    });
-
-    it("should throw when calling setIfNotExists before connect", async () => {
-      const adapter = new PostgresStateAdapter({
-        client: createMockPool(),
-        logger: mockLogger,
-      });
-      await expect(adapter.setIfNotExists("key", "value")).rejects.toThrow(
-        "not connected"
-      );
-    });
-
-    it("should throw when calling delete before connect", async () => {
-      const adapter = new PostgresStateAdapter({
-        client: createMockPool(),
-        logger: mockLogger,
-      });
-      await expect(adapter.delete("key")).rejects.toThrow("not connected");
-    });
-
-    it("should throw when calling cleanup before connect", async () => {
-      const adapter = new PostgresStateAdapter({
-        client: createMockPool(),
-        logger: mockLogger,
-      });
-      await expect(adapter.cleanup()).rejects.toThrow("not connected");
+  describe("operations before connect", () => {
+    const lock = {
+      threadId: "thread",
+      token: "tok",
+      expiresAt: Date.now() + 5000,
+    };
+    const operations: Record<
+      string,
+      (state: InstanceType<typeof PostgresStateAdapter>) => Promise<unknown>
+    > = {
+      subscribe: (state) => state.subscribe("thread"),
+      unsubscribe: (state) => state.unsubscribe("thread"),
+      isSubscribed: (state) => state.isSubscribed("thread"),
+      acquireLock: (state) => state.acquireLock("thread", 5000),
+      releaseLock: (state) => state.releaseLock(lock),
+      extendLock: (state) => state.extendLock(lock, 5000),
+      forceReleaseLock: (state) => state.forceReleaseLock("thread"),
+      get: (state) => state.get("key"),
+      set: (state) => state.set("key", "value"),
+      setIfNotExists: (state) => state.setIfNotExists("key", "value"),
+      setMax: (state) => state.setMax("key", 1),
+      delete: (state) => state.delete("key"),
+      appendToList: (state) => state.appendToList("key", 1),
+      getList: (state) => state.getList("key"),
+      enqueue: (state) =>
+        state.enqueue("thread", createTestQueueEntry("id", "thread"), 1),
+      dequeue: (state) => state.dequeue("thread"),
+      queueDepth: (state) => state.queueDepth("thread"),
+      cleanup: (state) => state.cleanup(),
+    };
+    it.each(
+      Object.entries(operations)
+    )("rejects %s without querying the pool", async (_, run) => {
+      const client = createMockPool();
+      const state = new PostgresStateAdapter({ client, logger: mockLogger });
+      await expect(run(state)).rejects.toThrow("not connected");
+      expect(client.query).not.toHaveBeenCalled();
     });
   });
 
@@ -583,15 +504,17 @@ describe("PostgresStateAdapter", () => {
           end: vi.fn(),
         } as unknown as pg.Pool;
 
+        const logger = createMockLogger();
         const a = new PostgresStateAdapter({
           client: failPool,
-          logger: mockLogger,
+          logger,
         });
         await expect(a.connect()).rejects.toThrow("connection refused");
-        expect(mockLogger.error).toHaveBeenCalled();
+        expect(logger.error).toHaveBeenCalledOnce();
 
         // Retry should attempt again (connectPromise was reset)
         await expect(a.connect()).rejects.toThrow("connection refused");
+        expect(failPool.query).toHaveBeenCalledTimes(2);
       });
     });
 
@@ -699,12 +622,6 @@ describe("PostgresStateAdapter", () => {
           expect.stringContaining("DELETE FROM chat_state_locks"),
           ["chat-sdk", "thread1"]
         );
-      });
-
-      it("should no-op when force-releasing a non-existent lock", async () => {
-        await expect(
-          adapter.forceReleaseLock("nonexistent")
-        ).resolves.toBeUndefined();
       });
     });
 
@@ -833,36 +750,11 @@ describe("PostgresStateAdapter", () => {
     });
 
     describe("enqueue / dequeue / queueDepth", () => {
-      const now = Date.now();
-      const queueEntry: QueueEntry = {
-        enqueuedAt: now,
-        expiresAt: now + 90_000,
-        message: new Message({
-          id: "m1",
-          threadId: "thread1",
-          text: "hello",
-          formatted: { type: "root", children: [] },
-          raw: {},
-          author: {
-            userId: "U1",
-            userName: "user",
-            fullName: "User",
-            isBot: false,
-            isMe: false,
-          },
-          metadata: { dateSent: new Date(now), edited: false },
-          attachments: [],
-        }),
-      };
+      const queueEntry = createTestQueueEntry("m1", "thread1");
 
       it("should purge expired entries before enqueue", async () => {
         queryRows = [{ depth: "1" }];
-        const entry = {
-          message: { id: "m1" },
-          enqueuedAt: Date.now(),
-          expiresAt: Date.now() + 90000,
-        };
-        await adapter.enqueue("thread1", entry as never, 10);
+        await adapter.enqueue("thread1", queueEntry, 10);
 
         const calls = (pool.query as ReturnType<typeof vi.fn>).mock.calls;
         const purgeCall = calls.find(
@@ -899,12 +791,7 @@ describe("PostgresStateAdapter", () => {
 
       it("should call INSERT for enqueue", async () => {
         queryRows = [{ depth: "1" }];
-        const entry = {
-          message: { id: "m1", text: "hello" },
-          enqueuedAt: Date.now(),
-          expiresAt: Date.now() + 90000,
-        };
-        await adapter.enqueue("thread1", entry as never, 10);
+        await adapter.enqueue("thread1", queueEntry, 10);
 
         const calls = (pool.query as ReturnType<typeof vi.fn>).mock.calls;
         const insertCall = calls.find(
@@ -915,6 +802,7 @@ describe("PostgresStateAdapter", () => {
         assert.isDefined(insertCall);
         expect(insertCall[1]).toContain("chat-sdk");
         expect(insertCall[1]).toContain("thread1");
+        expect(insertCall[1]).toContain(JSON.stringify(queueEntry));
       });
 
       it("should trim overflow when maxSize is specified", async () => {
@@ -930,12 +818,7 @@ describe("PostgresStateAdapter", () => {
 
       it("should return depth from enqueue", async () => {
         queryRows = [{ depth: "3" }];
-        const entry = {
-          message: { id: "m1" },
-          enqueuedAt: Date.now(),
-          expiresAt: Date.now() + 90000,
-        };
-        const depth = await adapter.enqueue("thread1", entry as never, 10);
+        const depth = await adapter.enqueue("thread1", queueEntry, 10);
         expect(depth).toBe(3);
       });
 

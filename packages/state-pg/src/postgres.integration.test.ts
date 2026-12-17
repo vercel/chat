@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { Logger, QueueEntry } from "chat";
+import {
+  createTestQueueEntry,
+  stateAdapterContract,
+} from "@chat-adapter/tests";
+import type { Logger } from "chat";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createPostgresState, postgresSchemaStatements } from "./index";
@@ -28,6 +32,7 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
   const pools: pg.Pool[] = [];
   let admin: pg.Pool;
   let runtime: pg.Pool;
+  let contractPool: pg.Pool;
   let state: ReturnType<typeof createPostgresState>;
   const schemas: string[] = [];
   let roleCreated = false;
@@ -123,6 +128,7 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
       `GRANT UPDATE ON SEQUENCE chat_state_queues_seq_seq TO ${role}`
     );
     runtime = createRuntimePool();
+    contractPool = createRuntimePool(4);
     state = createPostgresState({ client: runtime, autoCreateSchema: false });
     await state.connect();
   });
@@ -142,7 +148,18 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
     }
   });
 
-  it("supports every state family without object ownership or schema CREATE", async () => {
+  stateAdapterContract({
+    name: "postgres",
+    createAdapter: () =>
+      createPostgresState({
+        client: contractPool,
+        autoCreateSchema: false,
+        keyPrefix: randomUUID(),
+      }),
+    supportsSetMax: true,
+  });
+
+  it("runs without object ownership or schema CREATE", async () => {
     const privileges = await runtime.query(
       "SELECT current_user AS role, has_schema_privilege(current_user, $1, 'CREATE') AS can_create",
       [schema]
@@ -166,37 +183,6 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
     await expect(
       runtime.query("CREATE INDEX forbidden ON chat_state_cache (cache_key)")
     ).rejects.toMatchObject({ code: "42501" });
-    await state.subscribe("thread");
-    expect(await state.isSubscribed("thread")).toBe(true);
-    await state.unsubscribe("thread");
-    expect(await state.isSubscribed("thread")).toBe(false);
-    await state.set("cache", { count: 1 }, ttlMs);
-    expect(await state.get("cache")).toEqual({ count: 1 });
-    await state.delete("cache");
-    expect(await state.get("cache")).toBeNull();
-    const lock = await state.acquireLock("thread", ttlMs);
-    expect(lock).not.toBeNull();
-    if (!lock) {
-      throw new Error("Expected lock acquisition");
-    }
-    expect(await state.acquireLock("thread", ttlMs)).toBeNull();
-    expect(await state.extendLock(lock, ttlMs)).toBe(true);
-    await state.releaseLock(lock);
-    expect(await state.acquireLock("thread", ttlMs)).not.toBeNull();
-    await state.forceReleaseLock("thread");
-    await state.appendToList("list", { count: 1 }, { ttlMs, maxLength: 1 });
-    await state.appendToList("list", { count: 2 }, { ttlMs, maxLength: 1 });
-    expect(await state.getList("list")).toEqual([{ count: 2 }]);
-    const entry = {
-      message: { id: "message" },
-      enqueuedAt: Date.now(),
-      expiresAt: Date.now() + ttlMs,
-    } as QueueEntry;
-    expect(await state.enqueue("thread", entry, 10)).toBe(1);
-    expect(await state.queueDepth("thread")).toBe(1);
-    expect(await state.dequeue("thread")).toEqual(entry);
-    expect(await state.dequeue("thread")).toBeNull();
-    expect(await state.queueDepth("thread")).toBe(0);
   });
 
   it("fails connect() with a descriptive error when the tables are missing", async () => {
@@ -314,15 +300,14 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
     await adapter.appendToList("list", "first", { ttlMs, maxLength: 1 });
     await adapter.appendToList("list", "second", { ttlMs, maxLength: 1 });
     expect(await adapter.getList("list")).toEqual(["second"]);
-    const entry = {
-      message: { id: "message" },
-      enqueuedAt: Date.now(),
-      expiresAt: Date.now() + ttlMs,
-    } as QueueEntry;
+    const entry = createTestQueueEntry("message", "thread");
     await adapter.enqueue("thread", entry, 1);
     expect(await adapter.enqueue("thread", entry, 1)).toBe(1);
     expect(await adapter.queueDepth("thread")).toBe(1);
-    expect(await adapter.dequeue("thread")).toEqual(entry);
+    expect(await adapter.dequeue("thread")).toEqual({
+      ...entry,
+      message: entry.message.toJSON(),
+    });
     expect(await adapter.dequeue("thread")).toBeNull();
     for (const [table, column, extraColumn, extraValue] of expiringTables) {
       await pool.query(
@@ -390,13 +375,12 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
     await adapter.connect();
     await adapter.appendToList("list", { count: 1 }, { ttlMs });
     expect(await adapter.getList("list")).toEqual([{ count: 1 }]);
-    const entry = {
-      message: { id: "message" },
-      enqueuedAt: Date.now(),
-      expiresAt: Date.now() + ttlMs,
-    } as QueueEntry;
+    const entry = createTestQueueEntry("message", "thread");
     expect(await adapter.enqueue("thread", entry, 10)).toBe(1);
-    expect(await adapter.dequeue("thread")).toEqual(entry);
+    expect(await adapter.dequeue("thread")).toEqual({
+      ...entry,
+      message: entry.message.toJSON(),
+    });
   });
 
   it("uses the database clock for new and reclaimed locks despite app clock skew", async () => {

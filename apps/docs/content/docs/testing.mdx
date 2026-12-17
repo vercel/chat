@@ -49,6 +49,7 @@ import {
   createMockChatInstance,
   createMockState,
   createTestMessage,
+  createTestQueueEntry,
   mockLogger,
 } from "@chat-adapter/tests";
 ```
@@ -59,6 +60,7 @@ import {
 | `createMockChatInstance(options?)` | `ChatInstance` | Every `process*` handler is `vi.fn()`; `getState`/`getUserName`/`getLogger` wired up |
 | `createMockState()` | `MockStateAdapter` | In-memory `Map`s for subscriptions, locks, KV, lists, queues; `cache` exposes the underlying map |
 | `createTestMessage(id, text, overrides?)` | `Message` | Markdown text is parsed into the formatted AST |
+| `createTestQueueEntry(id, threadId)` | `QueueEntry` | Includes a `Message` for the given thread and expires in 90 seconds |
 | `mockLogger` / `createMockLogger()` | `Logger` | Shared default vs fresh-per-call |
 
 ## Matchers
@@ -178,6 +180,23 @@ it.each(Object.values(markdownFallbackCases))("preserves %s", (_, body) => {
 ```
 
 The contract checks that `toAst` runs once for `inboundMarkdownSample.body` and never for an over-limit message. If your adapter keeps raw Markdown in `message.text`, use the fixtures and matcher without the contract. Select individual cases with `markdownFallbackCases.emphasis`, `.blockquotes`, `.footnote`, or `.autolinks`.
+
+## Test a state adapter
+
+Register `stateAdapterContract` in a Vitest file to check subscriptions, lock ownership and expiry, cache writes, list ordering, and queue limits. For example, with `@chat-adapter/state-memory` installed:
+
+```typescript title="state.test.ts"
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { stateAdapterContract } from "@chat-adapter/tests";
+
+stateAdapterContract({
+  name: "memory",
+  createAdapter: () => createMemoryState(),
+  supportsSetMax: true,
+});
+```
+
+The suite calls `createAdapter` for each test, connects the adapter, and disconnects it even if the test fails. Use a fresh key prefix or an isolated database for each case. Run against a disposable backend with real timers so the tests can observe expiration. If your adapter doesn't implement `setMax`, omit `supportsSetMax`.
 
 ## Adapter-specific helpers
 

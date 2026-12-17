@@ -1,39 +1,12 @@
-import { type Logger, Message, type QueueEntry } from "chat";
+import { randomUUID } from "node:crypto";
+import {
+  createTestQueueEntry,
+  mockLogger,
+  stateAdapterContract,
+} from "@chat-adapter/tests";
 import Redis from "ioredis";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createIoRedisState, IoRedisStateAdapter } from "./index";
-
-const mockLogger: Logger = {
-  child: () => mockLogger,
-  debug: vi.fn(),
-  info: vi.fn(),
-  warn: vi.fn(),
-  error: vi.fn(),
-};
-
-function createQueueEntry(): QueueEntry {
-  const now = Date.now();
-  return {
-    enqueuedAt: now - 1000,
-    expiresAt: now + 90_000,
-    message: new Message({
-      id: "m1",
-      threadId: "thread-1",
-      text: "hello",
-      formatted: { type: "root", children: [] },
-      attachments: [],
-      author: {
-        userId: "u1",
-        userName: "sam",
-        fullName: "Sam",
-        isBot: false,
-        isMe: false,
-      },
-      metadata: { dateSent: new Date(now - 1000), edited: false },
-      raw: {},
-    }),
-  };
-}
 
 async function createConnectedAdapter() {
   const client = {
@@ -112,7 +85,8 @@ describe("IoRedisStateAdapter", () => {
     const { adapter, client } = await createConnectedAdapter();
     const now = vi.spyOn(Date, "now").mockReturnValue(10000);
     onTestFinished(() => now.mockRestore());
-    const entry = createQueueEntry();
+    const entry = createTestQueueEntry("m1", "thread-1");
+    now.mockReturnValue(15_000);
     client.eval.mockResolvedValue(3);
 
     await expect(adapter.enqueue("thread-1", entry, 8)).resolves.toBe(3);
@@ -122,13 +96,13 @@ describe("IoRedisStateAdapter", () => {
       "bot:queue:thread-1",
       JSON.stringify(entry),
       "8",
-      "90000"
+      "85000"
     );
   });
 
   it("decodes the oldest queued message and returns null when empty", async () => {
     const { adapter, client } = await createConnectedAdapter();
-    const entry = createQueueEntry();
+    const entry = createTestQueueEntry("m1", "thread-1");
     client.lpop
       .mockResolvedValueOnce(JSON.stringify(entry))
       .mockResolvedValueOnce(null);
@@ -149,51 +123,22 @@ describe("IoRedisStateAdapter", () => {
     await expect(adapter.queueDepth("thread-1")).resolves.toBe(7);
     expect(client.llen).toHaveBeenCalledExactlyOnceWith("bot:queue:thread-1");
   });
+});
 
-  // Note: Integration tests with a real Redis instance would go here
-  // but require a running Redis server, so they're skipped by default
-
-  describe.skip("integration tests (require Redis)", () => {
-    it("should connect to Redis", async () => {
-      const adapter = createIoRedisState({
-        url: process.env.REDIS_URL || "redis://localhost:6379",
+const url = process.env.REDIS_TEST_URL;
+describe.skipIf(!url)("ioredis integration", () => {
+  stateAdapterContract({
+    name: "ioredis",
+    createAdapter: () => {
+      if (!url) {
+        throw new Error("REDIS_TEST_URL is required");
+      }
+      return createIoRedisState({
+        url,
+        keyPrefix: `test:${randomUUID()}`,
         logger: mockLogger,
       });
-      await adapter.connect();
-      await adapter.disconnect();
-    });
-
-    it("should force-release a lock regardless of token", async () => {
-      const adapter = createIoRedisState({
-        url: process.env.REDIS_URL || "redis://localhost:6379",
-        logger: mockLogger,
-      });
-      await adapter.connect();
-
-      const lock = await adapter.acquireLock("thread-force-test", 5000);
-      expect(lock).not.toBeNull();
-
-      await adapter.forceReleaseLock("thread-force-test");
-
-      const lock2 = await adapter.acquireLock("thread-force-test", 5000);
-      expect(lock2).not.toBeNull();
-      expect(lock2?.token).not.toBe(lock?.token);
-
-      await adapter.disconnect();
-    });
-
-    it("should no-op when force-releasing a non-existent lock", async () => {
-      const adapter = createIoRedisState({
-        url: process.env.REDIS_URL || "redis://localhost:6379",
-        logger: mockLogger,
-      });
-      await adapter.connect();
-
-      await expect(
-        adapter.forceReleaseLock("nonexistent")
-      ).resolves.toBeUndefined();
-
-      await adapter.disconnect();
-    });
+    },
+    supportsSetMax: true,
   });
 });

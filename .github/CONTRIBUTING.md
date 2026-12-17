@@ -139,6 +139,20 @@ pnpm --filter chat test
 pnpm --filter @chat-adapter/slack test
 ```
 
+### State adapter tests
+
+The shared `stateAdapterContract` in `packages/tests/src/state-contract.ts` runs against memory without any services. To run the same cases against Redis, ioredis, and PostgreSQL, start disposable test servers, build the packages, and run:
+
+```bash
+pnpm turbo build --filter='@chat-adapter/state-*'
+REDIS_TEST_URL=redis://127.0.0.1:6379 POSTGRES_TEST_URL=postgres://localhost/chat_test \
+  pnpm --filter '@chat-adapter/state-*' test
+```
+
+Use a PostgreSQL role with `CREATEROLE` and `CREATE` on the test database. The PostgreSQL suite creates temporary schemas and roles. Both Redis clients use a unique key prefix per test. Never point these URLs at an application database.
+
+Without the corresponding test URL, the package skips its real backend tests. CI starts both services and requires every state test to run. Keep client-specific assertions in the adapter package and put shared behavior in the contract.
+
 ### Other commands
 
 ```bash
