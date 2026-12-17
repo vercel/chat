@@ -393,12 +393,14 @@ export class RedisStateAdapter implements StateAdapter {
 
     // Atomic RPUSH + LTRIM + PEXPIRE via Lua
     const script = `
-      redis.call("rpush", KEYS[1], ARGV[1])
-      if tonumber(ARGV[2]) > 0 then
-        redis.call("ltrim", KEYS[1], -tonumber(ARGV[2]), -1)
+      local depth = redis.call("rpush", KEYS[1], ARGV[1])
+      local maxSize = tonumber(ARGV[2])
+      if maxSize > 0 and depth > maxSize then
+        redis.call("ltrim", KEYS[1], -maxSize, -1)
+        depth = maxSize
       end
       redis.call("pexpire", KEYS[1], ARGV[3])
-      return redis.call("llen", KEYS[1])
+      return depth
     `;
 
     const ttlMs = Math.max(entry.expiresAt - Date.now(), 60_000).toString();

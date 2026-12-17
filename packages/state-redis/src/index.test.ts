@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { type Logger, Message, type QueueEntry } from "chat";
 import type { RedisClientType } from "redis";
@@ -12,13 +13,13 @@ const mockLogger: Logger = {
   error: vi.fn(),
 };
 
-function createQueueEntry(): QueueEntry {
+function createQueueEntry(id = "m1"): QueueEntry {
   const now = Date.now();
   return {
     enqueuedAt: now - 1000,
     expiresAt: now + 90_000,
     message: new Message({
-      id: "m1",
+      id,
       threadId: "thread-1",
       text: "hello",
       formatted: { type: "root", children: [] },
@@ -264,13 +265,10 @@ describe("RedisStateAdapter", () => {
     client.eval.mockResolvedValue(3);
 
     await expect(adapter.enqueue("thread-1", entry, 8)).resolves.toBe(3);
-    expect(client.eval).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("llen"),
-      {
-        keys: ["bot:queue:thread-1"],
-        arguments: [JSON.stringify(entry), "8", "90000"],
-      }
-    );
+    expect(client.eval).toHaveBeenCalledExactlyOnceWith(expect.any(String), {
+      keys: ["bot:queue:thread-1"],
+      arguments: [JSON.stringify(entry), "8", "90000"],
+    });
   });
 
   it("decodes the oldest queued message and returns null when empty", async () => {
@@ -297,8 +295,40 @@ describe("RedisStateAdapter", () => {
     expect(client.lLen).toHaveBeenCalledExactlyOnceWith("bot:queue:thread-1");
   });
 
-  // Note: Integration tests with a real Redis instance would go here
-  // but require a running Redis server, so they're skipped by default
+  it.skipIf(!process.env.REDIS_TEST_URL)(
+    "refreshes the queue TTL and returns the stored depth after trimming in Redis",
+    async () => {
+      const keyPrefix = `test:${randomUUID()}`;
+      const adapter = createRedisState({
+        url: process.env.REDIS_TEST_URL,
+        keyPrefix,
+        logger: mockLogger,
+      });
+      await adapter.connect();
+      onTestFinished(() => adapter.disconnect());
+
+      const threadId = "thread-1";
+      const queueKey = `${keyPrefix}:queue:${threadId}`;
+      const client = adapter.getClient();
+      for (const [id, limit, depth] of [
+        ["one", 3, 1],
+        ["two", 0, 2],
+        ["three", 3, 3],
+        ["four", 2, 2],
+      ] as const) {
+        const entry = createQueueEntry(id);
+        expect(await adapter.enqueue(threadId, entry, limit)).toBe(depth);
+        expect(await adapter.queueDepth(threadId)).toBe(depth);
+        expect(await client.pTTL(queueKey)).toBeGreaterThan(60_000);
+        // Shorten the TTL so the next push must refresh it.
+        await client.pExpire(queueKey, 30_000);
+      }
+
+      expect((await adapter.dequeue(threadId))?.message.id).toBe("three");
+      expect((await adapter.dequeue(threadId))?.message.id).toBe("four");
+      expect(await adapter.dequeue(threadId)).toBeNull();
+    }
+  );
 
   describe.skip("integration tests (require Redis)", () => {
     it("should connect to Redis", async () => {

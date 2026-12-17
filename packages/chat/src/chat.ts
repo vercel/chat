@@ -3287,13 +3287,10 @@ export class Chat<
 
     if (!lock) {
       // Lock is busy — enqueue this message for later processing
-      const effectiveMaxSize = maxQueueSize;
-      const depth = await this._stateAdapter.queueDepth(lockKey);
-
       if (
-        depth >= effectiveMaxSize &&
         strategy !== "debounce" &&
-        onQueueFull === "drop-newest"
+        onQueueFull === "drop-newest" &&
+        (await this._stateAdapter.queueDepth(lockKey)) >= maxQueueSize
       ) {
         delivery.dropped = true;
         this.record({
@@ -3318,7 +3315,7 @@ export class Chat<
           enqueuedAt: Date.now(),
           expiresAt: Date.now() + queueEntryTtlMs,
         },
-        effectiveMaxSize
+        maxQueueSize
       );
       this.recordEnqueued(adapter, newDepth);
 
