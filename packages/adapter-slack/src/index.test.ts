@@ -17256,6 +17256,85 @@ describe("installation-scoped caches", () => {
     return { conversationsInfoMock, internals, state, usersInfoMock };
   }
 
+  it("shares concurrent profile lookups only for the same installation and user", async () => {
+    const { internals, usersInfoMock } = await createCacheAdapter();
+    usersInfoMock.mockImplementation(({ token, user }) => ({
+      user: { name: `${token === "xoxb-a" ? "A" : "B"}-${user}` },
+    }));
+    const lookup = (team: string, user: string) =>
+      internals.withBotToken(`xoxb-${team}`, () => internals.lookupUser(user), {
+        installationId: team,
+      });
+
+    const profiles = await Promise.all([
+      lookup("a", "U1"),
+      lookup("a", "U1"),
+      lookup("b", "U1"),
+      lookup("a", "U2"),
+    ]);
+
+    expect(profiles.map((profile) => profile?.displayName)).toEqual([
+      "A-U1",
+      "A-U1",
+      "B-U1",
+      "A-U2",
+    ]);
+    expect(usersInfoMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not share unscoped withBotToken lookups across callbacks", async () => {
+    const { internals, usersInfoMock } = await createCacheAdapter();
+    await Promise.all([
+      internals.withBotToken("xoxb-a", () => internals.lookupUser("U1")),
+      internals.withBotToken("xoxb-b", () => internals.lookupUser("U1")),
+    ]);
+    expect(usersInfoMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries after a shared users.info call fails", async () => {
+    const { internals, usersInfoMock } = await createCacheAdapter();
+    usersInfoMock.mockRejectedValueOnce(new Error("unavailable"));
+    await internals.withBotToken(
+      "xoxb-a",
+      async () => {
+        const lookup = () => internals.lookupUser("U1");
+        await expect(Promise.all([lookup(), lookup()])).resolves.toEqual([
+          null,
+          null,
+        ]);
+        await expect(lookup()).resolves.toMatchObject({ displayName: "Alice" });
+        expect(usersInfoMock).toHaveBeenCalledTimes(2);
+      },
+      { installationId: "T_A" }
+    );
+  });
+
+  it("drops a pending lookup on user_change without caching the old profile", async () => {
+    const { internals, usersInfoMock, state } = await createCacheAdapter();
+    const stale = Promise.withResolvers<{ user: { name: string } }>();
+    usersInfoMock.mockReturnValueOnce(stale.promise);
+    await internals.withBotToken(
+      "xoxb-a",
+      async () => {
+        const first = internals.lookupUser("U1");
+        await vi.waitFor(() => expect(usersInfoMock).toHaveBeenCalledOnce());
+        await internals.handleUserChange({
+          type: "user_change",
+          user: { id: "U1" },
+        });
+        const second = internals.lookupUser("U1");
+        stale.resolve({ user: { name: "Old" } });
+        await expect(first).resolves.toMatchObject({ displayName: "Old" });
+        await expect(second).resolves.toMatchObject({ displayName: "Alice" });
+        expect(await state.getList("slack:user-by-name:T_A:old")).toEqual([]);
+        expect(await state.get("slack:user:T_A:U1")).toMatchObject({
+          displayName: "Alice",
+        });
+      },
+      { installationId: "T_A" }
+    );
+  });
+
   it("scopes the user profile cache by installation", async () => {
     const { internals, state, usersInfoMock } = await createCacheAdapter();
 
@@ -17323,8 +17402,12 @@ describe("installation-scoped caches", () => {
       },
     });
 
-    await internals.lookupUser("U1");
-
+    const users = await Promise.all([
+      adapter.getUser("U1"),
+      adapter.getUser("U1"),
+    ]);
+    expect(users.map((user) => user?.userName)).toEqual(["Alice", "Alice"]);
+    expect(internals._client.users.info).toHaveBeenCalledOnce();
     expect(await state.get("slack:user:U1")).not.toBeNull();
   });
 
