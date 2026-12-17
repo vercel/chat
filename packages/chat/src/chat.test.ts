@@ -5478,52 +5478,39 @@ describe("Chat", () => {
   });
 
   describe("concurrency: queue edge cases", () => {
-    it("should drop newest when queue is full with drop-newest policy", async () => {
+    it.each([
+      ["queue", "drop-newest", ["one", "two"], 3],
+      ["burst", "drop-newest", ["one", "two"], 3],
+      ["queue", "drop-oldest", ["two", "three"], 0],
+      ["burst", "drop-oldest", ["two", "three"], 0],
+      ["debounce", "drop-newest", ["two", "three"], 0],
+    ] as const)("%s with %s retains the right messages and only reads depth when needed", async (strategy, onQueueFull, retained, depthReads) => {
       const state = createMockState();
       const adapter = createMockAdapter("slack");
-
       const queueChat = new Chat({
         userName: "testbot",
         adapters: { slack: adapter },
         state,
         logger: mockLogger,
-        concurrency: {
-          strategy: "queue",
-          maxQueueSize: 2,
-          onQueueFull: "drop-newest",
-        },
+        concurrency: { strategy, maxQueueSize: 2, onQueueFull },
       });
+      await queueChat.initialize();
+      const threadId = "slack:C123:1234.5678";
+      await state.acquireLock(threadId, 30000);
 
-      await queueChat.webhooks.slack(
-        new Request("http://test.com", { method: "POST" })
-      );
+      for (const id of ["one", "two", "three"]) {
+        await queueChat.handleIncomingMessage(
+          adapter,
+          threadId,
+          createTestMessage(id, `Hey @slack-bot ${id}`)
+        );
+      }
 
-      queueChat.onNewMention(vi.fn().mockResolvedValue(undefined));
-
-      // Hold the lock
-      await state.acquireLock("slack:C123:1234.5678", 30000);
-
-      // Enqueue 2 messages (fills the queue)
-      await queueChat.handleIncomingMessage(
-        adapter,
-        "slack:C123:1234.5678",
-        createTestMessage("msg-dq-1", "Hey @slack-bot one")
-      );
-      await queueChat.handleIncomingMessage(
-        adapter,
-        "slack:C123:1234.5678",
-        createTestMessage("msg-dq-2", "Hey @slack-bot two")
-      );
-
-      // Third message should be silently dropped (drop-newest)
-      await queueChat.handleIncomingMessage(
-        adapter,
-        "slack:C123:1234.5678",
-        createTestMessage("msg-dq-3", "Hey @slack-bot three")
-      );
-
-      // Queue should still have depth 2
-      expect(await state.queueDepth("slack:C123:1234.5678")).toBe(2);
+      expect(state.queueDepth).toHaveBeenCalledTimes(depthReads);
+      for (const id of retained) {
+        expect((await state.dequeue(threadId))?.message.id).toBe(id);
+      }
+      expect(await state.dequeue(threadId)).toBeNull();
     });
 
     it("should drop oldest when queue is full with drop-oldest policy", async () => {

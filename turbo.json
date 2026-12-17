@@ -85,6 +85,10 @@
         "$TURBO_ROOT$/skills/chat/SKILL.md"
       ]
     },
+    "@chat-adapter/state-redis#test": {
+      "dependsOn": ["build"],
+      "env": ["REDIS_TEST_URL"]
+    },
     "@chat-adapter/state-pg#test": {
       "dependsOn": ["build"],
       "inputs": [
