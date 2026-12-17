@@ -24,39 +24,119 @@ related:
 
 ## List adapters
 
-List adapters and check what each one supports:
+To build a dropdown for a bot that streams messages and uses buttons, show only platforms that fully support both features. Use the display name as the label and the slug as the value:
 
 ```typescript title="scripts/list-adapters.ts" lineNumbers
+import { listAdapters } from "@chat-adapter/catalog";
+
+const options = listAdapters({
+  type: "platform",
+  group: ["official", "vendor-official"],
+  features: ["streaming", "buttons"],
+}).map(({ name, slug }) => ({ label: name, value: slug }));
+```
+
+`listAdapters()` returns official and vendor-official adapters in the order the [Adapters](/adapters) page lists them, followed by community adapters. You can combine any of these `ListAdaptersOptions` filters. An entry must match all the filters you supply.
+
+| Option | Behavior |
+| --- | --- |
+| `group` | Match one group or any group in an array. Omit it for all groups. An empty array matches none. |
+| `type` | Match `"platform"` or `"state"`. Defaults to both. |
+| `features` | Require every key in a `readonly FeatureKey[]`. Omit it or pass `[]` to skip this filter. |
+| `includePartial` | Defaults to `false`, so each requested feature must have status `"yes"`. Set it to `true` to also accept `"partial"`. Missing features and `"no"` never match. |
+| `packageName` | Match the exact npm package name, including its scope. |
+
+### Compare feature support
+
+If your bot can work with partial support, use `getFeatureSupport()` to show the status and any explanation alongside each match:
+
+```typescript lineNumbers
 import { getFeatureSupport, listAdapters } from "@chat-adapter/catalog";
 
-for (const adapter of listAdapters({ type: "platform" })) {
-  const streaming = getFeatureSupport(adapter, "streaming");
-  console.log(adapter.name, adapter.group, adapter.packageName, streaming);
+const matches = listAdapters({
+  type: "platform",
+  features: ["streaming", "buttons"],
+  includePartial: true,
+});
+
+for (const adapter of matches) {
+  const { status, label } = getFeatureSupport(adapter, "streaming");
+  console.log(adapter.name, status, label);
 }
 ```
 
-`listAdapters()` returns official and vendor-official adapters in the order the Adapters page lists them, followed by community adapters. Pass `group` or `type` to filter the list.
+Slack reports `"yes"` with the label `"Native"`. Microsoft Teams reports `"partial"` with the label `"Native (DMs) / Buffered"`, so it only appears when you allow partial support.
+
+### Find adapters in a shared package
+
+A package can provide more than one adapter. For example, `@chat-adapter/x` provides both `x` and `xchat`. Install `packageName` once, then use `importPath` when the factory ships on a subpath:
+
+```typescript lineNumbers
+import { listAdapters } from "@chat-adapter/catalog";
+
+for (const adapter of listAdapters({ packageName: "@chat-adapter/x" })) {
+  if (adapter.group !== "community") {
+    console.log(adapter.slug, adapter.importPath ?? adapter.packageName);
+  }
+}
+// x @chat-adapter/x
+// xchat @chat-adapter/x/chat
+```
+
+## Look up a slug
+
+`CatalogSlug` combines `AdapterSlug` (official and vendor-official) and `CommunityAdapterSlug`. TypeScript uses the slug you pass to `getCatalogEntry()` to determine the return type:
+
+| Input | Return type |
+| --- | --- |
+| `AdapterSlug`, such as `"slack"` or `"resend"` | `CatalogAdapter` |
+| `CommunityAdapterSlug`, such as `"mattermost"` | `CommunityAdapter` |
+| `CatalogSlug` | `CatalogEntry` |
+| `string` | `CatalogEntry` or `undefined` if the slug is unknown |
+
+Use `isCatalogSlug()` to narrow a string from a dropdown or URL to `CatalogSlug`. Check `group` before reading setup fields. For community adapters, link to the maintainer's README:
+
+```typescript lineNumbers
+import { getCatalogEntry, isCatalogSlug } from "@chat-adapter/catalog";
+
+for (const value of ["resend", "mattermost"]) {
+  if (!isCatalogSlug(value)) {
+    throw new Error(`Unknown adapter: ${value}`);
+  }
+  const adapter = getCatalogEntry(value);
+  if (adapter.group === "community") {
+    console.log(adapter.name, adapter.readme);
+  } else {
+    console.log(adapter.name, adapter.factoryExport, adapter.peerDeps);
+  }
+}
+```
 
 ## Read setup requirements
 
-Official and vendor-official entries also describe setup. Use the env helpers when you need to show setup instructions or inject secrets for one adapter:
-
-```typescript lineNumbers
-import { getAdapter, getSecretEnvVars } from "@chat-adapter/catalog";
-
-const slack = getAdapter("slack");
-const secrets = getSecretEnvVars("slack").map((envVar) => envVar.key);
-
-console.log(slack.name, slack.factoryExport, secrets);
-```
-
-Community entries carry listing metadata and capabilities only, so `listEnvVars()` and `getSecretEnvVars()` return an empty array for them.
+For native setup, `listEnvVars()` returns all declared variables and `getSecretEnvVars()` returns only those marked as secrets. Both return an empty array for unknown slugs and community adapters. Community adapters may still require credentials.
 
 ### Vercel Connect
 
 Check `adapter.vercelConnect` to see whether an adapter supports [Vercel Connect](/docs/vercel-connect). For example, `getAdapter("resend").vercelConnect` identifies `connectResendAdapter` as the helper to import from `@vercel/connect/chat`.
 
-`listEnvVars()` and `getSecretEnvVars()` describe the adapter's native setup. For Connect, use `connectorEnvVar` and `extraEnv` instead. The connector supplies outbound credentials, but some adapters still need a native webhook secret.
+For Connect, use `connectorEnvVar` and `extraEnv` instead of the native variable list. Compare the two ways to configure [Notion](/docs/vercel-connect#notion):
+
+```typescript lineNumbers
+import { getAdapter, getSecretEnvVars } from "@chat-adapter/catalog";
+
+const notion = getAdapter("notion");
+const secrets = getSecretEnvVars(notion.slug).map(({ key }) => key);
+console.log("Native secrets", secrets);
+
+const connect = notion.vercelConnect;
+if (connect) {
+  const extra = connect.extraEnv?.map(({ key }) => key) ?? [];
+  console.log("Connect variables", [connect.connectorEnvVar, ...extra]);
+}
+```
+
+Native setup uses `NOTION_TOKEN` for outbound requests. Connect uses `NOTION_CONNECTOR` to identify the connector that supplies the token. Both setups need `NOTION_VERIFICATION_TOKEN` for native webhooks.
 
 ## Capabilities
 
@@ -227,8 +307,9 @@ Official and vendor-official entries are `CatalogAdapter` objects, and community
 
 ## Helpers
 
-- `listAdapters({ group, type })` returns every entry, including community adapters, with optional filters.
-- `getCatalogEntry(slug)` returns any entry, including community adapters, or `undefined` for unknown slugs.
+- `listAdapters(options?)` [filters entries](#list-adapters) by group, type, features, and package name.
+- `isCatalogSlug(slug)` narrows a string to `CatalogSlug`, including community slugs.
+- `getCatalogEntry(slug)` [looks up an entry by slug](#look-up-a-slug) and returns `undefined` for unknown slugs.
 - `getAdapter(slug)` returns one official or vendor-official entry, or `undefined` for other slugs.
 - `isAdapterSlug(slug)` narrows a string to `AdapterSlug`, the official and vendor-official slugs.
 - `listPlatformAdapters()` and `listStateAdapters()` return official and vendor-official entries sorted by slug.
@@ -238,7 +319,7 @@ Official and vendor-official entries are `CatalogAdapter` objects, and community
 
 ## Example: build a setup checklist
 
-This script combines the catalog helpers into a setup checklist for a set of adapters, which is the core of what [`create-chat-sdk`](/docs/create-chat-sdk) does. Given the adapter slugs a user picked and the capabilities the bot depends on, it prints an install command, a `.env.example` template, and a warning for each platform adapter that doesn't fully support a required capability.
+Use `isAdapterSlug()` to restrict a native setup checklist to official and vendor-official adapters. This script prints an install command, a `.env.example` template, and a warning for each platform adapter that doesn't fully support a required capability.
 
 ```typescript title="scripts/setup-checklist.ts" lineNumbers
 import {
@@ -259,7 +340,7 @@ const warnings: string[] = [];
 
 for (const slug of selected) {
   if (!isAdapterSlug(slug)) {
-    throw new Error(`Unknown adapter: ${slug}`);
+    throw new Error(`No setup metadata for adapter: ${slug}`);
   }
   const adapter = getAdapter(slug);
 
@@ -293,4 +374,4 @@ for (const warning of warnings) {
 
 For Slack, Microsoft Teams, and Redis, the install command includes each adapter's peer dependencies, such as `@slack/web-api` and `redis`, and the script warns that Microsoft Teams streaming is `partial`.
 
-For native setup, `listEnvVars()` returns every variable an adapter reads, including optional ones and the variables for every credential mode. To show only what a user must set, read `adapter.env.required`, let the user choose one entry from `adapter.env.credentialModes`, and list `adapter.env.optional` separately.
+The template includes optional variables and all credential modes. To show only what a user must set, read `adapter.env.required` and let the user choose a mode if `adapter.env.credentialModes` is present. List `adapter.env.optional` separately.
