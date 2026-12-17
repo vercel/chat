@@ -83,11 +83,8 @@ function fakeRoutingTimers() {
   onTestFinished(() => {
     vi.useRealTimers();
   });
-  return async (condition: () => boolean) => {
-    for (let turn = 0; turn < 1000 && !condition(); turn++) {
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-  };
+  // waitUntil advances fake time by its polling interval on each check.
+  return (condition: () => boolean) => vi.waitUntil(condition, { interval: 0 });
 }
 
 function signedRequest(event: Event) {
