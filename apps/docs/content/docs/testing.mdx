@@ -79,6 +79,8 @@ import {
 
 Text-pattern matchers extract a comparable string from `AdapterPostableMessage`: strings directly, `PostableMarkdown.markdown`, `PostableRaw.raw`, and `PostableCard.fallbackText`. AST-shaped messages and cards without `fallbackText` can't be matched by text. For those, assert without `textPattern` and inspect `mock.calls` directly.
 
+You can reuse a global (`g`) or sticky (`y`) regular expression across assertions. Each matcher starts at the beginning of each message and leaves the expression's `lastIndex` unchanged. If the target matches but the text doesn't, the error shows the text sent to that thread, message, or channel.
+
 ## Bot authors: test your handlers
 
 If you're building a bot on Chat SDK, you can exercise your handlers with a mock adapter and mock state instead of real platform webhooks:
