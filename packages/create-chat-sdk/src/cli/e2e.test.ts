@@ -1,12 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
 import {
   ADAPTER_NAMES,
+  type CatalogAdapter,
   getAdapter,
   listEnvVars,
   listPlatformAdapters,
 } from "@chat-adapter/catalog";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isCliCompatibleAdapter } from "../catalog/compatibility.js";
 import { createProgram } from "./program.js";
@@ -49,9 +52,58 @@ afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
+// Execute the generated module to check what reaches Chat, not whether a
+// factory name happens to appear in an import or comment.
+function loadBot(
+  source: string,
+  platform: CatalogAdapter,
+  state: CatalogAdapter
+) {
+  const shutdown = vi.fn().mockResolvedValue(undefined);
+  const hooks = new Map<string, () => Promise<void>>();
+  const modules = new Map<string, unknown>([
+    ["nitro/app", { useNitroHooks: () => ({ hook: hooks.set.bind(hooks) }) }],
+    [
+      "chat",
+      {
+        Chat: class {
+          readonly config: unknown;
+          constructor(config: unknown) {
+            this.config = config;
+          }
+          shutdown = shutdown;
+          onNewMention = vi.fn();
+          onSubscribedMessage = vi.fn();
+          onDirectMessage = vi.fn();
+        },
+      },
+    ],
+    ["./auth-stub", { getUser: vi.fn() }],
+  ]);
+  for (const adapter of [platform, state]) {
+    modules.set(adapter.importPath ?? adapter.packageName, {
+      [adapter.factoryExport]: () => adapter.slug,
+    });
+  }
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  });
+  const exports = {} as { bot: { config: unknown } };
+  runInNewContext(outputText, {
+    exports,
+    process: { env: {} },
+    require: (id: string) => modules.get(id),
+  });
+  return { config: exports.bot.config, hooks, shutdown };
+}
+
 describe.each([
   ["nextjs", "src/lib/bot.ts", "next"],
   ["nuxt", "server/lib/bot.ts", "nuxt"],
+  ["tanstack-start", "src/lib/bot.ts", "@tanstack/react-start"],
 ])("%s CLI adapter matrix", (framework, botPath, dependency) => {
   for (const slug of ADAPTER_NAMES) {
     const adapter = getAdapter(slug);
@@ -65,10 +117,14 @@ describe.each([
 
     it(`scaffolds ${slug}`, async () => {
       const name = projectName(slug);
-      const adapters =
-        adapter.type === "state" ? ["slack", slug] : [slug, "memory"];
+      const platform = adapter.type === "state" ? getAdapter("slack") : adapter;
+      const state = adapter.type === "state" ? adapter : getAdapter("memory");
 
-      await runCli(name, adapters, ["--framework", framework]);
+      await runCli(
+        name,
+        [platform.slug, state.slug],
+        ["--framework", framework]
+      );
       expect(process.exitCode).toBeUndefined();
 
       const botTs = readProjectFile(name, botPath);
@@ -77,12 +133,21 @@ describe.each([
         dependencies?: Record<string, string>;
       };
 
-      expect(packageJson.dependencies?.[dependency]).toBeTruthy();
       expect(
-        packageJson.dependencies?.[framework === "nuxt" ? "next" : "nuxt"]
-      ).toBeUndefined();
-      const slot = adapter.type === "state" ? "state" : adapter.slug;
-      expect(botTs).toContain(`${slot}: ${adapter.factoryExport}(`);
+        ["next", "nuxt", "@tanstack/react-start"].filter(
+          (pkg) => packageJson.dependencies?.[pkg]
+        )
+      ).toEqual([dependency]);
+      const { config, hooks, shutdown } = loadBot(botTs, platform, state);
+      expect(config).toMatchObject({
+        adapters: { [platform.slug]: platform.slug },
+        state: state.slug,
+      });
+      if (framework === "tanstack-start") {
+        expect(shutdown).not.toHaveBeenCalled();
+        await hooks.get("close")?.();
+        expect(shutdown).toHaveBeenCalledOnce();
+      }
       expect(packageJson.dependencies?.[adapter.packageName]).toBe("latest");
 
       for (const envVar of listEnvVars(slug)) {
@@ -93,16 +158,19 @@ describe.each([
 });
 
 describe("CLI Vercel Connect mode", () => {
-  it("configures Nuxt Connect in the server and uses the Nuxt environment file", async () => {
+  it.each([
+    ["nuxt", "server/lib/bot.ts", ".env"],
+    ["tanstack-start", "src/lib/bot.ts", ".env.local"],
+  ])("configures Connect and the correct env file for %s", async (framework, botPath, envFile) => {
     await runCli(
       "connected",
       ["slack", "memory"],
-      ["--framework", "nuxt", "--connect"]
+      ["--framework", framework, "--connect"]
     );
     expect(process.exitCode).toBeUndefined();
     const manifest = JSON.parse(readProjectFile("connected", "package.json"));
     expect(manifest.dependencies["@vercel/connect"]).toBe("latest");
-    const bot = readProjectFile("connected", "server/lib/bot.ts");
+    const bot = readProjectFile("connected", botPath);
     expect(bot).toContain(
       '...connectSlackAdapter(requireEnv("SLACK_CONNECTOR"))'
     );
@@ -110,8 +178,7 @@ describe("CLI Vercel Connect mode", () => {
     expect(env).toContain("SLACK_CONNECTOR=");
     expect(env).not.toContain("SLACK_BOT_TOKEN=");
     const instructions = readProjectFile("connected", "README.md");
-    expect(instructions).toContain("vercel env pull .env\n");
-    expect(instructions).not.toContain(".env.local");
+    expect(instructions).toContain(`vercel env pull ${envFile}\n`);
     expect(instructions).not.toContain("cp .env.example");
   });
 

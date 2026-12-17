@@ -23,7 +23,8 @@ packages/create-chat-sdk/
 │   │   ├── nuxt.ts
 │   │   ├── package-json.ts
 │   │   ├── readme.ts
-│   │   └── routes.ts
+│   │   ├── routes.ts
+│   │   └── tanstack-start.ts
 │   ├── prompts/
 │   │   ├── flow.ts
 │   │   └── validate.ts
@@ -43,8 +44,12 @@ packages/create-chat-sdk/
 ├── _frameworks/
 │   ├── nextjs/
 │   │   └── src/app/api/webhooks/[platform]/route.ts
-│   └── nuxt/
-│       └── server/api/webhooks/[platform].ts
+│   ├── nuxt/
+│   │   └── server/api/webhooks/[platform].ts
+│   └── tanstack-start/
+│       ├── src/router.ts
+│       ├── src/routes/__root.ts
+│       └── src/routes/api/webhooks/$platform.ts
 ├── README.md
 ├── ARCHITECTURE.md
 ├── tsup.config.ts
@@ -74,9 +79,9 @@ index.ts ──► cli/program.ts
                 ├── generators/bot.ts
                 ├── generators/env-example.ts
                 ├── generators/package-json.ts
-                ├── frameworks.ts → generators/next-config.ts or nuxt.ts
+                ├── frameworks.ts → framework config and optional routes
                 ├── generators/readme.ts
-                └── generators/routes.ts
+                └── generators/routes.ts → auth stub and cron schedule
 ```
 
 ## Catalog boundary
@@ -102,9 +107,13 @@ The scaffold spec is declared with `satisfies Record<AdapterSlug, CliScaffoldSpe
 
 ## Template model
 
-`prompts/flow.ts` resolves the framework before scaffolding. The default is Next.js. Both templates contain a webhook handler, a package manifest, TypeScript configuration, and a `gitignore` file that the CLI renames to `.gitignore`. Neither template includes pages or layouts.
+`frameworkOptions` in `src/types.ts` supplies both the `--framework` choices and the interactive prompt. `prompts/flow.ts` defaults to Next.js. Each framework template includes a webhook handler, a package manifest, TypeScript configuration, and a `gitignore` file that the CLI renames to `.gitignore`.
 
-`src/frameworks.ts` maps the framework to its file paths, environment filename, and generators. The bot, adapter dependencies, environment variables, and cron schedule use the same selection logic for both frameworks. The Nuxt handlers use `nuxt/server` and pass the original Web `Request` from `event.req` to the adapter without reading the body first. They pass Vercel's `waitUntil` to the SDK so the function can finish background work after acknowledging a webhook.
+`src/frameworks.ts` maps each framework to its file paths, local environment filename, and generators for the framework configuration and optional routes. All frameworks share the same logic for selecting adapters, dependencies, environment variables, and cron jobs.
+
+The TanStack Start template uses `@tanstack/react-start` with Vite and Nitro. It includes the required router (`src/router.ts`) and root route (`src/routes/__root.ts`) without a client UI. `src/routes/api/webhooks/$platform.ts` registers the same handler for `GET` and `POST`. The `typecheck` script generates the route tree before running TypeScript, so it works before the first build. The bot calls `shutdown()` when Nitro closes to release persistent state connections.
+
+Nuxt and TanStack Start pass the original Web `Request` to the adapter without reading the body first. Nuxt reads it from `event.req`, and TanStack Start receives it as `request` in the server route handler. Both pass Vercel's `waitUntil` to the SDK so the function can finish background work after acknowledging a webhook.
 
 On `--force` reruns, the CLI removes optional files only if it recorded them in `.chat-sdk.json` and the new selection no longer needs them. Choose a new directory to switch frameworks.
 
@@ -114,6 +123,6 @@ Tests use Vitest with v8 coverage and enforce 100% line, branch, function, and s
 
 - `catalog/selection.test.ts` verifies slug resolution and scaffold-spec coverage.
 - `generators/generators.test.ts` verifies code generation for every catalog adapter.
-- `cli/e2e.test.ts` scaffolds each supported catalog adapter for both frameworks.
-- `cli/nuxt-routes.test.ts` executes the generated route handlers with test adapters.
+- `cli/e2e.test.ts` scaffolds every supported catalog adapter across all three frameworks.
+- `cli/server-routes.test.ts` executes the generated Nuxt and TanStack Start route handlers with test adapters.
 - `scaffold/run.test.ts` uses real temp directories and verifies spinner cleanup on failures.

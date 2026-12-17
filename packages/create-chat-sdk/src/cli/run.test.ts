@@ -102,6 +102,7 @@ describe("runCli", () => {
   it.each([
     ["nextjs", ".env.local"],
     ["nuxt", ".env"],
+    ["tanstack-start", ".env.local"],
   ] as const)("pulls Vercel Connect variables into the %s env file", async (framework, envFile) => {
     vi.mocked(runPrompts).mockResolvedValueOnce({
       ...config,

@@ -8,6 +8,11 @@ import {
   generateDiscordGatewayRoute,
   generateWebRoute,
 } from "./generators/routes.js";
+import {
+  generateTanStackStartConfig,
+  generateTanStackStartDiscordGatewayRoute,
+  generateTanStackStartWebRoute,
+} from "./generators/tanstack-start.js";
 import type { Framework, ProjectConfig } from "./types.js";
 
 interface FrameworkSpec {
@@ -47,5 +52,17 @@ export const frameworks = {
     generateWeb: generateNuxtWebRoute,
     web: "server/api/chat.post.ts",
     webhook: "server/api/webhooks/[platform].ts",
+  },
+  "tanstack-start": {
+    auth: "src/lib/auth-stub.ts",
+    bot: "src/lib/bot.ts",
+    config: "vite.config.ts",
+    discord: "src/routes/api/discord/gateway.ts",
+    env: ".env.local",
+    generateConfig: generateTanStackStartConfig,
+    generateDiscord: generateTanStackStartDiscordGatewayRoute,
+    generateWeb: generateTanStackStartWebRoute,
+    web: "src/routes/api/chat.ts",
+    webhook: "src/routes/api/webhooks/$platform.ts",
   },
 } as const satisfies Record<Framework, FrameworkSpec>;

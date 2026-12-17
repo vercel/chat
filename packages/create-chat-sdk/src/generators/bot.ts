@@ -143,5 +143,11 @@ export function generateBotTs(config: ProjectConfig): string {
     );
   }
 
+  if (config.framework === "tanstack-start") {
+    imports.push('import { useNitroHooks } from "nitro/app";');
+    // Close persistent state connections when Nitro stops the local server.
+    handlers.push("", 'useNitroHooks().hook("close", () => bot.shutdown());');
+  }
+
   return `${imports.join("\n")}\n\n${preamble}export const bot = new Chat({\n${INDENT}userName: process.env.BOT_USERNAME ?? ${quote(config.name)},\n${INDENT}adapters: ${adaptersBlock},\n${INDENT}state: ${stateCall},\n});\n\n${handlers.join("\n")}\n`;
 }
