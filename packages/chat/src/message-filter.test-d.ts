@@ -56,9 +56,12 @@ it("preserves handler-only and RegExp registrations", () => {
 });
 
 it("requires a filter that returns a boolean or a promise of one", () => {
-  expectTypeOf<MessageHandlerOptions<State>>().toEqualTypeOf<{
-    filter: MessageFilter<State>;
-  }>();
+  expectTypeOf<{ filter: () => string }>().not.toMatchTypeOf<
+    MessageHandlerOptions<State>
+  >();
+  expectTypeOf<{ filter: () => Promise<number> }>().not.toMatchTypeOf<
+    MessageHandlerOptions<State>
+  >();
   expectTypeOf<MessageFilter<State>>().returns.toEqualTypeOf<
     boolean | Promise<boolean>
   >();

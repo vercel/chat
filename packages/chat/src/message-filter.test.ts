@@ -82,7 +82,7 @@ describe("message filters", () => {
     { route: "direct", threadId: DM, subscribed: true },
     { route: "subscribed", threadId: THREAD, subscribed: true },
     { route: "mention", threadId: THREAD, subscribed: false },
-  ] as const)("only evaluates $route filters and never falls through when none match", async ({
+  ] as const)("reports whether any $route handler ran without falling through", async ({
     route,
     threadId,
     subscribed,
@@ -102,7 +102,7 @@ describe("message filters", () => {
     chat.onSubscribedMessage({ filter: filters.subscribed }, handler);
     chat.onNewMention({ filter: filters.mention }, handler);
     chat.onNewMessage({ filter: filters.message }, handler);
-    const matched = vi.fn();
+    const matched = vi.fn<(handled: boolean) => void>();
     slack.runMessageTurn = async (_thread, _message, _hasMention, dispatch) => {
       const result = await dispatch();
       matched(result);
@@ -115,7 +115,22 @@ describe("message filters", () => {
       expect(filter).toHaveBeenCalledTimes(name === route ? 1 : 0);
     }
     expect(handler).not.toHaveBeenCalled();
-    expect(matched).toHaveBeenCalledWith(false);
+    expect(matched).toHaveBeenCalledExactlyOnceWith(false);
+
+    // The first handler accepts the next message. A later rejection must not
+    // clear its result or trigger another route.
+    filters[route].mockReturnValueOnce(true);
+    const rejected = vi.fn();
+    const reject = { filter: vi.fn(() => false) };
+    chat.onDirectMessage(reject, rejected);
+    chat.onSubscribedMessage(reject, rejected);
+    chat.onNewMention(reject, rejected);
+    await send(threadId, "Hey @slack-bot again", "second");
+    expect(handler).toHaveBeenCalledOnce();
+    expect(reject.filter).toHaveBeenCalledOnce();
+    expect(rejected).not.toHaveBeenCalled();
+    expect(matched.mock.calls).toEqual([[false], [true]]);
+    expect(await state.isSubscribed(threadId)).toBe(subscribed);
   });
 
   it("passes queued context to a DM filter and keeps the channel before context in the handler", async () => {

@@ -1150,6 +1150,9 @@ importers:
       '@types/node':
         specifier: ^25.3.2
         version: 25.3.2
+      ai:
+        specifier: ^7.1.4
+        version: 7.1.4(zod@4.6.5)
       typescript:
         specifier: ^5.7.2
         version: 5.9.3

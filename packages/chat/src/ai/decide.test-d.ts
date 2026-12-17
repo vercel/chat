@@ -1,7 +1,16 @@
 import type { Experimental_DecisionModel, LanguageModel } from "ai";
 import { expectTypeOf, it } from "vitest";
-import type { MessageFilter } from "../index";
-import { type DecideOptions, type DecisionFilter, decide } from "./index";
+import type { Adapter, Chat, Message, MessageContext, Thread } from "../index";
+import { type DecideOptions, decide } from "./index";
+
+interface State {
+  topic: string;
+}
+declare const chat: Chat<{ slack: Adapter }, State>;
+declare const thread: Thread<State>;
+declare const message: Message;
+declare const context: MessageContext;
+declare const model: Experimental_DecisionModel;
 
 it("accepts AI SDK decision models and preserves a promise when called directly", () => {
   expectTypeOf<
@@ -10,16 +19,27 @@ it("accepts AI SDK decision models and preserves a promise when called directly"
   expectTypeOf<Exclude<LanguageModel, string>>().not.toMatchTypeOf<
     NonNullable<DecideOptions["model"]>
   >();
-  expectTypeOf(
-    decide("Is the question resolved?")
-  ).toEqualTypeOf<DecisionFilter>();
-  expectTypeOf(decide.shouldRespond()).toMatchTypeOf<
-    MessageFilter<{ topic: string }>
-  >();
-  expectTypeOf(decide.shouldSubscribe()).returns.toEqualTypeOf<
+  const custom = decide("Is the question resolved?", { model });
+  const respond = decide.shouldRespond({
+    model,
+    instructions: "Only about previews",
+  });
+  const follow = decide.shouldSubscribe();
+  const leave = decide.shouldUnsubscribe();
+  expectTypeOf(custom(thread, message, context)).toEqualTypeOf<
     Promise<boolean>
   >();
-  expectTypeOf(decide.shouldUnsubscribe()).returns.toEqualTypeOf<
+  expectTypeOf(respond(thread, message)).toEqualTypeOf<Promise<boolean>>();
+  expectTypeOf(follow(thread, message, context)).toEqualTypeOf<
     Promise<boolean>
   >();
+  expectTypeOf(leave(thread, message)).toEqualTypeOf<Promise<boolean>>();
+  chat.onNewMessage({ filter: custom }, () => {});
+  chat.onSubscribedMessage({ filter: respond }, () => {});
+  chat.onNewMention({ filter: follow }, async (t) => {
+    await t.subscribe();
+  });
+  chat.onSubscribedMessage({ filter: leave }, async (t) => {
+    await t.unsubscribe();
+  });
 });
