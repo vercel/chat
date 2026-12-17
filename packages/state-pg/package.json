@@ -43,6 +43,7 @@
     "access": "public"
   },
   "devDependencies": {
+    "@chat-adapter/tests": "workspace:*",
     "@types/node": "^25.3.2",
     "@types/pg": "^8.18.0",
     "@vitest/coverage-v8": "^5.0.3",

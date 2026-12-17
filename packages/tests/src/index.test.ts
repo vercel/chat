@@ -1,4 +1,4 @@
-import { Card, type QueueEntry } from "chat";
+import { Card } from "chat";
 import { describe, expect, it, vi } from "vitest";
 import {
   createMockAdapter,
@@ -6,6 +6,7 @@ import {
   createMockLogger,
   createMockState,
   createTestMessage,
+  createTestQueueEntry,
 } from "./factories";
 import { type ChatHandler, matchers } from "./matchers";
 
@@ -13,14 +14,6 @@ expect.extend(matchers);
 
 const HELLO_WORLD = /world/;
 const CHANNEL = /channel/;
-
-function queueEntry(id: string): QueueEntry {
-  return {
-    message: createTestMessage(id, "queued"),
-    enqueuedAt: 0,
-    expiresAt: Number.MAX_SAFE_INTEGER,
-  };
-}
 
 describe("createMockState", () => {
   it("supports get/set/delete round-trip via the cache", async () => {
@@ -71,8 +64,8 @@ describe("createMockState", () => {
 
   it("enqueue/dequeue is FIFO", async () => {
     const state = createMockState();
-    await state.enqueue("t1", queueEntry("1"), 10);
-    await state.enqueue("t1", queueEntry("2"), 10);
+    await state.enqueue("t1", createTestQueueEntry("1", "t1"), 10);
+    await state.enqueue("t1", createTestQueueEntry("2", "t1"), 10);
     expect(await state.queueDepth("t1")).toBe(2);
     expect((await state.dequeue("t1"))?.message.id).toBe("1");
     expect((await state.dequeue("t1"))?.message.id).toBe("2");
@@ -81,9 +74,11 @@ describe("createMockState", () => {
 
   it("enqueue drops the oldest entries past maxSize", async () => {
     const state = createMockState();
-    await state.enqueue("t1", queueEntry("1"), 2);
-    await state.enqueue("t1", queueEntry("2"), 2);
-    expect(await state.enqueue("t1", queueEntry("3"), 2)).toBe(2);
+    await state.enqueue("t1", createTestQueueEntry("1", "t1"), 2);
+    await state.enqueue("t1", createTestQueueEntry("2", "t1"), 2);
+    expect(await state.enqueue("t1", createTestQueueEntry("3", "t1"), 2)).toBe(
+      2
+    );
     expect((await state.dequeue("t1"))?.message.id).toBe("2");
   });
 });

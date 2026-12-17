@@ -1,41 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { type Logger, Message, type QueueEntry } from "chat";
+import {
+  createTestQueueEntry,
+  mockLogger,
+  stateAdapterContract,
+} from "@chat-adapter/tests";
 import type { RedisClientType } from "redis";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createRedisState, RedisStateAdapter } from "./index";
-
-const mockLogger: Logger = {
-  child: () => mockLogger,
-  debug: vi.fn(),
-  info: vi.fn(),
-  warn: vi.fn(),
-  error: vi.fn(),
-};
-
-function createQueueEntry(id = "m1"): QueueEntry {
-  const now = Date.now();
-  return {
-    enqueuedAt: now - 1000,
-    expiresAt: now + 90_000,
-    message: new Message({
-      id,
-      threadId: "thread-1",
-      text: "hello",
-      formatted: { type: "root", children: [] },
-      attachments: [],
-      author: {
-        userId: "u1",
-        userName: "sam",
-        fullName: "Sam",
-        isBot: false,
-        isMe: false,
-      },
-      metadata: { dateSent: new Date(now - 1000), edited: false },
-      raw: {},
-    }),
-  };
-}
 
 async function createConnectedAdapter() {
   const client = {
@@ -261,19 +233,20 @@ describe("RedisStateAdapter", () => {
     const { adapter, client } = await createConnectedAdapter();
     const now = vi.spyOn(Date, "now").mockReturnValue(10000);
     onTestFinished(() => now.mockRestore());
-    const entry = createQueueEntry();
+    const entry = createTestQueueEntry("m1", "thread-1");
+    now.mockReturnValue(15_000);
     client.eval.mockResolvedValue(3);
 
     await expect(adapter.enqueue("thread-1", entry, 8)).resolves.toBe(3);
     expect(client.eval).toHaveBeenCalledExactlyOnceWith(expect.any(String), {
       keys: ["bot:queue:thread-1"],
-      arguments: [JSON.stringify(entry), "8", "90000"],
+      arguments: [JSON.stringify(entry), "8", "85000"],
     });
   });
 
   it("decodes the oldest queued message and returns null when empty", async () => {
     const { adapter, client } = await createConnectedAdapter();
-    const entry = createQueueEntry();
+    const entry = createTestQueueEntry("m1", "thread-1");
     client.lPop
       .mockResolvedValueOnce(JSON.stringify(entry))
       .mockResolvedValueOnce(null);
@@ -294,83 +267,48 @@ describe("RedisStateAdapter", () => {
     await expect(adapter.queueDepth("thread-1")).resolves.toBe(7);
     expect(client.lLen).toHaveBeenCalledExactlyOnceWith("bot:queue:thread-1");
   });
+});
 
-  it.skipIf(!process.env.REDIS_TEST_URL)(
-    "refreshes the queue TTL and returns the stored depth after trimming in Redis",
-    async () => {
-      const keyPrefix = `test:${randomUUID()}`;
-      const adapter = createRedisState({
-        url: process.env.REDIS_TEST_URL,
-        keyPrefix,
-        logger: mockLogger,
-      });
-      await adapter.connect();
-      onTestFinished(() => adapter.disconnect());
-
-      const threadId = "thread-1";
-      const queueKey = `${keyPrefix}:queue:${threadId}`;
-      const client = adapter.getClient();
-      for (const [id, limit, depth] of [
-        ["one", 3, 1],
-        ["two", 0, 2],
-        ["three", 3, 3],
-        ["four", 2, 2],
-      ] as const) {
-        const entry = createQueueEntry(id);
-        expect(await adapter.enqueue(threadId, entry, limit)).toBe(depth);
-        expect(await adapter.queueDepth(threadId)).toBe(depth);
-        expect(await client.pTTL(queueKey)).toBeGreaterThan(60_000);
-        // Shorten the TTL so the next push must refresh it.
-        await client.pExpire(queueKey, 30_000);
-      }
-
-      expect((await adapter.dequeue(threadId))?.message.id).toBe("three");
-      expect((await adapter.dequeue(threadId))?.message.id).toBe("four");
-      expect(await adapter.dequeue(threadId)).toBeNull();
+const url = process.env.REDIS_TEST_URL;
+describe.skipIf(!url)("Redis integration", () => {
+  function createTestAdapter(keyPrefix = `test:${randomUUID()}`) {
+    if (!url) {
+      throw new Error("REDIS_TEST_URL is required");
     }
-  );
+    return createRedisState({ url, keyPrefix, logger: mockLogger });
+  }
 
-  describe.skip("integration tests (require Redis)", () => {
-    it("should connect to Redis", async () => {
-      const adapter = createRedisState({
-        url: process.env.REDIS_URL || "redis://localhost:6379",
-        logger: mockLogger,
-      });
-      await adapter.connect();
-      await adapter.disconnect();
-    });
+  stateAdapterContract({
+    name: "redis",
+    createAdapter: () => createTestAdapter(),
+    supportsSetMax: true,
+  });
 
-    it("should force-release a lock regardless of token", async () => {
-      const adapter = createRedisState({
-        url: process.env.REDIS_URL || "redis://localhost:6379",
-        logger: mockLogger,
-      });
-      await adapter.connect();
+  it("refreshes the queue TTL and returns the stored depth after trimming in Redis", async () => {
+    const keyPrefix = `test:${randomUUID()}`;
+    const adapter = createTestAdapter(keyPrefix);
+    await adapter.connect();
+    onTestFinished(() => adapter.disconnect());
 
-      const lock = await adapter.acquireLock("thread-force-test", 5000);
-      expect(lock).not.toBeNull();
+    const threadId = "thread-1";
+    const queueKey = `${keyPrefix}:queue:${threadId}`;
+    const client = adapter.getClient();
+    for (const [id, limit, depth] of [
+      ["one", 3, 1],
+      ["two", 0, 2],
+      ["three", 3, 3],
+      ["four", 2, 2],
+    ] as const) {
+      const entry = createTestQueueEntry(id, threadId);
+      expect(await adapter.enqueue(threadId, entry, limit)).toBe(depth);
+      expect(await adapter.queueDepth(threadId)).toBe(depth);
+      expect(await client.pTTL(queueKey)).toBeGreaterThan(60_000);
+      // Shorten the TTL so the next push must refresh it.
+      await client.pExpire(queueKey, 30_000);
+    }
 
-      await adapter.forceReleaseLock("thread-force-test");
-
-      const lock2 = await adapter.acquireLock("thread-force-test", 5000);
-      expect(lock2).not.toBeNull();
-      expect(lock2?.token).not.toBe(lock?.token);
-
-      await adapter.disconnect();
-    });
-
-    it("should no-op when force-releasing a non-existent lock", async () => {
-      const adapter = createRedisState({
-        url: process.env.REDIS_URL || "redis://localhost:6379",
-        logger: mockLogger,
-      });
-      await adapter.connect();
-
-      await expect(
-        adapter.forceReleaseLock("nonexistent")
-      ).resolves.toBeUndefined();
-
-      await adapter.disconnect();
-    });
+    expect((await adapter.dequeue(threadId))?.message.id).toBe("three");
+    expect((await adapter.dequeue(threadId))?.message.id).toBe("four");
+    expect(await adapter.dequeue(threadId)).toBeNull();
   });
 });

@@ -23,6 +23,7 @@ import {
   createMockChatInstance,
   createMockState,
   createTestMessage,
+  createTestQueueEntry,
   mockLogger,
 } from "@chat-adapter/tests";
 ```
@@ -55,6 +56,10 @@ expect(chat.processMessage).toHaveBeenCalledOnce();
 ### `createTestMessage(id, text, overrides?)`
 
 Builds a `Message` with parsed markdown AST already wired up.
+
+### `createTestQueueEntry(id, threadId)`
+
+Builds a `QueueEntry` with a `Message` for the given thread. The entry expires 90 seconds after creation.
 
 ### `mockLogger` / `createMockLogger()`
 
@@ -118,6 +123,10 @@ Use `markdownCardContract` or `plainTextCardContract` to test a card renderer. U
 For inbound messages, `inboundMarkdownContract` checks that ordinary Markdown is parsed once and over-limit input stays verbatim. Register the matchers first. You can also use `inboundMarkdownSample` and `markdownFallbackCases` in your own tests.
 
 See the [testing guide](https://chat-sdk.dev/docs/testing#test-markdown-and-card-rendering) for an example.
+
+## State adapter contract
+
+Use [`stateAdapterContract`](https://chat-sdk.dev/docs/testing#test-a-state-adapter) to run the same subscription, lock, cache, list, and queue tests against different backends. Provide a factory that creates an isolated adapter for each test. Set `supportsSetMax: true` to check the optional `setMax` method.
 
 ## Audience
 

@@ -14,6 +14,7 @@ export {
   createMockLogger,
   createMockState,
   createTestMessage,
+  createTestQueueEntry,
   type MockChatInstanceOptions,
   type MockStateAdapter,
   mockLogger,
@@ -35,6 +36,10 @@ export {
   type SelfMessageContractDescriptor,
   selfMessageContract,
 } from "./self-message-contract";
+export {
+  type StateAdapterContractDescriptor,
+  stateAdapterContract,
+} from "./state-contract";
 export {
   type ThreadIdCase,
   type ThreadIdContractDescriptor,
