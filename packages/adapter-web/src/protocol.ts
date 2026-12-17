@@ -8,6 +8,8 @@
  */
 
 import type {
+  WebActionRequest,
+  WebCardData,
   WebMessage,
   WebMessagePart,
   WebPlanData,
@@ -23,6 +25,7 @@ export type WebStreamEvent =
   | { type: "reasoning-start"; id: string }
   | { type: "reasoning-delta"; id: string; delta: string }
   | { type: "reasoning-end"; id: string }
+  | { type: "data-card"; id: string; data: WebCardData }
   | { type: "data-task"; id: string; data: WebTaskData }
   | { type: "data-plan"; id: string; data: WebPlanData };
 
@@ -206,8 +209,18 @@ const agUiProtocol: WebProtocol = {
           { type: "REASONING_END", messageId: event.id },
         ];
       // AG-UI has no message part for these, so they travel as CUSTOM events
-      // (TanStack AI surfaces them through `onCustomEvent`). The payload
-      // carries the task id, so clients can replace a task's earlier state.
+      // (TanStack AI surfaces them through `onCustomEvent`). Cards include
+      // their `id` alongside the `CardElement` so clients can replace edited
+      // cards in place and pass `messageId` back on action requests. Tasks
+      // already carry `id` inside `event.data`.
+      case "data-card":
+        return [
+          {
+            type: "CUSTOM",
+            name: "card",
+            value: { id: event.id, card: event.data },
+          },
+        ];
       case "data-task":
         return [{ type: "CUSTOM", name: "task", value: event.data }];
       case "data-plan":
@@ -358,6 +371,72 @@ function agUiContentToParts(content: unknown): WebMessagePart[] {
     }
   }
   return parts;
+}
+
+const RESERVED_VALUE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/**
+ * Parse a card-action request (`{ type: "action", ... }`), or return `null`
+ * when the body is not an action request so it can fall through to the active
+ * protocol's chat-message parser.
+ */
+export function parseActionRequest(
+  body: unknown
+): WebActionRequest | WebProtocolError | null {
+  if (!(isRecord(body) && body.type === "action")) {
+    return null;
+  }
+  if (typeof body.conversationId !== "string" || !body.conversationId) {
+    return {
+      error: 'Action request field "conversationId" must be a non-empty string',
+    };
+  }
+  if (typeof body.messageId !== "string" || !body.messageId) {
+    return {
+      error: 'Action request field "messageId" must be a non-empty string',
+    };
+  }
+  if (typeof body.actionId !== "string" || !body.actionId) {
+    return {
+      error: 'Action request field "actionId" must be a non-empty string',
+    };
+  }
+  if (body.value !== undefined && typeof body.value !== "string") {
+    return { error: 'Action request field "value" must be a string' };
+  }
+  if (body.runId !== undefined && typeof body.runId !== "string") {
+    return { error: 'Action request field "runId" must be a string' };
+  }
+  let values: Record<string, string> | undefined;
+  if (body.values !== undefined) {
+    if (!isRecord(body.values)) {
+      return {
+        error:
+          'Action request field "values" must be an object of string values',
+      };
+    }
+    values = {};
+    for (const [key, entry] of Object.entries(body.values)) {
+      if (typeof entry !== "string") {
+        return {
+          error:
+            'Action request field "values" must be an object of string values',
+        };
+      }
+      if (!RESERVED_VALUE_KEYS.has(key)) {
+        values[key] = entry;
+      }
+    }
+  }
+  return {
+    type: "action",
+    conversationId: body.conversationId,
+    messageId: body.messageId,
+    actionId: body.actionId,
+    ...(body.value !== undefined ? { value: body.value } : {}),
+    ...(values !== undefined ? { values } : {}),
+    ...(body.runId !== undefined ? { runId: body.runId } : {}),
+  };
 }
 
 export function generateId(): string {

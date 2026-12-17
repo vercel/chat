@@ -96,4 +96,10 @@ export const linear = {
   readme: "https://github.com/vercel/chat/tree/main/packages/adapter-linear",
   slug: "linear",
   type: "platform",
+  vercelConnect: {
+    connectorEnvVar: "LINEAR_CONNECTOR",
+    helper: "connectLinearAdapter",
+    inbound: "connect-triggers",
+    outboundFields: ["accessToken"],
+  },
 } as const satisfies CatalogAdapter;

@@ -79,6 +79,23 @@ describe("chat-sdk JSX runtime with actual JSX syntax", () => {
       }
     });
 
+    it("keeps Text color", () => {
+      const result = toCardElement(
+        <Card>
+          <Text color="attention" style="bold">
+            Off track
+          </Text>
+        </Card>
+      );
+
+      expect(result?.children[0]).toEqual({
+        type: "text",
+        content: "Off track",
+        style: "bold",
+        color: "attention",
+      });
+    });
+
     it("creates Card with Divider", () => {
       const element = (
         <Card title="With Divider">
@@ -132,9 +149,10 @@ describe("chat-sdk JSX runtime with actual JSX syntax", () => {
       );
       const result = toCardElement(element);
 
-      if (result?.children[0].type === "actions") {
-        expect(result.children[0].children[0].value).toBe("item-123");
-      }
+      expect(result?.children[0]).toMatchObject({
+        type: "actions",
+        children: [{ type: "button", value: "item-123" }],
+      });
     });
 
     it("creates LinkButton", () => {
@@ -180,11 +198,27 @@ describe("chat-sdk JSX runtime with actual JSX syntax", () => {
       );
       const result = toCardElement(element);
 
-      if (result?.children[0].type === "actions") {
-        expect(result.children[0].children).toHaveLength(2);
-        expect(result.children[0].children[0].type).toBe("button");
-        expect(result.children[0].children[1].type).toBe("link-button");
-      }
+      expect(result).toMatchObject({
+        type: "card",
+        children: [
+          {
+            type: "actions",
+            children: [
+              {
+                type: "button",
+                id: "submit",
+                style: "primary",
+                label: "Submit",
+              },
+              {
+                type: "link-button",
+                url: "https://docs.example.com",
+                label: "View Docs",
+              },
+            ],
+          },
+        ],
+      });
     });
   });
 
@@ -240,10 +274,16 @@ describe("chat-sdk JSX runtime with actual JSX syntax", () => {
       );
       const result = toCardElement(element);
 
-      if (result?.children[0].type === "image") {
-        expect(result.children[0].url).toBe("https://example.com/photo.jpg");
-        expect(result.children[0].alt).toBe("A photo");
-      }
+      expect(result).toMatchObject({
+        type: "card",
+        children: [
+          {
+            type: "image",
+            url: "https://example.com/photo.jpg",
+            alt: "A photo",
+          },
+        ],
+      });
     });
   });
 

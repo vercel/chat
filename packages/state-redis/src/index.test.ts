@@ -1,21 +1,34 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import type { Logger } from "chat";
+import {
+  createTestQueueEntry,
+  mockLogger,
+  stateAdapterContract,
+} from "@chat-adapter/tests";
 import type { RedisClientType } from "redis";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createRedisState, RedisStateAdapter } from "./index";
 
-const mockLogger: Logger = {
-  debug: vi.fn(),
-  info: vi.fn(),
-  warn: vi.fn(),
-  error: vi.fn(),
-};
+async function createConnectedAdapter() {
+  const client = {
+    isOpen: true,
+    isReady: true,
+    on: vi.fn(),
+    eval: vi.fn(),
+    lRange: vi.fn(),
+    lPop: vi.fn(),
+    lLen: vi.fn(),
+  } satisfies Partial<RedisClientType>;
+  const adapter = createRedisState({
+    client: client as unknown as RedisClientType,
+    keyPrefix: "bot",
+    logger: mockLogger,
+  });
+  await adapter.connect();
+  return { adapter, client };
+}
 
 describe("RedisStateAdapter", () => {
-  it("should export createRedisState function", () => {
-    expect(typeof createRedisState).toBe("function");
-  });
-
   it("should create an adapter instance", () => {
     const adapter = createRedisState({
       url: "redis://localhost:6379",
@@ -185,90 +198,117 @@ describe("RedisStateAdapter", () => {
     await expect(connectPromise).rejects.toBe(error);
   });
 
-  it("should have appendToList method", () => {
-    const adapter = createRedisState({
-      url: "redis://localhost:6379",
-      logger: mockLogger,
-    });
-    expect(typeof adapter.appendToList).toBe("function");
+  it("appends a serialized item with the list limit and TTL", async () => {
+    const { adapter, client } = await createConnectedAdapter();
+    const item = { id: "m1", text: "hello" };
+    client.eval.mockResolvedValue(1);
+
+    await adapter.appendToList("history", item, { maxLength: 5, ttlMs: 30000 });
+
+    expect(client.eval).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("rpush"),
+      {
+        keys: ["bot:list:history"],
+        arguments: [JSON.stringify(item), "5", "30000"],
+      }
+    );
   });
 
-  it("should have getList method", () => {
-    const adapter = createRedisState({
-      url: "redis://localhost:6379",
-      logger: mockLogger,
-    });
-    expect(typeof adapter.getList).toBe("function");
+  it("decodes list entries in stored order", async () => {
+    const { adapter, client } = await createConnectedAdapter();
+    client.lRange.mockResolvedValue(['{"id":"b"}', '{"id":"a"}']);
+
+    await expect(adapter.getList("history")).resolves.toEqual([
+      { id: "b" },
+      { id: "a" },
+    ]);
+    expect(client.lRange).toHaveBeenCalledExactlyOnceWith(
+      "bot:list:history",
+      0,
+      -1
+    );
   });
 
-  it("should have enqueue method", () => {
-    const adapter = createRedisState({
-      url: "redis://localhost:6379",
-      logger: mockLogger,
+  it("enqueues a message with the size limit and remaining TTL and returns the depth", async () => {
+    const { adapter, client } = await createConnectedAdapter();
+    const now = vi.spyOn(Date, "now").mockReturnValue(10000);
+    onTestFinished(() => now.mockRestore());
+    const entry = createTestQueueEntry("m1", "thread-1");
+    now.mockReturnValue(15_000);
+    client.eval.mockResolvedValue(3);
+
+    await expect(adapter.enqueue("thread-1", entry, 8)).resolves.toBe(3);
+    expect(client.eval).toHaveBeenCalledExactlyOnceWith(expect.any(String), {
+      keys: ["bot:queue:thread-1"],
+      arguments: [JSON.stringify(entry), "8", "85000"],
     });
-    expect(typeof adapter.enqueue).toBe("function");
   });
 
-  it("should have dequeue method", () => {
-    const adapter = createRedisState({
-      url: "redis://localhost:6379",
-      logger: mockLogger,
+  it("decodes the oldest queued message and returns null when empty", async () => {
+    const { adapter, client } = await createConnectedAdapter();
+    const entry = createTestQueueEntry("m1", "thread-1");
+    client.lPop
+      .mockResolvedValueOnce(JSON.stringify(entry))
+      .mockResolvedValueOnce(null);
+
+    await expect(adapter.dequeue("thread-1")).resolves.toEqual({
+      ...entry,
+      message: entry.message.toJSON(),
     });
-    expect(typeof adapter.dequeue).toBe("function");
+    await expect(adapter.dequeue("thread-1")).resolves.toBeNull();
+    expect(client.lPop).toHaveBeenCalledTimes(2);
+    expect(client.lPop).toHaveBeenCalledWith("bot:queue:thread-1");
   });
 
-  it("should have queueDepth method", () => {
-    const adapter = createRedisState({
-      url: "redis://localhost:6379",
-      logger: mockLogger,
-    });
-    expect(typeof adapter.queueDepth).toBe("function");
+  it("returns the length of the thread queue", async () => {
+    const { adapter, client } = await createConnectedAdapter();
+    client.lLen.mockResolvedValue(7);
+
+    await expect(adapter.queueDepth("thread-1")).resolves.toBe(7);
+    expect(client.lLen).toHaveBeenCalledExactlyOnceWith("bot:queue:thread-1");
+  });
+});
+
+const url = process.env.REDIS_TEST_URL;
+describe.skipIf(!url)("Redis integration", () => {
+  function createTestAdapter(keyPrefix = `test:${randomUUID()}`) {
+    if (!url) {
+      throw new Error("REDIS_TEST_URL is required");
+    }
+    return createRedisState({ url, keyPrefix, logger: mockLogger });
+  }
+
+  stateAdapterContract({
+    name: "redis",
+    createAdapter: () => createTestAdapter(),
+    supportsSetMax: true,
   });
 
-  // Note: Integration tests with a real Redis instance would go here
-  // but require a running Redis server, so they're skipped by default
+  it("refreshes the queue TTL and returns the stored depth after trimming in Redis", async () => {
+    const keyPrefix = `test:${randomUUID()}`;
+    const adapter = createTestAdapter(keyPrefix);
+    await adapter.connect();
+    onTestFinished(() => adapter.disconnect());
 
-  describe.skip("integration tests (require Redis)", () => {
-    it("should connect to Redis", async () => {
-      const adapter = createRedisState({
-        url: process.env.REDIS_URL || "redis://localhost:6379",
-        logger: mockLogger,
-      });
-      await adapter.connect();
-      await adapter.disconnect();
-    });
+    const threadId = "thread-1";
+    const queueKey = `${keyPrefix}:queue:${threadId}`;
+    const client = adapter.getClient();
+    for (const [id, limit, depth] of [
+      ["one", 3, 1],
+      ["two", 0, 2],
+      ["three", 3, 3],
+      ["four", 2, 2],
+    ] as const) {
+      const entry = createTestQueueEntry(id, threadId);
+      expect(await adapter.enqueue(threadId, entry, limit)).toBe(depth);
+      expect(await adapter.queueDepth(threadId)).toBe(depth);
+      expect(await client.pTTL(queueKey)).toBeGreaterThan(60_000);
+      // Shorten the TTL so the next push must refresh it.
+      await client.pExpire(queueKey, 30_000);
+    }
 
-    it("should force-release a lock regardless of token", async () => {
-      const adapter = createRedisState({
-        url: process.env.REDIS_URL || "redis://localhost:6379",
-        logger: mockLogger,
-      });
-      await adapter.connect();
-
-      const lock = await adapter.acquireLock("thread-force-test", 5000);
-      expect(lock).not.toBeNull();
-
-      await adapter.forceReleaseLock("thread-force-test");
-
-      const lock2 = await adapter.acquireLock("thread-force-test", 5000);
-      expect(lock2).not.toBeNull();
-      expect(lock2?.token).not.toBe(lock?.token);
-
-      await adapter.disconnect();
-    });
-
-    it("should no-op when force-releasing a non-existent lock", async () => {
-      const adapter = createRedisState({
-        url: process.env.REDIS_URL || "redis://localhost:6379",
-        logger: mockLogger,
-      });
-      await adapter.connect();
-
-      await expect(
-        adapter.forceReleaseLock("nonexistent")
-      ).resolves.toBeUndefined();
-
-      await adapter.disconnect();
-    });
+    expect((await adapter.dequeue(threadId))?.message.id).toBe("three");
+    expect((await adapter.dequeue(threadId))?.message.id).toBe("four");
+    expect(await adapter.dequeue(threadId)).toBeNull();
   });
 });

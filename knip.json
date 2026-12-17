@@ -3,8 +3,7 @@
   "ignoreDependencies": ["@biomejs/biome", "@vercel/oidc"],
   "ignore": [
     "apps/docs/**/*",
-    "packages/create-chat-sdk/_template/next.config.ts",
-    "packages/create-chat-sdk/_template/src/app/api/webhooks/[platform]/route.ts",
+    "packages/create-chat-sdk/_frameworks/**",
     "examples/nextjs-chat/src/app/.well-known/workflow/**/*"
   ],
   "workspaces": {
@@ -12,7 +11,21 @@
       "entry": ["fixtures/workflow-serialization.ts"]
     },
     "packages/integration-tests": {
-      "entry": ["src/exact-optional-adapters.ts"]
+      "entry": [
+        "src/exact-optional-adapters.ts",
+        "src/exact-optional-config.ts"
+      ]
+    },
+    "examples/eve-with-chat-sdk": {
+      "entry": [
+        "agent/agent.ts",
+        "agent/channels/*.ts",
+        "agent/connections/*.ts",
+        "agent/hooks/*.ts",
+        "agent/memory/*.ts",
+        "agent/schedules/*.ts",
+        "agent/tools/*.ts"
+      ]
     },
     "examples/nuxt-chat": {
       "nuxt": {

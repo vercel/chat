@@ -1,10 +1,47 @@
 # Contributing
 
+## How we value contributions
+
+We strongly prefer detailed issues over pull requests. Maintainers and specialized agents triage open issues, reproduce bugs, and implement fixes, so a detailed report often helps more than a full implementation pull request.
+
+Avoid opening a pull request to fix a bug report or implement a feature request authored by someone else. An exception is a pull request that adds context best expressed in code, such as a minimal reproduction, a failing test, or a focused example that clarifies expected behavior. Link the related issue and explain what new context your changes provide.
+
+Pull requests are welcome when they:
+
+- Fix documentation, examples, or typos
+- Add a failing test or minimal reproduction that captures a bug
+- Clarify an issue or improve an existing fix with a small, focused change
+- Add a community or vendor-official adapter listing, as described in [Building your own adapter](#building-your-own-adapter)
+
+You don't need to write a full fix to receive credit. When an issue leads to a fix, we credit the issue author as a co-author where appropriate. We also credit pull request authors whose reproductions, tests, or review context help resolve an issue.
+
 ## Reporting issues
 
-For bugs, feature requests, documentation issues, or new adapter requests, [pick an issue template](https://github.com/vercel/chat/issues/new/choose). Each one asks for the information we need to triage the report.
+Before opening a new issue, [search existing issues](https://github.com/vercel/chat/issues) to check whether the problem or idea is already tracked. If it is, add your context to the existing thread.
 
-For questions and getting help, see [SUPPORT.md](./SUPPORT.md). Security vulnerabilities should be reported privately — see [SECURITY.md](./SECURITY.md). Do not file a public issue for security issues.
+For bugs, feature requests, documentation issues, or new adapter requests, [pick an issue template](https://github.com/vercel/chat/issues/new/choose). Each template asks for the information we need to triage the report.
+
+When filing an issue, include details such as:
+
+- Reproduction steps and a minimal code sample, repository, or failing test
+- Links to relevant documentation and source files
+- Suggestions for a fix, expected behavior, or a proposed design
+- Error messages, logs, and environment details, including package versions, runtime, and platform adapters
+- Links to any related pull request that adds a reproduction or failing test so we can preserve contributor credit
+
+For questions and getting help, see [SUPPORT.md](./SUPPORT.md). Report security vulnerabilities privately following [SECURITY.md](./SECURITY.md) instead of opening a public issue or pull request.
+
+## Opening a pull request
+
+In your pull request description, you must:
+
+- Confirm that any unit or integration tests assess only actual behavior, logic, and types
+- Confirm that you manually tested the pull request end to end yourself for any code change
+- Attest that, to the best of your knowledge, the changes are stable, non-breaking, and function properly
+
+For code changes, explain how you verified them end to end using locally built packages against a real platform or application flow. Docs-only changes do not require manual end-to-end testing. For bug fixes, reproduce the failure before your change and rerun the same steps afterward. Include the setup, commands, and observed before-and-after results in the pull request description, and keep reproduction-only files and secrets out of the repository. If you cannot verify part of the flow, state what was blocked and why. Unit tests and mocked requests do not replace manual end-to-end verification.
+
+Link any related issues in your description so we can keep context together and preserve contributor credit.
 
 ## Building your own adapter
 
@@ -102,6 +139,20 @@ pnpm --filter chat test
 pnpm --filter @chat-adapter/slack test
 ```
 
+### State adapter tests
+
+The shared `stateAdapterContract` in `packages/tests/src/state-contract.ts` runs against memory without any services. To run the same cases against Redis, ioredis, and PostgreSQL, start disposable test servers, build the packages, and run:
+
+```bash
+pnpm turbo build --filter='@chat-adapter/state-*'
+REDIS_TEST_URL=redis://127.0.0.1:6379 POSTGRES_TEST_URL=postgres://localhost/chat_test \
+  pnpm --filter '@chat-adapter/state-*' test
+```
+
+Use a PostgreSQL role with `CREATEROLE` and `CREATE` on the test database. The PostgreSQL suite creates temporary schemas and roles. Both Redis clients use a unique key prefix per test. Never point these URLs at an application database.
+
+Without the corresponding test URL, the package skips its real backend tests. CI starts both services and requires every state test to run. Keep client-specific assertions in the adapter package and put shared behavior in the contract.
+
 ### Other commands
 
 ```bash
@@ -160,23 +211,3 @@ pnpm --filter docs dev
 ### Writing with AI coding agents
 
 If an AI coding agent writes any of your contribution's prose, it must use the [`technical-writer` skill](../.agents/skills/technical-writer/SKILL.md). That covers docs pages, READMEs, changesets, commit messages, PR descriptions, and issues. The skill sets the voice and editorial standards for this repo and checks technical claims against the source. Agents that read this repo's `AGENTS.md` pick up the requirement automatically.
-
-## Preview Branch Testing
-
-The example app includes a proxy that can forward webhook requests to a preview branch deployment. This allows testing preview branches with real webhook traffic from Slack/Teams/GChat.
-
-### Setup
-
-1. Deploy a preview branch to Vercel (e.g., `https://chat-sdk-git-feature-branch.vercel.app`)
-2. Go to `/settings` on the production deployment
-3. Enter the preview branch URL and save
-
-### To disable
-
-Clear the URL on the settings page.
-
-### Files
-
-- `examples/nextjs-chat/src/proxy.ts` - The proxy logic
-- `examples/nextjs-chat/src/app/settings/page.tsx` - Settings UI
-- `examples/nextjs-chat/src/app/api/settings/preview-branch/route.ts` - API to get/set the URL

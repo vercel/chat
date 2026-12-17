@@ -6,6 +6,7 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  markdownFallbackCases,
   threadIdContract,
 } from "@chat-adapter/tests";
 import {
@@ -1339,7 +1340,10 @@ describe("handleWebhook - comment created", () => {
     expect(mockChat.processMessage).toHaveBeenCalledWith(
       adapter,
       "linear:issue-123:c:root-comment-id",
-      expect.objectContaining({ id: "reply-1" }),
+      expect.objectContaining({
+        id: "reply-1",
+        threadId: "linear:issue-123:c:root-comment-id",
+      }),
       undefined
     );
   });
@@ -2599,6 +2603,106 @@ describe("SDK comment lookup errors", () => {
 });
 
 describe("streamAsComment", () => {
+  function setupStream() {
+    const adapter = createWebhookAdapter();
+    setDefaultOrganizationId(adapter, "org-123");
+    const comment = {
+      id: "stream",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const client = {
+      createComment: vi.fn().mockResolvedValue({ comment }),
+      updateComment: vi.fn().mockResolvedValue({ comment }),
+    };
+    setDefaultClient(adapter, client);
+    return { adapter, client };
+  }
+
+  it("keeps the configured placeholder while waiting for text", async () => {
+    const { adapter, client } = setupStream();
+    vi.useFakeTimers();
+    async function* chunks() {
+      yield "  ";
+      await vi.advanceTimersByTimeAsync(500);
+      expect(client.updateComment).not.toHaveBeenCalled();
+      yield "Done";
+    }
+    try {
+      await adapter.stream("linear:issue-123", chunks(), {
+        fallbackStreamingPlaceholderText: "Working...",
+      });
+      expect(client.createComment).toHaveBeenCalledWith(
+        expect.objectContaining({ body: "Working..." })
+      );
+      expect(client.updateComment).toHaveBeenCalledExactlyOnceWith("stream", {
+        body: "Done",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("posts the first renderable text instead of a null placeholder", async () => {
+    const { adapter, client } = setupStream();
+    async function* chunks() {
+      yield "  ";
+      expect(client.createComment).not.toHaveBeenCalled();
+      yield { type: "markdown_text" as const, text: "Hello" };
+      expect(client.createComment).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ body: "Hello", parentId: "root" })
+      );
+      yield " world";
+    }
+    const sent = await adapter.stream("linear:issue-123:c:root", chunks(), {
+      fallbackStreamingPlaceholderText: null,
+    });
+    expect(sent.id).toBe("stream");
+    expect(client.updateComment).toHaveBeenCalledExactlyOnceWith("stream", {
+      body: "Hello world",
+    });
+  });
+
+  it("posts buffered Markdown at the end when no placeholder was sent", async () => {
+    const { adapter, client } = setupStream();
+    async function* chunks() {
+      yield "| Heading |\n";
+      expect(client.createComment).not.toHaveBeenCalled();
+    }
+    await adapter.stream("linear:issue-123", chunks(), {
+      fallbackStreamingPlaceholderText: null,
+    });
+    expect(client.createComment).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ body: expect.stringContaining("Heading") })
+    );
+    expect(client.updateComment).not.toHaveBeenCalled();
+  });
+
+  it("doesn't edit the default placeholder to a blank comment", async () => {
+    const { adapter, client } = setupStream();
+    async function* chunks() {
+      yield " ";
+    }
+    await adapter.stream("linear:issue-123", chunks());
+    expect(client.createComment).toHaveBeenCalledWith(
+      expect.objectContaining({ body: "..." })
+    );
+    expect(client.updateComment).not.toHaveBeenCalled();
+  });
+
+  it("rejects an empty stream without posting when the placeholder is disabled", async () => {
+    const { adapter, client } = setupStream();
+    async function* chunks() {
+      yield " ";
+    }
+    await expect(
+      adapter.stream("linear:issue-123", chunks(), {
+        fallbackStreamingPlaceholderText: null,
+      })
+    ).rejects.toThrow(ValidationError);
+    expect(client.createComment).not.toHaveBeenCalled();
+  });
+
   it("edits its own comment without ownership lookups", async () => {
     const adapter = createWebhookAdapter();
     setDefaultOrganizationId(adapter, "org-123");
@@ -2646,18 +2750,19 @@ describe("fetchMessages with issue identifiers", () => {
   const setup = (resolvedIssueId: string) => {
     const adapter = createWebhookAdapter();
     setDefaultOrganizationId(adapter, "org-123");
+    const root = {
+      id: "root-comment",
+      issueId: ISSUE_UUID,
+      body: "Root comment",
+      botActor: { id: "bot-user-id", name: "Test Bot" },
+      createdAt: new Date("2025-06-01T10:00:00.000Z"),
+      updatedAt: new Date("2025-06-01T10:00:00.000Z"),
+    };
     const client = {
-      comment: vi.fn().mockResolvedValue({
-        id: "root-comment",
-        issueId: ISSUE_UUID,
-        body: "Root comment",
-        botActor: { id: "bot-user-id", name: "Test Bot" },
-        createdAt: new Date("2025-06-01T10:00:00.000Z"),
-        updatedAt: new Date("2025-06-01T10:00:00.000Z"),
-      }),
+      comment: vi.fn().mockResolvedValue(root),
       issue: vi.fn().mockResolvedValue({ id: resolvedIssueId }),
       comments: vi.fn().mockResolvedValue({
-        nodes: [],
+        nodes: [root],
         pageInfo: { hasNextPage: false, endCursor: null },
       }),
     };
@@ -2996,7 +3101,10 @@ describe("fetchMessages", () => {
     const result = await adapter.fetchMessages("linear:issue-abc");
 
     expect(mockLinearClient.issue).toHaveBeenCalledWith("issue-abc");
-    expect(mockIssue.comments).toHaveBeenCalledWith({ first: 50 });
+    expect(mockIssue.comments).toHaveBeenCalledWith({
+      first: 50,
+      filter: { parent: { null: true } },
+    });
     expect(result.messages).toHaveLength(2);
     expect(result.messages[0].text).toBe("First comment");
     expect(result.messages[1].text).toBe("Second comment");
@@ -3025,8 +3133,9 @@ describe("fetchMessages", () => {
       url: "https://linear.app/comment/root",
       user: Promise.resolve(mockUser),
     };
-    const mockChildrenConnection = {
+    const mockThreadConnection = {
       nodes: [
+        mockRootComment,
         {
           id: "child-1",
           issueId: "issue-abc",
@@ -3039,11 +3148,11 @@ describe("fetchMessages", () => {
           user: Promise.resolve(mockUser),
         },
       ],
-      pageInfo: { hasNextPage: true, endCursor: "next-page" },
+      pageInfo: { hasNextPage: false, hasPreviousPage: false },
     };
     const mockLinearClient = {
       comment: vi.fn().mockResolvedValue(mockRootComment),
-      comments: vi.fn().mockResolvedValue(mockChildrenConnection),
+      comments: vi.fn().mockResolvedValue(mockThreadConnection),
     };
     (
       adapter as unknown as { linearClient: typeof mockLinearClient }
@@ -3059,9 +3168,12 @@ describe("fetchMessages", () => {
     });
     expect(mockLinearClient.comments).toHaveBeenCalledWith({
       filter: {
-        parent: { id: { eq: "root-comment" } },
+        or: [
+          { id: { eq: "root-comment" } },
+          { parent: { id: { eq: "root-comment" } } },
+        ],
       },
-      ...(direction === "forward" ? { first: 10 } : { last: 10 }),
+      ...(direction === "forward" ? { last: 10 } : { first: 10 }),
     });
     // Root comment + 1 child
     expect(result.messages).toHaveLength(2);
@@ -3069,12 +3181,12 @@ describe("fetchMessages", () => {
     expect(result.messages[1].text).toBe("Reply");
     expect(result.messages.map((message) => message.threadId)).toEqual([
       "linear:issue-abc:c:root-comment",
-      "linear:issue-abc:c:child-1",
+      "linear:issue-abc:c:root-comment",
     ]);
     expect(
       result.messages.map((message) => message.raw.comment.issueId)
     ).toEqual(["issue-abc", "issue-abc"]);
-    expect(result.nextCursor).toBe("next-page");
+    expect(result.nextCursor).toBeUndefined();
   });
 
   it.each([
@@ -3129,21 +3241,22 @@ describe("fetchMessages", () => {
   ])("validates comment ownership through the Linear SDK: %s", async (issueId) => {
     const adapter = createWebhookAdapter();
     setDefaultOrganizationId(adapter, "org-xyz");
+    const comment = {
+      id: "comment-1",
+      issueId,
+      body: "Comment content",
+      createdAt: "2025-06-01T10:00:00.000Z",
+      updatedAt: "2025-06-01T10:00:00.000Z",
+      reactions: [],
+      reactionData: [],
+      botActor: { id: "bot-user-id", name: "Test Bot" },
+    };
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(
         Response.json({
           data: {
-            comment: {
-              id: "comment-1",
-              issueId,
-              body: "Comment content",
-              createdAt: "2025-06-01T10:00:00.000Z",
-              updatedAt: "2025-06-01T10:00:00.000Z",
-              reactions: [],
-              reactionData: [],
-              botActor: { id: "bot-user-id", name: "Test Bot" },
-            },
+            comment,
           },
         })
       )
@@ -3151,7 +3264,7 @@ describe("fetchMessages", () => {
         Response.json({
           data: {
             comments: {
-              nodes: [],
+              nodes: [comment],
               pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
@@ -3296,8 +3409,9 @@ describe("fetchMessages", () => {
         name: "Alice Smith",
       }),
     };
-    const mockChildrenConnection = {
+    const mockThreadConnection = {
       nodes: [
+        mockRootComment,
         {
           id: "bot-comment",
           body: "Hi there",
@@ -3340,14 +3454,18 @@ describe("fetchMessages", () => {
           pageInfo: { hasNextPage: false },
         }),
       }),
-      comments: vi.fn().mockResolvedValue(mockChildrenConnection),
+      comments: vi.fn().mockResolvedValue(mockThreadConnection),
     };
     (
       adapter as unknown as { linearClient: typeof mockLinearClient }
     ).linearClient = mockLinearClient as never;
 
     const result = await adapter.fetchMessages(
-      "linear:issue-abc:c:root-comment:s:session-789"
+      "linear:issue-abc:c:root-comment:s:session-789",
+      { direction: "forward", cursor: "earlier" }
+    );
+    expect(mockLinearClient.comments).toHaveBeenCalledWith(
+      expect.objectContaining({ last: 50, before: "earlier" })
     );
 
     expect(mockLinearClient.agentSession).toHaveBeenCalledWith("session-789");
@@ -3398,7 +3516,11 @@ describe("fetchMessages", () => {
         activities,
       }),
       comments: vi.fn().mockResolvedValue({
-        nodes: [comment("prompt", 1), comment("stop", 2)],
+        nodes: [
+          comment("root-comment", 0),
+          comment("prompt", 1),
+          comment("stop", 2),
+        ],
         pageInfo: { hasNextPage: false, endCursor: null },
       }),
     };
@@ -3499,7 +3621,7 @@ describe("fetchMessages", () => {
       "linear:issue-abc:s:session-789"
     );
 
-    expect(activities).toHaveBeenCalledWith({ last: 50 });
+    expect(activities).toHaveBeenCalledWith({ first: 50 });
     expect(result.messages.map((message) => message.text)).toEqual([
       "User prompt",
       "Searching: Chat SDK\nFound documentation",
@@ -3574,6 +3696,74 @@ describe("fetchMessages", () => {
     ).toEqual([undefined, "stop"]);
   });
 
+  it.each([
+    "forward",
+    "backward",
+  ] as const)("pages through replies %s with the Linear SDK", async (direction) => {
+    const adapter = createWebhookAdapter();
+    setDefaultOrganizationId(adapter, "org-123");
+    const comments = ["root", "one", "two"].map((id, index) => ({
+      id,
+      body: id,
+      issueId: "issue",
+      parentId: index ? "root" : null,
+      createdAt: `2025-06-01T10:0${index}:00.000Z`,
+      reactions: [],
+      reactionData: [],
+      botActor: { id: "bot-user-id", name: "Bot" },
+    }));
+    const forward = direction === "forward";
+    const ordered = forward ? comments : [...comments].reverse();
+    const root = () => Response.json({ data: { comment: comments[0] } });
+    const page = (nodes: typeof comments, more: boolean) =>
+      Response.json({
+        data: {
+          comments: {
+            nodes,
+            pageInfo: {
+              hasNextPage: !forward && more,
+              hasPreviousPage: forward && more,
+              startCursor: "start",
+              endCursor: "end",
+            },
+          },
+        },
+      });
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(root())
+      .mockResolvedValueOnce(page(ordered.slice(0, 2), true))
+      .mockResolvedValueOnce(root())
+      .mockResolvedValueOnce(page(ordered.slice(2), false));
+    vi.stubGlobal("fetch", fetch);
+    const threadId = "linear:issue:c:root";
+    const first = await adapter.fetchMessages(threadId, {
+      direction,
+      limit: 2,
+    });
+    expect(first.messages).toHaveLength(2);
+    expect(first.nextCursor).toBe("end");
+    const second = await adapter.fetchMessages(threadId, {
+      direction,
+      limit: 2,
+      cursor: first.nextCursor,
+    });
+    expect(second.messages).toHaveLength(1);
+    expect(second.nextCursor).toBeUndefined();
+    const pages = forward ? [first, second] : [second, first];
+    expect(pages.flatMap((p) => p.messages.map((m) => m.id))).toEqual([
+      "root",
+      "one",
+      "two",
+    ]);
+    expect(JSON.parse(String(fetch.mock.calls[3][1]?.body)).variables).toEqual({
+      filter: {
+        or: [{ id: { eq: "root" } }, { parent: { id: { eq: "root" } } }],
+      },
+      ...(forward ? { last: 2, before: "end" } : { first: 2, after: "end" }),
+    });
+  });
+
   it("should surface root comment lookup failures", async () => {
     const adapter = createWebhookAdapter();
     const mockLinearClient = {
@@ -3616,10 +3806,13 @@ describe("fetchMessages", () => {
 
     await adapter.fetchMessages("linear:issue-abc", { limit: 10 });
 
-    expect(mockIssue.comments).toHaveBeenCalledWith({ first: 10 });
+    expect(mockIssue.comments).toHaveBeenCalledWith({
+      first: 10,
+      filter: { parent: { null: true } },
+    });
   });
 
-  it("should return nextCursor when hasNextPage is true", async () => {
+  it("advances the issue cursor and stops if Linear repeats it", async () => {
     const adapter = createWebhookAdapter();
     setDefaultOrganizationId(adapter, "org-xyz");
     const mockIssue = {
@@ -3638,6 +3831,13 @@ describe("fetchMessages", () => {
     const result = await adapter.fetchMessages("linear:issue-abc");
 
     expect(result.nextCursor).toBe("cursor-abc");
+    const next = await adapter.fetchMessages("linear:issue-abc", {
+      cursor: result.nextCursor,
+    });
+    expect(mockIssue.comments).toHaveBeenLastCalledWith(
+      expect.objectContaining({ first: 50, after: "cursor-abc" })
+    );
+    expect(next.nextCursor).toBeUndefined();
   });
 
   it("should detect edited messages in fetched comments", async () => {
@@ -5268,7 +5468,7 @@ describe("createLinearAdapter", () => {
     expect(adapter).toBeInstanceOf(LinearAdapter);
   });
 
-  it("should use LINEAR_CLIENT_CREDENTIALS env vars before LINEAR_CLIENT_ID/SECRET", () => {
+  it("should use LINEAR_CLIENT_CREDENTIALS env vars before LINEAR_CLIENT_ID/SECRET", async () => {
     process.env.LINEAR_WEBHOOK_SECRET = "env-secret";
     process.env.LINEAR_CLIENT_CREDENTIALS_CLIENT_ID = "env-cc-client-id";
     process.env.LINEAR_CLIENT_CREDENTIALS_CLIENT_SECRET =
@@ -5276,9 +5476,26 @@ describe("createLinearAdapter", () => {
     process.env.LINEAR_CLIENT_ID = "env-oauth-client-id";
     process.env.LINEAR_CLIENT_SECRET = "env-oauth-client-secret";
 
-    const adapter = createLinearAdapter();
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("test rejection", { status: 401 }));
+    vi.stubGlobal("fetch", request);
+    const adapter = createLinearAdapter({ logger: createMockLogger() });
 
-    expect(adapter).toBeInstanceOf(LinearAdapter);
+    await expect(adapter.initialize(createMockChatInstance())).rejects.toThrow(
+      "Failed to fetch Linear client credentials token"
+    );
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "https://api.linear.app/oauth/token",
+      expect.objectContaining({ method: "POST" })
+    );
+    const body = request.mock.calls[0][1]?.body;
+    expect(body).toBeInstanceOf(URLSearchParams);
+    expect(Object.fromEntries(body as URLSearchParams)).toMatchObject({
+      grant_type: "client_credentials",
+      client_id: "env-cc-client-id",
+      client_secret: "env-cc-client-secret",
+    });
   });
 
   it("should throw when no auth is available", () => {
@@ -5602,13 +5819,6 @@ describe("fetchSubject", () => {
 });
 
 describe("inbound markdown parsing", () => {
-  const pathologicalBodies = [
-    ["unmatched emphasis markers", "*a".repeat(8192)],
-    ["deeply nested blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ] as const;
-
   async function dispatchComment(body: string) {
     const logger = createMockLogger();
     const adapter = createWebhookAdapter(logger);
@@ -5638,18 +5848,11 @@ describe("inbound markdown parsing", () => {
   });
 
   it.each(
-    pathologicalBodies
+    Object.values(markdownFallbackCases)
   )("keeps a comment with %s as one text node", async (_name, body) => {
     const { status, message } = await dispatchComment(body);
 
     expect(status).toBe(200);
-    expect(message?.text).toBe(body);
-    expect(message?.formatted).toStrictEqual({
-      type: "root",
-      children: [
-        { type: "paragraph", children: [{ type: "text", value: body }] },
-      ],
-    });
-    expect(() => JSON.stringify(message?.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(body);
   });
 });

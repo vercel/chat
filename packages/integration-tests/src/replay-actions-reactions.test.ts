@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import gchatFixtures from "../fixtures/replay/actions-reactions/gchat.json";
 import slackFixtures from "../fixtures/replay/actions-reactions/slack.json";
 import teamsFixtures from "../fixtures/replay/actions-reactions/teams.json";
+import gchatDM from "../fixtures/replay/dm/gchat.json";
 import {
   createGchatTestContext,
   createSlackTestContext,
@@ -143,12 +144,12 @@ describe("Replay Tests - Actions & Reactions", () => {
     let capturedAction: ActionEvent | null = null;
     let capturedReaction: ReactionEvent | null = null;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.clearAllMocks();
       capturedAction = null;
       capturedReaction = null;
 
-      ctx = createTeamsTestContext(
+      ctx = await createTeamsTestContext(
         { botName: teamsFixtures.botName, appId: teamsFixtures.appId },
         {
           onMention: async (thread) => {
@@ -219,12 +220,12 @@ describe("Replay Tests - Actions & Reactions", () => {
     let capturedAction: ActionEvent | null = null;
     let capturedReaction: ReactionEvent | null = null;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.clearAllMocks();
       capturedAction = null;
       capturedReaction = null;
 
-      ctx = createGchatTestContext(
+      ctx = await createGchatTestContext(
         { botName: gchatFixtures.botName, botUserId: gchatFixtures.botUserId },
         {
           onMention: async (thread) => {
@@ -262,10 +263,47 @@ describe("Replay Tests - Actions & Reactions", () => {
         isDM: false,
       });
 
-      // Verify threadId format
-      expect(capturedAction?.threadId).toContain("gchat:spaces/");
-
+      expect(capturedAction?.threadId).toBe(ctx.captured.mentionThread?.id);
       expectSentMessage(ctx.mockChatApi, "Action received: hello");
+    });
+
+    it.each([
+      { type: "DM" },
+      { spaceType: "DIRECT_MESSAGE" },
+    ])("should share the DM thread and state with a card click marked %o", async (marker) => {
+      let dmThreadId: string | undefined;
+      ctx.chat.onDirectMessage(async (thread) => {
+        dmThreadId = thread.id;
+        await thread.setState({ pending: "hello" });
+      });
+      await ctx.sendWebhook(gchatDM.dmMessage);
+
+      // Replay the recorded room click in the DM, on a different Google thread.
+      const click = gchatFixtures.action;
+      const { buttonClickedPayload } = click.chat;
+      const { dmSpaceName } = gchatDM;
+      const message = {
+        ...buttonClickedPayload.message,
+        name: `${dmSpaceName}/messages/card`,
+        space: { name: dmSpaceName },
+        thread: { name: `${dmSpaceName}/threads/card` },
+      };
+      await ctx.sendWebhook({
+        ...click,
+        chat: {
+          ...click.chat,
+          buttonClickedPayload: {
+            space: { name: dmSpaceName, ...marker },
+            message,
+          },
+        },
+      });
+
+      expect(dmThreadId).toBe(`gchat:${dmSpaceName}:dm`);
+      expect(capturedAction?.threadId).toBe(dmThreadId);
+      expect(capturedAction?.messageId).toBe(message.name);
+      expect(capturedAction?.thread?.isDM).toBe(true);
+      expect(await capturedAction?.thread?.state).toEqual({ pending: "hello" });
     });
 
     it("should handle reaction via Pub/Sub", async () => {

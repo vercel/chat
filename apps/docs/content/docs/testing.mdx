@@ -49,6 +49,7 @@ import {
   createMockChatInstance,
   createMockState,
   createTestMessage,
+  createTestQueueEntry,
   mockLogger,
 } from "@chat-adapter/tests";
 ```
@@ -59,6 +60,7 @@ import {
 | `createMockChatInstance(options?)` | `ChatInstance` | Every `process*` handler is `vi.fn()`; `getState`/`getUserName`/`getLogger` wired up |
 | `createMockState()` | `MockStateAdapter` | In-memory `Map`s for subscriptions, locks, KV, lists, queues; `cache` exposes the underlying map |
 | `createTestMessage(id, text, overrides?)` | `Message` | Markdown text is parsed into the formatted AST |
+| `createTestQueueEntry(id, threadId)` | `QueueEntry` | Includes a `Message` for the given thread and expires in 90 seconds |
 | `mockLogger` / `createMockLogger()` | `Logger` | Shared default vs fresh-per-call |
 
 ## Matchers
@@ -72,9 +74,12 @@ import {
 | `expect(adapter).toHaveStartedTyping(threadId)` | `adapter.startTyping` was called for this thread |
 | `expect(adapter).toHavePostedToChannel(channelId, textPattern?)` | `adapter.postChannelMessage` was called for this channel |
 | `expect(chat).toHaveDispatched(handler)` | The named `process*` handler on the mock `ChatInstance` was called |
+| `expect(message).toBeMarkdownFallback(body)` | The message preserves the original text and stores it in a single, JSON-serializable text node |
 | `expect(state).toBeSubscribedTo(threadId)` | `state.isSubscribed(threadId)` resolves to `true`. This matcher is async, so use `await expect(...)` |
 
 Text-pattern matchers extract a comparable string from `AdapterPostableMessage`: strings directly, `PostableMarkdown.markdown`, `PostableRaw.raw`, and `PostableCard.fallbackText`. AST-shaped messages and cards without `fallbackText` can't be matched by text. For those, assert without `textPattern` and inspect `mock.calls` directly.
+
+You can reuse a global (`g`) or sticky (`y`) regular expression across assertions. Each matcher starts at the beginning of each message and leaves the expression's `lastIndex` unchanged. If the target matches but the text doesn't, the error shows the text sent to that thread, message, or channel.
 
 ## Bot authors: test your handlers
 
@@ -134,6 +139,66 @@ describe("MyAdapter.handleWebhook", () => {
   });
 });
 ```
+
+## Test Markdown and card rendering
+
+Register a contract at the top level of a Vitest file to run shared cases against your adapter's implementation. Choose the contracts that match your platform. For example, if your adapter accepts Markdown and renders cards as Markdown:
+
+```typescript title="format.test.ts"
+import { markdownCardContract, markdownConverterContract } from "@chat-adapter/tests";
+import { cardToMarkdown } from "./cards";
+import { MyFormatConverter } from "./markdown";
+
+markdownCardContract({ name: "my-adapter", render: cardToMarkdown });
+markdownConverterContract({ name: "my-adapter", converter: new MyFormatConverter() });
+```
+
+`markdownCardContract` expects bold titles, Markdown links, and bold labels for action buttons. Use `plainTextCardContract` with a separate plain-text renderer to check that the fallback includes the title, subtitle, body, and fields.
+
+`markdownConverterContract` checks parsing, plain-text extraction, `renderPostable`, and Markdown round trips. If your adapter parses Markdown but renders a different format, use `markdownParserContract` instead. It only needs `converter.toAst`. Keep platform-specific cases, such as escaping issue references, in your adapter's tests.
+
+### Test inbound Markdown limits
+
+After you [register the matchers](#setup-file-recommended), use `inboundMarkdownContract` if your adapter strips formatting from `message.text` and keeps it in `message.formatted`. Pass the converter instance or prototype the adapter uses and a function that returns the parsed message, directly or as a promise.
+
+```typescript title="inbound.test.ts"
+import { inboundMarkdownContract, markdownFallbackCases } from "@chat-adapter/tests";
+import { DEFAULT_MAX_INCOMING_PARSE_LENGTH } from "chat";
+import { expect, it } from "vitest";
+import { MyFormatConverter } from "./markdown";
+
+const converter = new MyFormatConverter();
+
+inboundMarkdownContract({
+  name: "my-adapter",
+  converter,
+  maxLength: DEFAULT_MAX_INCOMING_PARSE_LENGTH,
+  receive: (body) => converter.parseIncoming(body),
+});
+
+it.each(Object.values(markdownFallbackCases))("preserves %s", (_, body) => {
+  expect(converter.parseIncoming(body)).toBeMarkdownFallback(body);
+});
+```
+
+The contract checks that `toAst` runs once for `inboundMarkdownSample.body` and never for an over-limit message. If your adapter keeps raw Markdown in `message.text`, use the fixtures and matcher without the contract. Select individual cases with `markdownFallbackCases.emphasis`, `.blockquotes`, `.footnote`, or `.autolinks`.
+
+## Test a state adapter
+
+Register `stateAdapterContract` in a Vitest file to check subscriptions, lock ownership and expiry, cache writes, list ordering, and queue limits. For example, with `@chat-adapter/state-memory` installed:
+
+```typescript title="state.test.ts"
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { stateAdapterContract } from "@chat-adapter/tests";
+
+stateAdapterContract({
+  name: "memory",
+  createAdapter: () => createMemoryState(),
+  supportsSetMax: true,
+});
+```
+
+The suite calls `createAdapter` for each test, connects the adapter, and disconnects it even if the test fails. Use a fresh key prefix or an isolated database for each case. Run against a disposable backend with real timers so the tests can observe expiration. If your adapter doesn't implement `setMax`, omit `supportsSetMax`.
 
 ## Adapter-specific helpers
 

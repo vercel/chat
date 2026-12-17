@@ -2,6 +2,7 @@ import { describe, expectTypeOf, it } from "vitest";
 import type {
   ActionsElement,
   ButtonElement,
+  CardChild,
   CardElement,
   DividerElement,
   FieldElement,
@@ -14,8 +15,11 @@ import type {
 } from "./cards";
 import type { CardJSXElement, ChatElement } from "./jsx-runtime";
 import type {
+  CheckboxesElement,
   ExternalSelectElement,
+  ModalChild,
   ModalElement,
+  MultiSelectElement,
   RadioSelectElement,
   SelectElement,
   SelectOptionElement,
@@ -89,6 +93,15 @@ describe("ChatElement type compatibility", () => {
 
   it("RadioSelectElement is assignable to ChatElement", () => {
     expectTypeOf<RadioSelectElement>().toMatchTypeOf<ChatElement>();
+  });
+
+  it("multi-value inputs are modal children, not card or action children", () => {
+    type MultiValueInput = CheckboxesElement | MultiSelectElement;
+    expectTypeOf<MultiValueInput>().toMatchTypeOf<ChatElement>();
+    expectTypeOf<MultiValueInput>().toMatchTypeOf<ModalChild>();
+    expectTypeOf<
+      Extract<MultiValueInput, CardChild | ActionsElement["children"][number]>
+    >().toBeNever();
   });
 
   it("ExternalSelectElement is assignable to ChatElement", () => {

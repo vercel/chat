@@ -1,5 +1,50 @@
 # @chat-adapter/slack
 
+## 4.49.0
+
+### Minor Changes
+
+- 36541bc: Enable `code: true` on the Slack adapter to create a dedicated code channel from a message or continue a session started in Slack. Use `slack.code.create()` and `slack.code.from()` in message handlers, or `slack.code.openFromAction()` in a button handler. Follow-ups share thread state and subscriptions, and the channel's Stop button cancels the active work through `thread.signal`.
+  
+  Adapters can use `runMessageTurn` to bind session context and cancellation scopes to the turn that runs a message handler, including queued turns. `createTurnThread` builds a thread for a session the turn continues in, and `thread.signal.reason` records whether `abortTurn` or `abortScope` stopped the turn.
+- 1f6faba: Update the Slack Code context bar and PR status, publish unified diffs and GitHub pull request tabs, and list or remove views. Use the same controls from button handlers with `slack.code.viewsFromAction(event)`. Supply `fallbackDiff` to share a diff when Slack can't display the PR tab.
+- 852986d: Add `MultiSelect` and `Checkboxes` to Slack modals. Read selected option values as arrays in `event.multiValues` on submission or when `dispatchAction` is enabled. Single-value fields keep using `event.values`.
+
+### Patch Changes
+
+- 9143060: Throw `AdapterRateLimitError` when the Slack `WebClient` rejects a 429 response with `rejectRateLimitedCalls` enabled, and include Slack's `Retry-After` delay as `retryAfter` on rate limit errors. Cancelling a scheduled message reports rate limits the same way. Code that caught the client's `slack_webapi_rate_limited_error` from these adapter methods now receives `RATE_LIMITED`.
+- Updated dependencies [51f0cda]
+- Updated dependencies [8f6eb23]
+- Updated dependencies [ee67682]
+- Updated dependencies [36541bc]
+- Updated dependencies [852986d]
+  - chat@4.49.0
+  - @chat-adapter/shared@4.49.0
+
+## 4.48.0
+
+### Minor Changes
+
+- 2ad1904: Add `visibleTo` support to `@chat-adapter/slack/blocks`, enforce Slack's 10-user `visible_to_user_ids` limit fail-closed in Slack converters, and wire `requestApproval()` `approvers` to `visibleTo` on Approve and Deny buttons.
+  
+  - `@chat-adapter/slack/blocks` (`SlackButtonElement`, `SlackLinkButtonElement`, `cardToSlackBlocks`) now accepts `visibleTo?: string[]` and emits Slack's `visible_to_user_ids`, matching `@chat-adapter/slack`'s main card converter.
+  - Both `@chat-adapter/slack` card converters (`cardToBlockKit` and `cardToSlackBlocks`) deduplicate `visibleTo` user IDs and throw a `ValidationError` / `SlackBlockError` when more than 10 unique IDs are given, matching Slack's 10-item `visible_to_user_ids` cap fail-closed rather than silently showing restricted buttons to everyone.
+  - `buildApprovalCard()` (via `BuildApprovalCardOptions` / `CustomBuildApprovalCardOptions`) and `requestApproval()` in `chat/workflow` set deduplicated `visibleTo` on Approve and Deny buttons for both standard and custom cards when 1 to 10 unique `approvers` are provided (preserving any explicit `visibleTo` on custom buttons, and omitting `visibleTo` above 10 so Slack still posts the card while `requestApproval()` enforces the full allowlist server-side). `requestApproval()` also snapshots `approvers` at request start so button visibility and click authorization cannot diverge.
+- b169dcc: Allow `requestApproval()` in `chat/workflow` to take a custom `CardElement`, persist verified `value` and `values` on callback receipts, and extract Slack `block_actions` `state.values` into `ActionEvent.values`.
+  
+  - `requestApproval()`, `buildApprovalCard()`, and `buildResolvedCard()` now accept `CustomApprovalCardOptions` / `CustomRequestApprovalOptions` (`{ card: CardElement | ChatElement }`) while preserving the existing `ApprovalCardOptions` and `RequestApprovalOptions` interfaces unchanged.
+  - If `card` already contains `Button` elements with `id: "approve"` or `id: "deny"`, `buildApprovalCard()` wires their `callbackUrl` to the workflow webhook in place without mutating the input card (rejecting `actionType: "modal"` and duplicate approve/deny IDs in the same `Actions` row); otherwise it adds the default Approve and Deny buttons (merging into a trailing input-only `Actions` row so Teams does not inject an extra Submit button). `buildResolvedCard()` preserves display blocks and `LinkButton` elements while stripping buttons, selects, radio selects, text inputs, and empty sections before appending the outcome line.
+  - `CallbackReceipt` now stores the clicked button's original `value` and verified card input `values`, and `ApprovalResult` exposes `value?: string` and `values?: Record<string, string>` read exclusively from that server-side receipt.
+  - `SlackAdapter.handleBlockActions()` now flattens populated `payload.state.values` (`static_select`, `radio_buttons`, `plain_text_input`, `datepicker`) into `ActionEvent.values`, omitting unset controls and ambiguous `action_id`s duplicated across blocks, and `parseSlackWebhookBody()` exposes `values` on `block_actions` payloads.
+
+### Patch Changes
+
+- Updated dependencies [2ad1904]
+- Updated dependencies [4259613]
+- Updated dependencies [b169dcc]
+  - chat@4.48.0
+  - @chat-adapter/shared@4.48.0
+
 ## 4.47.0
 
 ### Patch Changes

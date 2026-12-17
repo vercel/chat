@@ -14,12 +14,12 @@ const STREAM_CHUNK_TYPES = new Set([
  * - **Text streams** (`AsyncIterable<string>`, e.g. AI SDK `textStream`) —
  *   passed through as-is.
  * - **AI SDK full streams** (`AsyncIterable<object>`, e.g. `result.fullStream`) —
- *   extracts `text-delta` events and injects `"\n\n"` separators after each
- *   `finish-step` so that multi-step agent output reads naturally.
+ *   extracts non-empty `text-delta` values and inserts `"\n\n"` between
+ *   steps that emit text (`finish-step` marks a step boundary).
  * - **TanStack AI / AG-UI streams** (`AsyncIterable<StreamChunk>` from
- *   `chat()`) — extracts `TEXT_MESSAGE_CONTENT` deltas and injects `"\n\n"`
- *   separators after each `TEXT_MESSAGE_END`, since every model turn in the
- *   tool loop is its own text message.
+ *   `chat()`) — extracts non-empty `TEXT_MESSAGE_CONTENT` deltas and inserts
+ *   `"\n\n"` between messages that emit text (`TEXT_MESSAGE_END` marks a
+ *   message boundary).
  * - **StreamChunk objects** (`task_update`, `plan_update`, `markdown_text`,
  *   `reasoning`) —
  *   passed through as-is for adapters with native structured chunk support.
@@ -74,7 +74,7 @@ export async function* fromFullStream(
     const textContent = typed.text ?? typed.delta ?? typed.textDelta;
     const isTextDelta =
       typed.type === "text-delta" || typed.type === "TEXT_MESSAGE_CONTENT";
-    if (isTextDelta && typeof textContent === "string") {
+    if (isTextDelta && typeof textContent === "string" && textContent !== "") {
       if (needsSeparator && hasEmittedText) {
         yield "\n\n";
       }

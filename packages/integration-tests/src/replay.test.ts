@@ -29,10 +29,10 @@ describe("Replay Tests", () => {
   describe("Google Chat", () => {
     let ctx: GchatTestContext;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.clearAllMocks();
 
-      ctx = createGchatTestContext(
+      ctx = await createGchatTestContext(
         { botName: gchatFixtures.botName, botUserId: gchatFixtures.botUserId },
         {
           onMention: async (thread) => {
@@ -221,10 +221,10 @@ describe("Replay Tests", () => {
   describe("Teams", () => {
     let ctx: TeamsTestContext;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.clearAllMocks();
 
-      ctx = createTeamsTestContext(
+      ctx = await createTeamsTestContext(
         { botName: teamsFixtures.botName, appId: teamsFixtures.appId },
         {
           onMention: async (thread) => {

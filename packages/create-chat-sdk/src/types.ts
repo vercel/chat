@@ -1,6 +1,17 @@
 import type { AdapterSlug, CatalogAdapter } from "@chat-adapter/catalog";
 
 /**
+ * Frameworks supported by the webhook scaffold.
+ */
+export const frameworkOptions = [
+  { label: "Next.js", value: "nextjs" },
+  { label: "Nuxt", value: "nuxt" },
+  { label: "TanStack Start", value: "tanstack-start" },
+] as const;
+
+export type Framework = (typeof frameworkOptions)[number]["value"];
+
+/**
  * Package managers supported by generated install commands.
  */
 export type PackageManager = "npm" | "yarn" | "pnpm" | "bun";
@@ -28,6 +39,10 @@ export interface ProjectConfig extends AdapterSelection {
    */
   description: string;
   /**
+   * Framework for the generated app. Defaults to `nextjs`.
+   */
+  framework: Framework;
+  /**
    * Project package name and output directory name.
    */
   name: string;
@@ -44,9 +59,7 @@ export interface ProjectConfig extends AdapterSelection {
    */
   shouldInstall: boolean;
   /**
-   * Authenticate Connect-capable adapters (Slack, Discord, GitHub, Linear,
-   * Notion, Teams, Telegram) with Vercel Connect for outbound credentials. Defaults
-   * to `false`.
+   * Use Vercel Connect for supported adapters. Defaults to `false`.
    */
   useConnect?: boolean;
 }

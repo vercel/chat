@@ -419,7 +419,8 @@ const LIGHT = "hello there";
  */
 function audit(
   store: MessageStore<unknown>,
-  compare: Compare = compareMessagesByTime
+  compare: Compare = compareMessagesByTime,
+  templateWeights?: ReadonlyMap<string, number>
 ): string[] {
   const problems: string[] = [];
   let weight = 0;
@@ -450,7 +451,7 @@ function audit(
       if (store.find(item.id)?.id !== item.id) {
         problems.push(`${item.id} is not findable`);
       }
-      weight += estimateMessageWeight(item);
+      weight += templateWeights?.get(item.text) ?? estimateMessageWeight(item);
       count++;
     }
   }
@@ -1067,6 +1068,11 @@ describe("MessageStore", () => {
     // Parsed once: the sequence runs thousands of steps and the store only
     // reads the tree, so every message of a body can share it.
     const templates = bodies.map((body) => realMessage("x", 0, body));
+    // Only IDs, threads, and timestamps vary. Recount each step from the
+    // original body weights instead of walking the same four trees again.
+    const templateWeights = new Map(
+      templates.map((item) => [item.text, estimateMessageWeight(item)])
+    );
     const maxWeight = 12 * estimateMessageWeight(templates[2]);
     const maxMessagesPerThread = 5;
     const store = new MessageStore<unknown>({
@@ -1114,7 +1120,7 @@ describe("MessageStore", () => {
       for (const [, items] of store.threads()) {
         expect(items.length).toBeLessThanOrEqual(maxMessagesPerThread);
       }
-      expect(audit(store)).toEqual([]);
+      expect(audit(store, compareMessagesByTime, templateWeights)).toEqual([]);
     }
 
     expect(deleted).toBeGreaterThan(50);

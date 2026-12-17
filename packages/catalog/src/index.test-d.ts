@@ -5,6 +5,8 @@ import {
   type AdapterSlug,
   type CatalogAdapter,
   type CatalogEntry,
+  type CatalogSlug,
+  type CommunityAdapter,
   type CommunityAdapterSlug,
   type FeatureKey,
   type FeatureSupport,
@@ -13,8 +15,12 @@ import {
   type getFeatureCategories,
   getFeatureSupport,
   isAdapterSlug,
+  isCatalogSlug,
+  type ListAdaptersOptions,
+  listAdapters,
   type PlatformFeatureKey,
   type StateFeatureKey,
+  type VercelConnectSpec,
 } from "./index";
 
 describe("adapter slugs", () => {
@@ -24,6 +30,17 @@ describe("adapter slugs", () => {
     expectTypeOf<"mattermost">().not.toMatchTypeOf<AdapterSlug>();
     expectTypeOf<"mattermost">().toMatchTypeOf<CommunityAdapterSlug>();
     expectTypeOf<"slack">().not.toMatchTypeOf<CommunityAdapterSlug>();
+  });
+
+  it("narrows strings to a known catalog slug with a defined lookup", () => {
+    const input: string = "mattermost";
+    expectTypeOf<CatalogSlug>().toEqualTypeOf<
+      AdapterSlug | CommunityAdapterSlug
+    >();
+    if (isCatalogSlug(input)) {
+      expectTypeOf(input).toEqualTypeOf<CatalogSlug>();
+      expectTypeOf(getCatalogEntry(input)).toEqualTypeOf<CatalogEntry>();
+    }
   });
 
   it("narrows strings with isAdapterSlug", () => {
@@ -37,6 +54,11 @@ describe("adapter slugs", () => {
 describe("lookups", () => {
   it("returns a defined entry for known slugs", () => {
     expectTypeOf(getAdapter("slack")).toEqualTypeOf<CatalogAdapter>();
+    expectTypeOf(getCatalogEntry("slack")).toEqualTypeOf<CatalogAdapter>();
+    expectTypeOf(getCatalogEntry("kapso")).toEqualTypeOf<CatalogAdapter>();
+    expectTypeOf(
+      getCatalogEntry("mattermost")
+    ).toEqualTypeOf<CommunityAdapter>();
   });
 
   it("returns an optional entry for arbitrary strings", () => {
@@ -48,6 +70,12 @@ describe("lookups", () => {
   });
 
   it("keeps literal types on catalog entries", () => {
+    expectTypeOf(getAdapter("resend").vercelConnect).toEqualTypeOf<
+      VercelConnectSpec | undefined
+    >();
+    expectTypeOf(
+      ADAPTERS.resend.vercelConnect.helper
+    ).toEqualTypeOf<"connectResendAdapter">();
     expectTypeOf(ADAPTERS.slack.type).toEqualTypeOf<"platform">();
     expectTypeOf(ADAPTERS.redis.type).toEqualTypeOf<"state">();
     expectTypeOf(ADAPTERS.kapso.group).toEqualTypeOf<"vendor-official">();
@@ -68,6 +96,20 @@ describe("catalog entries", () => {
 });
 
 describe("features", () => {
+  it("accepts readonly lists of known feature keys", () => {
+    expectTypeOf<ListAdaptersOptions["features"]>().toEqualTypeOf<
+      readonly FeatureKey[] | undefined
+    >();
+    const features = ["streaming", "modals"] as const;
+    expectTypeOf(
+      listAdapters({
+        features,
+        includePartial: true,
+        packageName: "@chat-adapter/slack",
+      })
+    ).toEqualTypeOf<readonly CatalogEntry[]>();
+  });
+
   it("derives feature keys from the categories", () => {
     expectTypeOf<"streaming">().toMatchTypeOf<PlatformFeatureKey>();
     expectTypeOf<"distributedLocking">().toMatchTypeOf<StateFeatureKey>();

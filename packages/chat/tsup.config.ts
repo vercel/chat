@@ -7,6 +7,7 @@ export default defineConfig({
     "src/ai/index.ts",
     "src/ai/tanstack/index.ts",
     "src/adapters/index.ts",
+    "src/otel/index.ts",
     // Keep Workflow serializer classes in a shared chunk that does not load
     // the Node-only Chat runtime entrypoint.
     "src/serialization.ts",
@@ -14,7 +15,7 @@ export default defineConfig({
   ],
   format: ["esm"],
   splitting: true,
-  dts: true,
+  dts: process.env.CHAT_INTEGRATION_JS_ONLY !== "1",
   clean: true,
   sourcemap: false,
 });

@@ -1,9 +1,9 @@
-import type { CatalogAdapter } from "@chat-adapter/catalog";
+import type { CatalogAdapter, VercelConnectSpec } from "@chat-adapter/catalog";
 import {
-  type AdapterConnectSpec,
   CONNECT_CHAT_IMPORT,
   getCliScaffoldSpec,
   type ScaffoldInvocation,
+  type ScaffoldProperty,
 } from "../catalog/index.js";
 import type { ProjectConfig } from "../types.js";
 
@@ -60,11 +60,12 @@ const renderFactoryCall = (
 
 const renderConnectCall = (
   adapter: CatalogAdapter,
-  connect: AdapterConnectSpec
+  connect: VercelConnectSpec,
+  properties: readonly ScaffoldProperty[] = []
 ): string =>
   renderObjectInvocation(
     adapter.factoryExport,
-    { kind: "object", properties: connect.properties ?? [] },
+    { kind: "object", properties },
     [
       `${INDENT.repeat(3)}...${connect.helper}(requireEnv(${quote(connect.connectorEnvVar)})),`,
     ]
@@ -76,7 +77,7 @@ const importLine = (adapter: CatalogAdapter): string =>
   `import { ${adapter.factoryExport} } from ${quote(adapter.importPath ?? adapter.packageName)};`;
 
 /**
- * Generate the contents of `src/lib/bot.ts`.
+ * Generate the contents of the bot module.
  *
  * @param config - Resolved project configuration.
  * @returns TypeScript source for the bot entry point.
@@ -88,9 +89,9 @@ export function generateBotTs(config: ProjectConfig): string {
   const adapterEntries = config.platformAdapters
     .map((adapter) => {
       const spec = getCliScaffoldSpec(adapter.slug);
-      if (useConnect && spec.connect) {
-        connectHelpers.add(spec.connect.helper);
-        return `${INDENT.repeat(2)}${adapter.slug}: ${renderConnectCall(adapter, spec.connect)},`;
+      if (useConnect && adapter.vercelConnect) {
+        connectHelpers.add(adapter.vercelConnect.helper);
+        return `${INDENT.repeat(2)}${adapter.slug}: ${renderConnectCall(adapter, adapter.vercelConnect, spec.connectProperties)},`;
       }
       const call = renderFactoryCall(adapter, spec.invocation);
       return `${INDENT.repeat(2)}${adapter.slug}: ${call},`;
@@ -140,6 +141,12 @@ export function generateBotTs(config: ProjectConfig): string {
       `${INDENT}await thread.post(\`You said: \${message.text}\`);`,
       "});"
     );
+  }
+
+  if (config.framework === "tanstack-start") {
+    imports.push('import { useNitroHooks } from "nitro/app";');
+    // Close persistent state connections when Nitro stops the local server.
+    handlers.push("", 'useNitroHooks().hook("close", () => bot.shutdown());');
   }
 
   return `${imports.join("\n")}\n\n${preamble}export const bot = new Chat({\n${INDENT}userName: process.env.BOT_USERNAME ?? ${quote(config.name)},\n${INDENT}adapters: ${adaptersBlock},\n${INDENT}state: ${stateCall},\n});\n\n${handlers.join("\n")}\n`;

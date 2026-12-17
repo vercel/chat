@@ -1,0 +1,11 @@
+node_modules/
+.nuxt/
+.output/
+.data/
+.cache/
+.vercel/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.tsbuildinfo

@@ -1,248 +1,142 @@
 "use client";
 
-import type { AdapterGroup } from "@chat-adapter/catalog";
+import type { AdapterGroup, AdapterType } from "@chat-adapter/catalog";
 import { useState } from "react";
-import { AdapterCard } from "./adapter-card";
+import { Select } from "../../(home)/components/select";
 import { AdaptersSearch } from "./adapters-search";
-import { BuildYourOwnCard } from "./build-your-own-card";
+import {
+  DirectoryCard,
+  type DirectoryEntry,
+  ListingCard,
+} from "./directory-card";
 import { FILTER_RESULTS_ID, type FilterTab, FilterTabs } from "./filter-tabs";
 
-interface Adapter {
-  description: string;
-  group: AdapterGroup;
-  icon?: string;
-  name: string;
-  packageName?: string;
-  slug: string;
-  type: string;
+const groups: { group: AdapterGroup; title: string }[] = [
+  { group: "official", title: "Vercel-maintained" },
+  { group: "vendor-official", title: "Vendor" },
+  { group: "community", title: "Community" },
+];
+
+const types: { type: AdapterType; title: string }[] = [
+  { type: "platform", title: "Platform adapters" },
+  { type: "state", title: "State adapters" },
+];
+
+function AdapterSection({
+  adapters,
+  title,
+}: {
+  adapters: DirectoryEntry[];
+  title: string;
+}) {
+  return (
+    <section>
+      <h2 className="mb-6 text-heading-24 sm:mb-8 sm:text-heading-32">
+        {title}
+      </h2>
+      <div className="grid gap-10 sm:gap-12">
+        {groups.map(({ group, title: groupTitle }) => {
+          const entries = adapters.filter((adapter) => adapter.group === group);
+          if (!entries.length) {
+            return null;
+          }
+          return (
+            <section key={group}>
+              <h3 className="mb-4 text-heading-16 sm:text-heading-20">
+                {groupTitle}
+              </h3>
+              <div className="grid gap-4 md:grid-cols-2 md:gap-[18px] lg:grid-cols-3">
+                {entries.map((adapter) => (
+                  <DirectoryCard adapter={adapter} key={adapter.slug} />
+                ))}
+                {group !== "official" && <ListingCard group={group} />}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+    </section>
+  );
 }
 
-const getAdapterHref = (adapter: Adapter): string =>
-  `/adapters/${adapter.group}/${adapter.slug}`;
-
-interface AdaptersGridProps {
-  adapters: readonly Adapter[];
-}
-
-export const AdaptersGrid = ({ adapters }: AdaptersGridProps) => {
+export const AdaptersGrid = ({
+  adapters,
+}: {
+  adapters: readonly DirectoryEntry[];
+}) => {
   const [query, setQuery] = useState("");
   const [activeTab, setActiveTab] = useState<FilterTab>("all");
-  const lowerQuery = query.toLowerCase();
-
-  const filtered = adapters.filter((adapter) => {
-    const matchesTab = activeTab === "all" || adapter.type === activeTab;
-    const matchesQuery =
-      !query ||
-      adapter.name.toLowerCase().includes(lowerQuery) ||
-      adapter.description.toLowerCase().includes(lowerQuery) ||
-      adapter.packageName?.toLowerCase().includes(lowerQuery);
-    return matchesTab && matchesQuery;
-  });
-
-  // Split into platform and state adapters
-  const platformAdapters = filtered.filter((a) => a.type === "platform");
-  const stateAdapters = filtered.filter((a) => a.type === "state");
-
-  // Further categorize platform adapters
-  const officialPlatform = platformAdapters.filter(
-    (a) => a.group === "official"
+  const [maintainer, setMaintainer] = useState("all");
+  const term = query.trim().toLowerCase();
+  const matches = adapters.filter(
+    ({ name, description, packageName, slug, group }) =>
+      (maintainer === "all" || group === maintainer) &&
+      [name, description, packageName, slug].some((value) =>
+        value.toLowerCase().includes(term)
+      )
   );
-  const vendorOfficialPlatform = platformAdapters.filter(
-    (a) => a.group === "vendor-official"
-  );
-  const communityPlatform = platformAdapters.filter(
-    (a) => a.group === "community"
-  );
-
-  // Categorize state adapters
-  const officialState = stateAdapters.filter((a) => a.group === "official");
-  const vendorOfficialState = stateAdapters.filter(
-    (a) => a.group === "vendor-official"
-  );
-  const communityState = stateAdapters.filter((a) => a.group === "community");
-
-  const showPlatformSection =
-    officialPlatform.length > 0 ||
-    vendorOfficialPlatform.length > 0 ||
-    communityPlatform.length > 0;
-  const showStateSection =
-    officialState.length > 0 ||
-    vendorOfficialState.length > 0 ||
-    communityState.length > 0;
+  const byType = {
+    platform: matches.filter((adapter) => adapter.type === "platform"),
+    state: matches.filter((adapter) => adapter.type === "state"),
+  };
+  const count = activeTab === "all" ? matches.length : byType[activeTab].length;
 
   return (
     <>
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+      <div className="flex flex-col-reverse gap-4 md:flex-row md:items-center md:justify-between">
         <FilterTabs activeTab={activeTab} onTabChange={setActiveTab} />
-        <div className="flex-1">
-          <AdaptersSearch onSearch={setQuery} />
+        <div className="flex items-center gap-2 max-[360px]:flex-col max-[360px]:items-stretch sm:gap-3">
+          <AdaptersSearch onSearch={setQuery} query={query} />
+          <Select
+            aria-controls={FILTER_RESULTS_ID}
+            aria-label="Filter by maintainer"
+            className="h-[38px] w-[144px] rounded-full pr-8 pl-3.5 text-sm max-[360px]:w-full sm:w-[156px]"
+            onChange={(event) => setMaintainer(event.target.value)}
+            value={maintainer}
+          >
+            <option value="all">All maintainers</option>
+            {groups.map(({ group, title }) => (
+              <option key={group} value={group}>
+                {group === "official" ? "Vercel (official)" : title}
+              </option>
+            ))}
+          </Select>
         </div>
       </div>
-
-      <div className="grid gap-10" id={FILTER_RESULTS_ID}>
-        {filtered.length === 0 ? (
-          <p className="py-12 text-center text-muted-foreground">
-            {query ? (
-              <>No adapters found matching &ldquo;{query}&rdquo;</>
-            ) : (
-              "No adapters found for this filter"
-            )}
-          </p>
-        ) : null}
-
-        {/* Platform Adapters Section */}
-        {showPlatformSection && activeTab !== "state" ? (
-          <div className="grid gap-10">
-            {officialPlatform.length > 0 ? (
-              <section className="grid gap-5">
-                <div className="grid gap-1">
-                  <h2 className="text-heading-16">Official</h2>
-                  <p className="text-[13px] text-muted-foreground">
-                    Published under <code>@chat-adapter/*</code> and maintained
-                    by Vercel.
-                  </p>
-                </div>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {officialPlatform.map((adapter) => (
-                    <AdapterCard
-                      href={getAdapterHref(adapter)}
-                      key={adapter.slug}
-                      {...adapter}
-                    />
-                  ))}
-                </div>
-              </section>
-            ) : null}
-
-            {vendorOfficialPlatform.length > 0 ? (
-              <section className="grid gap-5">
-                <div className="grid gap-1">
-                  <h2 className="text-heading-16">Vendor Official</h2>
-                  <p className="text-[13px] text-muted-foreground">
-                    Built and maintained by the platform vendor.
-                  </p>
-                </div>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {vendorOfficialPlatform.map((adapter) => (
-                    <AdapterCard
-                      badge="vendor-official"
-                      href={getAdapterHref(adapter)}
-                      key={adapter.slug}
-                      {...adapter}
-                    />
-                  ))}
-                  <BuildYourOwnCard
-                    href="/docs/contributing/vendor-official"
-                    label="List a vendor-official adapter"
-                  />
-                </div>
-              </section>
-            ) : null}
-
-            {communityPlatform.length > 0 ? (
-              <section className="grid gap-5">
-                <div className="grid gap-1">
-                  <h2 className="text-heading-16">Community</h2>
-                  <p className="text-[13px] text-muted-foreground">
-                    Built by third-party developers.
-                  </p>
-                </div>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {communityPlatform.map((adapter) => (
-                    <AdapterCard
-                      href={getAdapterHref(adapter)}
-                      key={adapter.slug}
-                      {...adapter}
-                    />
-                  ))}
-                  <BuildYourOwnCard />
-                </div>
-              </section>
-            ) : null}
+      <p aria-live="polite" className="sr-only">
+        {count} {count === 1 ? "adapter" : "adapters"} found
+      </p>
+      <div
+        className="grid gap-16 pt-10 sm:gap-20 sm:pt-14"
+        id={FILTER_RESULTS_ID}
+      >
+        {count === 0 && (
+          <div className="py-12 text-center">
+            <h2 className="text-heading-20">No matching adapters</h2>
+            <button
+              className="mt-3 cursor-pointer text-gray-900 text-sm underline underline-offset-4 hover:text-gray-1000"
+              onClick={() => {
+                setQuery("");
+                setActiveTab("all");
+                setMaintainer("all");
+              }}
+              type="button"
+            >
+              Clear filters
+            </button>
           </div>
-        ) : null}
-
-        {/* State Adapters Section */}
-        {showStateSection && activeTab !== "platform" ? (
-          <div
-            className={`grid gap-10 ${showPlatformSection && activeTab === "all" ? "mt-16 border-t pt-16" : ""}`}
-          >
-            <div className="grid gap-1">
-              <h2 className="text-heading-20">State Adapters</h2>
-              <p className="text-[13px] text-muted-foreground">
-                Pluggable state adapters for thread subscriptions, distributed
-                locking, and caching.
-              </p>
-            </div>
-
-            {officialState.length > 0 ? (
-              <section className="grid gap-5">
-                <div className="grid gap-1">
-                  <h3 className="text-heading-16">Official</h3>
-                  <p className="text-[13px] text-muted-foreground">
-                    Published under <code>@chat-adapter/*</code> and maintained
-                    by Vercel.
-                  </p>
-                </div>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {officialState.map((adapter) => (
-                    <AdapterCard
-                      href={getAdapterHref(adapter)}
-                      key={adapter.slug}
-                      {...adapter}
-                    />
-                  ))}
-                </div>
-              </section>
-            ) : null}
-
-            {vendorOfficialState.length > 0 ? (
-              <section className="grid gap-5">
-                <div className="grid gap-1">
-                  <h3 className="text-heading-16">Vendor Official</h3>
-                  <p className="text-[13px] text-muted-foreground">
-                    Built and maintained by the platform vendor.
-                  </p>
-                </div>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {vendorOfficialState.map((adapter) => (
-                    <AdapterCard
-                      badge="vendor-official"
-                      href={getAdapterHref(adapter)}
-                      key={adapter.slug}
-                      {...adapter}
-                    />
-                  ))}
-                  <BuildYourOwnCard
-                    href="/docs/contributing/vendor-official"
-                    label="List a vendor-official adapter"
-                  />
-                </div>
-              </section>
-            ) : null}
-
-            {communityState.length > 0 ? (
-              <section className="grid gap-5">
-                <div className="grid gap-1">
-                  <h3 className="text-heading-16">Community</h3>
-                  <p className="text-[13px] text-muted-foreground">
-                    Built by third-party developers.
-                  </p>
-                </div>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {communityState.map((adapter) => (
-                    <AdapterCard
-                      href={getAdapterHref(adapter)}
-                      key={adapter.slug}
-                      {...adapter}
-                    />
-                  ))}
-                  <BuildYourOwnCard />
-                </div>
-              </section>
-            ) : null}
-          </div>
-        ) : null}
+        )}
+        {types.map(({ type, title }) => {
+          if (
+            !byType[type].length ||
+            (activeTab !== "all" && activeTab !== type)
+          ) {
+            return null;
+          }
+          return (
+            <AdapterSection adapters={byType[type]} key={type} title={title} />
+          );
+        })}
       </div>
     </>
   );

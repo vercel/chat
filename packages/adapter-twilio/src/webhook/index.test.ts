@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import webhookBodies from "../../fixtures/webhook-bodies.json";
 import {
   parseTwilioWebhookBody,
   readTwilioWebhook,
@@ -7,27 +7,6 @@ import {
   TwilioWebhookVerificationError,
   twilioSignatureBase,
 } from "./index";
-
-const SAMPLE_HEADING_PATTERN = /^## /m;
-const SAMPLE_BODY_PATTERN = /```\n([^\n]+)\n```/;
-
-/** The form-encoded body under each `## heading` in sample-messages.md. */
-function loadSampleMessages(): Map<string, string> {
-  const file = readFileSync(
-    new URL("../../sample-messages.md", import.meta.url),
-    "utf8"
-  );
-  const samples = new Map<string, string>();
-  for (const section of file.split(SAMPLE_HEADING_PATTERN).slice(1)) {
-    const heading = section.slice(0, section.indexOf("\n"));
-    const body = section.match(SAMPLE_BODY_PATTERN)?.[1];
-    if (!body) {
-      throw new Error(`No sample body under "${heading}"`);
-    }
-    samples.set(heading, body);
-  }
-  return samples;
-}
 
 describe("Twilio webhook verification", () => {
   it("matches Twilio's documented form signature example", async () => {
@@ -146,8 +125,8 @@ describe("Twilio webhook verification", () => {
   });
 });
 
-describe("Twilio sample messages", () => {
-  const samples = loadSampleMessages();
+describe("Twilio webhook fixtures", () => {
+  const samples = new Map(Object.entries(webhookBodies));
   const expectations = new Map<string, Record<string, unknown>>([
     ["SMS inbound text", { body: "Hello bot", kind: "text", media: [] }],
     [
@@ -251,18 +230,17 @@ describe("Twilio sample messages", () => {
     ],
   ]);
 
-  // Runs once per heading in the file and per expectation, so a sample
-  // without an expectation fails here, and so does the reverse.
+  // Fail if a body has no expectation or an expectation has no body.
   it.each([
     ...new Set([...samples.keys(), ...expectations.keys()]),
-  ])("parses %s", (heading) => {
-    const sample = samples.get(heading);
-    const expected = expectations.get(heading);
+  ])("parses %s", (name) => {
+    const sample = samples.get(name);
+    const expected = expectations.get(name);
     if (!sample) {
-      throw new Error(`No sample under "${heading}" in sample-messages.md`);
+      throw new Error(`No webhook body for "${name}"`);
     }
     if (!expected) {
-      throw new Error(`No expected payload for the sample "${heading}"`);
+      throw new Error(`No expected payload for the sample "${name}"`);
     }
 
     expect(parseTwilioWebhookBody(new URLSearchParams(sample))).toMatchObject(

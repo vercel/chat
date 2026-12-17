@@ -3,12 +3,10 @@ import type {
   CatalogAdapter,
   EnvGroup,
   EnvVar,
+  VercelConnectSpec,
 } from "@chat-adapter/catalog";
-import {
-  type AdapterConnectSpec,
-  getAdapterConnectSpec,
-  getCliScaffoldSpec,
-} from "../catalog/index.js";
+import { getCliScaffoldSpec } from "../catalog/index.js";
+import { frameworks } from "../frameworks.js";
 import type { ProjectConfig } from "../types.js";
 import { needsDiscordGateway } from "./routes.js";
 
@@ -96,7 +94,7 @@ const adapterSection = (adapter: CatalogAdapter): string[] => {
 
 const connectAdapterSection = (
   adapter: CatalogAdapter,
-  connect: AdapterConnectSpec
+  connect: VercelConnectSpec
 ): string[] => {
   const lines = [
     `# ${adapter.name} (Vercel Connect)`,
@@ -104,23 +102,21 @@ const connectAdapterSection = (
     `${connect.connectorEnvVar}=`,
   ];
   for (const extra of connect.extraEnv ?? []) {
-    lines.push(`# ${extra.description}`, `${extra.key}=`);
+    lines.push(...envLine(extra));
   }
   return lines;
 };
 
 const usesConnect = (config: ProjectConfig): boolean =>
   config.useConnect === true &&
-  config.platformAdapters.some((adapter) =>
-    getAdapterConnectSpec(adapter.slug)
-  );
+  config.platformAdapters.some((adapter) => adapter.vercelConnect);
 
 const connectNoteLines = (config: ProjectConfig): string[] => {
   if (!usesConnect(config)) {
     return [];
   }
   const usesNativeWebhooks = config.platformAdapters.some(
-    (adapter) => getAdapterConnectSpec(adapter.slug)?.inbound === "native"
+    (adapter) => adapter.vercelConnect?.inbound === "native"
   );
   return [
     "# Vercel Connect",
@@ -130,7 +126,7 @@ const connectNoteLines = (config: ProjectConfig): string[] => {
       ? ["# Native webhook adapters still require verification secrets below."]
       : []),
     "# Vercel injects VERCEL_OIDC_TOKEN at runtime;",
-    "# for local development run `vercel env pull` to populate it. Set each",
+    `# for local development run \`vercel env pull ${frameworks[config.framework].env}\` to populate it. Set each`,
     "# connector UID below (or in your Vercel project's environment variables).",
     "",
   ];
@@ -141,9 +137,7 @@ const platformSection = (
   config: ProjectConfig
 ): string[] => {
   const connect =
-    config.useConnect === true
-      ? getAdapterConnectSpec(adapter.slug)
-      : undefined;
+    config.useConnect === true ? adapter.vercelConnect : undefined;
   return connect
     ? connectAdapterSection(adapter, connect)
     : adapterSection(adapter);

@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { Chat } from "./chat";
 import { activeConversation } from "./context";
@@ -72,18 +73,22 @@ describe.each(["Installed", "Uninstalled"] as const)("on%s", (kind) => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    let completed = false;
+    const order: string[] = [];
     on(async () => {
       expect(activeConversation()).toBeUndefined();
+      order.push("started");
       await gate;
-      completed = true;
+      order.push("finished");
     });
     const tasks: Promise<unknown>[] = [];
     process({ waitUntil: (task) => tasks.push(task) });
-    expect(completed).toBe(false);
+    expect(tasks).toHaveLength(1);
+    const completion = tasks[0].then(() => order.push("resolved"));
+    await setImmediate();
+    expect(order).toEqual(["started"]);
     release();
-    await Promise.all(tasks);
-    expect(completed).toBe(true);
+    await completion;
+    expect(order).toEqual(["started", "finished", "resolved"]);
   });
 
   it("logs handler errors and resolves the background task", async () => {

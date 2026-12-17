@@ -1,11 +1,16 @@
 import { PermissionError, ValidationError } from "@chat-adapter/shared";
-import { createMockChatInstance, createMockState } from "@chat-adapter/tests";
+import {
+  createMockChatInstance,
+  createMockState,
+  markdownFallbackCases,
+} from "@chat-adapter/tests";
 import { Client as GraphClient } from "@microsoft/teams.graph";
 import { chats, shares, teams } from "@microsoft/teams.graph-endpoints";
 import { ConsoleLogger } from "chat";
 import { describe, expect, it, vi } from "vitest";
+import graphReplyMentions from "../fixtures/graph-reply-mentions.json";
 import type { TeamsApp } from "./app";
-import { TeamsGraphReader } from "./graph-api";
+import { isGraphHostedContentUrl, TeamsGraphReader } from "./graph-api";
 import { createTeamsAdapter, type TeamsAdapter } from "./index";
 import { TeamsFormatConverter } from "./markdown";
 import { decodeThreadId, encodeThreadId, isDM } from "./thread-id";
@@ -15,6 +20,7 @@ function createAttachmentFetchers() {
     createAnonymousFetchData: vi.fn(),
     fetchAuthenticated: vi.fn(),
     fetchGraphFile: vi.fn(),
+    fetchGraphHostedContent: vi.fn(),
   };
 }
 
@@ -284,6 +290,117 @@ describe("TeamsAdapter.fetchMessages Graph routing", () => {
     expect(createFetchDataFn).toHaveBeenCalledWith(downloadUrl);
   });
 
+  it("downloads images pasted into a message through Microsoft Graph", async () => {
+    const imageUrl =
+      "https://graph.microsoft.com/v1.0/chats/19:group-chat@thread.v2/messages/1747634491000/hostedContents/aWQ9eF8w/$value";
+    const adapter = createTeamsAdapter({
+      appId: "bot-id",
+      appPassword: "test",
+      logger: new ConsoleLogger("error"),
+    });
+    const app = (adapter as unknown as { app: TeamsApp }).app;
+    vi.spyOn(app, "initialize").mockResolvedValue(undefined);
+    vi.spyOn(app.graph, "call").mockResolvedValueOnce({
+      value: [
+        {
+          id: "1747634491000",
+          body: {
+            content: `<p>these boxes should be the same size</p><p><img src="${imageUrl}" data-src="https://example.com/x" alt="image"><img src="https://graph.microsoft.com/v1.0/chats/19:other-chat@thread.v2/messages/1747634491000/hostedContents/aWQ9eF8w/$value"></p>`,
+            contentType: "html",
+          },
+          attachments: [],
+        },
+      ],
+    });
+    const get = vi
+      .spyOn(app.graph.http, "get")
+      .mockResolvedValue({ data: Buffer.from("png bytes") } as never);
+    await adapter.initialize(
+      createMockChatInstance({ state: createMockState() })
+    );
+
+    const result = await adapter.fetchMessages(
+      adapter.encodeThreadId({
+        conversationId: "19:group-chat@thread.v2",
+        conversationType: "groupChat",
+        serviceUrl: "https://smba.trafficmanager.net/teams/",
+      })
+    );
+    const [message] = result.messages;
+
+    expect(message?.text).toBe("these boxes should be the same size");
+    expect(message?.attachments).toHaveLength(1);
+    const [image] = message?.attachments ?? [];
+    expect(image).toMatchObject({
+      type: "image",
+      url: imageUrl,
+      fetchMetadata: { url: imageUrl, auth: "graph-hosted-content" },
+    });
+    await expect(image?.fetchData?.()).resolves.toEqual(
+      Buffer.from("png bytes")
+    );
+
+    const { fetchData: _fetchData, ...serialized } = image ?? { type: "image" };
+    const rehydrated = adapter.rehydrateAttachment(
+      JSON.parse(JSON.stringify(serialized)) as typeof serialized
+    );
+    await expect(rehydrated.fetchData?.()).resolves.toEqual(
+      Buffer.from("png bytes")
+    );
+    expect(get).toHaveBeenCalledWith(imageUrl, {
+      maxContentLength: 25 * 1024 * 1024,
+      maxRedirects: 0,
+      responseType: "arraybuffer",
+      timeout: 30_000,
+    });
+  });
+
+  it("does not send the Graph token to a rehydrated image outside Graph", async () => {
+    const adapter = createTeamsAdapter({
+      appId: "bot-id",
+      appPassword: "test",
+      logger: new ConsoleLogger("error"),
+    });
+    const app = (adapter as unknown as { app: TeamsApp }).app;
+    const get = vi.spyOn(app.graph.http, "get");
+    const url = "https://example.com/hostedContents/x/$value";
+
+    const rehydrated = adapter.rehydrateAttachment({
+      type: "image",
+      url,
+      fetchMetadata: { url, auth: "graph-hosted-content" },
+    });
+
+    await expect(rehydrated.fetchData?.()).rejects.toThrow(
+      "Refusing to send a Graph token"
+    );
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("maps Graph permission failures when downloading a pasted image", async () => {
+    const adapter = createTeamsAdapter({
+      appId: "bot-id",
+      appPassword: "test",
+      logger: new ConsoleLogger("error"),
+    });
+    const app = (adapter as unknown as { app: TeamsApp }).app;
+    vi.spyOn(app.graph.http, "get").mockRejectedValueOnce(
+      Object.assign(new Error("Forbidden"), { statusCode: 403 })
+    );
+    const url =
+      "https://graph.microsoft.com/v1.0/chats/19:c@thread.v2/messages/1/hostedContents/a/$value";
+
+    const rehydrated = adapter.rehydrateAttachment({
+      type: "image",
+      url,
+      fetchMetadata: { url, auth: "graph-hosted-content" },
+    });
+
+    await expect(rehydrated.fetchData?.()).rejects.toBeInstanceOf(
+      PermissionError
+    );
+  });
+
   it("maps Graph permission failures when resolving a file reference", async () => {
     const adapter = createTeamsAdapter({
       appId: "bot-id",
@@ -392,7 +509,7 @@ describe("channel pagination", () => {
   });
   const roots = [root(1, 1), root(2, 2), root(3, 3), root(4, 4), root(5, 4)];
 
-  function fixture() {
+  function fixture(botId = "test-app") {
     // Graph orders roots by activity in their reply chains, not creation time.
     const pages = [
       {
@@ -418,7 +535,7 @@ describe("channel pagination", () => {
     };
     const reader = new TeamsGraphReader({
       attachmentFetchers: createAttachmentFetchers(),
-      botId: "test-app",
+      botId,
       graph: graph as unknown as GraphClient,
       formatConverter: new TeamsFormatConverter(),
       getGraphContext: async () => context,
@@ -587,6 +704,75 @@ describe("channel pagination", () => {
     expect(result.nextCursor).toBe(roots[0].createdDateTime);
   });
 
+  it.each([
+    "channel",
+    "groupChat",
+  ] as const)("distinguishes senders from mentions in %s history and thread roots", async (conversationType) => {
+    const { reader, graph } = fixture("TEST-APP");
+    const id =
+      conversationType === "channel"
+        ? channelId
+        : encodeThreadId({
+            conversationId: "19:group-chat@thread.v2",
+            conversationType,
+            serviceUrl: "https://smba.trafficmanager.net/teams/",
+          });
+    const bot = { application: { id: "test-app" } };
+    const prefixedBot = { application: { id: "28:Test-App" } };
+    const botUser = { user: { id: "TEST-APP" } };
+    const prefixedUser = { user: { id: "28:test-app" } };
+    const otherBot = { application: { id: "28:other-app" } };
+    const otherUser = { user: { id: "28:other-app" } };
+    const user = { user: { id: "8:test-app" } };
+    const empty = { user: { id: "" } };
+    const reply = graphReplyMentions.value[2];
+    const self = { isBot: true, isMe: true };
+    const peerBot = { isBot: true, isMe: false };
+    const nonBot = { isBot: false, isMe: false };
+    const cases = [
+      { from: bot, mentioned: otherBot, author: self, isMention: false },
+      { from: prefixedBot, mentioned: user, author: self, isMention: false },
+      { from: botUser, mentioned: empty, author: self, isMention: false },
+      { from: prefixedUser, mentioned: user, author: self, isMention: false },
+      { from: otherBot, mentioned: bot, author: peerBot, isMention: true },
+      { from: otherUser, mentioned: user, author: peerBot, isMention: false },
+      { from: user, mentioned: prefixedBot, author: nonBot, isMention: true },
+      { from: empty, mentioned: botUser, author: nonBot, isMention: true },
+      { from: user, mentioned: prefixedUser, author: nonBot, isMention: true },
+    ];
+    const value = cases.map(({ from, mentioned }, index) => ({
+      ...root(index + 1, index + 1),
+      body: reply.body,
+      from,
+      mentions: [{ ...reply.mentions[0], mentioned }],
+    }));
+    graph.call.mockResolvedValue({ value });
+    const { messages } = await reader.fetchChannelMessages(id, {
+      direction: "forward",
+    });
+    const { threads } = await reader.listThreads(id);
+    const expected = cases.map(({ author, isMention }) => ({
+      author,
+      isMention,
+    }));
+    expect(messages).toMatchObject(expected);
+    expect(threads.map((thread) => thread.rootMessage)).toMatchObject(expected);
+  });
+
+  it("recognizes bots without matching self when the bot ID is empty", async () => {
+    const { reader, graph } = fixture("");
+    const value = [
+      { ...roots[0], from: { application: { id: "" } } },
+      { ...roots[1], from: { user: { id: "28:other-app" } } },
+    ];
+    graph.call.mockResolvedValue({ value });
+    const { messages } = await reader.fetchChannelMessages(channelId);
+    expect(messages).toMatchObject([
+      { author: { isBot: true, isMe: false } },
+      { author: { isBot: true, isMe: false } },
+    ]);
+  });
+
   it("uses edit timestamps instead of modification timestamps in channel history", async () => {
     const { reader, graph } = fixture();
     const modified = "2026-10-05T00:00:00Z";
@@ -694,21 +880,79 @@ describe("channel reply pagination", () => {
         })),
       },
     };
-    return new TeamsGraphReader({
+    const reader = new TeamsGraphReader({
       attachmentFetchers: createAttachmentFetchers(),
-      botId: "test-app",
+      botId: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
       graph: graph as unknown as GraphClient,
       formatConverter: new TeamsFormatConverter(),
       getGraphContext: async () => context,
       logger: new ConsoleLogger("error"),
     });
+    return { graph, reader };
   }
+
+  it("omits a truncated reply page and its parent on bounded backward reads", async () => {
+    const { graph, reader } = fixture();
+    const result = await reader.fetchMessages(threadId, {
+      limit: 8,
+      singleNativePage: true,
+    });
+    expect(result.messages).toEqual([]);
+    expect(result.nextCursor).toBeUndefined();
+    expect(graph.call).toHaveBeenCalledTimes(2);
+    expect(graph.http.get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { direction: "backward", singleNativePage: false },
+    { direction: "forward", singleNativePage: true },
+  ] as const)("follows reply pages for $direction with singleNativePage=$singleNativePage", async (options) => {
+    const { graph, reader } = fixture();
+    const result = await reader.fetchMessages(threadId, options);
+    expect(result.messages.map((message) => message.id)).toEqual(
+      messages.map((message) => message.id)
+    );
+    expect(graph.http.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("recognizes the bot on a directly fetched channel parent", async () => {
+    const { graph, reader } = fixture();
+    const parent = {
+      ...messages[0],
+      from: { application: { id: "28:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" } },
+    };
+    graph.call.mockImplementation(async (_endpoint, params) =>
+      params.$top ? { value: [] } : parent
+    );
+    const result = await reader.fetchMessages(threadId);
+    expect(result.messages[0].author).toMatchObject({
+      isBot: true,
+      isMe: true,
+    });
+  });
+
+  it("uses Graph mention IDs, not display names, on a complete reply page", async () => {
+    const { graph, reader } = fixture();
+    graph.call.mockImplementation(async (_endpoint, params) =>
+      params.$top ? graphReplyMentions : messages[0]
+    );
+    const result = await reader.fetchMessages(threadId, {
+      direction: "backward",
+      singleNativePage: true,
+    });
+    expect(result.messages.map((message) => message.isMention)).toEqual([
+      undefined,
+      true,
+      false,
+      false,
+    ]);
+  });
 
   it.each([
     "forward",
     "backward",
   ] as const)("does not skip equal-timestamp replies when paging %s", async (direction) => {
-    const reader = fixture();
+    const { reader } = fixture();
     const actual: string[] = [];
     let cursor: string | undefined;
     do {
@@ -732,7 +976,8 @@ describe("channel reply pagination", () => {
     "2026-10-01T00:00:00Z",
     "2026-09-30T00:00:00Z",
   ])("exhausts backward history at or before the parent boundary %s", async (cursor) => {
-    const result = await fixture().fetchMessages(threadId, {
+    const { reader } = fixture();
+    const result = await reader.fetchMessages(threadId, {
       direction: "backward",
       limit: 2,
       cursor,
@@ -774,10 +1019,146 @@ describe("channel reply pagination", () => {
   });
 });
 
+describe("pasted images", () => {
+  const context = {
+    type: "channel" as const,
+    teamId: "team-id",
+    channelId: "19:channel@thread.tacv2",
+  };
+  const channelId = encodeThreadId({
+    conversationId: context.channelId,
+    serviceUrl: "https://smba.trafficmanager.net/teams/",
+  });
+  const channelPath = `https://graph.microsoft.com/v1.0/teams/team-id/channels/${encodeURIComponent(context.channelId)}/messages`;
+  const rootImage = `${channelPath}/1/hostedContents/a/$value`;
+  const replyImage = `${channelPath}/1/replies/2/hostedContents/b/$value`;
+  const parent = {
+    id: "1",
+    createdDateTime: "2026-10-01T00:00:00Z",
+    body: {
+      contentType: "html",
+      content: `<p>İİ<img-placeholder src="${channelPath}/1/hostedContents/p/$value"></p> <img src="${rootImage}"><img src="https://graph.microsoft.com/v1.0/chats/19:other@thread.v2/messages/1/hostedContents/x/$value">`,
+    },
+  };
+  const reply = {
+    id: "2",
+    replyToId: "1",
+    createdDateTime: "2026-10-02T00:00:00Z",
+    body: {
+      contentType: "html",
+      content: `<img data-src="${rootImage}" src='${replyImage}'><img src="${channelPath}/3/hostedContents/x/$value">`,
+    },
+  };
+  const textReply = {
+    id: "3",
+    replyToId: "1",
+    createdDateTime: "2026-10-03T00:00:00Z",
+    body: {
+      contentType: "text",
+      content: `<img src="${channelPath}/1/replies/3/hostedContents/x/$value">`,
+    },
+  };
+
+  function createReader(call: (...args: never[]) => unknown) {
+    return new TeamsGraphReader({
+      attachmentFetchers: createAttachmentFetchers(),
+      botId: "test-app",
+      graph: { call: vi.fn(call) } as unknown as GraphClient,
+      formatConverter: new TeamsFormatConverter(),
+      getGraphContext: async () => context,
+      logger: new ConsoleLogger("error"),
+    });
+  }
+
+  it("keeps only images stored on the HTML message they appear in", async () => {
+    const reader = createReader(
+      async (_endpoint: unknown, params: { $top?: number }) =>
+        params.$top ? { value: [reply, textReply] } : parent
+    );
+    const threadId = encodeThreadId({
+      conversationId: `${context.channelId};messageid=1`,
+      serviceUrl: "https://smba.trafficmanager.net/teams/",
+    });
+
+    const { messages } = await reader.fetchMessages(threadId);
+
+    expect(
+      messages.map((message) => message.attachments.map((a) => a.url))
+    ).toEqual([[rootImage], [replyImage], []]);
+  });
+
+  it("adds pasted images to channel thread roots", async () => {
+    const reader = createReader(async () => ({ value: [parent] }));
+
+    const { threads } = await reader.listThreads(channelId);
+
+    expect(threads[0]?.rootMessage.attachments.map((a) => a.url)).toEqual([
+      rootImage,
+    ]);
+  });
+
+  it("ignores tag ends and src text inside quoted attributes", async () => {
+    const secondImage = `${channelPath}/1/hostedContents/b/$value`;
+    const thirdImage = `${channelPath}/1/hostedContents/c/$value`;
+    const content = [
+      `<img alt="2 > 1" src="${rootImage}">`,
+      `<img alt='Example src=file.png' src="${secondImage}">`,
+      `<img alt="See src='${secondImage}'" src='${thirdImage}'>`,
+    ].join("");
+    const reader = createReader(async () => ({
+      value: [{ ...parent, body: { ...parent.body, content } }],
+    }));
+
+    const { messages } = await reader.fetchChannelMessages(channelId);
+
+    expect(messages[0]?.attachments.map((a) => a.url)).toEqual([
+      rootImage,
+      secondImage,
+      thirdImage,
+    ]);
+  });
+
+  it("scans img tags in linear time", async () => {
+    const reader = createReader(async () => ({
+      value: [
+        {
+          ...parent,
+          body: {
+            contentType: "html",
+            content: `İİİİ<img>${"<img ".repeat(50_000)}`,
+          },
+        },
+      ],
+    }));
+
+    const { messages } = await reader.fetchChannelMessages(channelId);
+
+    expect(messages[0]?.attachments).toEqual([]);
+  });
+
+  it.each([
+    "https://graph.microsoft.com/v1.0/chats/19:c@thread.v2/messages/1/hostedContents/a/$value",
+    "https://graph.microsoft.com/beta/teams/t/channels/19%3Ac%40thread.tacv2/messages/1/replies/2/hostedContents/a/$value",
+  ])("accepts the Graph hosted content URL %s", (url) => {
+    expect(isGraphHostedContentUrl(url)).toBe(true);
+  });
+
+  it.each([
+    "https://graph.microsoft.com/v1.0/users/ceo@contoso.com/drive/root:/hostedContents/secret.docx:/content",
+    "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/..%2f..%2f..%2fusers/$value",
+    "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/a",
+    "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/a/$value?$select=id",
+    "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/a/$value#x",
+    "https://graph.microsoft.com/v1.0/chats/c/replies/m/hostedContents/a/$value",
+    "http://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/a/$value",
+    "https://example.com/v1.0/chats/c/messages/m/hostedContents/a/$value",
+  ])("rejects %s", (url) => {
+    expect(isGraphHostedContentUrl(url)).toBe(false);
+  });
+});
+
 describe("inbound markdown budget", () => {
   const MARKDOWN = "**bold** with [a link](https://example.com)";
-  const EMPHASIS = "*a".repeat(8192);
-  const NESTED = ">".repeat(6000);
   const serviceUrl = "https://smba.trafficmanager.net/teams/";
   const channelContext = {
     teamId: "team-id",
@@ -869,19 +1250,14 @@ describe("inbound markdown budget", () => {
     });
 
     it.each([
-      ["too many emphasis markers", EMPHASIS],
-      ["a line opening too many blockquotes", NESTED],
+      markdownFallbackCases.emphasis,
+      markdownFallbackCases.blockquotes,
     ])("keeps a message with %s verbatim", async (_case, value) => {
       const { adapter, call } = await createAdapter(value);
       const message = await load(adapter);
 
       expect(call).toHaveBeenCalledWith(endpoint, expect.anything());
-      expect(message?.text).toBe(value);
-      expect(message?.formatted).toEqual({
-        type: "root",
-        children: [{ type: "paragraph", children: [{ type: "text", value }] }],
-      });
-      expect(() => JSON.stringify(message?.formatted)).not.toThrow();
+      expect(message).toBeMarkdownFallback(value);
     });
 
     it("checks the budget after decoding entities", async () => {

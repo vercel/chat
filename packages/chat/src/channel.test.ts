@@ -3,6 +3,7 @@ import { decodeCallbackValue } from "./callback-url";
 import { Actions, Button, Card, Text } from "./cards";
 import { ChannelImpl, deriveChannelId } from "./channel";
 import { jsx, jsxs } from "./jsx-runtime";
+import type { Message } from "./message";
 import {
   createMockAdapter,
   createMockState,
@@ -13,7 +14,6 @@ import { ThreadImpl } from "./thread";
 import type { ThreadHistoryCache } from "./thread-history";
 import type {
   Adapter,
-  Message,
   ScheduledMessage,
   StreamChunk,
   ThreadSummary,
@@ -316,6 +316,30 @@ describe("ChannelImpl", () => {
       expect(collected).toHaveLength(0);
     });
 
+    it("stops after yielding threads from a page with a repeated cursor", async () => {
+      const rootMessage = createTestMessage("1", "first");
+      mockAdapter.listThreads = vi
+        .fn<NonNullable<Adapter["listThreads"]>>()
+        .mockResolvedValueOnce({
+          threads: [{ id: "t1", rootMessage }],
+          nextCursor: "c2",
+        })
+        .mockResolvedValueOnce({
+          threads: [{ id: "t2", rootMessage: createTestMessage("2", "last") }],
+          nextCursor: "c2",
+        })
+        .mockRejectedValue(new Error("Requested a repeated cursor"));
+
+      const ids: string[] = [];
+      for await (const thread of channel.threads()) {
+        ids.push(thread.id);
+      }
+      expect(ids).toEqual(["t1", "t2"]);
+      expect(mockAdapter.listThreads).toHaveBeenNthCalledWith(2, channel.id, {
+        cursor: "c2",
+      });
+    });
+
     it("should auto-paginate threads", async () => {
       let callCount = 0;
       (mockAdapter.listThreads as ReturnType<typeof vi.fn>).mockImplementation(
@@ -493,7 +517,7 @@ describe("ChannelImpl", () => {
 
         expect(state.completed).toBe(true);
         expect(
-          vi.mocked(mockAdapter.postChannelMessage).mock.calls
+          vi.mocked(mockAdapter.postChannelMessage)?.mock.calls
         ).toStrictEqual([
           [
             "slack:C123",
@@ -522,7 +546,7 @@ describe("ChannelImpl", () => {
 
         expect(state.completed).toBe(true);
         expect(
-          vi.mocked(mockAdapter.postChannelMessage).mock.calls
+          vi.mocked(mockAdapter.postChannelMessage)?.mock.calls
         ).toStrictEqual([["slack:C123", { markdown: "Hello World" }]]);
       });
 

@@ -161,8 +161,24 @@ describe("handleWebhook", () => {
 
 Cover the main message types: plain text, bot messages, DMs, edited messages, attachments, and formatted text.
 
+When you fix a parser bug or add an event type, add a regression test that uses a representative payload. Reuse an existing fixture or save one in your adapter's `fixtures/` directory. Remove credentials and replace personal data and identifiers with placeholders. Keep the fields that trigger the behavior you're testing.
+
+Import JSON directly in your test. For form-encoded webhooks, keep the original encoding and pass the sanitized request body to the parser. This keeps the example and the test in sync without a separate copy in the documentation.
+
+```json title="fixtures/text-message.json"
+{
+  "event_id": "$evt1",
+  "room_id": "!room1:matrix.org",
+  "body": "Hello world",
+  "sender": "@alice:matrix.org",
+  "sender_display_name": "Alice",
+  "origin_server_ts": 1700000000000
+}
+```
+
 ```typescript title="src/parse-message.test.ts" lineNumbers
 import { describe, it, expect } from "vitest";
+import textMessage from "../fixtures/text-message.json";
 import { MatrixAdapter } from "./adapter";
 
 const adapter = new MatrixAdapter({
@@ -172,16 +188,7 @@ const adapter = new MatrixAdapter({
 
 describe("parseMessage", () => {
   it("parses a plain text message", () => {
-    const raw = {
-      event_id: "$evt1",
-      room_id: "!room1:matrix.org",
-      body: "Hello world",
-      sender: "@alice:matrix.org",
-      sender_display_name: "Alice",
-      origin_server_ts: 1700000000000,
-    };
-
-    const message = adapter.parseMessage(raw);
+    const message = adapter.parseMessage(textMessage);
     expect(message.text).toBe("Hello world");
     expect(message.author.userId).toBe("@alice:matrix.org");
     expect(message.author.isBot).toBe(false);
@@ -446,22 +453,9 @@ Cover these flows in your integration tests:
 | Self-message filtering | Messages from the bot itself are ignored |
 | DM flow | Direct messages are detected and routed correctly |
 
-## Recording and replay tests (advanced)
+## Replay webhook fixtures
 
-To debug production issues, you can record webhook interactions and replay them as test fixtures. The recording tooling lives in the Chat SDK repo's `examples/nextjs-chat` app, and the `pnpm recording:*` commands run from there.
-
-1. Enable recording by setting `RECORDING_ENABLED=true` in your deployed environment. Recordings are tagged with the current git SHA.
-
-2. Interact with the bot. Each message you send, button you click, and reaction you add is recorded.
-
-3. Export the recordings:
-
-```sh title="Terminal"
-pnpm recording:list
-pnpm recording:export session-<id>
-```
-
-4. Create test fixtures by extracting webhook payloads from the exported recording and saving them as JSON:
+To reproduce a webhook interaction in a test, save the payloads as a JSON fixture. Remove credentials and replace identifying data before saving the file. Keep user and thread IDs consistent across events.
 
 ```json title="fixtures/replay/matrix-mention.json"
 {
@@ -472,7 +466,7 @@ pnpm recording:export session-<id>
 }
 ```
 
-5. Write replay tests that use the fixtures in your test context:
+Pass each payload to `sendWebhook` in the order it arrived:
 
 ```typescript title="src/replay.test.ts" lineNumbers
 import { describe, it, expect } from "vitest";
@@ -480,7 +474,7 @@ import fixture from "../fixtures/replay/matrix-mention.json";
 import { createMatrixTestContext } from "./test-utils";
 
 describe("replay: mention flow", () => {
-  it("handles recorded mention interaction", async () => {
+  it("handles a mention and follow-up", async () => {
     const ctx = createMatrixTestContext({
       onMention: async (thread) => {
         await thread.subscribe();

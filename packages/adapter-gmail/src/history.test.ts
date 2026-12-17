@@ -123,6 +123,7 @@ describe("Gmail thread history", () => {
 
   it("does not infer recipient trust from mailbox privacy", async () => {
     const { adapter, fetch, threadId } = fixture();
+    expect(adapter.hasMixedThreadHistory).toBe(true);
     await expect(adapter.fetchThread(threadId)).resolves.toMatchObject({
       id: threadId,
       channelId: adapter.channelIdFromThreadId(threadId),

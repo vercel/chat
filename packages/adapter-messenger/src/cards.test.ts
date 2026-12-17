@@ -270,15 +270,13 @@ describe("Messenger cards", () => {
           ],
         };
         const result = cardToMessenger(card);
-        expect(result.type).toBe("template");
-        if (
-          result.type === "template" &&
-          result.payload.template_type === "generic"
-        ) {
-          expect(result.payload.elements[0].image_url).toBe(
-            "https://example.com/product.jpg"
-          );
-        }
+        expect(result).toMatchObject({
+          type: "template",
+          payload: {
+            template_type: "generic",
+            elements: [{ image_url: "https://example.com/product.jpg" }],
+          },
+        });
       });
 
       it("includes subtitle in generic template", () => {
@@ -294,14 +292,13 @@ describe("Messenger cards", () => {
           ],
         };
         const result = cardToMessenger(card);
-        if (
-          result.type === "template" &&
-          result.payload.template_type === "generic"
-        ) {
-          expect(result.payload.elements[0].subtitle).toBe(
-            "Your order is ready"
-          );
-        }
+        expect(result).toMatchObject({
+          type: "template",
+          payload: {
+            template_type: "generic",
+            elements: [{ subtitle: "Your order is ready" }],
+          },
+        });
       });
 
       it("supports link buttons as web_url type", () => {
@@ -322,16 +319,23 @@ describe("Messenger cards", () => {
           ],
         };
         const result = cardToMessenger(card);
-        expect(result.type).toBe("template");
-        if (
-          result.type === "template" &&
-          result.payload.template_type === "generic"
-        ) {
-          expect(result.payload.elements[0].buttons?.[0].type).toBe("web_url");
-          expect(result.payload.elements[0].buttons?.[0].url).toBe(
-            "https://example.com/docs"
-          );
-        }
+        expect(result).toMatchObject({
+          type: "template",
+          payload: {
+            template_type: "generic",
+            elements: [
+              {
+                buttons: [
+                  {
+                    type: "web_url",
+                    title: "View Docs",
+                    url: "https://example.com/docs",
+                  },
+                ],
+              },
+            ],
+          },
+        });
       });
 
       it("mixes postback and web_url buttons", () => {
@@ -353,14 +357,28 @@ describe("Messenger cards", () => {
           ],
         };
         const result = cardToMessenger(card);
-        if (
-          result.type === "template" &&
-          result.payload.template_type === "generic"
-        ) {
-          expect(result.payload.elements[0].buttons).toHaveLength(2);
-          expect(result.payload.elements[0].buttons?.[0].type).toBe("postback");
-          expect(result.payload.elements[0].buttons?.[1].type).toBe("web_url");
-        }
+        expect(result).toMatchObject({
+          type: "template",
+          payload: {
+            template_type: "generic",
+            elements: [
+              {
+                buttons: [
+                  {
+                    type: "postback",
+                    title: "Do Action",
+                    payload: 'chat:{"a":"action1"}',
+                  },
+                  {
+                    type: "web_url",
+                    title: "Learn More",
+                    url: "https://example.com",
+                  },
+                ],
+              },
+            ],
+          },
+        });
       });
     });
 
@@ -543,13 +561,21 @@ describe("Messenger cards", () => {
           ],
         };
         const result = cardToMessenger(card);
-        expect(result.type).toBe("template");
-        if (
-          result.type === "template" &&
-          result.payload.template_type === "generic"
-        ) {
-          expect(result.payload.elements[0].buttons).toHaveLength(3);
-        }
+        expect(result).toMatchObject({
+          type: "template",
+          payload: {
+            template_type: "generic",
+            elements: [
+              {
+                buttons: [
+                  { title: "One" },
+                  { title: "Two" },
+                  { title: "Three" },
+                ],
+              },
+            ],
+          },
+        });
       });
 
       it("truncates button titles longer than 20 chars", () => {
@@ -744,14 +770,23 @@ describe("Messenger cards", () => {
           ],
         };
         const result = cardToMessenger(card);
-        expect(result.type).toBe("template");
-        if (
-          result.type === "template" &&
-          result.payload.template_type === "generic"
-        ) {
-          expect(result.payload.elements[0].buttons).toHaveLength(1);
-          expect(result.payload.elements[0].buttons?.[0].title).toBe("Nested");
-        }
+        expect(result).toMatchObject({
+          type: "template",
+          payload: {
+            template_type: "generic",
+            elements: [
+              {
+                buttons: [
+                  {
+                    type: "postback",
+                    title: "Nested",
+                    payload: 'chat:{"a":"nested"}',
+                  },
+                ],
+              },
+            ],
+          },
+        });
       });
     });
   });
@@ -843,16 +878,22 @@ describe("Messenger cards", () => {
           ],
         };
         const result = cardToMessenger(card);
-        if (
-          result.type === "template" &&
-          result.payload.template_type === "generic"
-        ) {
-          const button = result.payload.elements[0].buttons?.[0];
-          expect(button?.type).toBe("postback");
-          expect(button?.payload).toBe(
-            encodeMessengerCallbackData("action_id", "action_value")
-          );
-        }
+        expect(result).toMatchObject({
+          type: "template",
+          payload: {
+            template_type: "generic",
+            elements: [
+              {
+                buttons: [
+                  {
+                    type: "postback",
+                    payload: 'chat:{"a":"action_id","v":"action_value"}',
+                  },
+                ],
+              },
+            ],
+          },
+        });
       });
 
       it("encodes button id without value when value is undefined", () => {
@@ -867,13 +908,19 @@ describe("Messenger cards", () => {
           ],
         };
         const result = cardToMessenger(card);
-        if (
-          result.type === "template" &&
-          result.payload.template_type === "generic"
-        ) {
-          const button = result.payload.elements[0].buttons?.[0];
-          expect(button?.payload).toBe(encodeMessengerCallbackData("just_id"));
-        }
+        expect(result).toMatchObject({
+          type: "template",
+          payload: {
+            template_type: "generic",
+            elements: [
+              {
+                buttons: [
+                  { type: "postback", payload: 'chat:{"a":"just_id"}' },
+                ],
+              },
+            ],
+          },
+        });
       });
     });
   });

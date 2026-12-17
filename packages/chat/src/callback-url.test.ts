@@ -519,6 +519,51 @@ describe("createCallbackReceipt / readCallbackReceipt", () => {
     expect(state.delete).not.toHaveBeenCalled();
     expect(state.cache.has(key("forged"))).toBe(true);
   });
+
+  it("round-trips value and values and strips prototype-pollution keys", async () => {
+    const rawValues = JSON.parse(
+      '{"__proto__":"bad","constructor":"bad","region":"iad1","notes":"ship it"}'
+    ) as Record<string, string>;
+    const nonce = await createCallbackReceipt(state, {
+      ...receipt,
+      value: "prod",
+      values: rawValues,
+    });
+
+    const loaded = await readCallbackReceipt(state, nonce, { url, threadId });
+    expect(loaded).toEqual({
+      ...receipt,
+      value: "prod",
+      values: { region: "iad1", notes: "ship it" },
+    });
+    expect(Object.hasOwn(loaded?.values ?? {}, "__proto__")).toBe(false);
+    expect(Object.hasOwn(loaded?.values ?? {}, "constructor")).toBe(false);
+  });
+
+  it("omits empty values objects on storage and rejects malformed stored value/values", async () => {
+    const emptyNonce = await createCallbackReceipt(state, {
+      ...receipt,
+      values: {},
+    });
+    const loaded = await readCallbackReceipt(state, emptyNonce, {
+      url,
+      threadId,
+    });
+    expect(loaded).toEqual(receipt);
+    expect("values" in (loaded ?? {})).toBe(false);
+
+    const badValueNonce = "0f8fad5b-d9cb-469f-a165-708677289501";
+    state.cache.set(key(badValueNonce), { ...receipt, value: 42 });
+    await expect(
+      readCallbackReceipt(state, badValueNonce, { url, threadId })
+    ).resolves.toBeNull();
+
+    const badValuesNonce = "0f8fad5b-d9cb-469f-a165-708677289502";
+    state.cache.set(key(badValuesNonce), { ...receipt, values: { a: 1 } });
+    await expect(
+      readCallbackReceipt(state, badValuesNonce, { url, threadId })
+    ).resolves.toBeNull();
+  });
 });
 
 describe("isCallbackReceiptNonce", () => {

@@ -294,7 +294,11 @@ Linear has four thread variants:
 | Agent session on issue | App-actor session attached to an issue | `linear:{issueId}:s:{agentSessionId}` |
 | Agent session on comment thread | App-actor session attached to a comment thread | `linear:{issueId}:c:{commentId}:s:{agentSessionId}` |
 
-When a user writes a comment, the bot replies within the same comment thread.
+A reply keeps its own `message.id` and shares the root comment's `message.threadId`.
+
+## Streaming comments
+
+When you stream a comment, Chat SDK posts `"..."` and edits that comment as text arrives. Set `fallbackStreamingPlaceholderText` on `Chat` to customize the placeholder. Set it to `null` to wait for text before posting. If the stream ends without text and the placeholder is disabled, the adapter throws a `ValidationError` without posting a comment.
 
 ## Reactions
 
@@ -380,6 +384,8 @@ LINEAR_API_URL=...
 | Ephemeral messages | No |
 
 ### Message history
+
+`fetchMessages()` returns the most recent messages by default. Set `direction: "forward"` to start with the oldest messages. Pass `nextCursor` as `cursor` on the next call and keep the same direction. Each page lists messages from oldest to newest. In a comment thread, the root counts toward `limit` and appears only once.
 
 For agent-session threads, `fetchMessages()` throws a `ValidationError` if the session has no associated issue or its issue ID does not match the issue ID in the thread ID. The adapter checks this before fetching session comments or activities.
 

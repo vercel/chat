@@ -1,0 +1,39 @@
+---
+title: Build a bot for Messenger
+description: "Offer showtimes in a Messenger card and send the right booking link when someone picks a time."
+date: "2026-05-08"
+version: "4.28.1"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/messenger%404.28.1
+---
+
+Someone messages your Facebook Page asking about Friday's concert. There are two shows. With the new Messenger adapter, your bot can offer both times as buttons and send the ticket link for the one they pick.
+
+Subscribe your Page to `messages` and `messaging_postbacks`. With the Messenger adapter configured on `bot`, post a card for the two shows:
+
+```ts
+import { Actions, Button, Card } from "chat";
+
+bot.onDirectMessage(async (thread) => {
+  const times = Actions([
+    Button({ id: "show", label: "6 PM", value: "early" }),
+    Button({ id: "show", label: "9 PM", value: "late" }),
+  ]);
+  const card = Card({ title: "Friday shows", children: [times] });
+  await thread.post(card);
+});
+```
+
+The title and buttons become a Messenger Generic Template. When the fan taps **9 PM**, Messenger sends a postback. The adapter turns it into a `show` action with the value `late`.
+
+Both buttons share an action ID, so one handler can send either link. Here `ticketLinks` holds your two booking URLs:
+
+```ts
+bot.onAction("show", async ({ thread, value }) => {
+  if (!thread || (value !== "early" && value !== "late")) return;
+  await thread.post(ticketLinks[value]);
+});
+```
+
+You can change the labels to **Matinee** and **Evening** without changing the handler. It reads the button value, not the text the fan sees.
+
+See [which cards Messenger renders as interactive messages](/adapters/official/messenger#interactive-messages) and when it falls back to text.

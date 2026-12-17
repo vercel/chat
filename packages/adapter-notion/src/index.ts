@@ -1082,7 +1082,7 @@ export class NotionAdapter
     while (pages < MAX_FETCH_PAGES) {
       const params = new URLSearchParams({
         block_id: decoded.pageId,
-        page_size: String(pageSize),
+        page_size: options.singleNativePage ? "100" : String(pageSize),
       });
       if (cursor) {
         params.set("start_cursor", cursor);
@@ -1091,6 +1091,10 @@ export class NotionAdapter
       const list = await this.apiFetch<NotionCommentListResponse>(
         `/comments?${params}`
       );
+      // A partial oldest-first page doesn't contain the newest comments.
+      if (options.singleNativePage && list.has_more) {
+        return { messages: [] };
+      }
       pages += 1;
       collected.push(...filterDiscussion(list.results));
 

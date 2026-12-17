@@ -1,4 +1,4 @@
-import { getAdapterConnectSpec } from "../catalog/index.js";
+import { frameworks } from "../frameworks.js";
 import type { ProjectConfig } from "../types.js";
 
 const hasAdapter = (config: ProjectConfig, slug: string): boolean =>
@@ -9,7 +9,7 @@ const connectSection = (config: ProjectConfig): string => {
     return "";
   }
   const connectAdapters = config.platformAdapters.flatMap((adapter) => {
-    const connect = getAdapterConnectSpec(adapter.slug);
+    const connect = adapter.vercelConnect;
     return connect ? [{ adapter, connect }] : [];
   });
   const [first] = connectAdapters;
@@ -51,7 +51,7 @@ const connectSection = (config: ProjectConfig): string => {
     "",
     "```bash",
     "vercel link",
-    "vercel env pull .env.local",
+    `vercel env pull ${frameworks[config.framework].env}`,
     "```",
     "",
     `${step + 1}. Set each connector UID (for example \`${exampleVar}\`) and any listed native webhook verification secrets in your environment.`,
@@ -81,10 +81,8 @@ const webhookSetupInstruction = (config: ProjectConfig): string => {
   const forwarded: string[] = [];
   const native: string[] = [];
   for (const adapter of config.platformAdapters) {
-    const connect = config.useConnect
-      ? getAdapterConnectSpec(adapter.slug)
-      : undefined;
-    if (connect && connect.inbound !== "native") {
+    const connect = config.useConnect ? adapter.vercelConnect : undefined;
+    if (connect?.inbound === "connect-triggers") {
       forwarded.push(adapter.name);
     } else {
       native.push(adapter.name);
@@ -121,5 +119,23 @@ const webhookLines = (config: ProjectConfig): string[] => {
  * @returns Markdown README contents.
  */
 export function generateReadme(config: ProjectConfig): string {
-  return `# ${config.name}\n\n${config.description || "A chat bot built with Chat SDK."}\n\n## Getting Started\n\n1. Copy the example environment file and fill in your credentials:\n\n\`\`\`bash\ncp .env.example .env.local\n\`\`\`\n\n2. Start the dev server:\n\n\`\`\`bash\n${config.packageManager} run dev\n\`\`\`\n\n3. ${webhookSetupInstruction(config)}\n\n${connectSection(config)}## Endpoints\n\n${webhookLines(config).join("\n")}\n\n## Project Structure\n\n\`\`\`\nsrc/\n  lib/bot.ts                              Bot configuration and handlers\n  app/api/webhooks/[platform]/route.ts    Webhook endpoint for platform adapters\n  app/api/chat/route.ts                   Web adapter endpoint when selected\n.env.example                              Required environment variables\n\`\`\`\n\n## Scripts\n\n| Command | Description |\n| --- | --- |\n| \`${config.packageManager} run dev\` | Start the development server |\n| \`${config.packageManager} run build\` | Create a production build |\n| \`${config.packageManager} run start\` | Start the production server |\n| \`${config.packageManager} run typecheck\` | Type-check the project |\n\n## Learn More\n\n- [Chat SDK Documentation](https://chat-sdk.dev/docs)\n- [Adapter Setup Guides](https://chat-sdk.dev/adapters)\n- [GitHub Repository](https://github.com/vercel/chat)\n`;
+  const spec = frameworks[config.framework];
+  const structure = [
+    `${spec.bot}    Bot configuration and handlers`,
+    `${spec.webhook}    Webhook endpoint for platform adapters`,
+  ];
+  if (hasAdapter(config, "web")) {
+    structure.push(
+      `${spec.web}    Web chat endpoint`,
+      `${spec.auth}    Replace with your authentication logic`
+    );
+  }
+  if (hasAdapter(config, "discord")) {
+    structure.push(`${spec.discord}    Discord Gateway listener`);
+  }
+  const connect = connectSection(config);
+  const setup = connect
+    ? "Follow the Vercel Connect instructions below and fill in any remaining values from `.env.example`."
+    : `Copy the example environment file and fill in your credentials:\n\n\`\`\`bash\ncp .env.example ${spec.env}\n\`\`\``;
+  return `# ${config.name}\n\n${config.description || "A chat bot built with Chat SDK."}\n\n## Getting Started\n\n1. ${setup}\n\n2. Start the dev server:\n\n\`\`\`bash\n${config.packageManager} run dev\n\`\`\`\n\n3. ${webhookSetupInstruction(config)}\n\n${connect}## Endpoints\n\n${webhookLines(config).join("\n")}\n\n## Project Structure\n\n\`\`\`\n${structure.join("\n")}\n.env.example    Required environment variables\n\`\`\`\n\n## Scripts\n\n| Command | Description |\n| --- | --- |\n| \`${config.packageManager} run dev\` | Start the development server |\n| \`${config.packageManager} run build\` | Create a production build |\n| \`${config.packageManager} run start\` | Start the production server |\n| \`${config.packageManager} run typecheck\` | Type-check the project |\n\n## Learn More\n\n- [Chat SDK Documentation](https://chat-sdk.dev/docs)\n- [Adapter Setup Guides](https://chat-sdk.dev/adapters)\n- [GitHub Repository](https://github.com/vercel/chat)\n`;
 }

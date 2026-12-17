@@ -1,4 +1,12 @@
 {
   "title": "AI",
-  "pages": ["index", "ai-sdk-tools", "to-ai-messages", "tanstack-ai", "types"]
+  "pages": [
+    "index",
+    "ai-sdk-tools",
+    "decision-filters",
+    "to-ai-messages",
+    "generative-ui",
+    "tanstack-ai",
+    "types"
+  ]
 }

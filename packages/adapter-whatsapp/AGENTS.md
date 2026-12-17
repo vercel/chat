@@ -40,7 +40,7 @@ packages/adapter-whatsapp/
 │   ├── markdown.test.ts
 │   ├── subclass.test-d.ts   # type tests for the protected subclassing surface
 │   └── types.ts             # Cloud API typings
-├── sample-messages.md       # captured Cloud API webhook events
+├── fixtures/               # webhook payloads for regression tests
 ├── CHANGELOG.md
 ├── package.json
 ├── tsconfig.json
@@ -373,8 +373,7 @@ completes. There is no post-then-edit mode.
   a recorded webhook session, including a status event. The adapter
   drops a status when `onStatus` is not set.
 
-When you add support for a new event subtype, capture a fresh fixture
-in `sample-messages.md`.
+When you add a new event subtype, use a sanitized fixture in a regression test.
 
 ## Coding conventions
 
@@ -408,4 +407,4 @@ AGENTS.md edits don't need one.
 - README: [`packages/adapter-whatsapp/README.md`](README.md)
 - Shared error/utility helpers: [`packages/adapter-shared/src/index.ts`](../adapter-shared/src/index.ts)
 - Core Adapter contract: [`packages/chat/src/types.ts`](../chat/src/types.ts)
-- Sample webhook payloads: [`packages/adapter-whatsapp/sample-messages.md`](sample-messages.md)
+- Webhook fixtures: [`fixtures/`](fixtures/)

@@ -16,6 +16,7 @@ const CALLBACK_RECEIPT_KEY_PREFIX = "chat:callback-receipt:";
 const CALLBACK_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const CALLBACK_RECEIPT_NONCE_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const RESERVED_VALUE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 interface StoredCallback {
   actionId: string;
@@ -38,7 +39,7 @@ interface CallbackScope {
 /**
  * Server-side record of a button click that Chat POSTed to a callback URL.
  * Built from the adapter-verified action event, never from the POST body, so
- * the receiver can trust who clicked and which button.
+ * the receiver can trust who clicked, which button, and any card input values.
  */
 export interface CallbackReceipt {
   actionId: string;
@@ -46,6 +47,10 @@ export interface CallbackReceipt {
   threadId?: string;
   url: string;
   user: { id: string; name?: string };
+  /** Original button `value` (before callback tokenization), when set. */
+  value?: string;
+  /** Verified values of inputs on the card at click time, keyed by input ID. */
+  values?: Record<string, string>;
 }
 
 export function encodeCallbackValue(token: string): string {
@@ -209,12 +214,42 @@ export async function createCallbackReceipt(
   receipt: CallbackReceipt
 ): Promise<string> {
   const nonce = crypto.randomUUID();
+  let stored: CallbackReceipt = receipt;
+  if (receipt.values !== undefined) {
+    const cleanValues: Record<string, string> = {};
+    for (const [key, entry] of Object.entries(receipt.values)) {
+      if (!RESERVED_VALUE_KEYS.has(key) && typeof entry === "string") {
+        cleanValues[key] = entry;
+      }
+    }
+    const { values: _values, ...rest } = receipt;
+    stored =
+      Object.keys(cleanValues).length > 0
+        ? { ...rest, values: cleanValues }
+        : rest;
+  }
   await stateAdapter.set(
     `${CALLBACK_RECEIPT_KEY_PREFIX}${nonce}`,
-    receipt,
+    stored,
     CALLBACK_RECEIPT_TTL_MS
   );
   return nonce;
+}
+
+function sanitizeStringRecord(value: unknown): Record<string, string> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const clean: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry !== "string") {
+      return null;
+    }
+    if (!RESERVED_VALUE_KEYS.has(key)) {
+      clean[key] = entry;
+    }
+  }
+  return clean;
 }
 
 function isCallbackReceipt(value: unknown): value is CallbackReceipt {
@@ -229,6 +264,9 @@ function isCallbackReceipt(value: unknown): value is CallbackReceipt {
     (receipt.threadId === undefined || typeof receipt.threadId === "string") &&
     (receipt.messageId === undefined ||
       typeof receipt.messageId === "string") &&
+    (receipt.value === undefined || typeof receipt.value === "string") &&
+    (receipt.values === undefined ||
+      sanitizeStringRecord(receipt.values) !== null) &&
     !!user &&
     typeof user === "object" &&
     typeof user.id === "string" &&
@@ -272,7 +310,24 @@ export async function readCallbackReceipt(
   ) {
     return null;
   }
-  return receipt;
+  if (receipt.values === undefined) {
+    return receipt;
+  }
+  const values = sanitizeStringRecord(receipt.values);
+  return values && Object.keys(values).length > 0
+    ? { ...receipt, values }
+    : {
+        actionId: receipt.actionId,
+        url: receipt.url,
+        user: receipt.user,
+        ...(receipt.threadId !== undefined
+          ? { threadId: receipt.threadId }
+          : {}),
+        ...(receipt.messageId !== undefined
+          ? { messageId: receipt.messageId }
+          : {}),
+        ...(receipt.value !== undefined ? { value: receipt.value } : {}),
+      };
 }
 
 export async function deleteCallbackReceipt(

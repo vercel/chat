@@ -4,6 +4,8 @@ export default defineProject({
   test: {
     globals: true,
     environment: "node",
+    // Keep each file's globals isolated without forking a process per file.
+    pool: "threads",
     testTimeout: 30_000,
     coverage: {
       provider: "v8",

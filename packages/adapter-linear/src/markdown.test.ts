@@ -1,59 +1,11 @@
+import { markdownParserContract } from "@chat-adapter/tests";
 import { describe, expect, it } from "vitest";
 import { LinearFormatConverter } from "./markdown";
 
 describe("LinearFormatConverter", () => {
   const converter = new LinearFormatConverter();
 
-  describe("toAst", () => {
-    it("preserves formatting, links, code, and lists in inbound markdown", () => {
-      const ast = converter.toAst(
-        "**bold** _italic_ [link](https://example.com)\n\n```ts\ncode\n```\n\n- ~~removed~~"
-      );
-      expect(ast).toMatchObject({
-        type: "root",
-        children: [
-          {
-            type: "paragraph",
-            children: [
-              { type: "strong", children: [{ type: "text", value: "bold" }] },
-              { type: "text", value: " " },
-              {
-                type: "emphasis",
-                children: [{ type: "text", value: "italic" }],
-              },
-              { type: "text", value: " " },
-              {
-                type: "link",
-                url: "https://example.com",
-                children: [{ type: "text", value: "link" }],
-              },
-            ],
-          },
-          { type: "code", lang: "ts", value: "code" },
-          {
-            type: "list",
-            ordered: false,
-            children: [
-              {
-                type: "listItem",
-                children: [
-                  {
-                    type: "paragraph",
-                    children: [
-                      {
-                        type: "delete",
-                        children: [{ type: "text", value: "removed" }],
-                      },
-                    ],
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      });
-    });
-  });
+  markdownParserContract({ name: "linear", converter });
 
   describe("fromAst", () => {
     it("should stringify a simple AST", () => {

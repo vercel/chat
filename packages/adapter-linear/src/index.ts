@@ -66,6 +66,8 @@ import {
   assertAgentSessionThread,
   calculateExpiry,
   getUserNameFromProfileUrl,
+  linearPageArgs,
+  nextLinearCursor,
   renderMessageToLinearMarkdown,
 } from "./utils";
 
@@ -1531,13 +1533,6 @@ export class LinearAdapter
       return;
     }
 
-    // Determine thread: use parentId as root if it's a reply, otherwise this comment is the root
-    const rootCommentId = data.parentId || data.id;
-    const threadId = this.encodeThreadId({
-      issueId: data.issueId,
-      commentId: rootCommentId,
-    });
-
     const comment: LinearCommentData = {
       body: data.body,
       createdAt: data.createdAt,
@@ -1563,7 +1558,7 @@ export class LinearAdapter
       organizationId: payload.organizationId,
     });
 
-    this.chat.processMessage(this, threadId, message, options);
+    this.chat.processMessage(this, message.threadId, message, options);
   }
 
   /**
@@ -2091,7 +2086,7 @@ export class LinearAdapter
 
   /**
    * Stream text/chunk as a comment.
-   * It posts an initial comment immediately, then edits that comment as new chunks arrive.
+   * Post a placeholder or wait for text, then edit the same comment.
    */
   protected async streamAsComment(
     threadId: string,
@@ -2099,11 +2094,14 @@ export class LinearAdapter
     options?: StreamOptions
   ): Promise<RawMessage<LinearRawMessage>> {
     const intervalMs = options?.updateIntervalMs ?? 500;
-    let rawMessage: RawMessage<LinearRawMessage> | null =
-      await this.postMessage(threadId, "...");
-    let threadIdForEdits = rawMessage.threadId || threadId;
+    const { fallbackStreamingPlaceholderText: placeholder = "..." } =
+      options ?? {};
+    let rawMessage =
+      placeholder === null
+        ? null
+        : await this.postMessage(threadId, placeholder);
     const renderer = new StreamingMarkdownRenderer();
-    let lastEditContent = "...";
+    let lastEditContent = placeholder ?? "";
     let stopped = false;
     let pendingEdit: Promise<void> | null = null;
     let timerId: ReturnType<typeof setTimeout> | null = null;
@@ -2120,15 +2118,14 @@ export class LinearAdapter
       }
 
       const content = renderer.render();
-      if (content !== lastEditContent) {
+      if (content.trim() && content !== lastEditContent) {
         try {
           rawMessage = await this.updateComment(
-            threadIdForEdits,
+            rawMessage.threadId || threadId,
             rawMessage.id,
             { markdown: content }
           );
           lastEditContent = content;
-          threadIdForEdits = rawMessage.threadId || threadIdForEdits;
         } catch (error) {
           this.logger.warn("Linear fallback stream edit failed", { error });
         }
@@ -2139,7 +2136,9 @@ export class LinearAdapter
       }
     };
 
-    scheduleNextEdit();
+    if (rawMessage) {
+      scheduleNextEdit();
+    }
 
     try {
       for await (const chunk of textStream) {
@@ -2147,6 +2146,19 @@ export class LinearAdapter
           renderer.push(chunk);
         } else if (chunk.type === "markdown_text") {
           renderer.push(chunk.text);
+        } else {
+          continue;
+        }
+
+        if (!rawMessage) {
+          const content = renderer.render();
+          if (content.trim()) {
+            rawMessage = await this.postMessage(threadId, {
+              markdown: content,
+            });
+            lastEditContent = content;
+            scheduleNextEdit();
+          }
         }
       }
     } finally {
@@ -2161,10 +2173,23 @@ export class LinearAdapter
     }
 
     const finalContent = renderer.finish();
-    if (finalContent !== lastEditContent && rawMessage) {
-      rawMessage = await this.updateComment(threadIdForEdits, rawMessage.id, {
-        markdown: finalContent,
-      });
+    if (!rawMessage) {
+      if (!finalContent.trim()) {
+        throw new ValidationError(
+          "linear",
+          "Linear comment streaming requires text content"
+        );
+      }
+      return await this.postMessage(threadId, { markdown: finalContent });
+    }
+    if (finalContent.trim() && finalContent !== lastEditContent) {
+      return await this.updateComment(
+        rawMessage.threadId || threadId,
+        rawMessage.id,
+        {
+          markdown: finalContent,
+        }
+      );
     }
 
     return rawMessage;
@@ -2233,39 +2258,23 @@ export class LinearAdapter
       );
     }
 
-    const childrenConnection = await linear.comments({
-      filter: {
-        parent: { id: { eq: rootComment.id } },
-      },
-      ...(options?.direction === "forward"
-        ? {
-            first: options?.limit ?? 50,
-          }
-        : {
-            last: options?.limit ?? 50,
-          }),
-    });
-
-    const comments = [rootComment, ...childrenConnection.nodes];
-    const [messages, signals] = await Promise.all([
-      this.commentsToMessages(comments, issueId, agentSession.id),
-      this.fetchActivitySignalsByComment(
-        agentSession,
-        comments.map((comment) => comment.id)
-      ),
-    ]);
-    for (const { raw } of messages) {
+    const page = await this.fetchCommentPage(
+      issueId,
+      rootComment.id,
+      options,
+      agentSession.id
+    );
+    const signals = await this.fetchActivitySignalsByComment(
+      agentSession,
+      page.messages.map((message) => message.id)
+    );
+    for (const { raw } of page.messages) {
       if (raw.kind === "agent_session_comment") {
         raw.agentActivitySignal = signals.get(raw.comment.id);
       }
     }
 
-    return {
-      messages,
-      nextCursor: childrenConnection.pageInfo.hasNextPage
-        ? (childrenConnection.pageInfo.endCursor ?? undefined)
-        : undefined,
-    };
+    return page;
   }
 
   protected async fetchActivitySignalsByComment(
@@ -2296,18 +2305,9 @@ export class LinearAdapter
     issueId: string,
     options?: FetchOptions
   ): Promise<FetchResult<LinearRawMessage>> {
-    const forward = options?.direction === "forward";
-    const activitiesConnection = await agentSession.activities({
-      ...(forward
-        ? {
-            first: options?.limit ?? 50,
-            ...(options?.cursor ? { after: options.cursor } : {}),
-          }
-        : {
-            last: options?.limit ?? 50,
-            ...(options?.cursor ? { before: options.cursor } : {}),
-          }),
-    });
+    const activitiesConnection = await agentSession.activities(
+      linearPageArgs(options)
+    );
     const activities = [...activitiesConnection.nodes].sort(
       (first, second) => first.createdAt.getTime() - second.createdAt.getTime()
     );
@@ -2344,17 +2344,9 @@ export class LinearAdapter
         });
       })
     );
-    const pageInfo = activitiesConnection.pageInfo;
-    let cursor: string | undefined;
-    if (forward && pageInfo.hasNextPage) {
-      cursor = pageInfo.endCursor ?? undefined;
-    } else if (!forward && pageInfo.hasPreviousPage) {
-      cursor = pageInfo.startCursor ?? undefined;
-    }
-
     return {
       messages,
-      nextCursor: cursor,
+      nextCursor: nextLinearCursor(activitiesConnection.pageInfo, options),
     };
   }
 
@@ -2366,21 +2358,17 @@ export class LinearAdapter
     options?: FetchOptions
   ): Promise<FetchResult<LinearRawMessage>> {
     const issue = await this.getClient().issue(issueId);
-    const commentsConnection = await issue.comments({
-      first: options?.limit ?? 50,
+    const connection = await issue.comments({
+      filter: { parent: { null: true } },
+      ...linearPageArgs(options),
     });
-
-    const messages = await this.commentsToMessages(
-      commentsConnection.nodes,
-      issueId,
-      undefined
-    );
-
     return {
-      messages,
-      nextCursor: commentsConnection.pageInfo.hasNextPage
-        ? (commentsConnection.pageInfo.endCursor ?? undefined)
-        : undefined,
+      messages: await this.commentsToMessages(
+        connection.nodes,
+        issueId,
+        undefined
+      ),
+      nextCursor: nextLinearCursor(connection.pageInfo, options),
     };
   }
 
@@ -2392,8 +2380,6 @@ export class LinearAdapter
     commentId: string,
     options?: FetchOptions
   ): Promise<FetchResult<LinearRawMessage>> {
-    const linear = this.getClient();
-
     const ownershipError = new ValidationError(
       "linear",
       "Comment does not belong to this issue"
@@ -2408,37 +2394,34 @@ export class LinearAdapter
       throw ownershipError;
     }
 
-    // Get the children (replies) of the root comment
-    const childrenConnection = await linear.comments({
+    return await this.fetchCommentPage(
+      rootComment.issueId,
+      rootComment.id,
+      options
+    );
+  }
+
+  private async fetchCommentPage(
+    issueId: string,
+    rootId: string,
+    options?: FetchOptions,
+    agentSessionId?: string
+  ): Promise<FetchResult<LinearRawMessage>> {
+    // Page the root and replies together so the root counts toward the limit
+    // and appears only once, even for one-message pages.
+    const connection = await this.getClient().comments({
       filter: {
-        parent: { id: { eq: commentId } },
+        or: [{ id: { eq: rootId } }, { parent: { id: { eq: rootId } } }],
       },
-      ...(options?.direction === "forward"
-        ? {
-            first: options?.limit ?? 50,
-          }
-        : {
-            last: options?.limit ?? 50,
-          }),
+      ...linearPageArgs(options),
     });
-
-    // Include the root comment as the first message, then its children
-    const rootMessages = await this.commentsToMessages(
-      [rootComment],
-      rootComment.issueId,
-      undefined
-    );
-    const childMessages = await this.commentsToMessages(
-      childrenConnection.nodes,
-      rootComment.issueId,
-      undefined
-    );
-
     return {
-      messages: [...rootMessages, ...childMessages],
-      nextCursor: childrenConnection.pageInfo.hasNextPage
-        ? (childrenConnection.pageInfo.endCursor ?? undefined)
-        : undefined,
+      messages: await this.commentsToMessages(
+        connection.nodes,
+        issueId,
+        agentSessionId
+      ),
+      nextCursor: nextLinearCursor(connection.pageInfo, options),
     };
   }
 
@@ -2452,7 +2435,9 @@ export class LinearAdapter
   ): Promise<Message<LinearRawMessage>[]> {
     const messages: Message<LinearRawMessage>[] = [];
 
-    for (const comment of comments) {
+    for (const comment of [...comments].sort(
+      (a, b) => a.createdAt.getTime() - b.createdAt.getTime()
+    )) {
       messages.push(
         await this.parseMessageFromComment(comment, issueId, agentSessionId)
       );
@@ -2593,7 +2578,7 @@ export class LinearAdapter
             })
           : this.encodeThreadId({
               issueId: raw.comment.issueId,
-              commentId: raw.comment.id,
+              commentId: raw.comment.parentId ?? raw.comment.id,
             }),
       text,
       formatted,
