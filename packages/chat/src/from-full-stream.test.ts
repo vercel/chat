@@ -2,12 +2,23 @@ import { describe, expect, it } from "vitest";
 import { fromFullStream } from "./from-full-stream";
 
 /** Helper: collect all yielded strings from the async generator. */
-async function collect(stream: AsyncIterable<string>): Promise<string> {
-  let result = "";
+async function collectTextChunks(
+  stream: ReturnType<typeof fromFullStream>
+): Promise<string[]> {
+  const result: string[] = [];
   for await (const chunk of stream) {
-    result += chunk;
+    if (typeof chunk !== "string") {
+      throw new Error("Expected only text chunks");
+    }
+    result.push(chunk);
   }
   return result;
+}
+
+async function collect(
+  stream: ReturnType<typeof fromFullStream>
+): Promise<string> {
+  return (await collectTextChunks(stream)).join("");
 }
 
 /** Helper: create an async iterable from an array of events. */
@@ -71,6 +82,46 @@ describe("fromFullStream", () => {
       expect(await collect(fromFullStream(stream))).toBe("before\n\n after");
     });
 
+    it("separates only steps with non-empty text deltas", async () => {
+      const empty = {
+        type: "text-delta",
+        text: "",
+        providerMetadata: { mock: {} },
+      };
+      const stream = events([
+        empty,
+        { type: "finish-step" },
+        { type: "text-delta", text: "first" },
+        { type: "finish-step" },
+        empty,
+        { type: "finish-step" },
+        { type: "text-delta", text: "second" },
+        { type: "finish-step" },
+        empty,
+        { type: "finish-step" },
+      ]);
+      expect(await collectTextChunks(fromFullStream(stream))).toEqual([
+        "first",
+        "\n\n",
+        "second",
+      ]);
+    });
+
+    it("ignores empty textDelta values but preserves whitespace", async () => {
+      const stream = events([
+        { type: "text-delta", textDelta: "" },
+        { type: "finish-step" },
+        { type: "text-delta", textDelta: "hello" },
+        { type: "text-delta", textDelta: " " },
+        { type: "text-delta", textDelta: "world" },
+      ]);
+      expect(await collectTextChunks(fromFullStream(stream))).toEqual([
+        "hello",
+        " ",
+        "world",
+      ]);
+    });
+
     it("handles consecutive finish-step events", async () => {
       const stream = events([
         { type: "text-delta", textDelta: "a" },
@@ -129,6 +180,21 @@ describe("fromFullStream", () => {
       expect(await collect(fromFullStream(stream))).toBe(
         "Looking.\n\nFound it."
       );
+    });
+
+    it("skips empty messages without emitting extra chunks", async () => {
+      const stream = events([
+        { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "first" },
+        { type: "TEXT_MESSAGE_END", messageId: "m1" },
+        { type: "TEXT_MESSAGE_CONTENT", messageId: "m2", delta: "" },
+        { type: "TEXT_MESSAGE_END", messageId: "m2" },
+        { type: "TEXT_MESSAGE_CONTENT", messageId: "m3", delta: "second" },
+      ]);
+      expect(await collectTextChunks(fromFullStream(stream))).toEqual([
+        "first",
+        "\n\n",
+        "second",
+      ]);
     });
 
     it("does not add trailing separator after final TEXT_MESSAGE_END", async () => {

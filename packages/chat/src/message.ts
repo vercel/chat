@@ -14,6 +14,14 @@ import type {
   MessageSubject,
 } from "./types";
 
+export function sentMessageMetadata(
+  previous?: MessageMetadata
+): MessageMetadata {
+  return previous
+    ? { dateSent: previous.dateSent, edited: true, editedAt: new Date() }
+    : { dateSent: new Date(), edited: false };
+}
+
 const adapterMap = new WeakMap<Message, Adapter>();
 
 export function setMessageAdapter(message: Message, adapter: Adapter): void {

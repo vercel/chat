@@ -102,6 +102,58 @@ describe("ThreadImpl", () => {
     });
   });
 
+  it.each([
+    "thread",
+    "channel",
+    "existing message",
+  ] as const)("preserves the send time across edits (%s)", async (source) => {
+    const adapter = createMockAdapter();
+    vi.mocked(adapter.editMessage).mockImplementation(async (threadId, id) => {
+      vi.advanceTimersByTime(1000);
+      return { id, threadId, raw: {} };
+    });
+    const thread = new ThreadImpl({
+      id: "slack:C123:1234.5678",
+      adapter,
+      channelId: "slack:C123",
+      stateAdapter: createMockState(),
+    });
+    const start = Date.UTC(2026, 0, 1);
+    vi.useFakeTimers({ now: start });
+    try {
+      const sent =
+        source === "existing message"
+          ? thread.createSentMessageFromMessage(
+              createTestMessage("msg-1", "one")
+            )
+          : await (source === "channel" ? thread.channel : thread).post("one");
+      const dateSent = new Date(sent.metadata.dateSent);
+      const firstEdit = new Date(start + 1000);
+      const lastEdit = new Date(start + 2000);
+      const edited = await sent.edit("two");
+      const final = await edited.edit("three");
+
+      expect(sent.metadata).toEqual({ dateSent, edited: false });
+      expect(edited.metadata).toEqual({
+        dateSent,
+        edited: true,
+        editedAt: firstEdit,
+      });
+      expect(final.metadata).toEqual({
+        dateSent,
+        edited: true,
+        editedAt: lastEdit,
+      });
+      expect(final.toJSON().metadata).toEqual({
+        dateSent: dateSent.toISOString(),
+        edited: true,
+        editedAt: lastEdit.toISOString(),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe("post with different message formats", () => {
     let thread: ThreadImpl;
     let mockAdapter: Adapter;

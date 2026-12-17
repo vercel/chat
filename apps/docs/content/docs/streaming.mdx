@@ -73,7 +73,7 @@ Pass `result.fullStream` or `result.textStream` to `thread.post()`. To tell whet
 
 ### Why `fullStream` over `textStream`?
 
-When AI SDK agents make tool calls between text steps, `textStream` concatenates all text without separators, producing `"hello.how are you?"` instead of `"hello.\n\nhow are you?"`. The `fullStream` contains explicit `finish-step` events that Chat SDK uses to inject paragraph breaks between steps automatically.
+When AI SDK agents make tool calls between text steps, `textStream` concatenates all text without separators, producing `"hello.how are you?"` instead of `"hello.\n\nhow are you?"`. Chat SDK uses `finish-step` events in `fullStream` to insert a paragraph break between steps that emit text. Empty text deltas don't add paragraph breaks.
 
 Both stream types are auto-detected:
 
@@ -100,7 +100,7 @@ await thread.post(
 
 Pass the stream returned by `chat()` to `thread.post()`. To stop generation when the platform cancels a reply, forward `thread.signal` to the `AbortController` you pass to `chat()`.
 
-TanStack AI streams follow the AG-UI protocol. Chat SDK extracts the text from `TEXT_MESSAGE_CONTENT` deltas and treats each `TEXT_MESSAGE_END` as a paragraph break, so when the tool loop runs several model turns their text is separated by `\n\n` (the same behavior as `finish-step` for the AI SDK). Tool call, reasoning, run, and step events are skipped.
+TanStack AI streams follow the AG-UI protocol. Chat SDK extracts non-empty `TEXT_MESSAGE_CONTENT` deltas and uses `TEXT_MESSAGE_END` to separate messages that emit text with `\n\n`. Tool call, reasoning, run, and step events are skipped.
 
 This is for text responses. A structured-output run (`chat({ ..., outputSchema, stream: true })`) streams its JSON as `TEXT_MESSAGE_CONTENT` deltas, so posting that stream would show raw JSON in the channel. Format the result yourself and post the string instead.
 
