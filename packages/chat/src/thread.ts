@@ -431,6 +431,14 @@ export class ThreadImpl<TState = Record<string, unknown>>
    * Auto-paginates lazily.
    */
   get messages(): AsyncIterable<Message> {
+    return this.iterateMessages();
+  }
+
+  /** @internal Bound SDK history reads without bypassing the state cache. */
+  iterateMessages(budget?: {
+    maxPages: number;
+    pageSize: number;
+  }): AsyncIterable<Message> {
     const adapter = this.adapter;
     const threadId = this.id;
     const threadHistory = this._threadHistory;
@@ -439,12 +447,15 @@ export class ThreadImpl<TState = Record<string, unknown>>
       async *[Symbol.asyncIterator]() {
         let cursor: string | undefined;
         let yieldedAny = false;
+        let pages = 0;
 
-        while (true) {
+        while (!budget || pages < budget.maxPages) {
           const result = await adapter.fetchMessages(threadId, {
             cursor,
             direction: "backward",
+            ...(budget && { limit: budget.pageSize, singleNativePage: true }),
           });
+          pages++;
 
           // Messages within a page are chronological (oldest first),
           // but we want newest first, so reverse the page
@@ -463,7 +474,10 @@ export class ThreadImpl<TState = Record<string, unknown>>
 
         // Fall back to cached history if adapter returned nothing
         if (!yieldedAny && threadHistory) {
-          const cached = await threadHistory.getMessages(threadId);
+          const cached = await threadHistory.getMessages(
+            threadId,
+            budget && budget.pageSize * budget.maxPages
+          );
           // Yield newest first
           for (let i = cached.length - 1; i >= 0; i--) {
             yield cached[i];

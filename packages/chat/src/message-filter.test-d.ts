@@ -19,6 +19,7 @@ interface State {
 
 declare const chat: Chat<{ slack: Adapter }, State>;
 declare const handler: MessageHandler<State>;
+declare const patternOrOptions: RegExp | MessageHandlerOptions<State>;
 
 it("accepts reusable sync and async filters with the bot's thread state", () => {
   const filter: MessageFilter<State> = async (thread) =>
@@ -53,6 +54,13 @@ it("preserves handler-only and RegExp registrations", () => {
   chat.onDirectMessage((_thread, _message, channel) => {
     expectTypeOf(channel).toEqualTypeOf<Channel<State>>();
   });
+});
+
+it("accepts a union without widening the onNewMessage parameter tuple", () => {
+  chat.onNewMessage(patternOrOptions, handler);
+  expectTypeOf<Parameters<typeof chat.onNewMessage>>().toEqualTypeOf<
+    [RegExp, MessageHandler<State>]
+  >();
 });
 
 it("requires a filter that returns a boolean or a promise of one", () => {

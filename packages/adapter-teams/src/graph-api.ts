@@ -512,6 +512,7 @@ export class TeamsGraphReader {
             rootMessage: new Message({
               id: msg.id as string,
               threadId,
+              isMention: this.mentionsBot(msg),
               text: this.extractTextFromGraphMessage(msg),
               formatted: this.deps.formatConverter.parseIncoming(
                 this.extractTextFromGraphMessage(msg)
@@ -578,6 +579,7 @@ export class TeamsGraphReader {
             rootMessage: new Message({
               id: msg.id as string,
               threadId,
+              isMention: this.mentionsBot(msg),
               text: this.extractTextFromGraphMessage(msg),
               formatted: this.deps.formatConverter.parseIncoming(
                 this.extractTextFromGraphMessage(msg)
@@ -660,8 +662,14 @@ export class TeamsGraphReader {
           });
           return null;
         }),
-      this.fetchAllChannelReplies(channelMsgParams),
+      this.fetchChannelReplies(
+        channelMsgParams,
+        direction === "backward" && options.singleNativePage
+      ),
     ]);
+    if (allReplies === null) {
+      return { messages: [] };
+    }
     const allMessages = parentMessage
       ? [parentMessage, ...allReplies]
       : allReplies;
@@ -826,21 +834,24 @@ export class TeamsGraphReader {
     return this.graphGetNextLink<GraphMessagePage>(cursor);
   }
 
-  /**
-   * Fetch all replies for a channel message, following pagination.
-   */
-  private async fetchAllChannelReplies(params: {
-    "team-id": string;
-    "channel-id": string;
-    "chatMessage-id": string;
-  }): Promise<GraphMessage[]> {
-    const allReplies: GraphMessage[] = [];
-
+  private async fetchChannelReplies(
+    params: {
+      "team-id": string;
+      "channel-id": string;
+      "chatMessage-id": string;
+    },
+    singleNativePage = false
+  ): Promise<GraphMessage[] | null> {
     const firstPage = await this.deps.graph.call(
       teams.channels.messages.replies.list,
       { ...params, $top: 50 }
     );
-    allReplies.push(...(firstPage.value || []));
+    // A partial reply list can't establish creation order across pages. Omit
+    // the entire thread, including its parent, rather than report stale history.
+    if (singleNativePage && firstPage["@odata.nextLink"]) {
+      return null;
+    }
+    const allReplies = [...(firstPage.value ?? [])];
 
     let nextLink = firstPage["@odata.nextLink"] ?? undefined;
     while (nextLink) {
@@ -992,6 +1003,20 @@ export class TeamsGraphReader {
     return [...attachments, ...images];
   }
 
+  private mentionsBot({ mentions }: GraphMessage): boolean | undefined {
+    const botId = this.deps.botId.toLowerCase();
+    if (!botId && mentions?.length) {
+      return;
+    }
+    // A missing collection is unknown. An empty collection rules out a mention.
+    return mentions?.some(({ mentioned }) => {
+      const id = (
+        mentioned?.application?.id ?? mentioned?.user?.id
+      )?.toLowerCase();
+      return id === botId || id === `28:${botId}`;
+    });
+  }
+
   private mapGraphMessages(
     graphMessages: GraphMessage[],
     threadId: string,
@@ -1007,6 +1032,7 @@ export class TeamsGraphReader {
         return new Message({
           id: msg.id as string,
           threadId,
+          isMention: this.mentionsBot(msg),
           text: this.extractTextFromGraphMessage(msg),
           formatted: this.deps.formatConverter.parseIncoming(
             this.extractTextFromGraphMessage(msg)

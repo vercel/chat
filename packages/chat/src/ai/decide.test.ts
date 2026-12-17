@@ -7,23 +7,29 @@ import {
   MockProviderV4,
 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Chat } from "../chat";
 import {
   createMockAdapter,
   createMockState,
   createTestMessage,
+  mockLogger,
 } from "../mock-adapter";
 import { ThreadImpl } from "../thread";
 import { decide } from "./index";
 
 function setup({
   isDM = false,
+  name = "slack",
   signal,
 }: {
   isDM?: boolean;
+  name?: string;
   signal?: AbortSignal;
 } = {}) {
-  const adapter = createMockAdapter();
-  const message = createTestMessage("current", "Can you elaborate?");
+  const adapter = createMockAdapter(name);
+  const message = createTestMessage("current", "Can you elaborate?", {
+    threadId: `${name}:C123:1234.5678`,
+  });
   const thread = new ThreadImpl({
     id: message.threadId,
     adapter,
@@ -191,27 +197,219 @@ describe("decide", () => {
             {
               speaker: "participant 1",
               text: first.text,
-              mentionsAssistant: false,
+              mentionsAssistant: null,
             },
             {
               speaker: "participant 1",
               text: queued.text,
-              mentionsAssistant: false,
+              mentionsAssistant: null,
             },
-            { speaker: "assistant", text: bot.text, mentionsAssistant: false },
+            { speaker: "assistant", text: bot.text, mentionsAssistant: null },
             {
               speaker: "participant 2",
               text: live.text,
-              mentionsAssistant: false,
+              mentionsAssistant: null,
             },
           ],
           current: {
             speaker: "participant 1",
             text: message.text,
-            mentionsAssistant: false,
+            mentionsAssistant: null,
           },
         },
       },
+    ]);
+  });
+
+  it.each([
+    "gmail",
+    "slack",
+  ])("keeps %s current-only without reading or merging other deliveries", async (name) => {
+    const { thread, message, adapter } = setup({ name });
+    const { model, doDecide } = mockDecision(1);
+    const prior = createTestMessage("private", "Private reply", {
+      threadId: thread.id,
+    });
+    vi.mocked(adapter.fetchMessages).mockResolvedValue({
+      messages: [prior, message],
+    });
+    const filter =
+      name === "gmail"
+        ? decide.shouldSubscribe({ model })
+        : decide("Should I respond?", { model, history: false });
+    await filter(thread, message, {
+      skipped: [prior],
+      totalSinceLastHandler: 2,
+    });
+    expect(adapter.fetchMessages).not.toHaveBeenCalled();
+    expect(doDecide.mock.calls[0][0].state).toMatchObject([
+      { value: { history: [], current: { text: message.text } } },
+    ]);
+  });
+
+  it("does not use a grouped mention or read history when the adapter mixes audiences", async () => {
+    const { thread, message, adapter } = setup({ name: "mail" });
+    Object.assign(adapter, { hasMixedThreadHistory: true });
+    const { model, doDecide } = mockDecision(0);
+    const mention = createTestMessage("private", "@bot private request", {
+      threadId: thread.id,
+      isMention: true,
+    });
+    const result = await decide.shouldRespond({ model })(thread, message, {
+      skipped: [mention],
+      totalSinceLastHandler: 2,
+    });
+    expect(result).toBe(false);
+    expect(adapter.fetchMessages).not.toHaveBeenCalled();
+    expect(doDecide.mock.calls[0][0].state).toMatchObject([
+      { value: { history: [] } },
+    ]);
+  });
+
+  it("uses only the supplied earlier messages, including on Gmail", async () => {
+    const { thread, message, adapter } = setup({ name: "gmail" });
+    const { model, doDecide } = mockDecision(1);
+    const context = {
+      skipped: [createTestMessage("skip", "Private", { threadId: thread.id })],
+      totalSinceLastHandler: 2,
+    };
+    const permitted = Array.from({ length: 9 }, (_, i) =>
+      createTestMessage(`allowed-${i}`, `Allowed ${i}`, { threadId: thread.id })
+    );
+    const history = vi.fn(async () => [
+      ...permitted,
+      createTestMessage("other", "Different thread"),
+      message,
+    ]);
+    await decide.shouldSubscribe({ model, history })(thread, message, context);
+    expect(history).toHaveBeenCalledExactlyOnceWith(thread, message, context);
+    expect(adapter.fetchMessages).not.toHaveBeenCalled();
+    expect(doDecide.mock.calls[0][0].state).toMatchObject([
+      { value: { history: permitted.slice(-7).map(({ text }) => ({ text })) } },
+    ]);
+  });
+
+  it("shares one automatic history read across decisions but not across turns", async () => {
+    const { adapter, message } = setup();
+    const { model, doDecide } = mockDecision(1);
+    const chat = new Chat({
+      adapters: { slack: adapter },
+      state: createMockState(),
+      logger: mockLogger,
+      userName: adapter.userName,
+    });
+    const second = createTestMessage("next", "Next question");
+    vi.mocked(adapter.fetchMessages)
+      .mockResolvedValueOnce({ messages: [message] })
+      .mockResolvedValueOnce({ messages: [message, second] });
+    chat.onNewMessage({ filter: decide.shouldRespond({ model }) }, () => {});
+    chat.onNewMessage({ filter: decide.shouldSubscribe({ model }) }, () => {});
+    await chat.initialize();
+    try {
+      await chat.handleIncomingMessage(adapter, message.threadId, message);
+      await chat.handleIncomingMessage(adapter, second.threadId, second);
+      expect(adapter.fetchMessages).toHaveBeenCalledTimes(2);
+      const prior = [{ text: message.text }];
+      expect(doDecide.mock.calls.map(([call]) => call.state)).toMatchObject(
+        [[], [], prior, prior].map((history) => [{ value: { history } }])
+      );
+    } finally {
+      await chat.shutdown();
+    }
+  });
+
+  it("recognizes the same speaker across delivery and history IDs and respects explicit mention flags", async () => {
+    const { thread, message, adapter } = setup();
+    const { model, doDecide } = mockDecision(1);
+    const stored = { author: { ...message.author, userId: "history-id" } };
+    vi.mocked(adapter.fetchMessages).mockResolvedValue({
+      messages: [
+        createTestMessage(
+          "initial",
+          `@${adapter.userName} please help`,
+          stored
+        ),
+        createTestMessage("other", `Example: @${adapter.userName}`, {
+          author: { ...message.author, userId: "someone-else" },
+          isMention: false,
+        }),
+        createTestMessage(message.id, message.text, stored),
+      ],
+    });
+    await decide.shouldRespond({ model })(thread, message);
+    expect(doDecide.mock.calls[0][0].state).toMatchObject([
+      {
+        value: {
+          history: [
+            { speaker: "participant 1", mentionsAssistant: true },
+            { speaker: "participant 2", mentionsAssistant: false },
+          ],
+          current: { speaker: "participant 1" },
+        },
+      },
+    ]);
+  });
+
+  it("uses the matched message as the boundary even with different clock precision", async () => {
+    const { thread, message, adapter } = setup();
+    const { model, doDecide } = mockDecision(1);
+    const previous = createTestMessage("question", "Which color?", {
+      author: { ...message.author, isMe: true },
+      metadata: {
+        dateSent: new Date(message.metadata.dateSent.getTime() + 200),
+        edited: false,
+      },
+    });
+    vi.mocked(adapter.fetchMessages).mockResolvedValue({
+      messages: [previous, message, createTestMessage("reply", "Later")],
+    });
+    await decide("Is this an answer?", { model })(thread, message);
+    expect(doDecide.mock.calls[0][0].state).toMatchObject([
+      { value: { history: [{ text: previous.text }] } },
+    ]);
+  });
+
+  it("finds the trigger beyond a page of same-second deliveries", async () => {
+    const { thread, message, adapter } = setup();
+    const { model, doDecide } = mockDecision(1);
+    const rows = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        createTestMessage(`${prefix}-${i}`, `${prefix} ${i}`)
+      );
+    const prior = rows("earlier", 7);
+    vi.mocked(adapter.fetchMessages)
+      .mockResolvedValueOnce({
+        messages: rows("later", 8),
+        nextCursor: "older",
+      })
+      .mockResolvedValueOnce({
+        messages: [...prior, message],
+        nextCursor: "more",
+      });
+    await decide.shouldRespond({ model })(thread, message);
+    expect(adapter.fetchMessages).toHaveBeenCalledTimes(2);
+    expect(adapter.fetchMessages).toHaveBeenLastCalledWith(thread.id, {
+      direction: "backward",
+      cursor: "older",
+      limit: 8,
+      singleNativePage: true,
+    });
+    expect(doDecide.mock.calls[0][0].state).toMatchObject([
+      { value: { history: prior.map(({ text }) => ({ text })) } },
+    ]);
+  });
+
+  it("does not chase an unbounded stream of ambiguous ties", async () => {
+    const { thread, message, adapter } = setup();
+    const { model, doDecide } = mockDecision(1);
+    vi.mocked(adapter.fetchMessages).mockResolvedValue({
+      messages: [createTestMessage("ambiguous", "Same timestamp")],
+      nextCursor: "older",
+    });
+    await decide.shouldRespond({ model })(thread, message);
+    expect(adapter.fetchMessages).toHaveBeenCalledTimes(2);
+    expect(doDecide.mock.calls[0][0].state).toMatchObject([
+      { value: { history: [] } },
     ]);
   });
 
@@ -241,14 +439,14 @@ describe("decide", () => {
     const previous = "p".repeat(2000);
     const current = "c".repeat(2000);
     const recent = ["a", "b", "c", "d", "e", "f"];
-    const messages = ["old", ...recent, `${previous}tail`].map((text, i) =>
+    const messages = [...recent, `${previous}tail`].map((text, i) =>
       createTestMessage(String(i), text)
     );
+    const long = createTestMessage(message.id, `${current}tail`);
     vi.mocked(adapter.fetchMessages).mockResolvedValue({
-      messages,
+      messages: [...messages, long],
       nextCursor: "older",
     });
-    const long = createTestMessage(message.id, `${current}tail`);
     await decide.shouldSubscribe({ model })(thread, long);
     expect(adapter.fetchMessages).toHaveBeenCalledTimes(1);
     expect(doDecide.mock.calls[0][0].state).toMatchObject([

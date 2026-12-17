@@ -1311,6 +1311,7 @@ export class GitHubAdapter
       this.decodeThreadId(threadId);
     const limit = options?.limit ?? 100;
     const direction = options?.direction ?? "backward";
+    const bounded = options?.singleNativePage && direction === "backward";
 
     const octokit = await this.getOctokitForThread(owner, repo);
 
@@ -1318,12 +1319,16 @@ export class GitHubAdapter
 
     if (reviewCommentId) {
       // Fetch review comments for the PR and filter by thread
-      const { data: allComments } = await octokit.pulls.listReviewComments({
-        owner,
-        repo,
-        pull_number: prNumber,
-        per_page: 100, // Fetch more to filter
-      });
+      const { data: allComments, headers } =
+        await octokit.pulls.listReviewComments({
+          owner,
+          repo,
+          pull_number: prNumber,
+          per_page: 100, // Fetch more to filter
+        });
+      if (bounded && headers.link?.includes('rel="next"')) {
+        return { messages: [] };
+      }
 
       // Filter to comments in this thread (same in_reply_to_id or the root itself)
       const threadComments = allComments.filter(
@@ -1342,13 +1347,17 @@ export class GitHubAdapter
         )
       );
     } else {
-      // Fetch issue comments
-      const { data: comments } = await octokit.issues.listComments({
+      // GitHub lists the oldest comments first. For a bounded history
+      // window, slice the end of one complete page, not the first `limit`.
+      const { data: comments, headers } = await octokit.issues.listComments({
         owner,
         repo,
         issue_number: prNumber,
-        per_page: limit,
+        per_page: bounded ? 100 : limit,
       });
+      if (bounded && headers.link?.includes('rel="next"')) {
+        return { messages: [] };
+      }
 
       messages = comments.map((comment) =>
         this.parseIssueComment(

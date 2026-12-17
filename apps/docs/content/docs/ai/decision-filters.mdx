@@ -18,7 +18,9 @@ In your [bot project](/docs/usage), install AI SDK 7 and Zod. Decision filters r
 
 <PackageInstall package="ai@^7.1.4 zod" />
 
-The default model is [Gemini Decision 2](https://vercel.com/ai-gateway/models/google/gemini-decision-2) (`google/gemini-decision-2`). For local development, set `AI_GATEWAY_API_KEY` in your server environment. On Vercel, the AI SDK [authenticates with your project's OIDC token](https://vercel.com/docs/ai-gateway/authentication-and-byok) when you omit the key.
+The default model, [Gemini Decision 2](https://vercel.com/ai-gateway/models/google/gemini-decision-2) (`google/gemini-decision-2`), requires purchased AI Gateway credits. Free credits don't cover this model.
+
+For local development, set `AI_GATEWAY_API_KEY` in your server environment. On Vercel, the AI SDK [authenticates with your project's OIDC token](https://vercel.com/docs/ai-gateway/authentication-and-byok) when you omit the key.
 
 ## Filter replies
 
@@ -40,7 +42,7 @@ bot.onSubscribedMessage(
 );
 ```
 
-By default, `shouldRespond()` accepts direct messages and explicit @-mentions of your bot without fetching history or calling the decision model. This includes mentions in [messages grouped into the same turn](/docs/concurrency#messagecontext). Custom `instructions` disable this shortcut. No other decision helper uses it.
+By default, `shouldRespond()` accepts direct messages and messages marked [`isMention`](/docs/api/message#properties) without fetching history or calling the model. With automatic history, this includes mentions in [messages grouped into the same turn](/docs/concurrency#messagecontext). Custom `instructions` disable this shortcut. No other decision helper uses it.
 
 You can pass `{ filter }` before the handler on `onNewMention`, `onSubscribedMessage`, `onNewMessage`, and `onDirectMessage`. For rules you can express in code, use a [custom message filter](/docs/api/chat#message-filters) without a model.
 
@@ -104,9 +106,28 @@ const filter = decide.shouldRespond({
 });
 ```
 
-## Context and failures
+## Choose which messages to include
 
-Each decision that needs inference makes its own model call. Chat SDK sends the bot's username, DM and mention flags, speaker labels, and text from up to 8 recent messages, including the incoming message. It limits each message to 2,000 characters and doesn't download attachments. The model's answer passes the filter only if the probability of "yes" is greater than `0.5`.
+By default, the model receives the current message and up to 7 earlier messages, including any [grouped messages](/docs/concurrency#messagecontext). Chat SDK includes the bot's username, DM and mention flags, speaker labels, and up to 2,000 characters of text per message. It doesn't send raw platform payloads or attachment data to the decision model.
+
+Set `history: false` to send only the current message. This skips the history read and excludes grouped messages. It's the default for adapters that [mix audiences](/docs/contributing/building#fetching-and-typing), including [Gmail](/adapters/official/gmail#replies-and-private-delivery), where one thread can contain both private and group email.
+
+To choose the earlier messages yourself, return them in chronological order from `history`. This callback replaces automatic history, including grouped messages. For example, you can include only messages from the current sender in the same burst:
+
+```typescript
+import { decide } from "chat/ai";
+
+const isBug = decide("Is the sender reporting a bug?", {
+  history: (_thread, message, context) =>
+    context?.skipped.filter((entry) => entry.author.userId === message.author.userId) ?? [],
+});
+```
+
+Filters on the same turn share the first automatic history read. Chat SDK requests up to two pages of 8 messages to locate the incoming message and its predecessors. Platform page sizes vary. If the adapter can't reach the latest replies in one platform page, it may omit history rather than send stale messages. Each decision that needs inference still makes its own model call.
+
+## Results and failures
+
+The filter passes only if the probability of "yes" is greater than `0.5`.
 
 If fetching history or calling the model fails, the filter returns `false`. Pass an `onError` callback to handle failures yourself. Chat SDK awaits the callback and propagates any error it throws. Otherwise, Chat SDK logs a generic warning. Aborted turns return `false` without reporting an error.
 

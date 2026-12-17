@@ -22,6 +22,7 @@ import {
 } from "./context";
 import { HistoryApiImpl } from "./history";
 import { isJSX, toModalElement } from "./jsx-runtime";
+import { textMentionsBot } from "./mention";
 import { Message, type SerializedMessage, setMessageAdapter } from "./message";
 import type { ModalElement } from "./modals";
 import { createReviver } from "./reviver";
@@ -819,10 +820,12 @@ export class Chat<
    * );
    * ```
    */
+  // biome-ignore lint/style/useUnifiedTypeSignatures: Parameters<Chat["onNewMessage"]> must keep the final RegExp overload.
   onNewMessage(
     patternOrOptions: RegExp | MessageHandlerOptions<TState>,
     handler: MessageHandler<TState>
   ): void;
+  onNewMessage(pattern: RegExp, handler: MessageHandler<TState>): void;
 
   onNewMessage(
     patternOrHandler:
@@ -4120,53 +4123,12 @@ export class Chat<
     });
   }
 
-  /**
-   * Detect if the bot was mentioned in the message.
-   * All adapters normalize mentions to @name format, so we just check for @username.
-   *
-   * The `@` must not follow a word character, so email addresses and URL
-   * userinfo (`jane@acme.com`) are not read as a mention of a bot named
-   * `acme`. The trailing guard keeps `@bot` from matching `@botlong` while
-   * still allowing suffixed names such as GitHub's `mybot[bot]`.
-   */
   private detectMention(adapter: Adapter, message: Message): boolean {
-    const botUserName = adapter.userName || this.userName;
-    const botUserId = adapter.botUserId;
-
-    // Primary check: @username format (normalized by all adapters)
-    const usernamePattern = new RegExp(
-      `(?<!\\w)@${this.escapeRegex(botUserName)}(?![\\w-])`,
-      "i"
+    return textMentionsBot(
+      message.text,
+      adapter.userName || this.userName,
+      adapter.botUserId
     );
-    if (usernamePattern.test(message.text)) {
-      return true;
-    }
-
-    // Fallback: check for user ID mention if available (e.g., @U_BOT_123)
-    if (botUserId) {
-      const userIdPattern = new RegExp(
-        `(?<!\\w)@${this.escapeRegex(botUserId)}(?![\\w-])`,
-        "i"
-      );
-      if (userIdPattern.test(message.text)) {
-        return true;
-      }
-
-      // Discord format: <@USER_ID> or <@!USER_ID>
-      const discordPattern = new RegExp(
-        `<@!?${this.escapeRegex(botUserId)}>`,
-        "i"
-      );
-      if (discordPattern.test(message.text)) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  private escapeRegex(str: string): string {
-    return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
 
   /**

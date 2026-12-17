@@ -24,7 +24,16 @@ it("accepts AI SDK decision models and preserves a promise when called directly"
     model,
     instructions: "Only about previews",
   });
-  const follow = decide.shouldSubscribe();
+  const follow = decide.shouldSubscribe({ history: false });
+  decide("Is this a follow-up?", {
+    history: async (t, m, ctx) => {
+      expectTypeOf(t).toEqualTypeOf<Thread<unknown>>();
+      expectTypeOf(m).toEqualTypeOf<Message>();
+      expectTypeOf(ctx).toEqualTypeOf<MessageContext | undefined>();
+      return ctx?.skipped ?? [];
+    },
+  });
+  expectTypeOf<{ history: true }>().not.toMatchTypeOf<DecideOptions>();
   const leave = decide.shouldUnsubscribe();
   expectTypeOf(custom(thread, message, context)).toEqualTypeOf<
     Promise<boolean>

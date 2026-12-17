@@ -50,7 +50,7 @@ The app runs at `http://localhost:3000`. Platform webhooks should point to `/api
 
 ## Try decision filters
 
-Set `ENABLE_DECISION_API=true` in `.env.local` and restart the app. For local development, set `AI_GATEWAY_API_KEY` if you don't use [Vercel OIDC](https://vercel.com/docs/ai-gateway/authentication-and-byok).
+[Gemini Decision 2](https://vercel.com/ai-gateway/models/google/gemini-decision-2) requires purchased AI Gateway credits. Set `ENABLE_DECISION_API=true` in `.env.local` and restart the app. For local development, set `AI_GATEWAY_API_KEY` if you don't use [Vercel OIDC](https://vercel.com/docs/ai-gateway/authentication-and-byok).
 
 Mention the bot in a regular Slack thread with `@mybot AI Explain how previews work`. Then ask `Can you give me an example?` without mentioning the bot. Try a side conversation with a teammate in the same thread. The bot uses [`decide.shouldRespond()`](https://chat-sdk.dev/docs/ai/decision-filters) to decide which follow-ups to answer. It stays subscribed even when it skips a reply.
 

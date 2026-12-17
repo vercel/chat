@@ -45,6 +45,7 @@ import type {
 
 | Option | Description |
 |---|---|
+| `history` | Set to `false` for the current message only, or supply `(thread, message, context?) => readonly Message[]` (sync or async) to [select earlier messages](/docs/ai/decision-filters#choose-which-messages-to-include). The callback replaces both automatic thread history and grouped messages. Gmail uses only the current message by default. |
 | `instructions` | Additional criteria for the decision. Supplying instructions disables the `shouldRespond` shortcut for DMs and mentions. |
 | `model` | An AI SDK decision model instance or model ID. Defaults to `google/gemini-decision-2`. |
 | `onError` | A sync or async callback that receives the error (`unknown`) and replaces the default warning if fetching history or calling the model fails. |

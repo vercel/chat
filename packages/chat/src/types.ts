@@ -408,6 +408,13 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
   /** Handle incoming webhook request */
   handleWebhook(request: Request, options?: WebhookOptions): Promise<Response>;
 
+  /**
+   * Set when a single thread can contain messages for different audiences,
+   * such as private and group email. Decision filters then use only the
+   * current message unless the application supplies its own history.
+   */
+  readonly hasMixedThreadHistory?: boolean;
+
   /** Called when Chat instance is created (internal use) */
   initialize(chat: ChatInstance): Promise<void>;
 
@@ -1700,6 +1707,12 @@ export interface FetchOptions {
   direction?: FetchDirection;
   /** Maximum number of messages to fetch. Default varies by adapter (50-100). */
   limit?: number;
+  /**
+   * Ask the adapter not to follow platform pagination links to assemble a
+   * backward thread page. Adapters that only receive oldest-first pages may
+   * return no messages rather than pass off an older page as recent history.
+   */
+  singleNativePage?: boolean;
 }
 
 /**

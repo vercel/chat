@@ -8,6 +8,7 @@ import { Client as GraphClient } from "@microsoft/teams.graph";
 import { chats, shares, teams } from "@microsoft/teams.graph-endpoints";
 import { ConsoleLogger } from "chat";
 import { describe, expect, it, vi } from "vitest";
+import graphReplyMentions from "../fixtures/graph-reply-mentions.json";
 import type { TeamsApp } from "./app";
 import { isGraphHostedContentUrl, TeamsGraphReader } from "./graph-api";
 import { createTeamsAdapter, type TeamsAdapter } from "./index";
@@ -810,21 +811,63 @@ describe("channel reply pagination", () => {
         })),
       },
     };
-    return new TeamsGraphReader({
+    const reader = new TeamsGraphReader({
       attachmentFetchers: createAttachmentFetchers(),
-      botId: "test-app",
+      botId: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
       graph: graph as unknown as GraphClient,
       formatConverter: new TeamsFormatConverter(),
       getGraphContext: async () => context,
       logger: new ConsoleLogger("error"),
     });
+    return { graph, reader };
   }
+
+  it("omits a truncated reply page and its parent on bounded backward reads", async () => {
+    const { graph, reader } = fixture();
+    const result = await reader.fetchMessages(threadId, {
+      limit: 8,
+      singleNativePage: true,
+    });
+    expect(result.messages).toEqual([]);
+    expect(result.nextCursor).toBeUndefined();
+    expect(graph.call).toHaveBeenCalledTimes(2);
+    expect(graph.http.get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { direction: "backward", singleNativePage: false },
+    { direction: "forward", singleNativePage: true },
+  ] as const)("follows reply pages for $direction with singleNativePage=$singleNativePage", async (options) => {
+    const { graph, reader } = fixture();
+    const result = await reader.fetchMessages(threadId, options);
+    expect(result.messages.map((message) => message.id)).toEqual(
+      messages.map((message) => message.id)
+    );
+    expect(graph.http.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses Graph mention IDs, not display names, on a complete reply page", async () => {
+    const { graph, reader } = fixture();
+    graph.call.mockImplementation(async (_endpoint, params) =>
+      params.$top ? graphReplyMentions : messages[0]
+    );
+    const result = await reader.fetchMessages(threadId, {
+      direction: "backward",
+      singleNativePage: true,
+    });
+    expect(result.messages.map((message) => message.isMention)).toEqual([
+      undefined,
+      true,
+      false,
+      false,
+    ]);
+  });
 
   it.each([
     "forward",
     "backward",
   ] as const)("does not skip equal-timestamp replies when paging %s", async (direction) => {
-    const reader = fixture();
+    const { reader } = fixture();
     const actual: string[] = [];
     let cursor: string | undefined;
     do {
@@ -848,7 +891,8 @@ describe("channel reply pagination", () => {
     "2026-10-01T00:00:00Z",
     "2026-09-30T00:00:00Z",
   ])("exhausts backward history at or before the parent boundary %s", async (cursor) => {
-    const result = await fixture().fetchMessages(threadId, {
+    const { reader } = fixture();
+    const result = await reader.fetchMessages(threadId, {
       direction: "backward",
       limit: 2,
       cursor,

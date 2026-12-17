@@ -28,6 +28,7 @@ it("subscribes, skips a side conversation, replies, and stops following a Slack 
   );
   try {
     const onError = vi.fn<(error: unknown) => void>();
+    const historyReads = vi.spyOn(adapter, "fetchMessages");
     const follow = decisions(1);
     const reply = decisions(0, 1, 0);
     const leave = decisions(0, 0, 1);
@@ -113,6 +114,12 @@ it("subscribes, skips a side conversation, replies, and stops following a Slack 
     expect(await chat.thread(threadId).isSubscribed()).toBe(false);
     expect(reply.doDecide).toHaveBeenCalledTimes(3);
     expect(leave.doDecide).toHaveBeenCalledTimes(3);
+    // Four turns, not one read per decision. The unsubscribe check didn't
+    // pick up the reply posted by the preceding handler in the same turn.
+    expect(historyReads).toHaveBeenCalledTimes(4);
+    expect(leave.doDecide.mock.calls[1][0].state).toEqual(
+      reply.doDecide.mock.calls[1][0].state
+    );
     await send("Another update", threadTs);
     expect(follow.doDecide).toHaveBeenCalledTimes(1);
     expect(reply.doDecide).toHaveBeenCalledTimes(3);
