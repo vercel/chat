@@ -69,7 +69,7 @@ export async function POST(request: Request): Promise<Response> {
 The social accounts connect in Rizamo, so the bot needs no Meta, TikTok, LinkedIn, or Google developer app of its own.
 
 1. In Rizamo, open **Developers** and create an API key with the `inbox:read` and `inbox:write` scopes. Add `accounts:read` if the bot calls `fetchChannelInfo`, and `posts:read` if it reads `message.subject`. Set the key as `RIZAMO_API_KEY`.
-2. Open the **Webhooks** tab and add an endpoint at your deployed `/api/webhooks/rizamo` route, subscribed to `comment.received`, `message.received`, `review.received`, and `review.updated`.
+2. Open the **Webhooks** tab and add an endpoint at your deployed `/api/webhooks/rizamo` route. Subscribe to `comment.received` and `message.received`. Both starter bots automatically post a public reply to each new Google review they receive. Before adding `review.received` and `review.updated`, route reviews to a person for approval or obtain the business's [specific, express consent to automated replies](https://developers.google.com/my-business/content/policies?hl=en).
 3. Copy the endpoint's signing secret (`whsec_...`) into `RIZAMO_WEBHOOK_SECRET`.
 
 An endpoint created through the API with an API key receives these events only if that key has `inbox:read`. See [Rizamo webhooks](https://docs.rizamo.com/webhooks).
@@ -120,15 +120,15 @@ The adapter verifies each delivery against `webhookSecret` on the raw body, foll
 Every comment, message, and review in Rizamo's inbox is addressed to the account, so the adapter marks each one as a mention:
 
 - `onDirectMessage` receives Instagram, Facebook, and Bluesky messages.
-- `onNewMention` receives new comments and reviews, and messages when no `onDirectMessage` handler is set.
-- `onSubscribedMessage` receives later comments in threads the bot subscribed to.
+- `onNewMention` receives comments and reviews in unsubscribed threads. It also receives DMs in unsubscribed threads when no `onDirectMessage` handler is set.
+- `onSubscribedMessage` receives follow-ups in subscribed threads, including DMs when no `onDirectMessage` handler is set.
 - `onMessageUpdated` receives `review.updated` when the reviewer changed the text or the stars.
 
 A reply under someone else's comment also arrives as a mention, with `message.raw.event.data.reply` set to `true`. A review's stars are in `message.raw.event.data.rating`.
 
 ## Replies
 
-Replies are plain text. The adapter flattens Markdown, keeping each link's address, renders cards as text with their link buttons as links, and refuses files. A streamed answer is gathered and sent once, because networks show a reply whole. The adapter checks each network's limits before it calls Rizamo:
+Replies are plain text. The adapter flattens Markdown, keeps link addresses, renders cards and link buttons as text, and rejects files. It buffers streamed replies and sends them once. Every reply must fit within 2,000 UTF-16 code units (`text.length` in JavaScript) **and** the applicable limits below. The adapter checks text length locally. Rizamo enforces reply windows and quotas.
 
 | Thread | Replies |
 | --- | --- |
@@ -151,17 +151,22 @@ The adapter exposes Rizamo's inbox actions by Chat SDK thread ID:
 ```typescript title="lib/bot.ts"
 const rizamo = bot.getAdapter("rizamo");
 
-// Mark the thread done, or pass assigneeId to hand it to a teammate
-await rizamo.updateThread(thread.id, { status: "done" });
-
 // Instagram, Facebook, TikTok, Threads, and Bluesky
-await rizamo.hideComment(thread.id, message.id);
+export async function hideComment(threadId: string, messageId: string) {
+  await rizamo.hideComment(threadId, messageId);
+}
 
-// Facebook and LinkedIn Pages. addReaction with thumbs_up does the same.
-await rizamo.likeComment(thread.id, message.id);
+// Facebook and LinkedIn Pages
+export async function likeComment(threadId: string, messageId: string) {
+  await rizamo.likeComment(threadId, messageId);
+}
 
-// Deletes the comment and the replies under it. This can't be undone.
-await rizamo.deleteMessage(thread.id, message.id);
+export async function markDone(threadId: string) {
+  await rizamo.updateThread(threadId, { status: "done" });
+}
+
+// Only call rizamo.deleteMessage(threadId, messageId) after confirmation.
+// Deleting a comment also deletes its replies and can't be undone.
 ```
 
 `rizamo.client` is a client from the [`rizamo`](https://www.npmjs.com/package/rizamo) SDK for the rest of the API, such as listing open threads:
@@ -173,7 +178,7 @@ const open = data.map((t) => bot.thread(rizamo.threadIdFor(t)));
 
 ## Error handling
 
-The adapter maps Rizamo API errors to Chat SDK error classes. Each error's message is Rizamo's own and says what to change.
+The adapter maps Rizamo API errors to the classes below. Check the error class rather than matching the message text. For example, `ResourceNotFoundError` identifies the missing resource, and `AdapterRateLimitError` includes `retryAfter` when available.
 
 | HTTP status | Error class |
 | --- | --- |
