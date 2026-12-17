@@ -66,6 +66,12 @@ import type {
   TextInputElement,
 } from "chat";
 import { cardChildToFallbackText } from "chat";
+import {
+  type CardPlacement,
+  claimAutoSubmit,
+  hasContentAfterButtons,
+} from "./cards-primitives/action-placement";
+import { adaptiveTextColor } from "./cards-primitives/text-color";
 import { MAX_SECTION_COLUMNS } from "./section-layout";
 import type { TeamsPostableMessage } from "./types";
 
@@ -85,6 +91,7 @@ export type PreparedTeamsMessage =
   | {
       adaptiveCard: object;
       aiGenerated: boolean;
+      feedbackButtons: boolean;
       files: FileUpload[];
       summary?: string;
     }
@@ -99,7 +106,8 @@ export function prepareTeamsMessage(
   input: TeamsPostableMessage
 ): PreparedTeamsMessage {
   if (typeof input === "object" && input !== null && "adaptiveCard" in input) {
-    const { adaptiveCard, aiGenerated, fallbackText, files } = input;
+    const { adaptiveCard, aiGenerated, fallbackText, feedbackButtons, files } =
+      input;
     if (
       typeof adaptiveCard !== "object" ||
       adaptiveCard === null ||
@@ -120,6 +128,7 @@ export function prepareTeamsMessage(
     return {
       adaptiveCard,
       aiGenerated: aiGenerated === true,
+      feedbackButtons: feedbackButtons === true,
       files: files ?? [],
       summary: fallbackText || undefined,
     };
@@ -136,6 +145,7 @@ export function prepareTeamsMessage(
   return {
     adaptiveCard: cardToAdaptiveCard(card),
     aiGenerated: postable?.aiGenerated === true,
+    feedbackButtons: postable?.feedbackButtons === true,
     files,
     summary: postable?.fallbackText || undefined,
   };
@@ -217,6 +227,15 @@ export function submitValueToString(value: unknown): string | undefined {
 export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
   const body: CardElementArray = [];
   const actions: ActionArray = [];
+  const placement: CardPlacement = {
+    autoSubmitAdded: false,
+    inline: hasContentAfterButtons(
+      card.children,
+      (leaf) =>
+        convertChildToAdaptive(leaf, { autoSubmitAdded: false, inline: false })
+          .elements.length > 0
+    ),
+  };
 
   // Add title as TextBlock
   if (card.title) {
@@ -246,7 +265,7 @@ export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
 
   // Convert children
   for (const child of card.children) {
-    const result = convertChildToAdaptive(child);
+    const result = convertChildToAdaptive(child, placement);
     body.push(...result.elements);
     actions.push(...result.actions);
   }
@@ -265,25 +284,31 @@ export function cardToAdaptiveCard(card: CardElement): AdaptiveCard {
 }
 
 interface ConvertResult {
+  /** Actions for the card's top-level action bar */
   actions: ActionArray;
   elements: CardElementArray;
 }
 
 /**
- * Convert a card child element to Adaptive Card elements.
+ * Convert a card child element to Adaptive Card elements. With
+ * `placement.inline`, each `Actions` renders in place as an `ActionSet` instead
+ * of moving its buttons to the card's action bar; see `hasContentAfterButtons`.
  */
-function convertChildToAdaptive(child: CardChild): ConvertResult {
+function convertChildToAdaptive(
+  child: CardChild,
+  placement: CardPlacement
+): ConvertResult {
   switch (child.type) {
     case "text":
-      return { elements: [convertTextToElement(child)], actions: [] };
+      return { elements: [textToAdaptive(child)], actions: [] };
     case "image":
       return { elements: [convertImageToElement(child)], actions: [] };
     case "divider":
       return { elements: [convertDividerToElement(child)], actions: [] };
     case "actions":
-      return convertActionsToElements(child);
+      return convertActionsToElements(child, placement);
     case "section":
-      return convertSectionToElements(child);
+      return convertSectionToElements(child, placement);
     case "fields":
       return { elements: [convertFieldsToElement(child)], actions: [] };
     case "link":
@@ -319,8 +344,14 @@ function convertChildToAdaptive(child: CardChild): ConvertResult {
   }
 }
 
-function convertTextToElement(element: TextElement): TextBlock {
-  const options: { wrap: boolean; weight?: "Bolder"; isSubtle?: boolean } = {
+/**
+ * Map a Chat SDK `Text` onto an Adaptive Card `TextBlock`.
+ *
+ * Exported because `modals.ts` renders the same element into a Task Module,
+ * and text should look the same on a card and in a dialog.
+ */
+export function textToAdaptive(element: TextElement): TextBlock {
+  const options: TextBlockOptions = {
     wrap: true,
   };
 
@@ -328,6 +359,10 @@ function convertTextToElement(element: TextElement): TextBlock {
     options.weight = "Bolder";
   } else if (element.style === "muted") {
     options.isSubtle = true;
+  }
+  const color = adaptiveTextColor(element.color);
+  if (color) {
+    options.color = color;
   }
 
   return new TextBlock(convertEmoji(element.content), options);
@@ -371,8 +406,11 @@ function convertDividerToElement(_element: DividerElement): Container {
   return new Container().withSeparator(true);
 }
 
-function convertActionsToElements(element: ActionsElement): ConvertResult {
-  const actions: ActionArray = [];
+function convertActionsToElements(
+  element: ActionsElement,
+  placement: CardPlacement
+): ConvertResult {
+  const buttons: ActionArray = [];
   const elements: CardElementArray = [];
   let hasButtons = false;
   let hasInputs = false;
@@ -381,10 +419,10 @@ function convertActionsToElements(element: ActionsElement): ConvertResult {
     switch (child.type) {
       case "button":
         hasButtons = true;
-        actions.push(convertButtonToAction(child));
+        buttons.push(convertButtonToAction(child));
         break;
       case "link-button":
-        actions.push(convertLinkButtonToAction(child));
+        buttons.push(convertLinkButtonToAction(child));
         break;
       case "select":
         hasInputs = true;
@@ -399,9 +437,18 @@ function convertActionsToElements(element: ActionsElement): ConvertResult {
     }
   }
 
+  const actions: ActionArray = [];
+  if (!placement.inline) {
+    actions.push(...buttons);
+  } else if (buttons.length > 0) {
+    elements.push(new ActionSet(...buttons));
+  }
+
   // Auto-inject a submit button when there are inputs but no buttons.
   // Teams inputs don't auto-submit like Slack — they need an Action.Submit.
-  if (hasInputs && !hasButtons) {
+  // It always goes to the action bar, below every input it submits, and the
+  // card gets only one; see `CardPlacement`.
+  if (hasInputs && !hasButtons && claimAutoSubmit(placement)) {
     actions.push(
       new SubmitAction({
         title: "Submit",
@@ -497,7 +544,10 @@ function convertLinkButtonToAction(button: LinkButtonElement): OpenUrlAction {
   return new OpenUrlAction(button.url, options);
 }
 
-function convertSectionToElements(element: SectionElement): ConvertResult {
+function convertSectionToElements(
+  element: SectionElement,
+  placement: CardPlacement
+): ConvertResult {
   const columns = element.children.filter(
     (child): child is SectionElement => child.type === "section"
   );
@@ -507,17 +557,23 @@ function convertSectionToElements(element: SectionElement): ConvertResult {
     columns.length <= MAX_SECTION_COLUMNS &&
     columns.length === element.children.length
   ) {
-    const columnItems = columns.map(convertColumnItems);
-    if (columnItems.every((items) => items.length > 0)) {
+    // Probe with a copy: a column that renders empty must not consume the
+    // card's auto-submit before the vertical fallback is converted.
+    const columnPlacement: CardPlacement = { ...placement, inline: true };
+    const columnResults = columns.map((column) =>
+      convertColumnItems(column, columnPlacement)
+    );
+    if (columnResults.every((result) => result.elements.length > 0)) {
+      placement.autoSubmitAdded = columnPlacement.autoSubmitAdded;
       return {
         elements: [
           new ColumnSet({
-            columns: columnItems.map((items) =>
+            columns: columnResults.map(({ elements: items }) =>
               new Column(...items).withWidth("stretch")
             ),
           }),
         ],
-        actions: [],
+        actions: columnResults.flatMap((result) => result.actions),
       };
     }
   }
@@ -528,7 +584,7 @@ function convertSectionToElements(element: SectionElement): ConvertResult {
   const containerItems: CardElementArray = [];
 
   for (const child of element.children) {
-    const result = convertChildToAdaptive(child);
+    const result = convertChildToAdaptive(child, placement);
     containerItems.push(...result.elements);
     actions.push(...result.actions);
   }
@@ -540,22 +596,22 @@ function convertSectionToElements(element: SectionElement): ConvertResult {
   return { elements, actions };
 }
 
-function convertColumnItems(element: SectionElement): CardElementArray {
-  const items: CardElementArray = [];
-  for (const child of element.children) {
-    if (child.type === "section") {
-      items.push(...convertColumnItems(child));
-      continue;
-    }
-    const converted = convertChildToAdaptive(child);
-    items.push(...converted.elements);
-    if (converted.actions.length > 0) {
-      items.push(new ActionSet(...converted.actions));
-    }
+function convertColumnItems(
+  section: SectionElement,
+  placement: CardPlacement
+): ConvertResult {
+  const elements: CardElementArray = [];
+  const actions: ActionArray = [];
+  for (const child of section.children) {
+    const result =
+      child.type === "section"
+        ? convertColumnItems(child, placement)
+        : convertChildToAdaptive(child, placement);
+    elements.push(...result.elements);
+    actions.push(...result.actions);
   }
-  return items;
+  return { elements, actions };
 }
-
 const TABLE_HORIZONTAL_ALIGNMENT: Record<TableAlignment, HorizontalAlignment> =
   {
     left: "Left",

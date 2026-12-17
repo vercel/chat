@@ -1737,6 +1737,9 @@ export class DiscordAdapter implements Adapter<DiscordThreadId, unknown> {
     const { payload } = this.buildMessagePayload(message, {
       clearContentForCard: true,
     });
+    // Discord keeps omitted fields on PATCH, so clear anything the edit replaces.
+    payload.embeds ??= [];
+    payload.components ??= [];
 
     const response = await this.withMessageChannel(
       threadId,

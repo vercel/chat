@@ -189,6 +189,14 @@ The route handles two kinds of request from X:
 
 Replies target the most recent mention received in the conversation, and consecutive replies chain under the bot's previous reply. Top-level posts go through `channel.post` on the `x:public` channel.
 
+The adapter remembers reply targets for the 1,000 conversations where it most recently received a mention or sent a reply. If it no longer has a target, it replies to the conversation root.
+
+## Message history
+
+For public posts, `fetchMessages` reads from the adapter's in-memory cache. For DMs, it reads from the X API. `fetchMessage` checks the cache first and can fetch an uncached post by ID, but returns `null` for an uncached DM.
+
+The cache keeps at most 100 messages per thread, dropping the oldest first. Posts and DMs share an estimated 64 MB budget across all threads. When the cache exceeds that budget, it drops the oldest messages from the largest threads first.
+
 ## Media uploads
 
 Attach images by passing `files` (or `attachments`) on the message. The adapter uploads each image (png, jpeg, webp) through X's chunked media endpoints (`initialize` then `append` then `finalize`) and attaches the returned `media_id`s. Posts and DMs accept up to four images, with or without text.

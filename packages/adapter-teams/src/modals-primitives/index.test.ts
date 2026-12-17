@@ -123,6 +123,13 @@ describe("Teams modal primitives", () => {
               type: "select",
             },
             {
+              id: "assignee",
+              initialOption: { label: "Ada", value: "user-ada" },
+              label: "Assignee",
+              placeholder: "Search people",
+              type: "external_select",
+            },
+            {
               id: "strategy",
               label: "Strategy",
               options: [{ label: "BG", value: "bg" }],
@@ -160,6 +167,16 @@ describe("Teams modal primitives", () => {
           value: "prod",
         }),
         expect.objectContaining({
+          "choices.data": { dataset: "assignee", type: "Data.Query" },
+          choices: [{ title: "Ada", value: "user-ada" }],
+          id: "assignee",
+          isRequired: true,
+          placeholder: "Search people",
+          style: "filtered",
+          type: "Input.ChoiceSet",
+          value: "user-ada",
+        }),
+        expect.objectContaining({
           id: "strategy",
           isRequired: true,
           style: "expanded",
@@ -167,6 +184,29 @@ describe("Teams modal primitives", () => {
         }),
       ]),
     });
+  });
+
+  it("renders a text color as the TextBlock color", () => {
+    const card = modalToAdaptiveCard(
+      {
+        callbackId: "cb",
+        children: [
+          { color: "good", content: "On track", type: "text" },
+          { content: "Plain", type: "text" },
+        ],
+        title: "Status",
+        type: "modal",
+      },
+      {}
+    );
+
+    expect(card.body[0]).toEqual({
+      color: "Good",
+      text: "On track",
+      type: "TextBlock",
+      wrap: true,
+    });
+    expect(card.body[1]).not.toHaveProperty("color");
   });
 
   it("prefers the callbackId option over the modal callbackId", () => {

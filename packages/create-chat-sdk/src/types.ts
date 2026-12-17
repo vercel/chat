@@ -44,9 +44,7 @@ export interface ProjectConfig extends AdapterSelection {
    */
   shouldInstall: boolean;
   /**
-   * Authenticate Connect-capable adapters (Slack, Discord, GitHub, Linear,
-   * Notion, Teams, Telegram) with Vercel Connect for outbound credentials. Defaults
-   * to `false`.
+   * Use Vercel Connect for supported adapters. Defaults to `false`.
    */
   useConnect?: boolean;
 }

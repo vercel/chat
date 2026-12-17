@@ -45,17 +45,13 @@ packages/adapter-slack/
 │   ├── markdown.test.ts
 │   ├── modals.ts            # Modal element conversion + view metadata
 │   └── modals.test.ts
-├── sample-messages.md       # real webhook payloads used as fixtures
+├── fixtures/               # webhook payloads for regression tests
 ├── package.json
 ├── tsconfig.json
 ├── tsup.config.ts           # ESM bundle config
 ├── vitest.config.ts
 └── README.md                # user-facing quick start
 ```
-
-`sample-messages.md` is a curated set of real webhook payloads — extend
-it whenever you fix a parser bug or add support for a new event so the
-fixture corpus stays representative.
 
 ## Build, test, typecheck
 
@@ -199,8 +195,17 @@ writes themselves if they need to round-trip them.
 - `toAst(text)` — Slack mrkdwn → mdast. Handles `<@U…>`, `<#C…>`,
   `<!subteam^…>`, link/email syntax (`<url|label>`), bold (`*…*`),
   italic (`_…_`), strike (`~…~`), inline code, code fences, and
-  blockquotes. Mentions resolve via the `users.info` /
-  `usergroups.list` calls keyed by user-info cache to avoid round-trips.
+  blockquotes. Bare `<@U…>`, `<#C…>`, and `<!subteam^S…>` mentions resolve
+  through `users.info`, `conversations.info`, and `usergroups.list`
+  (`lookupMentionNames`), cached in the state adapter and scoped by
+  installation. Users and channels are cached per ID for eight days.
+  Slack has no single-group lookup, so `lookupUsergroups` lists groups and
+  stores every handle in one directory entry per workspace
+  (`usergroupDirectoryKey`), refreshed after 24 hours or dropped on
+  `subteam_created` / `subteam_updated`. Concurrent lookups share one
+  in-flight call. Unknown IDs and failed calls are retried at most every
+  five minutes, and the token is left unlabeled. It needs the
+  `usergroups:read` scope.
 - `fromAst(ast)` — mdast → mrkdwn. Lists, blockquotes, inline emphasis,
   links and code blocks all round-trip. Tables are flattened to fenced
   text because Slack mrkdwn has no table primitive.
@@ -281,11 +286,18 @@ two surfaces would duplicate output. The one exception is Slack expiring
 a stream (`message_not_in_streaming_state`): the adapter continues in a
 new message with any text Slack had not confirmed.
 
-Slack expires a native stream after roughly five minutes, so `stream()`
-works in segments: once a segment is `streamSegmentMaxAgeMs` old (the
-clock starts at the first call Slack accepts, not at construction), the
-next paragraph break (or, after a 30 s grace, the next line break)
-finalizes it and a new `chatStream` continues the reply. Rotation closes
+Slack rejects appends with `stopped_by_user` once the user presses Stop.
+In a code channel turn the adapter reports that as the stop itself: the
+stream throws an `AbortError`, further output in the channel is blocked,
+and the turn counts as handled, even if `agent_session_stopped` has not
+arrived yet.
+
+Slack finalizes a native stream 10 minutes after it starts, and appending
+does not extend that, so `stream()` works in segments: once a segment is
+`streamSegmentMaxAgeMs` old (the clock starts at the first call Slack
+accepts, not at construction), the next paragraph break (or, after a 30 s
+grace, the next line break) finalizes it and a new `chatStream` continues
+the reply. Rotation closes
 open task cards in the retired segment, replays them into the new segment,
 closes and reopens an open code fence, repeats a table header, replays the
 plan, and keeps `session_status: "processing"` with
@@ -315,8 +327,30 @@ falling back to `appToken`).
 - **Slack truncates blocks** silently at 50 per message; the adapter
   splits oversize Block Kit payloads into multiple messages and links
   them with a "View more" actions row.
+- **A mention can arrive under an ID the adapter does not know.** An
+  Enterprise Grid workspace can name a `U…` bot by its `W…` ID, so only the
+  `app_mention` delivery shows the message is a mention. In a code channel
+  nobody has subscribed yet, that delivery bypasses message deduplication
+  (`resolveAliasMention`), so the mention starts the session whichever
+  delivery arrives first.
+- **Code channel messages are routed one at a time per channel.** A message
+  waits until the one before it is parsed and its turn has subscribed and
+  bound, or its processing ended. The wait after parsing is capped at 250 ms
+  so a debounced message still coalesces, and the whole wait at three
+  seconds. Chat applies the configured concurrency strategy after that. The
+  order holds within one process, not across serverless instances.
 - **Reaction events** include both `reaction_added` and `reaction_removed`
   — keep `addReaction` / `removeReaction` symmetric.
+- **A modal payload's `team` is not always the installed workspace.** A
+  modal opened from a Slack Connect channel can be submitted from the other
+  workspace, so `view_submission` and `view_closed` on a workspace install
+  resolve `view.app_installed_team_id` first and fall back to `team.id`
+  (`resolveInteractiveRequestContext`). Only a missing installation falls
+  back; a lookup that throws drops the payload. Slack doesn't document the
+  field, so the adapter only takes a `T…` workspace ID from it. Its value on
+  org-wide installs is unconfirmed, so those still resolve by
+  `enterprise.id`. `block_actions`, `block_suggestion`, and slash commands
+  resolve by team.
 - **Uninstalls arrive after token revocation.** `app_uninstalled` is
   dispatched to `onUninstalled` without resolving an installation token, so
   a missing installation can't drop it. `tokens_revoked` also skips token
@@ -338,8 +372,8 @@ falling back to `appToken`).
 - **Adapter contract tests** — exercise `Adapter` interface conformance
   via the shared test kit at `packages/tests`.
 
-When adding a feature, prefer extending an existing fixture in
-`sample-messages.md` rather than fabricating a payload from scratch.
+When you change mention detection, extend `fixtures/app-mentions.json`
+and the assertions in `src/mention.test.ts` together.
 
 ## Coding conventions
 
@@ -363,9 +397,9 @@ When adding a feature, prefer extending an existing fixture in
 
 This package ships with the rest of the monorepo on a fixed Changesets
 schedule. Behavioural changes need a changeset (`pnpm changeset`,
-choose `@chat-adapter/slack` plus `chat` if a public type changed).
-README updates, sample-message additions, and AGENTS.md edits are
-docs-only — no changeset required.
+choose `@chat-adapter/slack`, plus `chat` if a public type exported from
+`chat` changed).
+Changes to tests, fixtures, or documentation alone need no changeset.
 
 ## Resources
 
@@ -381,4 +415,4 @@ See all guides and templates at [chat-sdk.dev/resources](https://chat-sdk.dev/re
 - README: [`packages/adapter-slack/README.md`](README.md)
 - Shared error/utility helpers: [`packages/adapter-shared/src/index.ts`](../adapter-shared/src/index.ts)
 - Core Adapter contract: [`packages/chat/src/types.ts`](../chat/src/types.ts)
-- Sample webhook payloads: [`packages/adapter-slack/sample-messages.md`](sample-messages.md)
+- Webhook fixtures: [`fixtures/`](fixtures/)

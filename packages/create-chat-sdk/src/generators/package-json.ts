@@ -1,8 +1,4 @@
-import {
-  CONNECT_PACKAGE,
-  getAdapterConnectSpec,
-  getCliScaffoldSpec,
-} from "../catalog/index.js";
+import { CONNECT_PACKAGE, getCliScaffoldSpec } from "../catalog/index.js";
 import type { ProjectConfig } from "../types.js";
 
 /**
@@ -80,9 +76,7 @@ export function generatePackageJson(
   // adapter package, so the generated app must install it itself.
   const usesConnect =
     config.useConnect === true &&
-    config.platformAdapters.some((adapter) =>
-      getAdapterConnectSpec(adapter.slug)
-    );
+    config.platformAdapters.some((adapter) => adapter.vercelConnect);
   if (usesConnect) {
     dependencies[CONNECT_PACKAGE] = "latest";
   }

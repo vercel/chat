@@ -1,5 +1,6 @@
 import type { WebhookOptions } from "chat";
 import { vi } from "vitest";
+import searchInvoke from "../fixtures/search-invoke.json";
 import { TeamsAdapter } from "./index";
 
 export const appId = "11111111-2222-3333-4444-555555555555";
@@ -16,6 +17,11 @@ export const token = {
   toString: () => "test-token",
 };
 
+/** Modeled on Microsoft's dynamic search example, not a captured invoke. */
+export function sampleSearchInvoke() {
+  return structuredClone(searchInvoke);
+}
+
 /** TeamsAdapter with hooks to drive the Microsoft SDK router without a network. */
 export class TestTeamsAdapter extends TeamsAdapter {
   /** Return fixed WebhookOptions instead of the ones scoped to the current request. */
@@ -26,10 +32,10 @@ export class TestTeamsAdapter extends TeamsAdapter {
   }
 
   /** The SDK looks up a user token per activity; keep that off the network. */
-  private stubUserToken() {
-    vi.spyOn(this.app.api.users, "getToken").mockRejectedValue(
-      new Error("no user token in tests")
-    );
+  stubUserToken() {
+    return vi
+      .spyOn(this.app.api.users, "getToken")
+      .mockRejectedValue(new Error("no user token in tests"));
   }
 
   /** Stub outbound Bot Framework calls so posts do not hit the network. */

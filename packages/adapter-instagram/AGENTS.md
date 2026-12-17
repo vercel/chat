@@ -32,8 +32,8 @@ to the Facebook Graph host or use Page access tokens.
 
 ## Testing
 
-Mock `fetch`; unit tests must not call Meta. Add representative webhook payloads
-to `sample-messages.md` and replay coverage when adding an event shape.
+Mock `fetch`; unit tests must not call Meta. When you add an event shape, cover it
+with a sanitized fixture in `fixtures/events.json` and a replay test.
 
 ```bash
 pnpm --filter @chat-adapter/instagram test

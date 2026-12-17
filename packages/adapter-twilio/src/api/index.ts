@@ -97,6 +97,20 @@ export interface FetchTwilioMediaOptions extends TwilioApiOptions {
   url: string;
 }
 
+export interface TwilioMediaResource {
+  account_sid?: string;
+  content_type?: string | null;
+  date_created?: string | null;
+  date_updated?: string | null;
+  parent_sid?: string;
+  sid: string;
+  uri?: string;
+}
+
+export interface ListTwilioMessageMediaOptions extends TwilioApiOptions {
+  messageSid: string;
+}
+
 export interface ListTwilioMessagesOptions extends TwilioApiOptions {
   from?: string;
   limit?: number;
@@ -144,6 +158,7 @@ function appendTwilioErrorDetail(message: string, body: unknown): string {
 }
 
 const DEFAULT_API_URL = "https://api.twilio.com";
+const JSON_EXTENSION_PATTERN = /\.json$/;
 const DEFAULT_MESSAGING_API_URL = "https://messaging.twilio.com";
 
 export async function resolveTwilioCredential(
@@ -400,6 +415,38 @@ export async function listTwilioMessages(
   );
   const body = response.body as { messages?: TwilioMessageResource[] };
   return (body.messages ?? []).slice(0, options.limit);
+}
+
+export async function listTwilioMessageMedia(
+  options: ListTwilioMessageMediaOptions
+): Promise<TwilioMediaResource[]> {
+  const accountSid = await resolveTwilioCredential(
+    options.credentials?.accountSid,
+    "TWILIO_ACCOUNT_SID"
+  );
+  const response = await callTwilioApi(
+    `/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages/${encodeURIComponent(
+      options.messageSid
+    )}/Media.json`,
+    { ...options, method: "GET" }
+  );
+  const body = response.body as { media_list?: TwilioMediaResource[] } | null;
+  return body?.media_list ?? [];
+}
+
+// A media resource `uri` ends in `.json` and returns the resource's metadata.
+// The same path without the extension returns the media file.
+export function twilioMediaResourceUrl(
+  media: Pick<TwilioMediaResource, "uri">,
+  options: Pick<TwilioApiOptions, "apiBaseUrl" | "apiUrl"> = {}
+): string | undefined {
+  if (!media.uri) {
+    return;
+  }
+  return new URL(
+    media.uri.replace(JSON_EXTENSION_PATTERN, ""),
+    options.apiUrl ?? options.apiBaseUrl ?? DEFAULT_API_URL
+  ).toString();
 }
 
 export function encodeTwilioForm(fields: TwilioFormFields): URLSearchParams {

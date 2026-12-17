@@ -1,5 +1,50 @@
 # @chat-adapter/whatsapp
 
+## 4.49.0
+
+### Patch Changes
+
+- Updated dependencies [51f0cda]
+- Updated dependencies [8f6eb23]
+- Updated dependencies [ee67682]
+- Updated dependencies [36541bc]
+- Updated dependencies [852986d]
+  - chat@4.49.0
+  - @chat-adapter/shared@4.49.0
+
+## 4.48.0
+
+### Patch Changes
+
+- Updated dependencies [2ad1904]
+- Updated dependencies [4259613]
+- Updated dependencies [b169dcc]
+  - chat@4.48.0
+  - @chat-adapter/shared@4.48.0
+
+## 4.47.0
+
+### Minor Changes
+
+- 4dabd05: Add an `onStatus` option to the WhatsApp adapter. It receives each status update (sent, delivered, read, played, or failed) from the webhook after signature verification, along with a context that carries the ID of the business phone number that sent the message. The `WhatsAppStatus`, `WhatsAppStatusError`, and `WhatsAppStatusContext` types are exported, and `WhatsAppStatus` includes the `errors` Meta sets on failed statuses.
+
+### Patch Changes
+
+- Updated dependencies [6f9a7b5]
+  - chat@4.47.0
+  - @chat-adapter/shared@4.47.0
+
+## 4.46.0
+
+### Patch Changes
+
+- Updated dependencies [859d012]
+- Updated dependencies [34d5336]
+- Updated dependencies [566e586]
+- Updated dependencies [4ff668d]
+  - @chat-adapter/shared@4.46.0
+  - chat@4.46.0
+
 ## 4.45.0
 
 ### Patch Changes

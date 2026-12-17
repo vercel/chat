@@ -1,5 +1,96 @@
 # @chat-adapter/slack
 
+## 4.49.0
+
+### Minor Changes
+
+- 36541bc: Enable `code: true` on the Slack adapter to create a dedicated code channel from a message or continue a session started in Slack. Use `slack.code.create()` and `slack.code.from()` in message handlers, or `slack.code.openFromAction()` in a button handler. Follow-ups share thread state and subscriptions, and the channel's Stop button cancels the active work through `thread.signal`.
+  
+  Adapters can use `runMessageTurn` to bind session context and cancellation scopes to the turn that runs a message handler, including queued turns. `createTurnThread` builds a thread for a session the turn continues in, and `thread.signal.reason` records whether `abortTurn` or `abortScope` stopped the turn.
+- 1f6faba: Update the Slack Code context bar and PR status, publish unified diffs and GitHub pull request tabs, and list or remove views. Use the same controls from button handlers with `slack.code.viewsFromAction(event)`. Supply `fallbackDiff` to share a diff when Slack can't display the PR tab.
+- 852986d: Add `MultiSelect` and `Checkboxes` to Slack modals. Read selected option values as arrays in `event.multiValues` on submission or when `dispatchAction` is enabled. Single-value fields keep using `event.values`.
+
+### Patch Changes
+
+- 9143060: Throw `AdapterRateLimitError` when the Slack `WebClient` rejects a 429 response with `rejectRateLimitedCalls` enabled, and include Slack's `Retry-After` delay as `retryAfter` on rate limit errors. Cancelling a scheduled message reports rate limits the same way. Code that caught the client's `slack_webapi_rate_limited_error` from these adapter methods now receives `RATE_LIMITED`.
+- Updated dependencies [51f0cda]
+- Updated dependencies [8f6eb23]
+- Updated dependencies [ee67682]
+- Updated dependencies [36541bc]
+- Updated dependencies [852986d]
+  - chat@4.49.0
+  - @chat-adapter/shared@4.49.0
+
+## 4.48.0
+
+### Minor Changes
+
+- 2ad1904: Add `visibleTo` support to `@chat-adapter/slack/blocks`, enforce Slack's 10-user `visible_to_user_ids` limit fail-closed in Slack converters, and wire `requestApproval()` `approvers` to `visibleTo` on Approve and Deny buttons.
+  
+  - `@chat-adapter/slack/blocks` (`SlackButtonElement`, `SlackLinkButtonElement`, `cardToSlackBlocks`) now accepts `visibleTo?: string[]` and emits Slack's `visible_to_user_ids`, matching `@chat-adapter/slack`'s main card converter.
+  - Both `@chat-adapter/slack` card converters (`cardToBlockKit` and `cardToSlackBlocks`) deduplicate `visibleTo` user IDs and throw a `ValidationError` / `SlackBlockError` when more than 10 unique IDs are given, matching Slack's 10-item `visible_to_user_ids` cap fail-closed rather than silently showing restricted buttons to everyone.
+  - `buildApprovalCard()` (via `BuildApprovalCardOptions` / `CustomBuildApprovalCardOptions`) and `requestApproval()` in `chat/workflow` set deduplicated `visibleTo` on Approve and Deny buttons for both standard and custom cards when 1 to 10 unique `approvers` are provided (preserving any explicit `visibleTo` on custom buttons, and omitting `visibleTo` above 10 so Slack still posts the card while `requestApproval()` enforces the full allowlist server-side). `requestApproval()` also snapshots `approvers` at request start so button visibility and click authorization cannot diverge.
+- b169dcc: Allow `requestApproval()` in `chat/workflow` to take a custom `CardElement`, persist verified `value` and `values` on callback receipts, and extract Slack `block_actions` `state.values` into `ActionEvent.values`.
+  
+  - `requestApproval()`, `buildApprovalCard()`, and `buildResolvedCard()` now accept `CustomApprovalCardOptions` / `CustomRequestApprovalOptions` (`{ card: CardElement | ChatElement }`) while preserving the existing `ApprovalCardOptions` and `RequestApprovalOptions` interfaces unchanged.
+  - If `card` already contains `Button` elements with `id: "approve"` or `id: "deny"`, `buildApprovalCard()` wires their `callbackUrl` to the workflow webhook in place without mutating the input card (rejecting `actionType: "modal"` and duplicate approve/deny IDs in the same `Actions` row); otherwise it adds the default Approve and Deny buttons (merging into a trailing input-only `Actions` row so Teams does not inject an extra Submit button). `buildResolvedCard()` preserves display blocks and `LinkButton` elements while stripping buttons, selects, radio selects, text inputs, and empty sections before appending the outcome line.
+  - `CallbackReceipt` now stores the clicked button's original `value` and verified card input `values`, and `ApprovalResult` exposes `value?: string` and `values?: Record<string, string>` read exclusively from that server-side receipt.
+  - `SlackAdapter.handleBlockActions()` now flattens populated `payload.state.values` (`static_select`, `radio_buttons`, `plain_text_input`, `datepicker`) into `ActionEvent.values`, omitting unset controls and ambiguous `action_id`s duplicated across blocks, and `parseSlackWebhookBody()` exposes `values` on `block_actions` payloads.
+
+### Patch Changes
+
+- Updated dependencies [2ad1904]
+- Updated dependencies [4259613]
+- Updated dependencies [b169dcc]
+  - chat@4.48.0
+  - @chat-adapter/shared@4.48.0
+
+## 4.47.0
+
+### Patch Changes
+
+- Updated dependencies [6f9a7b5]
+  - chat@4.47.0
+  - @chat-adapter/shared@4.47.0
+
+## 4.46.0
+
+### Minor Changes
+
+- e31cf96: Add `unfurlWaitMs` to the Slack adapter to configure polling for missing link previews. Set it to `0` to read cached previews once without waiting. The default polling budget remains 2 seconds, and polling now stops at the budget instead of up to one 150 ms poll interval past it, measured on a monotonic clock.
+  
+  Link-preview polling also waits less in these cases:
+  
+  - A message edit waits once instead of twice. The previous-message snapshot reads the preview cache a single time.
+  - The bot's own messages skip the preview lookup, because Chat SDK doesn't pass them to handlers.
+  - A link whose preview has a description but no title keeps the data from the event. It no longer waits for the cache or takes cached values over the event's.
+  
+  A failed preview cache read now logs a warning before the adapter delivers the message with the links it has.
+- 324ecc2: Resolve Slack user group mentions to their handles. A message that mentions a group as `<!subteam^S0123456789>` now renders as `@handle` in `message.text`, matching how the adapter already resolves user and channel mentions. Before this change, Slack sent no name with the mention, so it rendered as `@S0123456789`.
+  
+  The adapter reads handles from `usergroups.list`, which returns every group at once, and caches them in the state adapter as one entry per workspace, scoped to the installation. It lists the groups again after 24 hours, or sooner if your app subscribes to the `subteam_created` and `subteam_updated` events. Add the `usergroups:read` scope to your Slack app. Without it, or if the call fails, the mention renders as before and the adapter waits five minutes before calling again. Mentions that already carry a label keep it.
+
+### Patch Changes
+
+- 33fb43e: Preserve explicit Slack link destinations and labels in the incoming message AST when Markdown parsing limits are exceeded. This covers `<url|label>`, `<url>`, `mailto:` and `tel:` tokens, and the reversed `<label|url>` form. Keep the parsing limits and the plain-text display of well-formed tokens. Malformed link tokens, such as `<mailto:>` or `<http://a b|c>`, now render the same text as the Markdown parser. A `SlackFormatConverter` subclass that overrides `incomingFallbackText()` still gets its text in a single text node, without link nodes.
+  
+  Decode entities in link destinations in plain-text attachment fields, and turn `mailto:` and `tel:` tokens in those fields into `link` nodes.
+- 167a6c7: Stop a failed Socket Mode `ack()` from crashing the process. When an event arrived while the socket was closing or reconnecting, `ack()` rejected with `slack_socket_mode_no_reply_received_error`. `SocketModeClient` doesn't await its `slack_event` listeners, so the rejection went unhandled and Node exited, for example in the middle of a graceful shutdown. The adapter now logs `Failed to acknowledge socket mode event` instead. This covers both `mode: "socket"` and `startSocketModeListener()`.
+  
+  What happens to the event depends on its type. An Events API event is skipped, and Slack redelivers it because it was never acknowledged. A slash command is skipped too, and Slack doesn't document redelivery for it, so it can be lost. For an interactive payload the handler has already run, so only its response to Slack is lost, for example modal validation errors. The exception is `startSocketModeListener()` with a `webhookUrl`, which acknowledges every event before forwarding it, so a failed `ack()` there means the event isn't forwarded, whatever its type.
+  
+  An error that escapes an interactive payload's handler is logged as `Error handling socket mode event`, and the payload isn't acknowledged.
+  
+  With `mode: "socket"`, events that arrive after `disconnect()` starts are now ignored, matching `startSocketModeListener()`.
+  
+  A forwarded socket event that fails while being routed now logs `Error routing forwarded socket event` and returns a 500 response. It previously returned 400 `Invalid JSON`. A forwarded request with valid JSON but no `body` or `eventType` returns 400 `Invalid socket event`.
+- Updated dependencies [859d012]
+- Updated dependencies [34d5336]
+- Updated dependencies [566e586]
+- Updated dependencies [4ff668d]
+  - @chat-adapter/shared@4.46.0
+  - chat@4.46.0
+
 ## 4.45.0
 
 ### Patch Changes

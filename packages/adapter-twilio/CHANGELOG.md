@@ -1,5 +1,55 @@
 # @chat-adapter/twilio
 
+## 4.49.0
+
+### Patch Changes
+
+- Updated dependencies [51f0cda]
+- Updated dependencies [8f6eb23]
+- Updated dependencies [ee67682]
+- Updated dependencies [36541bc]
+- Updated dependencies [852986d]
+  - chat@4.49.0
+  - @chat-adapter/shared@4.49.0
+
+## 4.48.0
+
+### Patch Changes
+
+- Updated dependencies [2ad1904]
+- Updated dependencies [4259613]
+- Updated dependencies [b169dcc]
+  - chat@4.48.0
+  - @chat-adapter/shared@4.48.0
+
+## 4.47.0
+
+### Minor Changes
+
+- 7b08656: Return media attachments from `fetchMessages` and `fetchMessage`. Twilio's Messages API reports only a media count for each message, so a picture sent without a caption came back from history with empty text and no attachments. The adapter now requests the media list for each returned message whose `num_media` is above `0`, which adds one request per such message. `fetchMessages` runs up to five of these requests at a time. If a request fails, the adapter logs a warning and returns that message without attachments.
+  
+  `@chat-adapter/twilio/api` exports `listTwilioMessageMedia` and `twilioMediaResourceUrl` for the same lookup.
+
+### Patch Changes
+
+- 7b08656: Deliver inbound messages that have media or a shared location but no text. Twilio sends inbound messages with `SmsStatus=received`, so an MMS picture without a caption, or a WhatsApp location, arrived with a status and an empty `Body`. The adapter treated these as delivery status callbacks and dropped them.
+  
+  A request is now a status callback when its `MessageStatus` or `SmsStatus` is anything other than `received` or `receiving`, whatever else it carries. A button tap that has `SmsStatus=received` and no `Body` now reaches `onAction`. An inbound request with no text, media URL, location, or button payload is parsed as `kind: "unsupported"` instead of `kind: "status"`, including a request whose `NumMedia` is above `0` but has no `MediaUrl`. The adapter logs status callbacks and ignored requests at debug level.
+- Updated dependencies [6f9a7b5]
+  - chat@4.47.0
+  - @chat-adapter/shared@4.47.0
+
+## 4.46.0
+
+### Patch Changes
+
+- Updated dependencies [859d012]
+- Updated dependencies [34d5336]
+- Updated dependencies [566e586]
+- Updated dependencies [4ff668d]
+  - @chat-adapter/shared@4.46.0
+  - chat@4.46.0
+
 ## 4.45.0
 
 ### Patch Changes

@@ -1,14 +1,22 @@
+import { toPlainTextWithLinks } from "@chat-adapter/shared";
 import {
   type AdapterPostableMessage,
   BaseFormatConverter,
   parseMarkdown,
   type Root,
-  toPlainText,
 } from "chat";
 
+/**
+ * Format converter for Instagram Direct Messages.
+ *
+ * Instagram renders plain text only, so outbound ASTs are flattened with
+ * `toPlainText`. Links and images are written as `label (url)` first, because
+ * `toPlainText` keeps only a link's text or an image's alt text and would drop
+ * the destination.
+ */
 export class InstagramFormatConverter extends BaseFormatConverter {
   fromAst(ast: Root): string {
-    return toPlainText(ast).trim();
+    return toPlainTextWithLinks(ast).trim();
   }
 
   toAst(text: string): Root {

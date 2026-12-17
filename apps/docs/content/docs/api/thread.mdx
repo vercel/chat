@@ -222,6 +222,12 @@ different serverless instance sharing the same state adapter.
 
 Pass it to model and tool APIs so cancellation stops upstream work:
 
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
 ```typescript
 const result = await agent.stream({
   prompt: message.text,
@@ -229,6 +235,26 @@ const result = await agent.stream({
 });
 await thread.post(result.fullStream);
 ```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript
+import { chat } from "@tanstack/ai";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+
+const abortController = new AbortController();
+thread.signal.addEventListener("abort", () => abortController.abort(), {
+  once: true,
+});
+
+const stream = chat({
+  adapter: vercelGatewayText("openai/gpt-6-astra"),
+  messages: [{ role: "user", content: message.text }],
+  abortController,
+});
+await thread.post(stream);
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
 
 Threads created outside an incoming handler expose a signal that remains
 unaborted.

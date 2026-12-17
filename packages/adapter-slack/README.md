@@ -51,7 +51,7 @@ bot.onNewMention(async (thread, message) => {
 
 ## Configuration
 
-All options are auto-detected from environment variables when not provided. You can call `createSlackAdapter()` with no arguments if the env vars are set.
+You can call `createSlackAdapter()` with no arguments when the required environment variables are set.
 
 | Option | Required | Description |
 |--------|----------|-------------|
@@ -59,6 +59,7 @@ All options are auto-detected from environment variables when not provided. You 
 | `signingSecret` | No* | Signing secret for webhook verification. Auto-detected from `SLACK_SIGNING_SECRET` |
 | `webhookVerifier` | No* | Custom verifier `(request, body) => unknown \| Promise<unknown>` used in place of `signingSecret`. Returning a string substitutes the verified body for downstream parsing |
 | `mode` | No | Connection mode: `"webhook"` (default) or `"socket"` |
+| `code` | No | Enable [Slack Code](#slack-code) channels independently of `agentView`. Defaults to `false`. |
 | `appToken` | No** | App-level token (`xapp-...`) for socket mode. Auto-detected from `SLACK_APP_TOKEN` |
 | `socketForwardingSecret` | No | Shared secret for authenticating forwarded socket events. Auto-detected from `SLACK_SOCKET_FORWARDING_SECRET`, falls back to `appToken` |
 | `clientId` | No | App client ID for multi-workspace OAuth. Auto-detected from `SLACK_CLIENT_ID` |
@@ -71,6 +72,7 @@ All options are auto-detected from environment variables when not provided. You 
 | `fileTransport` | No | Guarded file download transport; custom transports own connection/DNS policy |
 | `webClientOptions` | No | Options forwarded to Slack `WebClient` instances, excluding `slackApiUrl`. Supports `retryConfig`, per-request `timeout`, and `rejectRateLimitedCalls`; `agent` also configures Socket Mode, `tls` only its HTTP calls |
 | `logger` | No | Logger instance (defaults to `ConsoleLogger("info")`) |
+| `unfurlWaitMs` | No | Polling budget for missing link previews, in milliseconds (default `2000`). Set `0` to read cached previews once without polling. Must be finite and nonnegative, and should stay well below the time your host allows `waitUntil` tasks |
 
 *`signingSecret` is required for webhook mode — either via config, `SLACK_SIGNING_SECRET` env var, or a `webhookVerifier`.
 **`appToken` is required for socket mode — either via config or `SLACK_APP_TOKEN` env var.
@@ -166,9 +168,13 @@ If your install flow uses a specific redirect URI, pass the same value here that
 
 For Enterprise Grid org-wide installs (`is_enterprise_install`), Slack returns no `team` and the installation is keyed by the enterprise ID instead. The returned `teamId` is always the storage key — the enterprise ID for org-wide installs — so it round-trips with `getInstallation` and `deleteInstallation` for both install types. The result also includes `enterpriseId` and `isEnterpriseInstall` when you need to distinguish them.
 
+#### Identify the installation in a handler
+
+Read `slackAdapter.currentInstallation` for the `installationId` and `botToken` the adapter is using in the current handler, without another lookup. In Slack Connect, the sender's workspace can differ from the receiving installation. The getter returns `undefined` when no installation ID or bot token is in scope, which includes single-workspace webhook handlers and `onUninstalled` handlers. Don't log the result or send it to clients.
+
 #### Using the adapter outside webhooks
 
-During webhook handling, the adapter resolves tokens automatically from `team_id`. Outside that context (e.g. cron jobs or background workers), use `getInstallation` and `withBotToken`:
+In cron jobs or background workers, use `getInstallation` and `withBotToken`:
 
 ```typescript
 const install = await slackAdapter.getInstallation(teamId);
@@ -356,6 +362,7 @@ oauth_config:
       - mpim:read
       - reactions:read
       - reactions:write
+      - usergroups:read
       - users:read
 
 settings:
@@ -577,6 +584,57 @@ await slackAdapter.withBotToken(install.botToken, async () => {
 Internal API calls (`postMessage`, `editMessage`, `fetchMessages`, etc.) are
 unaffected — they continue to resolve tokens through the same async path
 they always have.
+
+## Slack Code
+
+Use [Slack Code](https://docs.slack.dev/ai/slack-code/) to move a multi-step task into a dedicated channel or continue in one a user started in Slack.
+
+1. In the [app manifest](#slack-app-setup), set `features.code_channels.enabled` to `true`, add `code_channels:manage` to the bot scopes, and add `agent_session_stopped` to the bot events. Keep `app_mention`, `message.channels`, and `message.groups`. Reinstall the app to grant the new scope.
+2. Use a state adapter that implements `setMax` for cancellation. Install `@chat-adapter/state-memory` for this local example, or use a shared store such as Redis across workers.
+3. Replace the quick start bot with this example. It treats each new mention as a request to collect test cases.
+
+```typescript
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { Chat } from "chat";
+
+const slack = createSlackAdapter({ code: true });
+export const bot = new Chat({
+  userName: "mybot",
+  adapters: { slack },
+  state: createMemoryState(),
+});
+
+bot.onNewMention(async (thread, message) => {
+  const existing = await slack.code.from(thread);
+  const session = existing ?? (await slack.code.create({ origin: message }));
+  if (thread.signal.aborted) return;
+  await session.post("Add a test case with steps and the expected result.");
+});
+
+bot.onSubscribedMessage(async (thread) => {
+  const session = await slack.code.from(thread);
+  if (!session || thread.signal.aborted) return;
+  await thread.post("Thanks for the test case!");
+});
+```
+
+`from(thread)` returns a `SlackCodeSession` or `null`. A new channel inherits the origin's privacy, and retrying `create` with the same origin reuses the channel. The adapter subscribes automatically in either case. The first mention in a Slack-created channel reaches `onNewMention`. Follow-ups reach `onSubscribedMessage` without another mention. `thread.post()` replies in the channel unless the user started a thread.
+
+Pass `thread.signal` to long-running work and stop posting when it aborts. See the [Slack Code setup and session lifecycle](https://chat-sdk.dev/adapters/official/slack#slack-code) for the manifest, status updates, renaming, and archiving with a summary.
+
+### Show changes in a code channel
+
+Inside the message handler, pass unified diff text (for example, the output of `git diff`) as `diff`. Slack stores the diff and shares it with the channel. These methods use the existing `code_channels:manage` scope.
+
+```typescript
+await session.setContext([{ key: "branch", label: "login-tests", icon: "branch" }]);
+await session.setView({ type: "diff", diff });
+```
+
+Omit `key` for the built-in **Code** tab. To give a diff its own tab, pass a stable `key` and an optional `name`. A `name` requires a `key`, because Slack doesn't rename the **Code** tab. Reuse the same type and key to update the tab.
+
+For a GitHub pull request, use `await session.setView({ type: "pull_request", key, prUrl })` and track the channel's PR status separately with `await session.setPrStatus("draft")`. The adapter sends a fallback diff only if you supply `fallbackDiff`. It doesn't remove old diffs automatically. See [GitHub setup, fallback behavior, and view management](https://chat-sdk.dev/adapters/official/slack#show-changes-in-a-code-channel).
 
 ## Slack Agent messaging
 

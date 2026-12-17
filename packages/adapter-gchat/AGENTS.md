@@ -42,7 +42,6 @@ packages/adapter-gchat/
 │   ├── user-info.test.ts
 │   ├── workspace-events.ts  # Workspace Events API push handler
 │   └── workspace-events.test.ts
-├── sample-messages.md       # captured Chat API event payloads
 ├── package.json
 ├── tsconfig.json
 ├── tsup.config.ts
@@ -66,7 +65,7 @@ pnpm --filter @chat-adapter/gchat test
 ```
 
 Replay tests live in
-`packages/integration-tests/src/replay-gchat-*.test.ts` and exercise
+`packages/integration-tests/src/replay.test.ts` and exercise
 the full webhook → handler flow against fixtures.
 
 ## Public surface
@@ -236,14 +235,13 @@ edit rate limit.
 
 - **Unit tests** colocated with each module (`*.test.ts`). Use the
   `users/{id}` and `spaces/{id}/messages/{id}` fixtures from
-  `sample-messages.md`.
-- **Replay tests** in `packages/integration-tests/src/replay-gchat*.test.ts`
+  `packages/integration-tests/fixtures/replay/gchat.json`.
+- **Replay tests** in `packages/integration-tests/src/replay.test.ts`
   feed recorded webhook traffic through the entire adapter.
 - **Auth helpers** are mocked at the `google-auth-library` boundary;
   never make real auth calls in unit tests.
 
-When you add a new event type, capture a fresh fixture in
-`sample-messages.md` and add an assertion to the parser tests.
+When you add a new event type, use a sanitized fixture in a regression test.
 
 ## Coding conventions
 
@@ -264,7 +262,7 @@ When you add a new event type, capture a fresh fixture in
 This package ships with the rest of the monorepo on the fixed
 Changesets schedule. Behavioural changes need a changeset (`pnpm
 changeset`, choose `@chat-adapter/gchat` plus `chat` if a public type
-changed). README, sample-messages, and AGENTS.md edits are docs-only.
+changed). Changes to tests or documentation alone need no changeset.
 
 ## Where to look next
 
@@ -272,4 +270,4 @@ changed). README, sample-messages, and AGENTS.md edits are docs-only.
 - README: [`packages/adapter-gchat/README.md`](README.md)
 - Shared error/utility helpers: [`packages/adapter-shared/src/index.ts`](../adapter-shared/src/index.ts)
 - Core Adapter contract: [`packages/chat/src/types.ts`](../chat/src/types.ts)
-- Sample webhook payloads: [`packages/adapter-gchat/sample-messages.md`](sample-messages.md)
+- Replay fixtures: [`gchat.json`](../integration-tests/fixtures/replay/gchat.json)

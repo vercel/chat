@@ -205,6 +205,7 @@ describe("runPrompts", () => {
 
   it.each([
     "discord",
+    "resend",
     "teams",
   ])("offers Vercel Connect for %s in interactive mode", async (slug) => {
     vi.mocked(text).mockResolvedValueOnce("my-bot").mockResolvedValueOnce("");
@@ -214,7 +215,11 @@ describe("runPrompts", () => {
       .mockResolvedValueOnce("connect");
     vi.mocked(confirm).mockResolvedValueOnce(true);
 
-    const result = await runPrompts({ quiet: false, yes: false });
+    const result = await runPrompts({
+      quiet: false,
+      yes: false,
+      vendor: slug === "resend",
+    });
 
     expect(select).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -254,6 +259,7 @@ describe("runPrompts", () => {
 
   it.each([
     "notion",
+    "resend",
     "teams",
   ])("enables Vercel Connect for flagged %s selection", async (slug) => {
     const result = await runPrompts({
@@ -280,5 +286,6 @@ describe("runPrompts", () => {
     expect(log.warning).toHaveBeenCalledWith(
       expect.stringContaining("Ignoring --connect")
     );
+    expect(log.warning).toHaveBeenCalledWith(expect.stringContaining("Resend"));
   });
 });

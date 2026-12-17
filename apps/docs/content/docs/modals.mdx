@@ -110,7 +110,7 @@ A numeric field. Renders a Slack `number_input` and an Adaptive Card `Input.Numb
 | `decimal` | `boolean` (optional) | Allow decimals (defaults to integers only) |
 | `optional` | `boolean` (optional) | Allow empty submission |
 
-Like every other field, the submitted value arrives in `event.values` as a string. Parse it with `Number(...)` if you need a number.
+The submitted number arrives in `event.values` as a string. Parse it with `Number(...)` if you need a number.
 
 <Callout type="info">
   `decimal` is enforced by Slack. Adaptive Cards has no decimal switch, so `Input.Number` accepts decimals on Teams regardless. Validate server-side if the distinction matters.
@@ -129,16 +129,50 @@ A dropdown for selecting a single option.
 | `optional` | `boolean` (optional) | Allow empty submission |
 | `dispatchAction` | `boolean` (optional) | Send selection changes to `onAction` in Slack modals (default: `false`) |
 
+### MultiSelect and Checkboxes
+
+In Slack modals, use `MultiSelect` for a dropdown with up to 100 options or `Checkboxes` to show up to 10 choices at once. Both take `SelectOption` children. Set `initialOptions` to an array of option values and use `optional` to allow an empty selection.
+
+```tsx title="lib/bot.tsx" lineNumbers
+import { Checkboxes, Modal, MultiSelect, SelectOption } from "chat";
+
+bot.onAction("choose-projects", async (event) => {
+  await event.openModal(
+    <Modal callbackId="deploy" title="Plan a deployment">
+      <MultiSelect id="projects" label="Projects" initialOptions={["web"]} maxSelectedItems={2}>
+        <SelectOption label="Web" value="web" />
+        <SelectOption label="API" value="api" />
+        <SelectOption label="Docs" value="docs" />
+      </MultiSelect>
+      <Checkboxes id="options" label="Options" optional>
+        <SelectOption label="Skip cache" value="skip-cache" />
+        <SelectOption label="Notify team" value="notify" />
+      </Checkboxes>
+    </Modal>
+  );
+});
+
+bot.onModalSubmit("deploy", async (event) => {
+  const projects = event.multiValues?.projects ?? [];
+  const notify = event.multiValues?.options?.includes("notify") ?? false;
+  await event.relatedThread?.post(
+    `Projects selected: ${projects.length}. Notify team: ${notify ? "yes" : "no"}.`
+  );
+});
+```
+
+Read each selection from `event.multiValues` by input ID. Clearing all options returns `[]`. Single-value fields stay in `event.values`. See the [modal API reference](/docs/api/modals#multiselect) for the function syntax.
+
 ### ExternalSelect
 
-A dropdown that loads its options dynamically from a handler as the user types. Use it for large or remotely stored option sets, such as people, tickets, or records, where a static `<Select>` would be impractical. Slack-only.
+A dropdown that loads its options dynamically from a handler as the user types. Use it for large or remotely stored option sets, such as people, tickets, or records, where a static `<Select>` would be impractical. Supported on Slack and Microsoft Teams.
 
 | Prop | Type | Description |
 |------|------|-------------|
 | `id` | `string` | Field identifier (key in `event.values`) |
 | `label` | `string` | Field label |
 | `placeholder` | `string` (optional) | Placeholder text |
-| `minQueryLength` | `number` (optional) | Minimum characters before the loader fires (Slack default: 3) |
+| `minQueryLength` | `number` (optional) | Minimum characters before the loader fires (Slack only; default: 3) |
 | `initialOption` | `{ label, value }` (optional) | Pre-selected option when the modal opens (must match an option returned by the loader). For static `<Select>`, `initialOption` is the value string. For `<ExternalSelect>` it's the full `{ label, value }` object because the loader hasn't run yet. |
 | `optional` | `boolean` (optional) | Allow empty submission |
 
@@ -190,14 +224,16 @@ bot.onOptionsLoad("assignee", async (event) => {
 });
 ```
 
-Slack limits: max 100 groups, max 100 options per group, group label max 75 characters.
+Slack limits: max 100 groups, max 100 options per group, group label max 75 characters. On Microsoft Teams, Adaptive Card dynamic search responses do not support option groups, so the adapter flattens grouped results in order, lists a repeated `value` once, and returns at most 100 options.
 
 <Callout type="warn">
-Slack requires a response within 3 seconds for options requests. The adapter caps the loader at ~2.5s and returns an empty result on timeout, so keep your loader fast by caching, prefetching, or narrowing the query server-side.
+Slack requires a response within 3 seconds for options requests. The Slack and Microsoft Teams adapters cap the loader at ~2.5s and return an empty result on timeout, so keep your loader fast by caching, prefetching, or narrowing the query server-side.
 </Callout>
 
 <Callout type="info">
 On Slack, `ExternalSelect` uses Slack's `block_suggestion` payload, which is dispatched to the **Options Load URL**. In your [Slack app settings](https://api.slack.com/apps) go to **Interactivity & Shortcuts** → **Select Menus** and set the **Options Load URL** to the same endpoint as your Interactivity Request URL (e.g. `https://your-domain.com/api/webhooks/slack`). Without this setting, typing into an external select returns no results and no error.
+
+On Microsoft Teams, `ExternalSelect` renders as an `Input.ChoiceSet` with `style: "filtered"` and `choices.data` (`Data.Query`). Teams sends `application/search` invokes to your existing Teams webhook endpoint, and the adapter routes them to `bot.onOptionsLoad` using the select's `id` as the dataset name.
 </Callout>
 
 ### RadioSelect
@@ -214,7 +250,7 @@ A radio button group for mutually exclusive options.
 
 ### SelectOption
 
-An option for `Select` or `RadioSelect`.
+An option for `Select`, `RadioSelect`, `MultiSelect`, or `Checkboxes`.
 
 | Prop | Type | Description |
 |------|------|-------------|
@@ -224,7 +260,7 @@ An option for `Select` or `RadioSelect`.
 
 ## Handle selection changes
 
-In Slack modals, set `dispatchAction` on `Select` or `RadioSelect` to receive changes before submission:
+In Slack modals, set `dispatchAction` on `Select`, `RadioSelect`, `MultiSelect`, or `Checkboxes` to receive changes before submission:
 
 ```tsx
 <RadioSelect id="scope" label="Scope" dispatchAction>
@@ -233,7 +269,7 @@ In Slack modals, set `dispatchAction` on `Select` or `RadioSelect` to receive ch
 </RadioSelect>
 ```
 
-Register `bot.onAction("scope", handler)` to handle the selection. `event.actionId` is the input ID and `event.value` is the selected option's value. Clearing an optional select produces an undefined `event.value`. Modal actions have no `event.thread`; the Slack view ID and form state are available in `event.raw`.
+Register `bot.onAction("scope", handler)` to handle the selection. `event.actionId` is the input ID and `event.value` is the selected option's value. Clearing an optional select produces an undefined `event.value`. For `MultiSelect` and `Checkboxes`, read `event.multiValues?.[event.actionId]` instead of `event.value`. Modal actions have no `event.thread`; the Slack view ID and form state are available in `event.raw`.
 
 This maps to Slack's [input block `dispatch_action`](https://docs.slack.dev/reference/block-kit/blocks/input-block/). It defaults to `false`, is ignored by other adapters, and does not change the values received by `onModalSubmit`. Text input change events are not supported by this option.
 
@@ -285,7 +321,8 @@ bot.onModalSubmit("feedback_form", async (event) => {
 |----------|------|-------------|
 | `callbackId` | `string` | Modal identifier |
 | `viewId` | `string` | Platform view ID |
-| `values` | `Record<string, string>` | Form field values keyed by input `id` |
+| `values` | `Record<string, string>` | Single-value fields keyed by input `id` |
+| `multiValues` | `Record<string, string[]>` (optional) | Selected values for each `MultiSelect` and `Checkboxes` input, keyed by `id` |
 | `user` | `Author` | The user who submitted |
 | `privateMetadata` | `string` (optional) | Custom context from the Modal component |
 | `relatedThread` | `Thread` (optional) | Thread where the modal was triggered |
@@ -320,7 +357,7 @@ await event.openModal(
 );
 ```
 
-The POST body for modal submissions:
+The POST body includes `multiValues` only when the form contains multi-value fields. This example has only a text field:
 
 ```json
 {

@@ -165,49 +165,7 @@ export interface MatrixAdapterConfig {
 - Types re-exported from `chat` or `@chat-adapter/shared`. Link to the upstream docs instead.
 - Obvious behavior. `postMessage` posts a message and needs no further explanation.
 
-## Sample messages file
-
-Include a `sample-messages.md` file in your package root with real webhook payloads from the platform. Contributors use these payloads to reproduce and debug parser edge cases.
-
-````markdown title="sample-messages.md"
-# Matrix sample messages
-
-## Text message
-
-```json
-{
-  "type": "m.room.message",
-  "room_id": "!abc123:matrix.org",
-  "event_id": "$evt456",
-  "sender": "@alice:matrix.org",
-  "content": {
-    "msgtype": "m.text",
-    "body": "Hello world"
-  },
-  "origin_server_ts": 1700000000000
-}
-```
-
-## Bot mention
-
-```json
-{
-  "type": "m.room.message",
-  "room_id": "!abc123:matrix.org",
-  "event_id": "$evt789",
-  "sender": "@alice:matrix.org",
-  "content": {
-    "msgtype": "m.text",
-    "body": "@bot help me",
-    "format": "org.matrix.custom.html",
-    "formatted_body": "<a href=\"https://matrix.to/#/@bot:matrix.org\">bot</a> help me"
-  },
-  "origin_server_ts": 1700000001000
-}
-```
-````
-
-Vercel-maintained adapters include a `sample-messages.md` file in their package roots. Use those as a format reference.
+For webhook examples, use [fixtures in your parser tests](/docs/contributing/testing#message-parsing) so each example exercises the behavior it illustrates.
 
 ## Checklist
 
@@ -215,5 +173,4 @@ Before publishing, verify your documentation covers:
 
 - [ ] README with badges, install, quick start, env vars, config reference, platform setup
 - [ ] TSDoc comments on all exported interfaces and factory functions
-- [ ] `sample-messages.md` with real platform webhook payloads
 - [ ] Links to Chat SDK docs (`chat-sdk.dev`) where relevant

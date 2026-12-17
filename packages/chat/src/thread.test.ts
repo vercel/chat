@@ -102,6 +102,58 @@ describe("ThreadImpl", () => {
     });
   });
 
+  it.each([
+    "thread",
+    "channel",
+    "existing message",
+  ] as const)("preserves the send time across edits (%s)", async (source) => {
+    const adapter = createMockAdapter();
+    vi.mocked(adapter.editMessage).mockImplementation(async (threadId, id) => {
+      vi.advanceTimersByTime(1000);
+      return { id, threadId, raw: {} };
+    });
+    const thread = new ThreadImpl({
+      id: "slack:C123:1234.5678",
+      adapter,
+      channelId: "slack:C123",
+      stateAdapter: createMockState(),
+    });
+    const start = Date.UTC(2026, 0, 1);
+    vi.useFakeTimers({ now: start });
+    try {
+      const sent =
+        source === "existing message"
+          ? thread.createSentMessageFromMessage(
+              createTestMessage("msg-1", "one")
+            )
+          : await (source === "channel" ? thread.channel : thread).post("one");
+      const dateSent = new Date(sent.metadata.dateSent);
+      const firstEdit = new Date(start + 1000);
+      const lastEdit = new Date(start + 2000);
+      const edited = await sent.edit("two");
+      const final = await edited.edit("three");
+
+      expect(sent.metadata).toEqual({ dateSent, edited: false });
+      expect(edited.metadata).toEqual({
+        dateSent,
+        edited: true,
+        editedAt: firstEdit,
+      });
+      expect(final.metadata).toEqual({
+        dateSent,
+        edited: true,
+        editedAt: lastEdit,
+      });
+      expect(final.toJSON().metadata).toEqual({
+        dateSent: dateSent.toISOString(),
+        edited: true,
+        editedAt: lastEdit.toISOString(),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe("post with different message formats", () => {
     let thread: ThreadImpl;
     let mockAdapter: Adapter;
@@ -281,45 +333,40 @@ describe("ThreadImpl", () => {
       expect(result.text).toBe("This is a test message.");
     });
 
-    it("should throttle edits to avoid rate limits", async () => {
-      vi.useFakeTimers();
+    it("keeps the placeholder until the first chunk, throttles edits, and closes incomplete markdown", async () => {
       mockAdapter.stream = undefined;
+      vi.useFakeTimers();
+      try {
+        // The first 500 ms tick precedes any text. The next one falls
+        // between the two chunks, before the closing marker arrives.
+        const stream = createTextStream(["Hello **wor", "ld** done"], 700);
+        const pending = thread.post(stream);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(mockAdapter.postMessage).toHaveBeenCalledExactlyOnceWith(
+          thread.id,
+          "..."
+        );
+        expect(mockAdapter.editMessage).not.toHaveBeenCalled();
 
-      // Create a stream that yields chunks over time
-      const chunks = ["A", "B", "C", "D", "E"];
-      let chunkIndex = 0;
-      const textStream: AsyncIterable<string> = {
-        [Symbol.asyncIterator]() {
-          return {
-            async next() {
-              if (chunkIndex < chunks.length) {
-                const value = chunks[chunkIndex++];
-                return { value, done: false };
-              }
-              return { value: undefined, done: true };
-            },
-          };
-        },
-      };
+        await vi.advanceTimersByTimeAsync(1);
+        expect(mockAdapter.editMessage).toHaveBeenCalledExactlyOnceWith(
+          thread.id,
+          "msg-1",
+          { markdown: "Hello **wor**" }
+        );
 
-      const postPromise = thread.post(textStream);
-
-      // Initially should just post
-      await vi.advanceTimersByTimeAsync(0);
-      expect(mockAdapter.postMessage).toHaveBeenCalledTimes(1);
-
-      // Advance time and let stream complete
-      await vi.advanceTimersByTimeAsync(2000);
-      await postPromise;
-
-      // Should have final edit wrapped as markdown
-      expect(mockAdapter.editMessage).toHaveBeenLastCalledWith(
-        "slack:C123:1234.5678",
-        "msg-1",
-        { markdown: "ABCDE" }
-      );
-
-      vi.useRealTimers();
+        await vi.advanceTimersByTimeAsync(400);
+        const result = await pending;
+        expect(mockAdapter.editMessage).toHaveBeenCalledTimes(2);
+        expect(mockAdapter.editMessage).toHaveBeenLastCalledWith(
+          thread.id,
+          "msg-1",
+          { markdown: "Hello **world** done" }
+        );
+        expect(result.text).toBe("Hello world done");
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("should return SentMessage with edit and delete capabilities", async () => {
@@ -375,93 +422,54 @@ describe("ThreadImpl", () => {
       );
     });
 
-    it("should handle empty stream with disabled placeholder", async () => {
+    it.each([
+      { name: "empty", chunks: [] },
+      { name: "whitespace-only", chunks: ["  ", "\n", "  \n"] },
+    ])("posts one non-empty fallback for a $name stream with no placeholder", async ({
+      chunks,
+    }) => {
       mockAdapter.stream = undefined;
-
       const threadNoPlaceholder = new ThreadImpl({
-        id: "slack:C123:1234.5678",
+        id: thread.id,
         adapter: mockAdapter,
         channelId: "C123",
         stateAdapter: mockState,
         fallbackStreamingPlaceholderText: null,
       });
 
-      const textStream = createTextStream([]);
-      await threadNoPlaceholder.post(textStream);
+      await threadNoPlaceholder.post(createTextStream(chunks));
 
-      // Should post a non-empty fallback since stream must return a SentMessage
-      expect(mockAdapter.postMessage).toHaveBeenCalledWith(
-        "slack:C123:1234.5678",
+      expect(mockAdapter.postMessage).toHaveBeenCalledExactlyOnceWith(
+        thread.id,
         { markdown: " " }
       );
       expect(mockAdapter.editMessage).not.toHaveBeenCalled();
     });
 
-    it("should not post empty content when table is buffered with null placeholder", async () => {
+    it("waits for the separator before posting a buffered table with no placeholder", async () => {
       mockAdapter.stream = undefined;
-
       const threadNoPlaceholder = new ThreadImpl({
-        id: "slack:C123:1234.5678",
+        id: thread.id,
         adapter: mockAdapter,
         channelId: "C123",
         stateAdapter: mockState,
         fallbackStreamingPlaceholderText: null,
       });
+      const header = "| A | B |\n|---|---|\n";
+      const row = "| 1 | 2 |\n";
+      await threadNoPlaceholder.post(
+        createTextStream(["| A | B |\n", "|---|---|\n", row])
+      );
 
-      const textStream = createTextStream([
-        "| A | B |\n",
-        "|---|---|\n",
-        "| 1 | 2 |\n",
-      ]);
-      await threadNoPlaceholder.post(textStream);
-
-      const postCalls = (mockAdapter.postMessage as ReturnType<typeof vi.fn>)
-        .mock.calls;
-      for (const call of postCalls) {
-        const content = call[1];
-        if (typeof content === "object" && "markdown" in content) {
-          expect(content.markdown.trim().length).toBeGreaterThan(0);
-        }
-      }
-    });
-
-    it("should not edit placeholder to empty during LLM warm-up", async () => {
-      mockAdapter.stream = undefined;
-      const editFn = mockAdapter.editMessage as ReturnType<typeof vi.fn>;
-
-      const textStream = createTextStream(["Hello world"]);
-      await thread.post(textStream);
-
-      for (const call of editFn.mock.calls) {
-        const content = call[2];
-        if (typeof content === "object" && "markdown" in content) {
-          expect(content.markdown.trim().length).toBeGreaterThan(0);
-        }
-      }
-    });
-
-    it("should not post empty content during streaming with whitespace chunks", async () => {
-      mockAdapter.stream = undefined;
-
-      const threadNoPlaceholder = new ThreadImpl({
-        id: "slack:C123:1234.5678",
-        adapter: mockAdapter,
-        channelId: "C123",
-        stateAdapter: mockState,
-        fallbackStreamingPlaceholderText: null,
-      });
-
-      const textStream = createTextStream(["  ", "\n", "  \n"]);
-      await threadNoPlaceholder.post(textStream);
-
-      const postCalls = (mockAdapter.postMessage as ReturnType<typeof vi.fn>)
-        .mock.calls;
-      for (const call of postCalls) {
-        const content = call[1];
-        if (typeof content === "object" && "markdown" in content) {
-          expect(content.markdown.length).toBeGreaterThan(0);
-        }
-      }
+      expect(mockAdapter.postMessage).toHaveBeenCalledExactlyOnceWith(
+        thread.id,
+        { markdown: header }
+      );
+      expect(mockAdapter.editMessage).toHaveBeenLastCalledWith(
+        thread.id,
+        "msg-1",
+        { markdown: header + row }
+      );
     });
 
     it("should preserve newlines in streamed text (native path)", async () => {
@@ -585,40 +593,6 @@ describe("ThreadImpl", () => {
       expect(result.text).toBe("hello.\nhow are you?");
     });
 
-    it("should close incomplete markdown in intermediate fallback edits", async () => {
-      mockAdapter.stream = undefined;
-
-      // Simulate streaming where intermediate state has unclosed bold marker
-      const textStream = createTextStream(["Hello **wor", "ld** done"], 50);
-
-      // Use short interval so intermediate edit fires between chunks
-      const threadWithInterval = new ThreadImpl({
-        id: "slack:C123:1234.5678",
-        adapter: mockAdapter,
-        channelId: "C123",
-        stateAdapter: mockState,
-        streamingUpdateIntervalMs: 10,
-      });
-
-      const result = await threadWithInterval.post(textStream);
-
-      // Final result text is plain text (markdown formatting stripped)
-      expect(result.text).toBe("Hello world done");
-
-      // Check that intermediate edits used remend to close the bold marker
-      const editCalls = vi.mocked(mockAdapter.editMessage).mock.calls;
-      for (const [, , content] of editCalls) {
-        // Content should be wrapped as { markdown: string }
-        const markdownContent =
-          typeof content === "string"
-            ? content
-            : (content as { markdown: string }).markdown;
-        // Every intermediate edit should have balanced markdown (no dangling **)
-        const openCount = (markdownContent.match(/\*\*/g) || []).length;
-        expect(openCount % 2).toBe(0);
-      }
-    });
-
     it.each([
       {
         expectedTeamId: "T123",
@@ -685,11 +659,18 @@ describe("ThreadImpl", () => {
     });
 
     it("should forward structured stream chunks to adapter.stream from an action-created thread", async () => {
-      const mockStream = vi.fn().mockResolvedValue({
-        id: "msg-stream",
-        threadId: "t1",
-        raw: "Hello",
-      });
+      const collected: Array<string | StreamChunk> = [];
+      const mockStream = vi.fn(
+        async (
+          _threadId: string,
+          textStream: AsyncIterable<string | StreamChunk>
+        ) => {
+          for await (const chunk of textStream) {
+            collected.push(chunk);
+          }
+          return { id: "msg-stream", threadId: "t1", raw: "Hello" };
+        }
+      );
       mockAdapter.stream = mockStream;
 
       const threadWithActionContext = new ThreadImpl({
@@ -728,13 +709,6 @@ describe("ThreadImpl", () => {
       );
 
       expect(mockStream).toHaveBeenCalledTimes(1);
-      const [, passedStream] = mockStream.mock.calls[0];
-      const collected: Array<string | StreamChunk> = [];
-      for await (const chunk of passedStream as AsyncIterable<
-        string | StreamChunk
-      >) {
-        collected.push(chunk);
-      }
       expect(collected).toContain("Picking option...");
       expect(collected).toContainEqual(taskChunk);
     });
@@ -997,6 +971,7 @@ describe("ThreadImpl", () => {
       for (const [, postable] of postCalls) {
         if (typeof postable === "object") {
           expect(postable).not.toHaveProperty("aiGenerated");
+          expect(postable).not.toHaveProperty("feedbackButtons");
         }
       }
       const editCalls = (mockAdapter.editMessage as ReturnType<typeof vi.fn>)
@@ -1004,12 +979,340 @@ describe("ThreadImpl", () => {
       expect(editCalls.length).toBeGreaterThan(0);
       for (const [, , postable] of editCalls) {
         expect(postable).not.toHaveProperty("aiGenerated");
+        expect(postable).not.toHaveProperty("feedbackButtons");
       }
       expect(mockAdapter.editMessage).toHaveBeenLastCalledWith(
         "slack:C123:1234.5678",
         "msg-1",
         { markdown: "Hello World" }
       );
+    });
+
+    it("should pass feedbackButtons from StreamingPlan to adapter.stream", async () => {
+      const mockStream = vi.fn().mockResolvedValue({
+        id: "msg-stream",
+        threadId: "t1",
+        raw: "Hello",
+      });
+      mockAdapter.stream = mockStream;
+
+      await thread.post(
+        new StreamingPlan(createTextStream(["Hello"]), {
+          feedbackButtons: true,
+        })
+      );
+
+      expect(mockStream).toHaveBeenCalledWith(
+        "slack:C123:1234.5678",
+        expect.any(Object),
+        expect.objectContaining({ feedbackButtons: true })
+      );
+    });
+
+    describe("feedbackButtons in fallback streaming", () => {
+      const THREAD_ID = "slack:C123:1234.5678";
+      const postedMessages = () =>
+        vi.mocked(mockAdapter.postMessage).mock.calls.map((call) => call[1]);
+      const editedMessages = () =>
+        vi.mocked(mockAdapter.editMessage).mock.calls.map((call) => call[2]);
+      const createThreadWithoutPlaceholder = () =>
+        new ThreadImpl({
+          id: THREAD_ID,
+          adapter: mockAdapter,
+          channelId: "C123",
+          stateAdapter: mockState,
+          fallbackStreamingPlaceholderText: null,
+        });
+      const createGate = () => {
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { gate, release: () => release() };
+      };
+
+      beforeEach(() => {
+        mockAdapter.stream = undefined;
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it("should keep feedbackButtons off intermediate edits and add it to the final edit", async () => {
+        vi.useFakeTimers();
+        const { gate, release } = createGate();
+        async function* gatedStream(): AsyncIterable<string> {
+          yield "Hello";
+          await gate;
+          yield " World";
+        }
+
+        const postPromise = thread.post(
+          new StreamingPlan(gatedStream(), {
+            aiGenerated: true,
+            feedbackButtons: true,
+            updateIntervalMs: 100,
+          })
+        );
+
+        await vi.advanceTimersByTimeAsync(150);
+        expect(editedMessages()).toStrictEqual([
+          { markdown: "Hello", aiGenerated: true },
+        ]);
+
+        release();
+        await vi.advanceTimersByTimeAsync(500);
+        await postPromise;
+
+        expect(postedMessages()).toStrictEqual(["..."]);
+        expect(vi.mocked(mockAdapter.editMessage).mock.calls).toStrictEqual([
+          [THREAD_ID, "msg-1", { markdown: "Hello", aiGenerated: true }],
+          [
+            THREAD_ID,
+            "msg-1",
+            {
+              markdown: "Hello World",
+              aiGenerated: true,
+              feedbackButtons: true,
+            },
+          ],
+        ]);
+      });
+
+      it("should force a final edit with feedbackButtons when the content is unchanged since the last edit", async () => {
+        vi.useFakeTimers();
+        const { gate, release } = createGate();
+        async function* gatedStream(): AsyncIterable<string> {
+          yield "Hello";
+          await gate;
+        }
+
+        const postPromise = thread.post(
+          new StreamingPlan(gatedStream(), {
+            feedbackButtons: true,
+            updateIntervalMs: 100,
+          })
+        );
+
+        await vi.advanceTimersByTimeAsync(150);
+        expect(editedMessages()).toStrictEqual([{ markdown: "Hello" }]);
+
+        release();
+        await vi.advanceTimersByTimeAsync(500);
+        await postPromise;
+
+        expect(postedMessages()).toStrictEqual(["..."]);
+        expect(editedMessages()).toStrictEqual([
+          { markdown: "Hello" },
+          { markdown: "Hello", feedbackButtons: true },
+        ]);
+      });
+
+      it("should resolve the post when the feedbackButtons-only final edit is rejected", async () => {
+        vi.useFakeTimers();
+        const { gate, release } = createGate();
+        async function* gatedStream(): AsyncIterable<string> {
+          yield "Hello";
+          await gate;
+        }
+        vi.mocked(mockAdapter.editMessage).mockImplementation(
+          async (threadId, messageId, message) => {
+            if ((message as { feedbackButtons?: boolean }).feedbackButtons) {
+              throw new Error("edit rejected");
+            }
+            return { id: messageId, threadId, raw: {} };
+          }
+        );
+
+        const postPromise = thread.post(
+          new StreamingPlan(gatedStream(), {
+            feedbackButtons: true,
+            updateIntervalMs: 100,
+          })
+        );
+
+        await vi.advanceTimersByTimeAsync(150);
+        release();
+        await vi.advanceTimersByTimeAsync(500);
+        await expect(postPromise).resolves.toBeInstanceOf(StreamingPlan);
+
+        expect(editedMessages()).toStrictEqual([
+          { markdown: "Hello" },
+          { markdown: "Hello", feedbackButtons: true },
+        ]);
+      });
+
+      it("should reject the post when the final edit that delivers new content is rejected", async () => {
+        vi.useFakeTimers();
+        const { gate, release } = createGate();
+        async function* gatedStream(): AsyncIterable<string> {
+          yield "Hello";
+          await gate;
+          yield " world";
+        }
+        vi.mocked(mockAdapter.editMessage).mockImplementation(
+          async (threadId, messageId, message) => {
+            if ((message as { feedbackButtons?: boolean }).feedbackButtons) {
+              throw new Error("edit rejected");
+            }
+            return { id: messageId, threadId, raw: {} };
+          }
+        );
+
+        const postPromise = thread.post(
+          new StreamingPlan(gatedStream(), {
+            feedbackButtons: true,
+            updateIntervalMs: 100,
+          })
+        );
+        const settled = expect(postPromise).rejects.toThrow("edit rejected");
+
+        await vi.advanceTimersByTimeAsync(150);
+        release();
+        await vi.advanceTimersByTimeAsync(500);
+        await settled;
+
+        expect(editedMessages()).toStrictEqual([
+          { markdown: "Hello" },
+          { markdown: "Hello world", feedbackButtons: true },
+        ]);
+      });
+
+      it("should not add a final edit for unchanged content when feedbackButtons is not set", async () => {
+        vi.useFakeTimers();
+        const { gate, release } = createGate();
+        async function* gatedStream(): AsyncIterable<string> {
+          yield "Hello";
+          await gate;
+        }
+
+        const postPromise = thread.post(
+          new StreamingPlan(gatedStream(), {
+            aiGenerated: true,
+            updateIntervalMs: 100,
+          })
+        );
+
+        await vi.advanceTimersByTimeAsync(150);
+        release();
+        await vi.advanceTimersByTimeAsync(500);
+        await postPromise;
+
+        expect(postedMessages()).toStrictEqual(["..."]);
+        expect(editedMessages()).toStrictEqual([
+          { markdown: "Hello", aiGenerated: true },
+        ]);
+      });
+
+      it("should post the first chunk without feedbackButtons and add it with a final edit when the placeholder is disabled", async () => {
+        await createThreadWithoutPlaceholder().post(
+          new StreamingPlan(createTextStream(["Hi"]), {
+            aiGenerated: true,
+            feedbackButtons: true,
+          })
+        );
+
+        expect(vi.mocked(mockAdapter.postMessage).mock.calls).toStrictEqual([
+          [THREAD_ID, { markdown: "Hi", aiGenerated: true }],
+        ]);
+        expect(vi.mocked(mockAdapter.editMessage).mock.calls).toStrictEqual([
+          [
+            THREAD_ID,
+            "msg-1",
+            { markdown: "Hi", aiGenerated: true, feedbackButtons: true },
+          ],
+        ]);
+      });
+
+      it("should not add a final edit when the placeholder is disabled and feedbackButtons is not set", async () => {
+        await createThreadWithoutPlaceholder().post(
+          new StreamingPlan(createTextStream(["Hi"]), { aiGenerated: true })
+        );
+
+        expect(postedMessages()).toStrictEqual([
+          { markdown: "Hi", aiGenerated: true },
+        ]);
+        expect(editedMessages()).toStrictEqual([]);
+      });
+
+      it("should post once with feedbackButtons when content is only posted after the stream ends", async () => {
+        await createThreadWithoutPlaceholder().post(
+          // A lone table header row is held back until the stream ends
+          new StreamingPlan(createTextStream(["| A | B |\n"]), {
+            aiGenerated: true,
+            feedbackButtons: true,
+          })
+        );
+
+        expect(postedMessages()).toStrictEqual([
+          {
+            markdown: "| A | B |\n",
+            aiGenerated: true,
+            feedbackButtons: true,
+          },
+        ]);
+        expect(editedMessages()).toStrictEqual([]);
+      });
+
+      it("should post once with feedbackButtons when the stream has no content and the placeholder is disabled", async () => {
+        await createThreadWithoutPlaceholder().post(
+          new StreamingPlan(createTextStream([]), { feedbackButtons: true })
+        );
+
+        expect(postedMessages()).toStrictEqual([
+          { markdown: " ", feedbackButtons: true },
+        ]);
+        expect(editedMessages()).toStrictEqual([]);
+      });
+
+      it("should not write feedbackButtons when the stream throws after the first post", async () => {
+        async function* failingStream(): AsyncIterable<string> {
+          yield "Hi";
+          throw new Error("stream failed");
+        }
+
+        await expect(
+          createThreadWithoutPlaceholder().post(
+            new StreamingPlan(failingStream(), {
+              aiGenerated: true,
+              feedbackButtons: true,
+            })
+          )
+        ).rejects.toThrow("stream failed");
+
+        expect(postedMessages()).toStrictEqual([
+          { markdown: "Hi", aiGenerated: true },
+        ]);
+        expect(editedMessages()).toStrictEqual([]);
+      });
+
+      it("should not write feedbackButtons when the stream throws after an intermediate edit", async () => {
+        vi.useFakeTimers();
+        const { gate, release } = createGate();
+        async function* failingStream(): AsyncIterable<string> {
+          yield "Hello";
+          await gate;
+          throw new Error("stream failed");
+        }
+
+        const rejection = expect(
+          thread.post(
+            new StreamingPlan(failingStream(), {
+              feedbackButtons: true,
+              updateIntervalMs: 100,
+            })
+          )
+        ).rejects.toThrow("stream failed");
+
+        await vi.advanceTimersByTimeAsync(150);
+        release();
+        await vi.advanceTimersByTimeAsync(500);
+        await rejection;
+
+        expect(postedMessages()).toStrictEqual(["..."]);
+        expect(editedMessages()).toStrictEqual([{ markdown: "Hello" }]);
+      });
     });
 
     it("should still work without options (backward compat)", async () => {
@@ -1061,6 +1364,177 @@ describe("ThreadImpl", () => {
         "fallbackStream edit failed",
         editError
       );
+    });
+  });
+
+  describe("source stream cleanup", () => {
+    let closed: boolean;
+
+    async function* endless(): AsyncIterable<string> {
+      try {
+        while (true) {
+          yield "word ";
+        }
+      } finally {
+        closed = true;
+      }
+    }
+
+    function createThread(adapter: Adapter, signal?: AbortSignal): ThreadImpl {
+      return new ThreadImpl({
+        id: "slack:C123:1234.5678",
+        adapter,
+        channelId: "C123",
+        stateAdapter: createMockState(),
+        fallbackStreamingPlaceholderText: null,
+        signal,
+      });
+    }
+
+    beforeEach(() => {
+      closed = false;
+    });
+
+    it("closes the source when the adapter stream throws mid loop", async () => {
+      const adapter = createMockAdapter();
+      adapter.stream = async (_threadId, textStream) => {
+        for await (const _ of textStream) {
+          throw new Error("too long");
+        }
+        return null;
+      };
+
+      await expect(createThread(adapter).post(endless())).rejects.toThrow(
+        "too long"
+      );
+      expect(closed).toBe(true);
+    });
+
+    it("closes the source when the adapter stream breaks early", async () => {
+      const adapter = createMockAdapter();
+      adapter.stream = async (_threadId, textStream) => {
+        let count = 0;
+        for await (const _ of textStream) {
+          count++;
+          if (count === 2) {
+            break;
+          }
+        }
+        return { id: "msg-stream", threadId: "t1", raw: null };
+      };
+
+      const sent = await createThread(adapter).post(endless());
+
+      expect(closed).toBe(true);
+      expect(sent.text).toBe("word word");
+    });
+
+    it("closes the source when the fallback post fails", async () => {
+      const adapter = createMockAdapter();
+      adapter.stream = undefined;
+      vi.mocked(adapter.postMessage).mockRejectedValueOnce(
+        new Error("post failed")
+      );
+
+      await expect(createThread(adapter).post(endless())).rejects.toThrow(
+        "post failed"
+      );
+      expect(closed).toBe(true);
+    });
+
+    it("closes the source when the thread is aborted", async () => {
+      const controller = new AbortController();
+      const adapter = createMockAdapter();
+      adapter.stream = async (_threadId, textStream) => {
+        for await (const _ of textStream) {
+          controller.abort();
+        }
+        return { id: "msg-stream", threadId: "t1", raw: null };
+      };
+
+      await createThread(adapter, controller.signal).post(endless());
+
+      expect(closed).toBe(true);
+    });
+
+    function pending(): ReadableStream<string> {
+      return new ReadableStream({
+        cancel() {
+          closed = true;
+        },
+      });
+    }
+
+    it("closes an unread source when the adapter stream throws first", async () => {
+      const adapter = createMockAdapter();
+      adapter.stream = async () => {
+        throw new Error("aborted");
+      };
+
+      await expect(createThread(adapter).post(pending())).rejects.toThrow(
+        "aborted"
+      );
+      await vi.waitFor(() => expect(closed).toBe(true));
+    });
+
+    it("closes an unread source when the placeholder post fails", async () => {
+      const adapter = createMockAdapter();
+      adapter.stream = undefined;
+      vi.mocked(adapter.postMessage).mockRejectedValueOnce(
+        new Error("post failed")
+      );
+      const thread = new ThreadImpl({
+        id: "slack:C123:1234.5678",
+        adapter,
+        channelId: "C123",
+        stateAdapter: createMockState(),
+      });
+
+      await expect(thread.post(pending())).rejects.toThrow("post failed");
+      await vi.waitFor(() => expect(closed).toBe(true));
+    });
+
+    it("closes an unread source when the thread is already aborted", async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const adapter = createMockAdapter();
+      adapter.stream = undefined;
+
+      await createThread(adapter, controller.signal).post(pending());
+
+      await vi.waitFor(() => expect(closed).toBe(true));
+    });
+
+    it("closes a source the adapter never reads", async () => {
+      const adapter = createMockAdapter();
+      adapter.stream = async () => ({
+        id: "msg-stream",
+        threadId: "t1",
+        raw: null,
+      });
+
+      await createThread(adapter).post(pending());
+
+      await vi.waitFor(() => expect(closed).toBe(true));
+    });
+
+    it("stops early on a source iterator without return", async () => {
+      const source: AsyncIterable<string> = {
+        [Symbol.asyncIterator]: () => ({
+          next: async () => ({ done: false, value: "word " }),
+        }),
+      };
+      const adapter = createMockAdapter();
+      adapter.stream = async (_threadId, textStream) => {
+        for await (const _ of textStream) {
+          break;
+        }
+        return { id: "msg-stream", threadId: "t1", raw: null };
+      };
+
+      const sent = await createThread(adapter).post(source);
+
+      expect(sent.text).toBe("word");
     });
   });
 

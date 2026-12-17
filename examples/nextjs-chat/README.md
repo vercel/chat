@@ -48,6 +48,46 @@ The app runs at `http://localhost:3000`. Platform webhooks should point to `/api
 - **File uploads** — attachment detection and display
 - **Multi-platform** — same bot logic across all six platforms
 
+## Try decision filters
+
+[Gemini Decision 2](https://vercel.com/ai-gateway/models/google/gemini-decision-2) requires purchased AI Gateway credits. Set `ENABLE_DECISION_API=true` in `.env.local` and restart the app. For local development, set `AI_GATEWAY_API_KEY` if you don't use [Vercel OIDC](https://vercel.com/docs/ai-gateway/authentication-and-byok).
+
+Mention the bot in a regular Slack thread with `@mybot AI Explain how previews work`. Then ask `Can you give me an example?` without mentioning the bot. Try a side conversation with a teammate in the same thread. The bot uses [`decide.shouldRespond()`](https://chat-sdk.dev/docs/ai/decision-filters) to decide which follow-ups to answer. It stays subscribed even when it skips a reply.
+
+The decision sends up to eight messages of thread text to Gemini Decision 2 through AI Gateway. If the decision fails, the bot skips that reply. Direct messages, explicit mentions, Slack Code sessions, Telegram, and the Notion `SUBJECT` demo keep their existing behavior without a decision call. The flag doesn't turn on AI response generation by itself.
+
+## Open a Slack Code channel
+
+Set the event and interactivity URLs in [the Slack manifest](slack-manifest.yml) to your deployed Slack webhook. Apply the manifest and reinstall the app to grant `code_channels:manage`.
+
+Mention the bot in a new Slack conversation or send `post-card` in a DM. Choose **Open Code Channel** on your own card. Slack links the new channel to your original message. Send a follow-up there without mentioning the bot, or type `enable AI` to try streaming responses. **Slack Code Docs** opens the [adapter guide](https://chat-sdk.dev/adapters/official/slack#slack-code).
+
+### Try code channel views
+
+Use the buttons in the new channel's greeting. If you started the code channel in Slack, mention the bot to get its welcome card. If a button replies that the channel isn't a known code session, for example after a restart with in-memory state, mention the bot in the channel and try again.
+
+- **Set Context** replaces the channel's context bar with the `vercel/chat` repository and the branch for [PR #1285](https://github.com/vercel/chat/pull/1285).
+- **Show Diff** adds a tab with the `adapters.ts` change from that PR.
+- **Show PR** requests a pull request tab. If GitHub isn't connected or Slack rejects the view type, the bot shows the same diff excerpt in a separate tab. Slack can keep the PR tab even when it can't load the PR. If the request fails after Slack saved the tab, the bot looks for a PR tab it created with the demo's key and records that tab's ID, so **Remove Demo Views** can still remove it.
+- **List Views** shows you the channel's tabs, including tabs outside the demo.
+- **Remove Demo Views** removes only tabs whose IDs the bot recorded for this demo in the last 30 days. It leaves the channel context in place.
+
+## Test multiple selections in Slack
+
+Mention the bot in a new Slack thread or send `post-card` in a DM. Select **Multi-select & Checkboxes**, choose up to two projects, and clear all the alert checkboxes. Select **Show choices**. The bot posts the selected projects and **None** for alert types in the original thread. The demo doesn't change any alert settings.
+
+## Inspect chat logs
+
+The [evlog integration for Next.js](https://www.evlog.dev/integrate/frameworks/nextjs) writes structured events to the server console. You don't need a logging service. Open `/chat`, send `post-card`, and select **Say Hello**. Look for `dm` and `action.hello` in the `eventType` field.
+
+When an adapter calls `waitUntil`, match the request to the `chat.background` event by `deliveryId`. A `200` response confirms the webhook acknowledgment. Check the background event's `level` and `failedOperation` to see whether processing failed after the acknowledgment.
+
+To try a [structured error](https://www.evlog.dev/learn/structured-errors), open `/api/webhooks/missing`. The app returns HTTP 404 with `data.code` set to `UNKNOWN_PLATFORM`. Read `data.why` and `data.fix` for guidance, or search the server logs for `errorCode`. The app passes responses from configured adapters through unchanged.
+
+To correlate these logs with traces, [initialize OpenTelemetry](https://opentelemetry.io/docs/languages/js/instrumentation) with a tracer provider, context manager, and exporter in the server process. Set `CHAT_OTEL_ENABLED=1` and restart the app. Send `post-card` again and look up the log's `traceId` in your tracing backend. The `chat.onDirectMessage` span contains the `chat.thread.post` span. Without a provider, the app doesn't export traces.
+
+To also collect metrics, configure an OpenTelemetry meter provider and metric reader in the server process. Send `post-card` and look for `chat.webhook.count` and `chat.handler.duration` on the `chat` meter. Metrics work without a tracer provider.
+
 ## Project structure
 
 ```
@@ -72,6 +112,8 @@ Copy `.env.example` for the full list. At minimum, set `BOT_USERNAME` and creden
 | Variable | Description |
 |----------|-------------|
 | `BOT_USERNAME` | Bot display name |
+| `ENABLE_DECISION_API` | Set to `true` to [filter unmentioned follow-ups](#try-decision-filters). Off by default. |
+| `AI_GATEWAY_API_KEY` | AI Gateway API key for local development without Vercel OIDC. |
 | `SLACK_CONNECTOR` | Slack [Vercel Connect](https://vercel.com/docs/connect) connector UID (e.g. `slack/acme-slack`) |
 | `SLACK_AGENT_VIEW` | Set to `true` when your Slack manifest uses `agent_view` (see the commented blocks in `slack-manifest.yml`) — enables the Agent messaging experience with auto-applied suggested prompts |
 | `SLACK_NATIVE_STREAMING` | Set to `false` to stream via post-and-edit (`chat.update`) instead of Slack's native streaming API — useful on Slack flavours without `chat.startStream` (e.g. GovSlack) |

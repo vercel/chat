@@ -728,8 +728,9 @@ export abstract class BaseFormatConverter implements FormatConverter {
   /**
    * Whether `renderList` indents every line of a multi-line block in a list
    * item, such as a code block or block quote, to the item's content column.
-   * Enable it for CommonMark targets, where an unindented line leaves the
-   * item. Nested lists are always indented.
+   * Enable it for targets where an unindented line leaves the item or reads as
+   * outside it, such as CommonMark and plain text. Nested lists are always
+   * indented.
    */
   protected indentListContinuationLines = false;
 
@@ -798,7 +799,7 @@ export abstract class BaseFormatConverter implements FormatConverter {
         const [firstLine, ...rest] = text.split(LINE_BREAK_REGEX);
         if (previous) {
           // Two blocks need a blank line between them or they merge.
-          lines.push("", `${contentIndent}${firstLine}`);
+          lines.push("", firstLine ? `${contentIndent}${firstLine}` : "");
         } else {
           lines.push(`${marker}${firstLine}`);
         }

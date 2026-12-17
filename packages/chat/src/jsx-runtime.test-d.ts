@@ -2,6 +2,7 @@ import { describe, expectTypeOf, it } from "vitest";
 import type {
   ActionsElement,
   ButtonElement,
+  CardChild,
   CardElement,
   DividerElement,
   FieldElement,
@@ -12,10 +13,14 @@ import type {
   SectionElement,
   TextElement,
 } from "./cards";
+import { Section } from "./index";
 import type { CardJSXElement, ChatElement } from "./jsx-runtime";
 import type {
+  CheckboxesElement,
   ExternalSelectElement,
+  ModalChild,
   ModalElement,
+  MultiSelectElement,
   RadioSelectElement,
   SelectElement,
   SelectOptionElement,
@@ -23,6 +28,13 @@ import type {
 } from "./modals";
 
 describe("ChatElement type compatibility", () => {
+  it("accepts Section as an array map callback", () => {
+    const groups: CardChild[][] = [];
+    expectTypeOf(groups.map<SectionElement>(Section)).toEqualTypeOf<
+      SectionElement[]
+    >();
+  });
+
   it("CardJSXElement is assignable to ChatElement", () => {
     expectTypeOf<CardJSXElement>().toMatchTypeOf<ChatElement>();
   });
@@ -89,6 +101,15 @@ describe("ChatElement type compatibility", () => {
 
   it("RadioSelectElement is assignable to ChatElement", () => {
     expectTypeOf<RadioSelectElement>().toMatchTypeOf<ChatElement>();
+  });
+
+  it("multi-value inputs are modal children, not card or action children", () => {
+    type MultiValueInput = CheckboxesElement | MultiSelectElement;
+    expectTypeOf<MultiValueInput>().toMatchTypeOf<ChatElement>();
+    expectTypeOf<MultiValueInput>().toMatchTypeOf<ModalChild>();
+    expectTypeOf<
+      Extract<MultiValueInput, CardChild | ActionsElement["children"][number]>
+    >().toBeNever();
   });
 
   it("ExternalSelectElement is assignable to ChatElement", () => {

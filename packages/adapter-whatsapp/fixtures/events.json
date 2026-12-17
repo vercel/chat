@@ -1,0 +1,233 @@
+{
+  "reaction": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "123456789",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "contacts": [
+                {
+                  "profile": {
+                    "name": "Test User"
+                  },
+                  "wa_id": "15551234567"
+                }
+              ],
+              "messages": [
+                {
+                  "from": "15551234567",
+                  "id": "wamid.reaction",
+                  "timestamp": "1700000002",
+                  "type": "reaction",
+                  "reaction": {
+                    "message_id": "wamid.original",
+                    "emoji": "👍"
+                  }
+                }
+              ]
+            },
+            "field": "messages"
+          }
+        ]
+      }
+    ]
+  },
+  "buttonReply": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "123456789",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "contacts": [
+                {
+                  "profile": {
+                    "name": "Test User"
+                  },
+                  "wa_id": "15551234567"
+                }
+              ],
+              "messages": [
+                {
+                  "context": {
+                    "from": "15550000000",
+                    "id": "wamid.original"
+                  },
+                  "from": "15551234567",
+                  "id": "wamid.buttonReply",
+                  "timestamp": "1700000003",
+                  "type": "interactive",
+                  "interactive": {
+                    "type": "button_reply",
+                    "button_reply": {
+                      "id": "btn_approve",
+                      "title": "Approve"
+                    }
+                  }
+                }
+              ]
+            },
+            "field": "messages"
+          }
+        ]
+      }
+    ]
+  },
+  "numberChanged": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "123456789",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "messages": [
+                {
+                  "from": "15551234567",
+                  "id": "wamid.numberChanged",
+                  "timestamp": "1700000001",
+                  "type": "system",
+                  "system": {
+                    "body": "User Test User changed from 15551234567 to 15557654321",
+                    "wa_id": "15557654321",
+                    "user_id": "US.NEW",
+                    "type": "user_changed_number"
+                  }
+                }
+              ]
+            },
+            "field": "messages"
+          }
+        ]
+      }
+    ]
+  },
+  "userIdChanged": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "123456789",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "messages": [
+                {
+                  "id": "wamid.userIdChanged",
+                  "timestamp": "1700000002",
+                  "type": "system",
+                  "system": {
+                    "body": "User Test User changed from US.OLD to US.NEW",
+                    "user_id": "US.NEW",
+                    "type": "user_changed_user_id"
+                  }
+                }
+              ]
+            },
+            "field": "messages"
+          }
+        ]
+      }
+    ]
+  },
+  "userIdUpdate": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "123456789",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "contacts": [
+                {
+                  "profile": {
+                    "name": "Test User"
+                  },
+                  "wa_id": "15557654321"
+                }
+              ],
+              "user_id_update": [
+                {
+                  "wa_id": "15557654321",
+                  "detail": "User id for Test User has been updated.",
+                  "user_id": {
+                    "previous": "US.OLD",
+                    "current": "US.NEW"
+                  },
+                  "timestamp": "1700000003"
+                }
+              ]
+            },
+            "field": "user_id_update"
+          }
+        ]
+      }
+    ]
+  },
+  "delivered": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "123456789",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "statuses": [
+                {
+                  "id": "wamid.original",
+                  "status": "delivered",
+                  "timestamp": "1700000004",
+                  "recipient_id": "15551234567",
+                  "conversation": {
+                    "id": "CONVERSATION_ID",
+                    "origin": {
+                      "type": "utility"
+                    }
+                  },
+                  "pricing": {
+                    "billable": true,
+                    "pricing_model": "CBP",
+                    "category": "utility"
+                  }
+                }
+              ]
+            },
+            "field": "messages"
+          }
+        ]
+      }
+    ]
+  }
+}

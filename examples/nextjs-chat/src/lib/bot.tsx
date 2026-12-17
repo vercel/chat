@@ -1,5 +1,5 @@
 /** @jsxImportSource chat */
-import type { SlackAdapter } from "@chat-adapter/slack";
+import type { SlackAdapter, SlackCodeViews } from "@chat-adapter/slack";
 import { createMemoryState } from "@chat-adapter/state-memory";
 import { createRedisState } from "@chat-adapter/state-redis";
 import { generateText, ToolLoopAgent } from "ai";
@@ -10,12 +10,14 @@ import {
   CardLink,
   Chart,
   Chat,
+  Checkboxes,
   Divider,
   emoji,
   Field,
   Fields,
   LinkButton,
   Modal,
+  MultiSelect,
   type PromptEntry,
   RadioSelect,
   Section,
@@ -26,11 +28,13 @@ import {
   TextInput,
   toPromptEntries,
 } from "chat";
-import { type AiMessage, createChatTools, toAiMessages } from "chat/ai";
+import { type AiMessage, createChatTools, decide, toAiMessages } from "chat/ai";
+import { OpenTelemetry } from "chat/otel";
 import { start } from "workflow/api";
 import { buttonWorkflow } from "../workflows/button";
 import { modalWorkflow } from "../workflows/modal";
 import { buildAdapters } from "./adapters";
+import { chatEvent, logGeneration, logger, observeStream } from "./logging";
 
 function getBaseUrl(): string {
   const fromEnv =
@@ -80,7 +84,9 @@ export const bot = new Chat<typeof adapters, ThreadState>({
   userName: process.env.BOT_USERNAME || "mybot",
   adapters,
   state,
-  logger: "debug",
+  logger,
+  telemetry:
+    process.env.CHAT_OTEL_ENABLED === "1" ? new OpenTelemetry() : undefined,
 
   // Persist a per-user history across every adapter the user talks
   // through. Used below to backfill conversation context for platforms
@@ -153,8 +159,57 @@ async function maybeReplyNotionSubject(
   return true;
 }
 
+const multiSelectButton = (
+  <Button actionType="modal" id="multi_select_demo">
+    Multi-select &amp; Checkboxes
+  </Button>
+);
+
+function slackCodeViewActions() {
+  return (
+    <Actions>
+      <Button id="code-context">Set Context</Button>
+      <Button id="code-diff">Show Diff</Button>
+      <Button id="code-pr">Show PR</Button>
+      <Button id="code-list">List Views</Button>
+      <Button id="code-remove">Remove Demo Views</Button>
+    </Actions>
+  );
+}
+
+// The welcome card already has 25 controls, Slack's limit per actions block.
+async function slackCodeActions(
+  thread: MentionThread,
+  message: MentionMessage
+) {
+  if (
+    thread.adapter.name !== "slack" ||
+    !adapters.slack ||
+    thread.channelVisibility === "external"
+  ) {
+    return null;
+  }
+  if (await adapters.slack.code.from(thread)) {
+    return slackCodeViewActions();
+  }
+  return (
+    <Actions>
+      <Button
+        id="open-code-channel"
+        value={`${message.author.userId}:${message.id}`}
+      >
+        Open Code Channel
+      </Button>
+      <LinkButton url="https://chat-sdk.dev/adapters/official/slack#slack-code">
+        Slack Code Docs
+      </LinkButton>
+    </Actions>
+  );
+}
+
 // Handle new @mentions of the bot
 bot.onNewMention(async (thread, message) => {
+  chatEvent("mention");
   await thread.subscribe();
 
   if (await maybeReplyNotionSubject(thread, message)) {
@@ -171,12 +226,16 @@ bot.onNewMention(async (thread, message) => {
     try {
       const history = await toAiMessages([message]);
       const result = await agent.stream({
+        onEnd: logGeneration(),
         prompt: history,
         abortSignal: thread.signal,
       });
-      await thread.post(result.fullStream);
+      await thread.post(observeStream(result.fullStream));
     } catch (err) {
-      console.error("Error in AI response:", err);
+      if (thread.signal.aborted) {
+        return;
+      }
+      logger.error("Error in AI response");
       await thread.post(
         `${emoji.warning} Error in AI response: ${
           err instanceof Error ? err.message : "Unknown error"
@@ -222,6 +281,7 @@ bot.onNewMention(async (thread, message) => {
         <Button actionType="modal" id="feedback">
           Send Feedback
         </Button>
+        {thread.adapter.name === "slack" ? multiSelectButton : null}
         <Button id="messages">Fetch Messages</Button>
         <Button id="transcripts">Show Transcripts</Button>
         <Button id="clear-transcripts" style="danger">
@@ -248,12 +308,14 @@ bot.onNewMention(async (thread, message) => {
           Goodbye
         </Button>
       </Actions>
+      {await slackCodeActions(thread, message)}
     </Card>
   );
 });
 
 // Post a welcome message when the bot is added to a channel
 bot.onMemberJoinedChannel(async (event) => {
+  chatEvent("member_joined");
   // Only post when the bot itself joins
   if (event.userId !== event.adapter.botUserId) {
     return;
@@ -268,6 +330,7 @@ bot.onMemberJoinedChannel(async (event) => {
 // Handle direct messages — AI conversation by default
 // This fires on every DM, regardless of subscription status
 bot.onDirectMessage(async (thread, message, channel) => {
+  chatEvent("dm");
   if (POSTCARD_TRIGGER_REGEX.test(message.text.trim())) {
     await thread.post(
       <Card title={`${emoji.sparkles} Test Menu`}>
@@ -279,10 +342,12 @@ bot.onDirectMessage(async (thread, message, channel) => {
           <Button id="info">Show Info</Button>
           <Button id="who-am-i">Who Am I</Button>
           <Button id="send-image">Show Image</Button>
+          {thread.adapter.name === "slack" ? multiSelectButton : null}
           <Button id="goodbye" style="danger">
             Goodbye
           </Button>
         </Actions>
+        {await slackCodeActions(thread, message)}
       </Card>
     );
     return;
@@ -309,10 +374,11 @@ bot.onDirectMessage(async (thread, message, channel) => {
 
   try {
     const result = await agent.stream({
+      onEnd: logGeneration(),
       prompt: history,
       abortSignal: thread.signal,
     });
-    await thread.post(result.fullStream);
+    await thread.post(observeStream(result.fullStream));
     // Persist the assistant reply so the next turn sees both sides.
     if (message.userKey) {
       await bot.history.user.append(
@@ -322,7 +388,7 @@ bot.onDirectMessage(async (thread, message, channel) => {
       );
     }
   } catch (err) {
-    console.error("Error in DM AI response:", err);
+    logger.error("Error in DM AI response");
     await channel.post(
       `${emoji.warning} Error: ${
         err instanceof Error ? err.message : "Unknown error"
@@ -332,6 +398,7 @@ bot.onDirectMessage(async (thread, message, channel) => {
 });
 
 bot.onAction("show_channel_help", async (event) => {
+  chatEvent("action.show_channel_help");
   if (!event.thread) {
     return;
   }
@@ -352,6 +419,7 @@ bot.onAction("show_channel_help", async (event) => {
 });
 
 bot.onAction("ephemeral", async (event) => {
+  chatEvent("action.ephemeral");
   if (!event.thread) {
     return;
   }
@@ -373,6 +441,7 @@ bot.onAction("ephemeral", async (event) => {
 });
 
 bot.onAction("ephemeral_modal", async (event) => {
+  chatEvent("action.ephemeral_modal");
   await event.openModal(
     <Modal
       callbackId="ephemeral_modal_form"
@@ -390,6 +459,7 @@ bot.onAction("ephemeral_modal", async (event) => {
 });
 
 bot.onModalSubmit("ephemeral_modal_form", async (event) => {
+  chatEvent("modal_submit.ephemeral_modal_form");
   await event.relatedMessage?.edit(
     <Card title={`${emoji.check} Submitted!`}>
       <Text>Your response: **{event.values.response}**</Text>
@@ -399,6 +469,7 @@ bot.onModalSubmit("ephemeral_modal_form", async (event) => {
 });
 
 bot.onAction("quick_action", async (event) => {
+  chatEvent("action.quick_action");
   if (!event.thread) {
     return;
   }
@@ -417,6 +488,7 @@ bot.onAction("quick_action", async (event) => {
 });
 
 bot.onAction("choose_plan", (event) => {
+  chatEvent("action.choose_plan");
   if (!event.thread) {
     return;
   }
@@ -450,6 +522,7 @@ bot.onAction("choose_plan", (event) => {
   );
 });
 bot.onAction("plan_selected", (event) => {
+  chatEvent("action.plan_selected");
   if (!event.thread) {
     return;
   }
@@ -461,6 +534,7 @@ bot.onAction("plan_selected", (event) => {
 });
 
 bot.onAction("preferences", (event) => {
+  chatEvent("action.preferences");
   if (!event.thread) {
     return;
   }
@@ -484,6 +558,7 @@ bot.onAction("preferences", (event) => {
 });
 
 bot.onAction("theme_selected", (event) => {
+  chatEvent("action.theme_selected");
   if (!event.thread) {
     return;
   }
@@ -491,6 +566,7 @@ bot.onAction("theme_selected", (event) => {
 });
 
 bot.onAction("notifications_selected", (event) => {
+  chatEvent("action.notifications_selected");
   if (!event.thread) {
     return;
   }
@@ -499,6 +575,7 @@ bot.onAction("notifications_selected", (event) => {
 
 // Handle card button actions
 bot.onAction("hello", async (event) => {
+  chatEvent("action.hello");
   if (!event.thread) {
     return;
   }
@@ -506,6 +583,7 @@ bot.onAction("hello", async (event) => {
 });
 
 bot.onAction("send-image", async (event) => {
+  chatEvent("action.send-image");
   if (!event.thread) {
     return;
   }
@@ -516,6 +594,7 @@ bot.onAction("send-image", async (event) => {
 });
 
 bot.onAction("info", async (event) => {
+  chatEvent("action.info");
   if (!event.thread) {
     return;
   }
@@ -538,6 +617,7 @@ bot.onAction("info", async (event) => {
 });
 
 bot.onAction("who-am-i", async (event) => {
+  chatEvent("action.who-am-i");
   if (!event.thread) {
     return;
   }
@@ -568,6 +648,7 @@ bot.onAction("who-am-i", async (event) => {
 });
 
 bot.onAction("goodbye", async (event) => {
+  chatEvent("action.goodbye");
   if (!event.thread) {
     return;
   }
@@ -577,6 +658,7 @@ bot.onAction("goodbye", async (event) => {
 });
 
 bot.onAction("workflow_button", async (event) => {
+  chatEvent("action.workflow_button");
   if (!event.thread) {
     return;
   }
@@ -584,6 +666,7 @@ bot.onAction("workflow_button", async (event) => {
 });
 
 bot.onAction("workflow_modal", async (event) => {
+  chatEvent("action.workflow_modal");
   if (!event.thread) {
     return;
   }
@@ -614,6 +697,7 @@ bot.onAction("workflow_modal", async (event) => {
 });
 
 bot.onAction("show-table", async (event) => {
+  chatEvent("action.show-table");
   if (!event.thread) {
     return;
   }
@@ -637,6 +721,7 @@ bot.onAction("show-table", async (event) => {
 });
 
 bot.onAction("show-charts", async (event) => {
+  chatEvent("action.show-charts");
   if (!event.thread) {
     return;
   }
@@ -689,6 +774,69 @@ bot.onAction("show-charts", async (event) => {
   );
 });
 
+const demoProjects = ["Web", "API", "Docs"];
+const demoAlerts = ["Builds", "Deployments", "Errors"];
+
+bot.onAction("multi_select_demo", async (event) => {
+  chatEvent("action.multi_select_demo");
+  await event.openModal(
+    <Modal
+      callbackId="project_alerts"
+      submitLabel="Show choices"
+      title="Project alerts demo"
+    >
+      <MultiSelect
+        dispatchAction
+        id="demo_projects"
+        initialOptions={["Web"]}
+        label="Projects (choose up to two)"
+        maxSelectedItems={2}
+        placeholder="Choose projects"
+      >
+        {demoProjects.map((project) => (
+          <SelectOption key={project} label={project} value={project} />
+        ))}
+      </MultiSelect>
+      <Checkboxes
+        dispatchAction
+        id="demo_alerts"
+        initialOptions={["Errors"]}
+        label="Alert types"
+        optional
+      >
+        {demoAlerts.map((alert) => (
+          <SelectOption key={alert} label={alert} value={alert} />
+        ))}
+      </Checkboxes>
+    </Modal>
+  );
+});
+
+bot.onAction(["demo_projects", "demo_alerts"], (event) => {
+  const selected = event.multiValues?.[event.actionId];
+  chatEvent(
+    selected?.length ? "action.selection_changed" : "action.selection_cleared"
+  );
+});
+
+bot.onModalSubmit("project_alerts", async (event) => {
+  chatEvent("modal_submit.project_alerts");
+  const projects = demoProjects.filter((project) =>
+    event.multiValues?.demo_projects?.includes(project)
+  );
+  const alerts = demoAlerts.filter((alert) =>
+    event.multiValues?.demo_alerts?.includes(alert)
+  );
+  await event.relatedThread?.post(
+    <Card title="Project alerts demo">
+      <Fields>
+        <Field label="Projects" value={projects.join(", ") || "None"} />
+        <Field label="Alert types" value={alerts.join(", ") || "None"} />
+      </Fields>
+    </Card>
+  );
+});
+
 // Feedback modal component
 const FeedbackModal = (
   <Modal
@@ -721,6 +869,7 @@ const FeedbackModal = (
 
 // Open feedback modal
 bot.onAction("feedback", async (event) => {
+  chatEvent("action.feedback");
   await event.openModal(FeedbackModal);
 });
 
@@ -728,6 +877,7 @@ bot.onAction("feedback", async (event) => {
 // `feedbackButtons` adapter config in adapters.ts). In a real app you'd
 // persist this signal for evals; here we just acknowledge it.
 bot.onAction("ai_feedback", async (event) => {
+  chatEvent("action.ai_feedback");
   if (!event.thread) {
     return;
   }
@@ -740,6 +890,7 @@ bot.onAction("ai_feedback", async (event) => {
 });
 
 bot.onSlashCommand("/ping", async (event) => {
+  chatEvent("slash_command.ping");
   await event.channel.post(
     `Pong! Command invoked by ${event.user.fullName}${event.text ? `: ${event.text}` : ""}`
   );
@@ -747,6 +898,7 @@ bot.onSlashCommand("/ping", async (event) => {
 
 // Opens feedback modal via /feedback
 bot.onSlashCommand("/test-feedback", async (event) => {
+  chatEvent("slash_command.test-feedback");
   const result = await event.openModal(FeedbackModal);
   if (!result) {
     await event.channel.post(
@@ -763,6 +915,7 @@ bot.onSlashCommand("/test-feedback", async (event) => {
 // gating. In production you'd typically leave the default
 // (`requireApproval: true`) and present an approval card for write tools.
 bot.onAction("agent-demo", async (event) => {
+  chatEvent("action.agent-demo");
   const thread = event.thread;
   if (!thread) {
     return;
@@ -777,6 +930,7 @@ bot.onAction("agent-demo", async (event) => {
   await thread.startTyping("Running agent...");
   try {
     const result = await generateText({
+      onEnd: logGeneration(),
       model: "anthropic/claude-sonnet-5",
       tools,
       stopWhen: ({ steps }) => steps.length >= 6,
@@ -798,7 +952,7 @@ bot.onAction("agent-demo", async (event) => {
       );
     }
   } catch (err) {
-    console.error("agent-demo error:", err);
+    logger.error("agent-demo error");
     await thread.post(
       `${emoji.warning} Agent demo failed: ${
         err instanceof Error ? err.message : "Unknown error"
@@ -815,6 +969,7 @@ bot.onAction("agent-demo", async (event) => {
 // renders model tokens as they arrive while the underlying tool loop keeps
 // running in the background.
 bot.onSlashCommand("/agent", async (event) => {
+  chatEvent("slash_command.agent");
   const prompt = event.text.trim();
   if (!prompt) {
     await event.channel.post(
@@ -852,11 +1007,11 @@ bot.onSlashCommand("/agent", async (event) => {
     `${emoji.sparkles} Agent thinking...`
   );
   try {
-    const result = await toolAgent.stream({ prompt });
-    await event.channel.post(result.fullStream);
+    const result = await toolAgent.stream({ onEnd: logGeneration(), prompt });
+    await event.channel.post(observeStream(result.fullStream));
     await placeholder.delete();
   } catch (err) {
-    console.error("/agent error:", err);
+    logger.error("/agent error");
     await placeholder.edit(
       `${emoji.warning} Agent failed: ${
         err instanceof Error ? err.message : "Unknown error"
@@ -867,6 +1022,7 @@ bot.onSlashCommand("/agent", async (event) => {
 
 // Open bug report modal with privateMetadata carrying context from button value
 bot.onAction("report", async (event) => {
+  chatEvent("action.report");
   await event.openModal(
     <Modal
       callbackId="report_form"
@@ -901,7 +1057,7 @@ bot.onAction("report", async (event) => {
 
 // Handle bug report modal — reads context from privateMetadata
 bot.onModalSubmit("report_form", async (event) => {
-  console.log("report_form privateMetadata:", event.privateMetadata);
+  chatEvent("modal_submit.report_form");
   const metadata = event.privateMetadata
     ? JSON.parse(event.privateMetadata)
     : {};
@@ -931,6 +1087,7 @@ bot.onModalSubmit("report_form", async (event) => {
 
 // Handle modal submission
 bot.onModalSubmit("feedback_form", async (event) => {
+  chatEvent("modal_submit.feedback_form");
   const { message, category, email } = event.values;
 
   // Validate message
@@ -941,13 +1098,6 @@ bot.onModalSubmit("feedback_form", async (event) => {
     };
   }
 
-  // Log the feedback
-  console.log("Received feedback:", {
-    message,
-    category,
-    email,
-    user: event.user.userName,
-  });
   await event.relatedMessage?.edit(`${emoji.check} **Feedback received!**`);
   const target = event.relatedChannel || event.relatedThread;
   await target?.postEphemeral(
@@ -966,12 +1116,13 @@ bot.onModalSubmit("feedback_form", async (event) => {
 });
 
 // Handle modal close (cancel)
-bot.onModalClose("feedback_form", (event) => {
-  console.log(`${event.user.userName} cancelled the feedback form`);
+bot.onModalClose("feedback_form", () => {
+  chatEvent("modal_close.feedback_form");
 });
 
 // Demonstrate bot.history.user.list / count / delete
 bot.onAction("transcripts", async (event) => {
+  chatEvent("action.transcripts");
   if (!event.thread) {
     return;
   }
@@ -1013,6 +1164,7 @@ bot.onAction("transcripts", async (event) => {
 });
 
 bot.onAction("clear-transcripts", async (event) => {
+  chatEvent("action.clear-transcripts");
   if (!event.thread) {
     return;
   }
@@ -1028,6 +1180,7 @@ bot.onAction("clear-transcripts", async (event) => {
 
 // Demonstrate bot.history.thread.list / collect
 bot.onAction("thread-history", async (event) => {
+  chatEvent("action.thread-history");
   if (!event.thread) {
     return;
   }
@@ -1077,6 +1230,7 @@ bot.onAction("thread-history", async (event) => {
 // listThreadsWithMessages. Methods throw on adapters that lack the
 // underlying capability, so each call reports its own outcome.
 bot.onAction("channel-history", async (event) => {
+  chatEvent("action.channel-history");
   if (!event.thread) {
     return;
   }
@@ -1146,6 +1300,7 @@ bot.onAction("channel-history", async (event) => {
 });
 
 bot.onAction("messages", async (event) => {
+  chatEvent("action.messages");
   if (!event.thread) {
     return;
   }
@@ -1244,6 +1399,7 @@ bot.onAction("messages", async (event) => {
 
 // Demonstrate channel abstraction: read channel messages and post summary
 bot.onAction("channel-post", async (event) => {
+  chatEvent("action.channel-post");
   if (!event.thread) {
     return;
   }
@@ -1288,9 +1444,240 @@ bot.onAction("channel-post", async (event) => {
   }
 });
 
+bot.onAction("open-code-channel", async (event) => {
+  chatEvent("action.open-code-channel");
+  const { thread, user } = event;
+  const slack = adapters.slack;
+  if (!(thread && slack) || event.adapter.name !== "slack") {
+    return;
+  }
+
+  // Slack invites the origin author. The card itself was posted by the bot.
+  const [author, originMessageId] = event.value?.split(":") ?? [];
+  if (!originMessageId || author !== user.userId) {
+    await thread.postEphemeral(
+      user,
+      "Mention me to open a code channel from your own message.",
+      { fallbackToDM: false }
+    );
+    return;
+  }
+
+  let channelId: string;
+  try {
+    channelId = await slack.code.openFromAction(event, {
+      originMessageId,
+      name: "Chat SDK demo",
+    });
+  } catch {
+    await thread.postEphemeral(
+      user,
+      "Couldn't open a code channel. Check that Slack Code is enabled and reinstall the app with code_channels:manage.",
+      { fallbackToDM: false }
+    );
+    return;
+  }
+
+  // Slack returns the same channel on repeated clicks. Greet it only once.
+  const key = `code-welcome:${channelId}`;
+  if (await state.setIfNotExists(key, true, 86_400_000)) {
+    try {
+      await bot.channel(`slack:${channelId}`).post(
+        <Card title="Chat SDK demo">
+          <Text>
+            Send a message here without mentioning me, or type `enable AI` to
+            try streaming responses.
+          </Text>
+          {slackCodeViewActions()}
+        </Card>
+      );
+    } catch (error) {
+      await state.delete(key);
+      throw error;
+    }
+  }
+});
+
+// The adapters.ts change from https://github.com/vercel/chat/pull/1285.
+const demoDiff = {
+  key: "chat-demo-diff",
+  name: "Enable Slack Code",
+  baseBranch: "main",
+  headBranch: "feat/slack-code-foundations",
+  diff: `diff --git a/examples/nextjs-chat/src/lib/adapters.ts b/examples/nextjs-chat/src/lib/adapters.ts
+index dd85469..27c57e0 100644
+--- a/examples/nextjs-chat/src/lib/adapters.ts
++++ b/examples/nextjs-chat/src/lib/adapters.ts
+@@ -83,2 +83,3 @@ const SLACK_AGENT_OPTIONS: Pick<
+   | "agentView"
++  | "code"
+   | "feedbackButtons"
+@@ -89,2 +90,3 @@ const SLACK_AGENT_OPTIONS: Pick<
+   agentView: process.env.SLACK_AGENT_VIEW === "true",
++  code: true,
+   // Thumbs up/down on every streamed reply; clicks dispatch to
+`,
+};
+const demoPr = {
+  key: "chat-demo-pr",
+  name: "Chat SDK #1285",
+  prUrl: "https://github.com/vercel/chat/pull/1285",
+  fallbackDiff: {
+    ...demoDiff,
+    key: "chat-demo-pr-diff",
+    name: "#1285 excerpt",
+  },
+};
+
+// Long enough to outlast a demo session. Slack keeps the tabs after it expires.
+const DEMO_VIEW_TTL_MS = 30 * 86_400_000;
+
+function slackErrorCode(error: unknown): string | undefined {
+  if (!(error && typeof error === "object" && "data" in error)) {
+    return;
+  }
+  const { data } = error;
+  return data &&
+    typeof data === "object" &&
+    "error" in data &&
+    typeof data.error === "string"
+    ? data.error
+    : undefined;
+}
+
+bot.onAction(
+  ["code-context", "code-diff", "code-pr", "code-list", "code-remove"],
+  async (event) => {
+    const { actionId, thread, user } = event;
+    const slack = adapters.slack;
+    if (!(thread && slack) || event.adapter.name !== "slack") {
+      return;
+    }
+    chatEvent(`action.${actionId}`);
+    const reply = async (text: string) => {
+      try {
+        await thread.postEphemeral(user, text, { fallbackToDM: false });
+      } catch {
+        logger.error("Slack Code demo reply failed");
+      }
+    };
+    const prefix = `code-demo:${thread.id}:`;
+    const record = (key: string, viewId: string) =>
+      state.set(prefix + key, viewId, DEMO_VIEW_TTL_MS);
+    let views: SlackCodeViews | null = null;
+    try {
+      views = await slack.code.viewsFromAction(event);
+      if (!views) {
+        await reply(
+          "This channel isn't a known code session yet. Mention me here, then try again."
+        );
+        return;
+      }
+      if (actionId === "code-context") {
+        await views.setContext([
+          {
+            key: "chat-demo-repo",
+            label: "vercel/chat",
+            icon: "folder",
+            url: "https://github.com/vercel/chat",
+          },
+          {
+            key: "chat-demo-branch",
+            label: demoDiff.headBranch,
+            icon: "branch",
+          },
+        ]);
+      } else if (actionId === "code-list") {
+        const tabs = await views.listViews();
+        await reply(
+          tabs
+            .map((tab) => `${tab.name ?? tab.key ?? tab.viewId} (${tab.type})`)
+            .join("\n") || "No views in this channel."
+        );
+      } else if (actionId === "code-remove") {
+        const tabs = await views.listViews();
+        let removed = 0;
+        // Keys alone don't prove the demo created a tab. Match the ID Slack returned.
+        for (const { key } of [demoDiff, demoPr, demoPr.fallbackDiff]) {
+          const id = await state.get<string>(prefix + key);
+          if (!id) {
+            continue;
+          }
+          const tab = tabs.find((item) => item.viewId === id);
+          if (!tab) {
+            await state.delete(prefix + key);
+            continue;
+          }
+          if (
+            (tab.key && tab.key !== key) ||
+            (tab.ownerBotUserId &&
+              slack.botUserId &&
+              tab.ownerBotUserId !== slack.botUserId)
+          ) {
+            continue;
+          }
+          await views.removeView({ viewId: tab.viewId });
+          await state.delete(prefix + key);
+          removed++;
+        }
+        await reply(`Demo views removed: ${removed}.`);
+      } else {
+        const view =
+          actionId === "code-pr"
+            ? { type: "pull_request" as const, ...demoPr }
+            : { type: "diff" as const, ...demoDiff };
+        const result = await views.setView(view);
+        await record(
+          result.fallbackReason ? demoPr.fallbackDiff.key : view.key,
+          result.viewId
+        );
+        if (result.savedPrViewId) {
+          await record(demoPr.key, result.savedPrViewId);
+        }
+        if (result.fallbackReason) {
+          await reply(
+            `Slack couldn't show PR #1285 (\`${result.fallbackReason}\`). Showing a diff excerpt instead.`
+          );
+        }
+      }
+    } catch (error) {
+      logger.error(`Slack Code demo action failed: ${actionId}`);
+      let kept = "";
+      if (views && actionId === "code-pr") {
+        // Slack may have saved the PR tab before the failure. Record it so
+        // Remove Demo Views can find it. The owner shows this app created it.
+        try {
+          const saved = (await views.listViews()).find(
+            (tab) =>
+              tab.type === "pull_request" &&
+              tab.key === demoPr.key &&
+              tab.ownerBotUserId !== undefined &&
+              tab.ownerBotUserId === slack.botUserId
+          );
+          if (saved) {
+            await record(demoPr.key, saved.viewId);
+            kept = " Slack kept the PR tab. Remove Demo Views removes it.";
+          }
+        } catch {
+          logger.error("Slack Code demo view lookup failed");
+        }
+      }
+      const code = slackErrorCode(error);
+      let reason = "Try again.";
+      if (code === "not_authorized" || code === "missing_scope") {
+        reason = `Slack returned \`${code}\`. Check the app's code channel permissions and try again.`;
+      } else if (code) {
+        reason = `Slack returned \`${code}\`.`;
+      }
+      await reply(`Couldn't complete the Slack Code action. ${reason}${kept}`);
+    }
+  }
+);
+
 // Demonstrate direct Slack WebClient access via adapter.client.
 // `conversations.info` requires the `channels:read` (or `groups:read`) scope.
 bot.onAction("channel-info", async (event) => {
+  chatEvent("action.channel-info");
   if (!event.thread) {
     return;
   }
@@ -1377,6 +1764,7 @@ bot.onAction("channel-info", async (event) => {
 // Pin the card containing this button via the Slack WebClient.
 // `pins.add` requires the `pins:write` scope.
 bot.onAction("pin-message", async (event) => {
+  chatEvent("action.pin-message");
   if (!event.thread) {
     return;
   }
@@ -1411,6 +1799,7 @@ const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Handle messages matching a pattern
 bot.onNewMessage(/help/i, async (thread, message) => {
+  chatEvent("message");
   const platforms = Object.keys(adapters).join(", ") || "none configured";
   await thread.post(
     <Card title={`${emoji.question} Help`}>
@@ -1427,14 +1816,31 @@ bot.onNewMessage(/help/i, async (thread, message) => {
   );
 });
 
+const shouldRespond =
+  process.env.ENABLE_DECISION_API === "true"
+    ? decide.shouldRespond({
+        onError: () => logger.warn("Could not decide whether to reply"),
+      })
+    : undefined;
+
 // Handle messages in subscribed threads
-bot.onSubscribedMessage(async (thread, message) => {
+bot.onSubscribedMessage(async (thread, message, context) => {
+  chatEvent("subscribed_message");
   // Notion demo: exact "SUBJECT" works without an @-mention once subscribed
   if (await maybeReplyNotionSubject(thread, message)) {
     return;
   }
 
-  if (!(thread.adapter.name === "telegram" || message.isMention)) {
+  const codeSession =
+    thread.adapter.name === "slack" &&
+    (await adapters.slack?.code.from(thread));
+  // Only ask the model about follow-ups the bot would otherwise ignore.
+  const respond =
+    codeSession ||
+    thread.adapter.name === "telegram" ||
+    message.isMention ||
+    (await shouldRespond?.(thread, message, context));
+  if (!respond) {
     return;
   }
 
@@ -1494,10 +1900,11 @@ bot.onSubscribedMessage(async (thread, message) => {
     await thread.startTyping();
     try {
       const result = await agent.stream({
+        onEnd: logGeneration(),
         prompt: history,
         abortSignal: thread.signal,
       });
-      await thread.post(result.fullStream);
+      await thread.post(observeStream(result.fullStream));
       const responseText = await result.text;
       // Persist the assistant reply alongside the user message, so the next
       // turn can read both sides of the conversation from the history.
@@ -1509,7 +1916,10 @@ bot.onSubscribedMessage(async (thread, message) => {
         );
       }
     } catch (err) {
-      console.error("Error in AI response:", err);
+      if (thread.signal.aborted) {
+        return;
+      }
+      logger.error("Error in AI response");
       await thread.post(
         `${emoji.warning} Error: ${
           err instanceof Error ? err.message : "Unknown error"
@@ -1559,6 +1969,13 @@ bot.onSubscribedMessage(async (thread, message) => {
     return;
   }
 
+  if (codeSession) {
+    await codeSession.post(
+      "Got it! You can keep chatting here without mentioning me."
+    );
+    return;
+  }
+
   // Default response for other messages
   await thread.startTyping();
   await delay(1000);
@@ -1576,6 +1993,7 @@ bot.onSubscribedMessage(async (thread, message) => {
 
 // Handle emoji reactions - respond with a matching emoji or message
 bot.onReaction(["thumbs_up", "heart", "fire", "rocket"], async (event) => {
+  chatEvent("reaction");
   // Only respond to added reactions, not removed ones
   if (!event.added) {
     return;

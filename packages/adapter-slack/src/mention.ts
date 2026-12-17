@@ -35,7 +35,7 @@ function mentionTokenPattern(userId: string): RegExp {
 /** The user ids referenced by `<@U…>` tokens in `text`. */
 function userMentionIds(text: string): Set<string> {
   const userIds = new Set<string>();
-  collectMentionIds(text, userIds, new Set());
+  collectMentionIds(text, userIds, new Set(), new Set());
   return userIds;
 }
 
@@ -274,6 +274,27 @@ function rendersAnyUserMention(
   return attachments.some(
     (attachment) =>
       classifyAttachmentMention(attachment, ANY_USER_MATCHER) === "mention"
+  );
+}
+
+/**
+ * Whether the event references any user, as a rendered mention or as a literal
+ * token. Slack sends `app_mention` only for such a message, so this tells
+ * whether a `message` delivery can have an `app_mention` twin, without knowing
+ * the bot's user ID.
+ */
+export function referencesAnyUser(
+  event: SlackEvent,
+  rawText: string,
+  attachments: SlackAttachmentContent[]
+): boolean {
+  return (
+    ANY_USER_MATCHER.matchesText(rawText) ||
+    classifyBlocksMention(event.blocks ?? [], ANY_USER_MATCHER) !== "none" ||
+    attachments.some(
+      (attachment) =>
+        classifyAttachmentMention(attachment, ANY_USER_MATCHER) !== "none"
+    )
   );
 }
 

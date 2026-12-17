@@ -4,6 +4,8 @@ import {
   extractTeamsUser,
   isTeamsMention,
 } from "./continuation";
+import { parseTeamsFeedbackInvoke } from "./feedback";
+import { parseTeamsSearchInvoke } from "./search";
 import type {
   TeamsActivity,
   TeamsParseOptions,
@@ -86,6 +88,34 @@ export function parseTeamsWebhookBody(
         user,
         value: activity.value,
       };
+    }
+    if (activity.name === "application/search") {
+      const search = parseTeamsSearchInvoke(activity.value);
+      return {
+        ...search,
+        continuation,
+        kind: "card_search",
+        raw: activity,
+        user,
+      };
+    }
+    // Mirrors the Teams SDK's `message.submit.feedback` route.
+    if (
+      activity.name === "message/submitAction" &&
+      activity.value?.actionName === "feedback"
+    ) {
+      const feedback = parseTeamsFeedbackInvoke(activity.value);
+      if (feedback) {
+        return {
+          ...(feedback.comment ? { comment: feedback.comment } : {}),
+          continuation,
+          kind: "message_feedback",
+          messageId: activity.replyToId,
+          raw: activity,
+          user,
+          value: feedback.value,
+        };
+      }
     }
   }
 

@@ -1,0 +1,92 @@
+---
+title: Logging
+description: Set log levels, identify the adapter that wrote a message, and implement a custom Chat SDK logger.
+type: guide
+prerequisites:
+  - /docs/usage
+related:
+  - /docs/observability/evlog
+  - /docs/observability/debugging
+---
+
+Use `logger` to control what Chat SDK writes to the console or to send messages to your application's logger. You don't need OpenTelemetry for logging.
+
+## Set a log level
+
+If you omit `logger`, `Chat` uses `new ConsoleLogger("info")`. Pass a level to the [Chat constructor](/docs/api/chat#constructor) to change the minimum severity:
+
+```typescript title="src/lib/bot.ts"
+import { Chat } from "chat";
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createRedisState } from "@chat-adapter/state-redis";
+
+export const bot = new Chat({
+  userName: "mybot",
+  adapters: { slack: createSlackAdapter() },
+  state: createRedisState(),
+  logger: "debug",
+});
+```
+
+This example assumes a configured [Slack adapter](/adapters/official/slack) and [Redis state adapter](/adapters/official/redis). Send a test mention and look for `Incoming message` and the handler selection in the server console.
+
+| Level | What the console logger writes |
+|---|---|
+| `debug` | All levels, including routing and lock decisions |
+| `info` | Initialization, queue activity, warnings, and errors |
+| `warn` | Warnings and errors |
+| `error` | Errors only |
+| `silent` | Nothing from this logger |
+
+<Callout type="warn">
+  Debug logs can contain message text, identifiers, and other private data. Use synthetic messages when debugging locally. Review both the message and its arguments before forwarding logs.
+</Callout>
+
+## Identify the source
+
+Adapters can create their own loggers. Changing the bot's level, even to `silent`, doesn't override them. To share a level and distinguish sources, pass child loggers explicitly:
+
+```typescript title="src/lib/bot.ts"
+import { Chat, ConsoleLogger } from "chat";
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createRedisState } from "@chat-adapter/state-redis";
+
+const logger = new ConsoleLogger("info", "support");
+export const bot = new Chat({
+  userName: "mybot",
+  logger,
+  adapters: { slack: createSlackAdapter({ logger: logger.child("slack") }) },
+  state: createRedisState({ logger: logger.child("redis") }),
+});
+
+bot.getLogger("startup").info("Bot configured");
+```
+
+The last line writes `[support:startup] Bot configured`. Slack and Redis use the prefixes `[support:slack]` and `[support:redis]`.
+
+## Implement a custom logger
+
+Implement `Logger` from `chat`. This logger keeps severity, scope, and a small set of known operation names. It omits the extra arguments, which can contain payloads or raw errors.
+
+```typescript title="src/lib/logger.ts"
+import type { Logger } from "chat";
+
+const allowed = new Set(["Bot configured", "Lock acquired", "Lock released"]);
+
+export function createLogger(scope = "chat"): Logger {
+  function write(level: "debug" | "info" | "warn" | "error", message: string) {
+    const operation = allowed.has(message) ? message : "other";
+    console[level](JSON.stringify({ level, scope, operation }));
+  }
+
+  return {
+    child: (name) => createLogger(`${scope}:${name}`),
+    debug: (message) => write("debug", message),
+    info: (message) => write("info", message),
+    warn: (message) => write("warn", message),
+    error: (message) => write("error", message),
+  };
+}
+```
+
+Replace the `new ConsoleLogger(...)` call above with `createLogger("support")` and import the factory from `./logger`. Your implementation controls filtering. For request-scoped logs that include operation names and durations, see [evlog](/docs/observability/evlog).

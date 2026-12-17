@@ -4,6 +4,8 @@ display_information:
   background_color: "#1a1a2e"
 
 features:
+  code_channels:
+    enabled: true
   bot_user:
     display_name: Chat SDK Bot
     always_online: true
@@ -30,8 +32,11 @@ oauth_config:
       - mpim:read
       # Send messages and reactions
       - chat:write
+      - code_channels:manage
       - pins:write
       - reactions:write
+      # User group handles for <!subteam^…> mentions
+      - usergroups:read
       # User info for display names
       - users:read
       # Agent experience (suggested prompts and Agent Sessions) — uncomment
@@ -49,13 +54,14 @@ settings:
       - message.groups
       - message.im
       - message.mpim
+      - agent_session_stopped
       # Agent experience events — uncomment together with agent_view above.
       # - app_home_opened
       # - app_context_changed
-      # - agent_session_stopped
       # - agent_session_title_changed
   interactivity:
-    is_enabled: false
+    is_enabled: true
+    request_url: https://your-deployment.vercel.app/api/webhooks/slack?x-vercel-protection-bypass=TOKEN_HERE
   org_deploy_enabled: false
   socket_mode_enabled: false
   token_rotation_enabled: false

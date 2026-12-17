@@ -8,10 +8,12 @@ import {
 import {
   createMockChatInstance,
   createMockLogger,
+  markdownFallbackCases,
   threadIdContract,
 } from "@chat-adapter/tests";
 import { type ChatInstance, type Message, parseMarkdown } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import events from "../fixtures/events.json";
 import {
   createInstagramAdapter,
   InstagramAdapter,
@@ -301,6 +303,23 @@ describe("InstagramAdapter", () => {
       expect(message?.raw).toStrictEqual(storyEvent);
     });
 
+    it.each([
+      ["image", events.image, "https://cdn.example.com/product.jpg"],
+      [
+        "story_mention",
+        events.storyMention,
+        "https://cdn.example.com/mention.jpg",
+      ],
+    ] as const)("normalizes %s attachments as images", async (instagramType, payload, url) => {
+      const adapter = createAdapter();
+      const chat = await initialize(adapter);
+      await adapter.handleWebhook(signedRequest(payload));
+      const message = vi.mocked(chat.processMessage).mock.calls[0]?.[2];
+      expect(message).toMatchObject({
+        attachments: [{ type: "image", url, fetchMetadata: { instagramType } }],
+      });
+    });
+
     it("routes quick replies and postbacks as actions", async () => {
       const adapter = createAdapter();
       const chat = await initialize(adapter);
@@ -314,13 +333,7 @@ describe("InstagramAdapter", () => {
                 quick_reply: { payload: 'chat:{"a":"confirm","v":"yes"}' },
               },
             }),
-            event({
-              message: undefined,
-              postback: {
-                title: "Track",
-                payload: 'chat:{"a":"track"}',
-              },
-            }),
+            ...events.postback.entry[0].messaging,
           ])
         )
       );
@@ -332,7 +345,10 @@ describe("InstagramAdapter", () => {
       );
       expect(chat.processAction).toHaveBeenNthCalledWith(
         2,
-        expect.objectContaining({ actionId: "track" }),
+        expect.objectContaining({
+          actionId: "track",
+          messageId: "mid.postback.1",
+        }),
         undefined
       );
       expect(chat.processMessage).not.toHaveBeenCalled();
@@ -481,6 +497,110 @@ describe("InstagramAdapter", () => {
         createAdapter().fetchMessages("instagram:IG_ACCOUNT_123:UNKNOWN")
       ).resolves.toEqual({ messages: [] });
     });
+
+    describe("history bound", () => {
+      const CONTROL_THREAD_ID = `instagram:${ACCOUNT_ID}:IGSID_789`;
+      const BASE_TIME = 1_735_689_600_000;
+
+      function inbound(
+        senderId: string,
+        mid: string,
+        offset: number
+      ): InstagramMessagingEvent {
+        return event({
+          sender: { id: senderId },
+          timestamp: BASE_TIME + offset * 1000,
+          message: { mid, text: `text of ${mid}` },
+        });
+      }
+
+      async function deliver(
+        adapter: InstagramAdapter,
+        events: InstagramMessagingEvent[]
+      ): Promise<number> {
+        const response = await adapter.handleWebhook(
+          signedRequest(webhook(events))
+        );
+        return response.status;
+      }
+
+      async function walkBackward(
+        adapter: InstagramAdapter,
+        threadId: string
+      ): Promise<string[]> {
+        const ids: string[] = [];
+        let cursor: string | undefined;
+        do {
+          const page = await adapter.fetchMessages(threadId, {
+            cursor,
+            limit: 30,
+          });
+          ids.unshift(...page.messages.map((message) => message.id));
+          cursor = page.nextCursor;
+        } while (cursor);
+        return ids;
+      }
+
+      it("keeps the newest 100 messages of a thread and leaves other threads alone", async () => {
+        const adapter = createAdapter();
+        await initialize(adapter);
+
+        // The control thread's messages are older than every flood message.
+        const controlStatus = await deliver(adapter, [
+          inbound("IGSID_789", "mid.control.1", -3),
+          inbound("IGSID_789", "mid.control.2", -2),
+          inbound("IGSID_789", "mid.control.3", -1),
+        ]);
+        expect(controlStatus).toBe(200);
+
+        // mid.flood.1 is the oldest by send time but arrives last, so the
+        // survivors differ between dropping by send time and by arrival.
+        const flood: InstagramMessagingEvent[] = [];
+        for (let index = 2; index <= 105; index++) {
+          flood.push(inbound("IGSID_456", `mid.flood.${index}`, index));
+        }
+        flood.push(inbound("IGSID_456", "mid.flood.1", 1));
+        await expect(deliver(adapter, flood)).resolves.toBe(200);
+
+        for (const index of [1, 2, 3, 4, 5]) {
+          await expect(
+            adapter.fetchMessage(THREAD_ID, `mid.flood.${index}`)
+          ).resolves.toBeNull();
+        }
+        for (const index of [6, 7, 104, 105]) {
+          await expect(
+            adapter.fetchMessage(THREAD_ID, `mid.flood.${index}`)
+          ).resolves.toMatchObject({
+            id: `mid.flood.${index}`,
+            text: `text of mid.flood.${index}`,
+            threadId: THREAD_ID,
+          });
+        }
+
+        const survivors = Array.from(
+          { length: 100 },
+          (_, index) => `mid.flood.${index + 6}`
+        );
+        await expect(walkBackward(adapter, THREAD_ID)).resolves.toEqual(
+          survivors
+        );
+        const fullPage = await adapter.fetchMessages(THREAD_ID, { limit: 100 });
+        expect(fullPage.messages.map((message) => message.id)).toEqual(
+          survivors
+        );
+        expect(fullPage.nextCursor).toBeUndefined();
+
+        const controlIds = ["mid.control.1", "mid.control.2", "mid.control.3"];
+        await expect(walkBackward(adapter, CONTROL_THREAD_ID)).resolves.toEqual(
+          controlIds
+        );
+        for (const id of controlIds) {
+          await expect(
+            adapter.fetchMessage(CONTROL_THREAD_ID, id)
+          ).resolves.toMatchObject({ id, threadId: CONTROL_THREAD_ID });
+        }
+      });
+    });
   });
 
   describe("sending", () => {
@@ -516,6 +636,95 @@ describe("InstagramAdapter", () => {
         new TextEncoder().encode(message.text).byteLength
       ).toBeLessThanOrEqual(1000);
       expect(message.text.endsWith("...")).toBe(true);
+    });
+
+    it("keeps link destinations in markdown text", async () => {
+      const adapter = createAdapter();
+      mockFetch.mockResolvedValueOnce(
+        apiResponse({ recipient_id: "IGSID_456", message_id: "mid.link" })
+      );
+      await adapter.postMessage(THREAD_ID, {
+        markdown: "See [the docs](https://x.dev)",
+      });
+      expect(lastJsonBody()).toMatchObject({
+        message: { text: "See the docs (https://x.dev)" },
+      });
+    });
+
+    it("sends a link whole when the text is exactly 1000 bytes", async () => {
+      const adapter = createAdapter();
+      mockFetch.mockResolvedValueOnce(
+        apiResponse({ recipient_id: "IGSID_456", message_id: "mid.fits" })
+      );
+      const prefix = `${"word ".repeat(190)}abcdefghijklmnopqr `;
+      await adapter.postMessage(THREAD_ID, {
+        markdown: `${prefix}[the guide](https://x.dev/guide)`,
+      });
+      const message = lastJsonBody().message as { text: string };
+      expect(message.text).toBe(`${prefix}the guide (https://x.dev/guide)`);
+      expect(new TextEncoder().encode(message.text).byteLength).toBe(1000);
+    });
+
+    it("drops a link destination that the 1000-byte limit would cut", async () => {
+      const adapter = createAdapter();
+      mockFetch.mockResolvedValueOnce(
+        apiResponse({ recipient_id: "IGSID_456", message_id: "mid.cut" })
+      );
+      const prefix = `${"word ".repeat(190)}abcdefghijklmnopqrs `;
+      await adapter.postMessage(THREAD_ID, {
+        markdown: `${prefix}[the guide](https://x.dev/guide)`,
+      });
+      const message = lastJsonBody().message as { text: string };
+      expect(message.text).toBe(`${prefix}the guide...`);
+    });
+
+    it("drops a cut link destination from streamed text", async () => {
+      const adapter = createAdapter();
+      mockFetch.mockResolvedValueOnce(
+        apiResponse({ recipient_id: "IGSID_456", message_id: "mid.stream" })
+      );
+      async function* chunks() {
+        yield "word ".repeat(190);
+        yield "[the guide](https://x.dev/gui";
+        yield `de/${"a".repeat(60)}) tail`;
+      }
+      await adapter.stream(THREAD_ID, chunks());
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const message = lastJsonBody().message as { text: string };
+      expect(message.text).toBe(`${"word ".repeat(190)}the guide...`);
+    });
+
+    it("drops a cut link destination from quick reply text", async () => {
+      const adapter = createAdapter();
+      mockFetch.mockResolvedValueOnce(
+        apiResponse({ recipient_id: "IGSID_456", message_id: "mid.quick" })
+      );
+      const prefix = `${"word ".repeat(190)}abcdefghijklmnopqrs `;
+      await adapter.postMessage(THREAD_ID, {
+        type: "card",
+        children: [
+          {
+            type: "text",
+            content: `${prefix}[the guide](https://x.dev/guide)`,
+          },
+          {
+            type: "actions",
+            children: [
+              { type: "button", id: "answer", label: "Yes", value: "yes" },
+            ],
+          },
+        ],
+      });
+      expect(lastJsonBody().message).toEqual({
+        text: `${prefix}the guide...`,
+        quick_replies: [
+          {
+            content_type: "text",
+            title: "Yes",
+            payload: 'chat:{"a":"answer","v":"yes"}',
+          },
+        ],
+      });
     });
 
     it("renders card markdown as plain text and resolves emoji placeholders", async () => {
@@ -801,22 +1010,12 @@ describe("inbound markdown parsing", () => {
     expect(message?.formatted).toEqual(parseMarkdown(body));
   });
 
-  it.each([
-    ["unmatched emphasis markers", "*a".repeat(8192)],
-    ["deeply nested blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ])("keeps an inbound message with %s as one text node", async (_name, body) => {
+  it.each(
+    Object.values(markdownFallbackCases)
+  )("keeps an inbound message with %s as one text node", async (_name, body) => {
     const { status, message } = await dispatchText(body);
 
     expect(status).toBe(200);
-    expect(message?.text).toBe(body);
-    expect(message?.formatted).toStrictEqual({
-      type: "root",
-      children: [
-        { type: "paragraph", children: [{ type: "text", value: body }] },
-      ],
-    });
-    expect(() => JSON.stringify(message?.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(body);
   });
 });

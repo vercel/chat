@@ -64,6 +64,9 @@ export type ButtonStyle = "primary" | "danger" | "default";
 /** Text style options */
 export type TextStyle = "plain" | "bold" | "muted";
 
+/** Semantic text colors, named after the Adaptive Card text colors */
+export type TextColor = "default" | "accent" | "good" | "warning" | "attention";
+
 /** Card width hint */
 export type CardWidth = "default" | "full";
 
@@ -86,7 +89,7 @@ export interface ButtonElement {
   type: "button";
   /** Optional payload value sent with action callback */
   value?: string;
-  /** User IDs that can see the button. Rendered by Slack only; other adapters show the button to everyone. Hides the button but does not restrict who can trigger its action */
+  /** User IDs that can see the button. Supported by Slack (up to 10 unique IDs; throws `ValidationError` above that) and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
   visibleTo?: string[];
 }
 
@@ -103,17 +106,27 @@ export interface LinkButtonElement {
   type: "link-button";
   /** URL to open when clicked */
   url: string;
-  /** User IDs that can see the button. Rendered by Slack only; other adapters show the button to everyone. Hides the button but does not restrict who can trigger its action */
+  /** User IDs that can see the button. Supported by Slack (up to 10 unique IDs; throws `ValidationError` above that) and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
   visibleTo?: string[];
 }
 
 /** Text content element */
 export interface TextElement {
+  /** Semantic text color. Rendered by Teams only; other adapters ignore it */
+  color?: TextColor;
   /** Text content (supports markdown in some platforms) */
   content: string;
   /** Text style */
   style?: TextStyle;
   type: "text";
+}
+
+/** Options for the `Text` builder */
+export interface TextOptions {
+  /** Semantic text color. Rendered by Teams only; other adapters ignore it */
+  color?: TextColor;
+  /** Text style */
+  style?: TextStyle;
 }
 
 /** Image element */
@@ -355,16 +368,15 @@ export function Card(options: CardOptions = {}): CardElement {
  * ```ts
  * Text("Hello, world!")
  * Text("Important", { style: "bold" })
+ * Text("At risk", { color: "warning" })
  * ```
  */
-export function Text(
-  content: string,
-  options: { style?: TextStyle } = {}
-): TextElement {
+export function Text(content: string, options: TextOptions = {}): TextElement {
   return {
     type: "text",
     content,
     style: options.style,
+    color: options.color,
   };
 }
 
@@ -476,7 +488,7 @@ export interface ButtonOptions {
   tooltip?: string;
   /** Optional payload value sent with action callback */
   value?: string;
-  /** User IDs that can see the button. Rendered by Slack only; other adapters show the button to everyone. Hides the button but does not restrict who can trigger its action */
+  /** User IDs that can see the button. Supported by Slack (up to 10 unique IDs; throws `ValidationError` above that) and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
   visibleTo?: string[];
 }
 
@@ -516,7 +528,7 @@ export interface LinkButtonOptions {
   tooltip?: string;
   /** URL to open when clicked */
   url: string;
-  /** User IDs that can see the button. Rendered by Slack only; other adapters show the button to everyone. Hides the button but does not restrict who can trigger its action */
+  /** User IDs that can see the button. Supported by Slack (up to 10 unique IDs; throws `ValidationError` above that) and Web; other adapters show the button to everyone. On Slack, hides the button without restricting who can trigger its action */
   visibleTo?: string[];
 }
 
@@ -837,7 +849,8 @@ export function fromReactElement(element: unknown): AnyCardElement | null {
     case "Text": {
       // JSX: <Text style="bold">content</Text>
       const content = extractTextContent(props.children);
-      return Text(content, { style: props.style as TextStyle | undefined });
+      // Text() copies each option by name, so extra React props never leak.
+      return Text(content, props as TextOptions);
     }
 
     case "Image":

@@ -1,9 +1,9 @@
-import type { CatalogAdapter } from "@chat-adapter/catalog";
+import type { CatalogAdapter, VercelConnectSpec } from "@chat-adapter/catalog";
 import {
-  type AdapterConnectSpec,
   CONNECT_CHAT_IMPORT,
   getCliScaffoldSpec,
   type ScaffoldInvocation,
+  type ScaffoldProperty,
 } from "../catalog/index.js";
 import type { ProjectConfig } from "../types.js";
 
@@ -60,11 +60,12 @@ const renderFactoryCall = (
 
 const renderConnectCall = (
   adapter: CatalogAdapter,
-  connect: AdapterConnectSpec
+  connect: VercelConnectSpec,
+  properties: readonly ScaffoldProperty[] = []
 ): string =>
   renderObjectInvocation(
     adapter.factoryExport,
-    { kind: "object", properties: connect.properties ?? [] },
+    { kind: "object", properties },
     [
       `${INDENT.repeat(3)}...${connect.helper}(requireEnv(${quote(connect.connectorEnvVar)})),`,
     ]
@@ -88,9 +89,9 @@ export function generateBotTs(config: ProjectConfig): string {
   const adapterEntries = config.platformAdapters
     .map((adapter) => {
       const spec = getCliScaffoldSpec(adapter.slug);
-      if (useConnect && spec.connect) {
-        connectHelpers.add(spec.connect.helper);
-        return `${INDENT.repeat(2)}${adapter.slug}: ${renderConnectCall(adapter, spec.connect)},`;
+      if (useConnect && adapter.vercelConnect) {
+        connectHelpers.add(adapter.vercelConnect.helper);
+        return `${INDENT.repeat(2)}${adapter.slug}: ${renderConnectCall(adapter, adapter.vercelConnect, spec.connectProperties)},`;
       }
       const call = renderFactoryCall(adapter, spec.invocation);
       return `${INDENT.repeat(2)}${adapter.slug}: ${call},`;

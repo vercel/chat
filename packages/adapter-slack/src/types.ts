@@ -4,7 +4,15 @@
 
 import type { AttachmentTransport } from "@chat-adapter/shared";
 import type { WebClientOptions } from "@slack/web-api";
-import type { AppContextEntity, Logger, RawMessage } from "chat";
+import type {
+  ActionEvent,
+  AgentSessionStatus,
+  AppContextEntity,
+  Logger,
+  Message,
+  RawMessage,
+  Thread,
+} from "chat";
 import type { SlackFetch } from "./fetch";
 import type { SlackWebhookVerifier } from "./webhook/index";
 
@@ -26,6 +34,14 @@ export interface SlackInstallation {
   /** True when this is an Enterprise Grid org-wide installation (stored under the enterprise ID) */
   isEnterpriseInstall?: boolean;
   teamName?: string;
+}
+
+/** The installation bound to the current Slack handler or `withBotToken` call. */
+export interface SlackInstallationContext {
+  /** Bot token for this installation. Keep it private to your server. */
+  readonly botToken: string;
+  /** Workspace ID, or enterprise ID for an org-wide installation. */
+  readonly installationId: string;
 }
 
 /** Options for the feedback buttons appended to streamed replies. */
@@ -120,6 +136,137 @@ export type SlackSessionTitle =
       context: SlackSessionTitleContext
     ) => string | null | Promise<string | null>);
 
+export interface SlackCodeCreateOptions {
+  /** Slack derives a title from the origin when omitted. */
+  name?: string;
+  /** The incoming message that started this task, including replies. */
+  origin: Message;
+  /** Defaults to a stable ID derived from the installation and origin message. */
+  sessionId?: string;
+}
+
+/** An informational item above the Slack Code composer. */
+export interface SlackCodeContextItem {
+  icon?:
+    | "branch"
+    | "folder"
+    | "hierarchy"
+    | "life-ring"
+    | "link"
+    | "globe"
+    | "terminal"
+    | "code"
+    | "search"
+    | "lock";
+  key: string;
+  label: string;
+  url?: string;
+}
+
+export type SlackCodePrStatus =
+  | "open"
+  | "draft"
+  | "merged"
+  | "closed"
+  | "blocked";
+
+export interface SlackCodeDiff {
+  baseBranch?: string;
+  /** Unified diff, up to 1,000,000 UTF-8 bytes. */
+  diff: string;
+  headBranch?: string;
+  /** Omit to use the channel's shared Code tab. */
+  key?: string;
+  /** The tab label. Requires `key`, because Slack doesn't rename the Code tab. */
+  name?: string;
+}
+
+export type SlackCodeViewInput =
+  | ({ type: "diff" } & SlackCodeDiff)
+  | {
+      type: "pull_request";
+      key: string;
+      prUrl: string;
+      name?: string;
+      /** Opt in to sharing this diff with the channel if Slack can't display the PR. */
+      fallbackDiff?: SlackCodeDiff;
+    };
+
+/** Metadata from Slack's session_views, including tabs created by other agents. */
+export interface SlackCodeView {
+  /** Slack documents this for every view. Absent if a response omits it. */
+  contentVersion?: number;
+  /** Slack documents this for every view. Absent if a response omits it. */
+  dateAdded?: number;
+  fileId?: string;
+  key?: string;
+  name?: string;
+  ownerBotUserId?: string;
+  prUrl?: string;
+  type: string;
+  viewId: string;
+}
+
+/** Describes the diff instead of the PR when a fallback was published. */
+export interface SlackCodeViewResult {
+  /** Absent if Slack saved the view without reporting a version. */
+  contentVersion?: number;
+  fallbackReason?: "github_not_connected" | "invalid_view_type";
+  fileId?: string;
+  prUrl?: string;
+  /** ID of a PR tab Slack saved alongside a fallback diff. */
+  savedPrViewId?: string;
+  type: "diff" | "pull_request";
+  viewId: string;
+  warnings: string[];
+}
+
+export interface SlackCodeViews {
+  listViews(): Promise<SlackCodeView[]>;
+  /** Pass a key or an exact ID. Use { viewId: "code" } for the built-in diff. */
+  removeView(target: string | { viewId: string }): Promise<void>;
+  /** Replace the context bar with up to five items. Pass [] to clear it. */
+  setContext(items: readonly SlackCodeContextItem[]): Promise<void>;
+  /** Set the channel-wide rollup, or clear it with null. */
+  setPrStatus(status: SlackCodePrStatus | null): Promise<void>;
+  /** Create or update a tab by type and key. */
+  setView(view: SlackCodeViewInput): Promise<SlackCodeViewResult>;
+}
+
+/** A code channel bound to the current handler's cancellation signal. */
+export interface SlackCodeSession<TState = Record<string, unknown>>
+  extends SlackCodeViews {
+  archive(options?: { summaryMessageId?: string }): Promise<void>;
+  readonly channelId: string;
+  readonly post: Thread<TState>["post"];
+  rename(title: string): Promise<void>;
+  setStatus(status: AgentSessionStatus): Promise<void>;
+  readonly thread: Thread<TState>;
+}
+
+export type SlackCodeActionOptions = Omit<SlackCodeCreateOptions, "origin"> & {
+  /** The user message that prompted the card, not the bot's card timestamp. */
+  originMessageId: string;
+};
+
+export interface SlackCode {
+  create(options: SlackCodeCreateOptions): Promise<SlackCodeSession>;
+  from<TState>(
+    thread: Thread<TState>
+  ): Promise<SlackCodeSession<TState> | null>;
+  /** Open and subscribe from a button click. Returns the raw channel ID, not a running turn. */
+  openFromAction(
+    event: ActionEvent,
+    options: SlackCodeActionOptions
+  ): Promise<string>;
+  /**
+   * Access tabs and context from a button in a known code channel. Resolves to
+   * null for any other click, including one from another adapter. A click is
+   * not a message turn, so Stop doesn't cancel calls made through these views.
+   */
+  viewsFromAction(event: ActionEvent): Promise<SlackCodeViews | null>;
+}
+
 export interface SlackAdapterConfig {
   /**
    * Enable Slack's Agent messaging experience (`agent_view` manifest mode).
@@ -144,6 +291,8 @@ export interface SlackAdapterConfig {
   clientId?: string;
   /** Slack app client secret (required for OAuth / multi-workspace) */
   clientSecret?: string;
+  /** Enable Slack Code channels independently of agentView. Defaults to false. */
+  code?: boolean;
   /**
    * Base64-encoded 32-byte AES-256-GCM encryption key.
    * If provided, bot tokens stored via setInstallation() will be encrypted at rest.
@@ -226,7 +375,7 @@ export interface SlackAdapterConfig {
   /**
    * Maximum lifetime of one native Slack stream segment before the adapter
    * finalizes it and continues in a new segment. Defaults to 240 seconds,
-   * safely below Slack's roughly five-minute stream expiry.
+   * well inside the 10 minutes Slack keeps a stream open.
    */
   streamSegmentMaxAgeMs?: number;
   /**
@@ -238,6 +387,14 @@ export interface SlackAdapterConfig {
    * active-view entities) and returns prompts per thread.
    */
   suggestedPrompts?: SlackSuggestedPrompts;
+  /**
+   * Polling budget in milliseconds for missing link previews. Defaults to 2000.
+   * Set 0 to read cached previews once without polling. Must be finite and
+   * nonnegative. The handler runs after polling ends, so keep the value well
+   * below the time your host allows `waitUntil` tasks. Cache reads are still
+   * awaited and have no timeout here.
+   */
+  unfurlWaitMs?: number;
   /** Override bot username (optional) */
   userName?: string;
   /**
@@ -252,6 +409,11 @@ export interface SlackAdapterConfig {
    * turn) will typically want a bounded policy and/or a timeout. `timeout` applies to
    * each HTTP request attempt, not the total retry period. Set
    * `rejectRateLimitedCalls` to reject 429 responses without waiting for `Retry-After`.
+   * Adapter methods that report rate limits, such as `postMessage()` and
+   * `editMessage()`, then throw an `AdapterRateLimitError`. Its `retryAfter` holds
+   * Slack's delay in seconds and is undefined when Slack reports no delay. Two
+   * cases still throw the WebClient's plain `Error`: a 429 whose `Retry-After`
+   * header is missing or unreadable, and a retry policy that runs out.
    *
    * ```ts
    * import { retryPolicies } from "@slack/web-api";

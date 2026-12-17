@@ -157,17 +157,41 @@ See the [Cards](/docs/cards) page for the full list of card components.
 
 Pass an AI SDK or TanStack AI stream to `thread.post()` to stream a message in real time. The SDK uses platform-native streaming where available and falls back to post-then-edit or buffered delivery depending on the platform.
 
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
 ```typescript title="lib/bot.ts" lineNumbers
 import { ToolLoopAgent } from "ai";
 
-const agent = new ToolLoopAgent({ model, instructions: "You are a helpful assistant." });
+const agent = new ToolLoopAgent({
+  model: "openai/gpt-6-astra",
+  instructions: "You are a helpful assistant.",
+});
 const result = await agent.stream({ prompt: message.text });
 await thread.post(result.fullStream);
 ```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript title="lib/bot.ts" lineNumbers
+import { chat } from "@tanstack/ai";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+
+const stream = chat({
+  adapter: vercelGatewayText("openai/gpt-6-astra"),
+  systemPrompts: ["You are a helpful assistant."],
+  messages: [{ role: "user", content: message.text }],
+});
+await thread.post(stream);
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
 
 Both `fullStream` and `textStream` are supported. Use `fullStream` with multi-step agents, because it preserves paragraph breaks between steps. Streams returned by TanStack AI's `chat()` are also auto-detected, with a paragraph break inserted between tool-loop turns. Any `AsyncIterable<string>` also works for custom streams.
 
-For multi-turn conversations, use [`toAiMessages()`](/docs/ai/to-ai-messages) to convert thread history into the `{ role, content }[]` format expected by AI SDKs.
+For multi-turn conversations, [convert the thread history before streaming a reply](/docs/streaming#streaming-with-conversation-history).
 
 To pass platform-specific streaming options, such as Slack task grouping or stop blocks, wrap the stream in a [`StreamingPlan`](/docs/streaming#streaming-with-options) and post that.
 
@@ -184,7 +208,7 @@ await thread.post({
 });
 ```
 
-Use `attachments` on `{ raw }`, `{ markdown }`, or `{ ast }` when an adapter supports typed media uploads, such as Telegram's image/audio/video/file uploads and media groups.
+Use `attachments` on `{ raw }`, `{ markdown }`, or `{ ast }` when an adapter supports typed media uploads, such as Telegram's image/audio/video/file uploads and media groups. Teams sends [image attachments](/adapters/official/teams#outgoing-attachments) and skips other types.
 
 See the [Files](/docs/files) page for more on attachments.
 

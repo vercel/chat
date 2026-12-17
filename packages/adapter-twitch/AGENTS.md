@@ -55,8 +55,8 @@ EventSub webhook transport only, so it works on serverless platforms.
 
 ## Testing
 
-Mock `fetch`; unit tests must not call Twitch. Add payloads to
-`sample-messages.md` when adding an event shape.
+Mock `fetch`; unit tests must not call Twitch. When you add an event shape,
+use a sanitized EventSub payload in a regression test.
 
 ```bash
 pnpm --filter @chat-adapter/twitch test

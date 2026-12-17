@@ -397,6 +397,20 @@ describe("getAdapter", () => {
     expect(getAdapter("xchat")).toBe(ADAPTERS.xchat);
   });
 
+  test("keeps Connect setup separate from native credentials", () => {
+    expect(getAdapter("resend").vercelConnect).toEqual({
+      helper: "connectResendAdapter",
+      connectorEnvVar: "RESEND_CONNECTOR",
+      inbound: "connect-triggers",
+      outboundFields: ["apiKey"],
+    });
+    expect(listEnvVars("resend").map(({ key }) => key)).toEqual([
+      "RESEND_API_KEY",
+      "RESEND_WEBHOOK_SECRET",
+    ]);
+    expect(getAdapter("gchat").vercelConnect).toBeUndefined();
+  });
+
   test("does not return community adapters", () => {
     expect(COMMUNITY_ADAPTERS.mattermost).toBeDefined();
     expect(getAdapter("mattermost")).toBeUndefined();
@@ -441,13 +455,7 @@ describe("listEnvVars", () => {
     ).toHaveLength(2);
 
     const keys = listEnvVars("slack").map((envVar) => envVar.key);
-    expect(new Set(keys).size).toBe(keys.length);
-    expect(new Set(keys)).toEqual(new Set([...modeKeys, ...optionalKeys]));
-    const lastModeIndex = Math.max(...modeKeys.map((key) => keys.indexOf(key)));
-    const firstOptionalIndex = Math.min(
-      ...optionalKeys.map((key) => keys.indexOf(key))
-    );
-    expect(lastModeIndex).toBeLessThan(firstOptionalIndex);
+    expect(keys).toEqual([...new Set([...modeKeys, ...optionalKeys])]);
   });
 
   test("lists required vars first", () => {

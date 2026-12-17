@@ -2,15 +2,19 @@ import {
   decodeCallbackData,
   encodeCallbackData,
   findCardActions,
+  formatPlainTextLink,
+  toPlainTextWithLinks,
+  truncateTextWithLinks,
   truncateWithEllipsis,
 } from "@chat-adapter/shared";
 import type {
   ActionsElement,
   ButtonElement,
+  CardChild,
   CardElement,
   LinkButtonElement,
 } from "chat";
-import { cardChildToFallbackText, parseMarkdown, toPlainText } from "chat";
+import { cardChildToFallbackText, parseMarkdown } from "chat";
 import type {
   InstagramButton,
   InstagramQuickReply,
@@ -69,18 +73,20 @@ export function cardToInstagram(card: CardElement): InstagramCardResult {
     const buttons = extractTemplateButtons(actions);
     if (buttons.length > 0 && buttons.length <= MAX_TEMPLATE_BUTTONS) {
       if (card.title || card.imageUrl) {
-        const title = card.title || text || "Message";
+        const title =
+          (card.title && markdownToPlainText(card.title)) || text || "Message";
+        const subtitle = card.subtitle && markdownToPlainText(card.subtitle);
         return {
           type: "template",
           payload: {
             template_type: "generic",
             elements: [
               {
-                title: truncateWithEllipsis(title, MAX_TITLE_LENGTH),
-                ...(card.subtitle
+                title: truncateTextWithLinks(title, MAX_TITLE_LENGTH),
+                ...(subtitle
                   ? {
-                      subtitle: truncateWithEllipsis(
-                        card.subtitle,
+                      subtitle: truncateTextWithLinks(
+                        subtitle,
                         MAX_SUBTITLE_LENGTH
                       ),
                     }
@@ -98,7 +104,7 @@ export function cardToInstagram(card: CardElement): InstagramCardResult {
           type: "template",
           payload: {
             template_type: "button",
-            text: truncateWithEllipsis(text, MAX_BUTTON_TEMPLATE_TEXT_LENGTH),
+            text: truncateTextWithLinks(text, MAX_BUTTON_TEMPLATE_TEXT_LENGTH),
             buttons,
           },
         };
@@ -110,24 +116,32 @@ export function cardToInstagram(card: CardElement): InstagramCardResult {
 }
 
 export function cardToInstagramText(card: CardElement): string {
-  const parts: string[] = [];
-  if (card.title) {
-    parts.push(markdownToPlainText(card.title));
-  }
-  if (card.subtitle) {
-    parts.push(markdownToPlainText(card.subtitle));
-  }
-  for (const child of card.children) {
-    const text = cardChildToFallbackText(child);
-    if (text) {
-      parts.push(markdownToPlainText(text));
+  const parts = [
+    card.title && markdownToPlainText(card.title),
+    card.subtitle && markdownToPlainText(card.subtitle),
+    ...card.children.map((child) => cardChildToInstagramText(child)),
+  ];
+  return parts.filter(Boolean).join("\n");
+}
+
+function cardChildToInstagramText(child: CardChild): string {
+  switch (child.type) {
+    case "link":
+      return formatPlainTextLink(markdownToPlainText(child.label), child.url);
+    case "section":
+      return child.children
+        .map((nested) => cardChildToInstagramText(nested))
+        .filter(Boolean)
+        .join("\n");
+    default: {
+      const text = cardChildToFallbackText(child);
+      return text ? markdownToPlainText(text) : "";
     }
   }
-  return parts.join("\n");
 }
 
 function markdownToPlainText(text: string): string {
-  return toPlainText(parseMarkdown(text)).trim();
+  return toPlainTextWithLinks(parseMarkdown(text)).trim();
 }
 
 function extractQuickReplies(actions: ActionsElement): InstagramQuickReply[] {

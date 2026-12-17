@@ -1,47 +1,65 @@
 ---
 title: Overview
-description: AI utilities that ship with Chat SDK, including agent tools, message conversion, and supporting types.
+description: AI utilities that ship with Chat SDK, including agent tools, decision filters, message conversion, and supporting types.
 type: overview
 ---
 
-The `chat/ai` subpath contains the AI utilities that ship with Chat SDK. Bots built on the [AI SDK](https://ai-sdk.dev) import from `chat/ai`; bots built on [TanStack AI](https://tanstack.com/ai) import the equivalent helpers from `chat/ai/tanstack`.
+Chat SDK provides tools and message converters for the [AI SDK](https://ai-sdk.dev) and [TanStack AI](https://tanstack.com/ai). Install the dependencies for your framework and import the helpers from `chat`:
+
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
+<PackageInstall package="ai zod" />
 
 ```ts
-import { createChatTools, toAiMessages } from "chat/ai";
+import { createChatTools, decide, toAiMessages } from "chat/ai";
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+<PackageInstall package="@tanstack/ai @tanstack/ai-vercel-gateway zod" />
+
+```ts
 import { createTanStackTools, toTanStackMessages } from "chat/ai/tanstack";
 ```
+  </CodeBlockTab>
+</CodeBlockTabs>
 
-Add the optional peers if you don't already have them:
-
-<PackageInstall package="ai zod" />
+The TanStack AI examples use [AI Gateway](/docs/ai/tanstack-ai#install). `createTanStackTools` requires Zod 4.2 or later.
 
 ## What's included
 
 | Page | What it gives you |
 |---|---|
 | [AI SDK Tools](/docs/ai/ai-sdk-tools) | `createChatTools` and standalone tool factories that let an agent post messages, send DMs, react, edit, delete, and manage subscriptions across every adapter your `Chat` instance has registered. Write tools and `getUser` require approval by default, and presets limit which tools the agent gets. |
+| [Decision filters](/docs/ai/decision-filters) | Use `decide` to check whether your bot should reply, follow a thread, or stop following it. |
 | [`toAiMessages`](/docs/ai/to-ai-messages) | Convert Chat SDK [`Message[]`](/docs/api/message) into the `{ role, content }[]` shape expected by AI SDK calls. Handles role mapping, attachments, links, sorting, and optional per-message transforms. |
 | [TanStack AI](/docs/ai/tanstack-ai) | `toTanStackMessages` and `createTanStackTools` from `chat/ai/tanstack`: the same history conversion and tools, shaped for `chat()` from `@tanstack/ai`, plus serving a TanStack AI browser chat through the Web adapter. No runtime dependency on `@tanstack/ai`. |
 | [Types](/docs/ai/types) | Reference for the types exported from `chat/ai`: agent message shapes, tool option contracts, presets, approval config, and the binding type that ties tools to your `Chat` instance. |
 
 ## Typical flow
 
-A Chat SDK bot wired to a tool-calling agent usually looks like this:
+Add this handler to a [configured bot](/docs/usage). When a message arrives in a subscribed thread, convert the last 20 messages, give the model read-only tools, and [stream the reply](/docs/streaming) back to the thread.
 
-```typescript title="lib/agent.ts" lineNumbers
-import { Chat } from "chat";
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
+```typescript title="lib/bot.ts" lineNumbers
 import { createChatTools, toAiMessages } from "chat/ai";
 import { ToolLoopAgent } from "ai";
 
-const chat = new Chat({ /* adapters, state, ... */ });
-
 const agent = new ToolLoopAgent({
-  model: "xai/grok-4.5",
+  model: "openai/gpt-6-astra",
   instructions: "You operate inside a chat workspace via Chat SDK tools.",
-  tools: createChatTools({ chat, preset: "messenger", requireApproval: true }),
+  tools: createChatTools({ chat: bot, preset: "reader" }),
 });
 
-chat.onSubscribedMessage(async (thread) => {
+bot.onSubscribedMessage(async (thread) => {
   const { messages } = await thread.adapter.fetchMessages(thread.id, {
     limit: 20,
   });
@@ -50,12 +68,32 @@ chat.onSubscribedMessage(async (thread) => {
   await thread.post(result.fullStream);
 });
 ```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript title="lib/bot.ts" lineNumbers
+import { chat } from "@tanstack/ai";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+import { createTanStackTools, toTanStackMessages } from "chat/ai/tanstack";
 
-1. [`toAiMessages`](/docs/ai/to-ai-messages) converts messages into an output compatible with AI SDK's `ModelMessage[]`.
-2. [`createChatTools`](/docs/ai/ai-sdk-tools) gives the agent AI SDK tools for acting in chat, which you can narrow with presets and customize per tool.
-3. [`thread.post(stream)`](/docs/streaming) renders the streamed response back into the thread.
+bot.onSubscribedMessage(async (thread) => {
+  const result = await thread.adapter.fetchMessages(thread.id, { limit: 20 });
+  const stream = chat({
+    adapter: vercelGatewayText("openai/gpt-6-astra"),
+    systemPrompts: ["You operate inside a chat workspace via Chat SDK tools."],
+    tools: createTanStackTools({ chat: bot, preset: "reader" }),
+    messages: await toTanStackMessages(result.messages),
+  });
+  await thread.post(stream);
+});
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
 
-Using TanStack AI instead? The same flow works with `toTanStackMessages` and `createTanStackTools`; see [TanStack AI](/docs/ai/tanstack-ai) for the `chat()` version of this example.
+The [`reader` preset](/docs/ai/ai-sdk-tools#presets) limits the agent to read operations. To use tools that require approval, such as `getUser`, handle the approval request in your app before resuming the [AI SDK](/docs/ai/ai-sdk-tools#approval-control) or [TanStack AI](/docs/ai/tanstack-ai#approval) run.
+
+To let the model choose a table or chart instead of replying with text, [build a generative UI agent with json-render](/docs/ai/generative-ui).
+
+To see which part of a reply took the most time, [trace AI SDK calls and Chat SDK delivery together](/docs/observability/ai-sdk).
 
 ## Backwards compatibility
 

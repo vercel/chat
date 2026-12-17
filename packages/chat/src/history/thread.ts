@@ -1,5 +1,6 @@
 import type { Message } from "../message";
 import type { FetchOptions, FetchResult, ThreadHistoryApi } from "../types";
+import { hasNextPage } from "./pagination";
 import { persistsHistory, requireAdapter } from "./resolve-adapter";
 import type { AdapterResolver, ThreadHistoryCollectOptions } from "./types";
 
@@ -104,10 +105,7 @@ export class ThreadHistoryApiImpl implements ThreadHistoryApi {
           return;
         }
       }
-      // Same guard as ThreadImpl.allMessages: an empty page ends pagination
-      // even when the adapter echoes a cursor back, so a misbehaving adapter
-      // cannot send us into an unbounded fetch loop.
-      if (!result.nextCursor || result.messages.length === 0) {
+      if (!hasNextPage(cursor, result.nextCursor, result.messages)) {
         break;
       }
       cursor = result.nextCursor;

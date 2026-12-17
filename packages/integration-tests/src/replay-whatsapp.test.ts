@@ -143,6 +143,45 @@ describe("Replay Tests - WhatsApp DM", () => {
     expect(mockApi.sentMessages).toHaveLength(0);
   });
 
+  it("should pass a status update webhook to onStatus", async () => {
+    const { metadata, statuses } =
+      fixtures.statusUpdate.entry[0].changes[0].value;
+    const onStatus = vi.fn();
+    // Configured with another phone number ID than the recording's, so the
+    // context can only come from the webhook metadata.
+    const statusAdapter = createWhatsAppAdapter({
+      accessToken: WHATSAPP_ACCESS_TOKEN,
+      appSecret: WHATSAPP_APP_SECRET,
+      phoneNumberId: `${metadata.phone_number_id}9`,
+      verifyToken: WHATSAPP_VERIFY_TOKEN,
+      userName: fixtures.botName,
+      logger: mockLogger,
+      onStatus,
+    });
+    const statusChat = new Chat({
+      adapters: { whatsapp: statusAdapter },
+      logger: "error",
+      state: createMemoryState(),
+      userName: fixtures.botName,
+    });
+
+    try {
+      const tracker = createWaitUntilTracker();
+      const response = await statusChat.webhooks.whatsapp(
+        createWhatsAppWebhookRequest(fixtures.statusUpdate),
+        { waitUntil: tracker.waitUntil }
+      );
+      await tracker.waitForAll();
+
+      expect(response.status).toBe(200);
+      expect(onStatus).toHaveBeenCalledExactlyOnceWith(statuses[0], {
+        phoneNumberId: metadata.phone_number_id,
+      });
+    } finally {
+      await statusChat.shutdown();
+    }
+  });
+
   it("should handle sequential DM messages", async () => {
     await sendWebhook(fixtures.firstMessage);
     expect(captured.message?.text).toBe("What is Vercel?");

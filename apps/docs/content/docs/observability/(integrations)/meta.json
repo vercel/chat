@@ -1,0 +1,14 @@
+{
+  "title": "Integrations",
+  "defaultOpen": false,
+  "pages": [
+    "vercel",
+    "ai-sdk",
+    "evlog",
+    "posthog",
+    "sentry",
+    "axiom",
+    "grafana",
+    "langfuse"
+  ]
+}

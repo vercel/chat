@@ -257,20 +257,24 @@ GitHub has three types of comment threads:
 | Review comments | PR Files Changed tab | `github:{owner}/{repo}:{prNumber}:rc:{commentId}` |
 | Issue comments | Issue thread | `github:{owner}/{repo}:issue:{issueNumber}` |
 
+`fetchThread(threadId)` returns a channel ID in the format `github:{owner}/{repo}`. Pass it to `fetchChannelInfo` to look up the repository.
+
+Use `fetchMessage(threadId, messageId)` to read one comment without loading the thread history. Pass the GitHub comment ID as a string. For a review reply, use the root comment ID in the thread ID and the reply ID as `messageId`. The method returns `null` if GitHub returns 404, the ID is invalid, or the comment belongs to another thread.
+
 ## Reactions
 
-Supports GitHub's reaction emoji:
+Pass an SDK emoji name or a Unicode emoji to `addReaction` and `removeReaction`.
 
-| SDK emoji | GitHub reaction |
-|-----------|----------------|
-| `thumbs_up` | +1 |
-| `thumbs_down` | -1 |
-| `laugh` | laugh |
-| `confused` | confused |
-| `heart` | heart |
-| `hooray` | hooray |
-| `rocket` | rocket |
-| `eyes` | eyes |
+| SDK emoji | Unicode | GitHub reaction |
+|-----------|---------|-----------------|
+| `thumbs_up` | 👍 | +1 |
+| `thumbs_down` | 👎 | -1 |
+| `laugh` | 😄, 😆, 😂 | laugh |
+| `confused` | 😕 | confused |
+| `heart` | ❤️, ❤ | heart |
+| `hooray` | 🎉 | hooray |
+| `rocket` | 🚀 | rocket |
+| `eyes` | 👀 | eyes |
 
 ## Environment variables
 
@@ -332,7 +336,7 @@ GITHUB_API_URL=https://github.example.com/api/v3
 | Feature | Supported |
 |---------|-----------|
 | Fetch messages | Yes |
-| Fetch single message | No |
+| Fetch single message | Yes |
 | Fetch thread info | Yes |
 | Fetch channel messages | Yes |
 | List threads | Yes |

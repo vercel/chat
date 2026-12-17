@@ -1,3 +1,4 @@
+import { textBlockStyle } from "../cards-primitives/text-color";
 import { convertTeamsEmojiPlaceholders } from "../format";
 import type {
   TeamsDialogSubmitValues,
@@ -5,6 +6,7 @@ import type {
   TeamsModalChild,
   TeamsModalDateInputElement,
   TeamsModalElement,
+  TeamsModalExternalSelectElement,
   TeamsModalNumberInputElement,
   TeamsModalRadioSelectElement,
   TeamsModalResponse,
@@ -120,6 +122,8 @@ function modalChildToAdaptiveElements(child: TeamsModalChild): unknown[] {
       return [numberInput(child)];
     case "select":
       return [choiceSet(child, "compact")];
+    case "external_select":
+      return [externalChoiceSet(child)];
     case "radio_select":
       return [choiceSet(child, "expanded")];
     default:
@@ -129,8 +133,7 @@ function modalChildToAdaptiveElements(child: TeamsModalChild): unknown[] {
 
 function textBlock(element: TeamsModalTextElement): unknown {
   return {
-    ...(element.style === "bold" ? { weight: "Bolder" } : {}),
-    ...(element.style === "muted" ? { isSubtle: true } : {}),
+    ...textBlockStyle(element),
     text: convertTeamsEmojiPlaceholders(element.content),
     type: "TextBlock",
     wrap: true,
@@ -199,6 +202,30 @@ function choiceSet(
     ...(select.placeholder ? { placeholder: select.placeholder } : {}),
     style,
     ...(select.initialOption ? { value: select.initialOption } : {}),
+    type: "Input.ChoiceSet",
+  };
+}
+
+function externalChoiceSet(select: TeamsModalExternalSelectElement): unknown {
+  return {
+    "choices.data": {
+      dataset: select.id,
+      type: "Data.Query",
+    },
+    choices: select.initialOption
+      ? [
+          {
+            title: select.initialOption.label,
+            value: select.initialOption.value,
+          },
+        ]
+      : [],
+    id: select.id,
+    isRequired: !(select.optional ?? false),
+    label: select.label,
+    ...(select.placeholder ? { placeholder: select.placeholder } : {}),
+    style: "filtered",
+    ...(select.initialOption ? { value: select.initialOption.value } : {}),
     type: "Input.ChoiceSet",
   };
 }

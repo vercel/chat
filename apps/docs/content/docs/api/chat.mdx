@@ -43,6 +43,10 @@ const bot = new Chat(config);
       type: 'Logger | "debug" | "info" | "warn" | "error" | "silent"',
       default: 'ConsoleLogger("info")',
     },
+    telemetry: {
+      description: 'Optional telemetry hooks. Omit to disable tracing and metrics.',
+      type: 'ChatTelemetry',
+    },
     streamingUpdateIntervalMs: {
       description: 'Throttle interval for fallback streaming (post + edit) in milliseconds.',
       type: 'number',
@@ -70,6 +74,8 @@ const bot = new Chat(config);
   }}
 />
 
+Use [`logger`](/docs/observability/logging) for log output and [`telemetry`](/docs/observability/opentelemetry) for traces and metrics. See the [observability reference](/docs/observability/reference) for the provider interfaces and signal names.
+
 These options are deprecated but still read, so existing bots keep working:
 
 | Option | Replacement |
@@ -81,6 +87,24 @@ These options are deprecated but still read, so existing bots keep working:
 | `messageHistory` | `history.thread`. It was renamed to `threadHistory` first, which takes precedence when both are set. |
 
 ## Event handlers
+
+### Message filters
+
+`onNewMention`, `onDirectMessage`, `onSubscribedMessage`, and `onNewMessage` accept `{ filter }` before the handler. Chat SDK [routes the message](/docs/handling-events#how-routing-works) first, then awaits each filter immediately before its handler. Returning `false` skips that handler without skipping others or changing the route. For example, a filtered-out DM doesn't fall through to `onNewMention`.
+
+```typescript
+import type { MessageFilter } from "chat";
+
+const hasText: MessageFilter = (_thread, message) => message.text.trim() !== "";
+
+bot.onDirectMessage({ filter: hasText }, async (thread, message) => {
+  await thread.post(`Received: ${message.text}`);
+});
+```
+
+`MessageFilter<TState>` takes `(thread: Thread<TState>, message: Message, context?: MessageContext)` and returns `boolean` or `Promise<boolean>`. The third argument is always the optional [message context](/docs/concurrency#messagecontext), even for DMs. Read the DM channel from `thread.channel` inside the filter.
+
+If your filter throws or rejects, Chat SDK propagates the error without calling the handler. The built-in [decision filters](/docs/ai/decision-filters) from `chat/ai` return `false` when the model call fails.
 
 ### onNewMention
 
@@ -148,7 +172,7 @@ bot.onSubscribedMessage(async (thread, message) => {
 
 ### onNewMessage
 
-Fires for messages in unsubscribed threads that aren't DMs and don't mention the bot. Pass a regex to filter by message text, or pass only a handler to receive every such message, including attachment-only messages with empty text. All `onNewMessage` handlers run one after another in registration order.
+Fires for messages in unsubscribed threads that aren't DMs and don't mention the bot. Pass a regex to match message text, `{ filter }` to check a [message filter](#message-filters), or only a handler to receive every such message, including attachment-only messages with empty text. All `onNewMessage` handlers run one after another in registration order.
 
 ```typescript
 bot.onNewMessage(/^!help/i, async (thread, message) => {
@@ -164,18 +188,18 @@ bot.onNewMessage(async (thread, message) => {
 
 <TypeTable
   type={{
-    pattern: {
-      description: 'Optional regular expression tested against the message text. Omit it to receive every message that reaches pattern routing.',
-      type: 'RegExp',
+    patternOrOptions: {
+      description: 'Optional first argument. Pass a regular expression to test the message text or an object with a `filter` function.',
+      type: 'RegExp | MessageHandlerOptions<TState>',
     },
     handler: {
       description: 'Handler called for each matching message. `context` is set by the `queue` and `burst` concurrency strategies. See [MessageContext](/docs/concurrency#messagecontext).',
-      type: '(thread: Thread, message: Message, context?: MessageContext) => Promise<void>',
+      type: '(thread: Thread, message: Message, context?: MessageContext) => void | Promise<void>',
     },
   }}
 />
 
-The handler-only form doesn't receive DMs or mentions, even when no `onDirectMessage` or `onNewMention` handler is registered. Passing arguments in the wrong order, a `pattern` that isn't a `RegExp`, or no handler throws a `ChatError` when the handler is registered.
+The handler-only form doesn't receive DMs or mentions, even when no `onDirectMessage` or `onNewMention` handler is registered. Passing the arguments in the wrong order or omitting the handler throws a `ChatError` at registration.
 
 ### onReaction
 
@@ -338,7 +362,7 @@ Returns `ModalResponse | undefined` to control the modal after submission:
 
 ### onOptionsLoad
 
-Fires when an `ExternalSelect` requests options dynamically. Slack only. The handler is keyed on the select's `id` and must return options within Slack's 3-second budget. The adapter caps the loader at about 2.5 seconds and returns an empty result on timeout.
+Fires when a dynamic select requests options as the user types. Supported on Slack (`ExternalSelect` via `block_suggestion`) and Microsoft Teams (`ExternalSelect` in modals and raw Adaptive Card `Data.Query` choice sets via `application/search`). The handler is keyed on the select's `id` (or Teams `dataset`). Both adapters give the handler about 2.5 seconds and return an empty result on timeout. On Slack, that budget keeps the response within Slack's 3-second limit.
 
 ```typescript
 bot.onOptionsLoad("assignee", async (event) => {
@@ -347,12 +371,12 @@ bot.onOptionsLoad("assignee", async (event) => {
 });
 ```
 
-Return an array of `OptionsLoadGroup` (`{ label, options }[]`) instead of a flat array to render grouped headers, such as "Recent" and "All". Slack allows at most 100 groups and 100 options per group.
+Return an array of `OptionsLoadGroup` (`{ label, options }[]`) instead of a flat array to render grouped headers, such as "Recent" and "All". Slack allows at most 100 groups and 100 options per group. Microsoft Teams flattens grouped options in order, lists a repeated `value` once, and returns at most 100 options.
 
 <TypeTable
   type={{
     'event.actionId': {
-      description: 'The `id` of the select requesting options. Matches the id passed to `bot.onOptionsLoad`.',
+      description: 'The `id` of the select (or Teams `Data.Query` `dataset`) requesting options. Matches the id passed to `bot.onOptionsLoad`.',
       type: 'string',
     },
     'event.query': {

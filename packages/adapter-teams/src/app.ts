@@ -1,4 +1,5 @@
 import type {
+  Activity,
   ActivityLike,
   ConversationReference,
   SentActivity,
@@ -7,8 +8,13 @@ import {
   Client as ConnectorClient,
   toActivityParams,
 } from "@microsoft/teams.api";
-import { App } from "@microsoft/teams.apps";
+import {
+  App,
+  type IActivityContext,
+  type RouteHandler,
+} from "@microsoft/teams.apps";
 import { Client as GraphClient } from "@microsoft/teams.graph";
+import type { TeamsSearchInvokeResponse } from "./search";
 import type { TeamsThreadId } from "./types";
 
 /** Bot Framework service URLs are compared and sent without a trailing slash. */
@@ -75,6 +81,27 @@ export class TeamsApp extends App {
       this.tenantGraphClients.set(tenantId, client);
     }
     return client;
+  }
+
+  /**
+   * Register a handler for `application/search` invokes (Adaptive Card dynamic
+   * typeahead). Registered directly on the router rather than `app.on("card.search")`
+   * so it works across `@microsoft/teams.apps` 2.0.x (which predates the
+   * `"card.search"` alias and preserves Node 20 compatibility) and 2.1+.
+   */
+  onCardSearch(
+    handler: (
+      ctx: IActivityContext<Activity>
+    ) => TeamsSearchInvokeResponse | Promise<TeamsSearchInvokeResponse>
+  ): this {
+    this.router.register<"activity">({
+      type: "user",
+      select: (activity) =>
+        activity.type === "invoke" &&
+        (activity as { name?: unknown }).name === "application/search",
+      callback: handler as unknown as RouteHandler<IActivityContext<Activity>>,
+    });
+    return this;
   }
 
   /** Send an activity to the conversation a Teams thread ID points at. */

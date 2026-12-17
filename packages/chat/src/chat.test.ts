@@ -56,6 +56,7 @@ import type {
   ActionEvent,
   Adapter,
   Lock,
+  MentionHandler,
   ModalSubmitEvent,
   ReactionEvent,
   StateAdapter,
@@ -94,20 +95,25 @@ describe("Chat", () => {
   });
 
   it("should wire adapter on message for subject access", async () => {
-    const handler = vi.fn().mockResolvedValue(undefined);
+    const subject = { type: "issue", id: "ENG-123", raw: {} };
+    mockAdapter.fetchSubject = vi.fn().mockResolvedValue(subject);
+    const handler = vi.fn<MentionHandler>();
     chat.onNewMention(handler);
 
-    const message = createTestMessage("msg-subject", "Hey @slack-bot test");
+    const raw = { issueId: "ENG-123" };
+    const message = createTestMessage("msg-subject", "Hey @slack-bot test", {
+      raw,
+    });
     await chat.handleIncomingMessage(
       mockAdapter,
       "slack:C123:1234.5678",
       message
     );
 
-    expect(handler).toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledOnce();
     const receivedMessage = handler.mock.calls[0][1];
-    expect(receivedMessage.subject).toBeDefined();
-    expect(await receivedMessage.subject).toBeNull();
+    await expect(receivedMessage.subject).resolves.toEqual(subject);
+    expect(mockAdapter.fetchSubject).toHaveBeenCalledExactlyOnceWith(raw);
   });
 
   it("should disconnect adapters during shutdown", async () => {
@@ -2251,6 +2257,7 @@ describe("Chat", () => {
         const expectedReceipt = {
           url: "https://example.com/webhook/hook1",
           actionId: "approve",
+          value: "order-789",
           user: { id: "U123", name: "user" },
           threadId: "slack:C123:1234.5678",
           messageId: "msg-1",
@@ -3811,6 +3818,7 @@ describe("Chat", () => {
             callbackId: "feedback_modal",
             viewId: "V789",
             values: { message: "Great!" },
+            multiValues: { projects: ["web", "api"], options: [] },
             user: {
               userId: "U123",
               userName: "user",
@@ -3830,7 +3838,11 @@ describe("Chat", () => {
         );
         await Promise.all(tasks);
 
-        expect(modalHandler).toHaveBeenCalled();
+        expect(modalHandler).toHaveBeenCalledWith(
+          expect.objectContaining({
+            multiValues: { projects: ["web", "api"], options: [] },
+          })
+        );
         expect(mockFetch).toHaveBeenCalledWith(
           "https://example.com/webhook/modal-hook",
           expect.objectContaining({ method: "POST" })
@@ -3841,6 +3853,7 @@ describe("Chat", () => {
           type: "modal_submit",
           callbackId: "feedback_modal",
           values: { message: "Great!" },
+          multiValues: { projects: ["web", "api"], options: [] },
         });
       } finally {
         vi.unstubAllGlobals();
@@ -4726,6 +4739,44 @@ describe("Chat", () => {
   });
 
   describe("concurrency: queue", () => {
+    it("only bypasses the queue for adapters that opt out", async () => {
+      const state = createMockState();
+      const inline = {
+        ...createMockAdapter("inline"),
+        supportsQueuedMessages: false,
+      };
+      const record = vi.fn();
+      const bot = new Chat({
+        userName: "testbot",
+        adapters: { inline, slack: mockAdapter },
+        state,
+        logger: mockLogger,
+        concurrency: "queue",
+        telemetry: { record, startSpan: () => undefined },
+      });
+      await bot.initialize();
+      bot.onDirectMessage(async () => {});
+
+      for (const adapter of [inline, mockAdapter]) {
+        const threadId = `${adapter.name}:D123:1`;
+        await state.acquireLock(threadId, 30_000);
+        await bot.handleIncomingMessage(
+          adapter,
+          threadId,
+          createTestMessage(adapter.name, "hello", { threadId })
+        );
+      }
+
+      expect(await state.queueDepth("inline:D123:1")).toBe(0);
+      expect(await state.queueDepth("slack:D123:1")).toBe(1);
+      expect(record).toHaveBeenCalledWith({
+        type: "message.processed",
+        platform: "inline",
+        strategy: "concurrent",
+        outcome: "success",
+      });
+    });
+
     it("should process queued messages with skipped context after handler finishes", async () => {
       const state = createMockState();
       const adapter = createMockAdapter("slack");
@@ -5427,52 +5478,39 @@ describe("Chat", () => {
   });
 
   describe("concurrency: queue edge cases", () => {
-    it("should drop newest when queue is full with drop-newest policy", async () => {
+    it.each([
+      ["queue", "drop-newest", ["one", "two"], 3],
+      ["burst", "drop-newest", ["one", "two"], 3],
+      ["queue", "drop-oldest", ["two", "three"], 0],
+      ["burst", "drop-oldest", ["two", "three"], 0],
+      ["debounce", "drop-newest", ["two", "three"], 0],
+    ] as const)("%s with %s retains the right messages and only reads depth when needed", async (strategy, onQueueFull, retained, depthReads) => {
       const state = createMockState();
       const adapter = createMockAdapter("slack");
-
       const queueChat = new Chat({
         userName: "testbot",
         adapters: { slack: adapter },
         state,
         logger: mockLogger,
-        concurrency: {
-          strategy: "queue",
-          maxQueueSize: 2,
-          onQueueFull: "drop-newest",
-        },
+        concurrency: { strategy, maxQueueSize: 2, onQueueFull },
       });
+      await queueChat.initialize();
+      const threadId = "slack:C123:1234.5678";
+      await state.acquireLock(threadId, 30000);
 
-      await queueChat.webhooks.slack(
-        new Request("http://test.com", { method: "POST" })
-      );
+      for (const id of ["one", "two", "three"]) {
+        await queueChat.handleIncomingMessage(
+          adapter,
+          threadId,
+          createTestMessage(id, `Hey @slack-bot ${id}`)
+        );
+      }
 
-      queueChat.onNewMention(vi.fn().mockResolvedValue(undefined));
-
-      // Hold the lock
-      await state.acquireLock("slack:C123:1234.5678", 30000);
-
-      // Enqueue 2 messages (fills the queue)
-      await queueChat.handleIncomingMessage(
-        adapter,
-        "slack:C123:1234.5678",
-        createTestMessage("msg-dq-1", "Hey @slack-bot one")
-      );
-      await queueChat.handleIncomingMessage(
-        adapter,
-        "slack:C123:1234.5678",
-        createTestMessage("msg-dq-2", "Hey @slack-bot two")
-      );
-
-      // Third message should be silently dropped (drop-newest)
-      await queueChat.handleIncomingMessage(
-        adapter,
-        "slack:C123:1234.5678",
-        createTestMessage("msg-dq-3", "Hey @slack-bot three")
-      );
-
-      // Queue should still have depth 2
-      expect(await state.queueDepth("slack:C123:1234.5678")).toBe(2);
+      expect(state.queueDepth).toHaveBeenCalledTimes(depthReads);
+      for (const id of retained) {
+        expect((await state.dequeue(threadId))?.message.id).toBe(id);
+      }
+      expect(await state.dequeue(threadId)).toBeNull();
     });
 
     it("should drop oldest when queue is full with drop-oldest policy", async () => {
@@ -6890,6 +6928,66 @@ describe("Chat", () => {
       expect(stored).toBeDefined();
       expect(Array.isArray(stored)).toBe(true);
       expect((stored as Array<{ id: string }>)[0].id).toBe("msg-1");
+    });
+
+    it("stores formatted trees without positions, or as plain text when history.thread.storeFormatted is false", async () => {
+      const storedFormatted = async (
+        history?: ConstructorParameters<typeof Chat>[0]["history"]
+      ) => {
+        const adapter = createMockAdapter("whatsapp");
+        (adapter as { persistThreadHistory: boolean }).persistThreadHistory =
+          true;
+        const state = createMockState();
+        const persistChat = new Chat({
+          userName: "testbot",
+          adapters: { whatsapp: adapter },
+          state,
+          logger: mockLogger,
+          history,
+        });
+        await persistChat.webhooks.whatsapp(
+          new Request("http://test.com", { method: "POST" })
+        );
+        const message = createTestMessage("msg-1", "**bold** text");
+        await persistChat.handleIncomingMessage(
+          adapter,
+          "whatsapp:phone:user1",
+          message
+        );
+        const stored = state.cache.get("msg-history:whatsapp:phone:user1") as
+          | { formatted: unknown }[]
+          | undefined;
+        return { live: message.formatted, stored: stored?.[0]?.formatted };
+      };
+
+      const byDefault = await storedFormatted();
+      expect(JSON.stringify(byDefault.live)).toContain('"position"');
+      expect(JSON.stringify(byDefault.stored)).not.toContain('"position"');
+      expect(byDefault.stored).toEqual({
+        type: "root",
+        children: [
+          {
+            type: "paragraph",
+            children: [
+              { type: "strong", children: [{ type: "text", value: "bold" }] },
+              { type: "text", value: " text" },
+            ],
+          },
+        ],
+      });
+
+      const textOnly = await storedFormatted({
+        thread: { storeFormatted: false },
+      });
+      expect(textOnly.stored).toEqual({
+        type: "root",
+        children: [
+          {
+            type: "paragraph",
+            children: [{ type: "text", value: "**bold** text" }],
+          },
+        ],
+      });
     });
 
     it("caches incoming messages when adapter sets the deprecated persistMessageHistory flag", async () => {

@@ -257,7 +257,9 @@ SMS has no typing API, so `startTyping()` does nothing on threads keyed by a pho
 
 ## Media
 
-Inbound MMS media is exposed as message attachments. Twilio media URLs are not treated as public files, so each attachment includes `fetchData()` and `fetchMetadata` for authenticated downloads and queue rehydration.
+Inbound MMS media is exposed as message attachments. Twilio media URLs are not treated as public files, so each attachment includes `fetchData()` and `fetchMetadata` for authenticated downloads and queue rehydration. A message with media and no caption arrives with an empty `text` and its attachments.
+
+`fetchMessages` and `fetchMessage` return the same media attachments. The Messages API reports only a media count for each message, so the adapter makes one extra request for each returned message that has media, up to five at a time. If a request fails, the adapter logs a warning and returns that message without attachments.
 
 Outbound media supports attachments that already have a public `url`. Chat SDK cannot upload arbitrary binary files to Twilio for you because the Messages API expects each `MediaUrl` to be reachable by Twilio.
 

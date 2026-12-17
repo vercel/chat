@@ -1,0 +1,32 @@
+---
+title: Pause a workflow for approval in chat
+description: "Keep approval requests open across app restarts."
+date: "2026-07-24"
+version: "4.35.0"
+release: https://github.com/vercel/chat/releases/tag/chat%404.35.0
+---
+
+Call `requestApproval` from `chat/workflow` to post **Approve** and **Deny** buttons in a thread. The workflow keeps waiting even if your app restarts.
+
+Anyone who sees the card can decide by default. Pass the editors' user IDs as `approvers` so everyone in a public channel can read the draft but only editors can act.
+
+Call `publishNotes` after approval inside your `"use workflow"` function:
+
+```ts
+const { approved } = await requestApproval(thread, {
+  title: "Publish these release notes?",
+  description: draft,
+  approvers: editorIds,
+  timeout: "24h",
+});
+
+if (approved) {
+  await publishNotes(draft);
+}
+```
+
+If someone outside `editorIds` clicks a button, the bot posts a notice and keeps waiting. The first editor to respond decides. Their name or ID and the decision replace the buttons.
+
+If no editor responds within 24 hours, the card shows that the request timed out. Both a denial and a timeout leave the draft unpublished, but only a timeout sets `timedOut` to `true` in the result.
+
+[Register your bot as a singleton](/docs/approvals#setup) so Workflow SDK can restore the thread on restart.

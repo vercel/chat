@@ -25,10 +25,10 @@ const withModelModes = ({
     let aiImports = imports;
     let providerImport = "";
     let setup = "";
-    let model = '"anthropic/claude-opus-5.5"';
+    let model = '"openai/gpt-6.3-astra"';
     if (mode !== "gateway") {
-      providerImport = '\nimport { anthropic } from "@ai-sdk/anthropic";';
-      model = 'anthropic("claude-opus-5-5")';
+      providerImport = '\nimport { openai } from "@ai-sdk/openai";';
+      model = 'openai("gpt-6.3-astra")';
     }
     if (mode === "custom") {
       aiImports += ", customProvider";

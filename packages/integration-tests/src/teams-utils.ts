@@ -311,6 +311,7 @@ export function injectMockTeamsApp(
     graph: mockApp.graph,
     initialize: mockApp.initialize,
     on: vi.fn(),
+    onCardSearch: vi.fn(),
     use: vi.fn(),
   };
 
@@ -382,6 +383,10 @@ class TeamsAdapterHarness extends TeamsAdapter {
         adapter.handleReactionFromContext(sdkCtx);
         return;
       case "invoke":
+        if (ctx.activity.name === "application/search") {
+          adapter.cacheSearchUserContext(activity);
+          return adapter.handleCardSearch(sdkCtx);
+        }
         adapter.cacheUserContext(activity);
         await adapter.handleAdaptiveCardAction(sdkCtx);
         return;

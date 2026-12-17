@@ -4,12 +4,13 @@ import {
   extractCard,
   extractFiles,
   extractPostableAttachments,
+  MessageStore,
   type MetaGraphError,
   NetworkError,
   paginateMessages as paginateCachedMessages,
   parseRetryAfter,
   throwMetaGraphApiError,
-  upsertMessage,
+  truncateUtf8WithLinks,
   ValidationError,
   verifyMetaSignature,
   verifyMetaWebhookChallenge,
@@ -88,10 +89,9 @@ export class InstagramAdapter
   protected _userName: string;
   protected readonly hasExplicitUserName: boolean;
 
-  private readonly messageCache = new Map<
-    string,
-    Message<InstagramRawMessage>[]
-  >();
+  private readonly messageCache = new MessageStore<InstagramRawMessage>({
+    compare: (a, b) => this.compareMessages(a, b),
+  });
   private readonly userProfileCache = new Map<string, InstagramUserProfile>();
 
   constructor(
@@ -434,7 +434,10 @@ export class InstagramAdapter
     options: InstagramPostOptions
   ): Promise<RawMessage<InstagramRawMessage>> {
     const converted = convertEmojiPlaceholders(text, "messenger");
-    const truncated = truncateUtf8(converted, INSTAGRAM_MESSAGE_BYTE_LIMIT);
+    const truncated = truncateUtf8WithLinks(
+      converted,
+      INSTAGRAM_MESSAGE_BYTE_LIMIT
+    );
     if (!truncated.trim()) {
       throw new ValidationError("instagram", "Message text cannot be empty");
     }
@@ -452,7 +455,10 @@ export class InstagramAdapter
     options: InstagramPostOptions
   ): Promise<RawMessage<InstagramRawMessage>> {
     const converted = convertEmojiPlaceholders(text, "messenger");
-    const truncated = truncateUtf8(converted, INSTAGRAM_MESSAGE_BYTE_LIMIT);
+    const truncated = truncateUtf8WithLinks(
+      converted,
+      INSTAGRAM_MESSAGE_BYTE_LIMIT
+    );
     const result = await this.sendApiRequest(threadId, {
       message: { text: truncated, quick_replies: quickReplies },
       ...this.deliveryFields(options),
@@ -595,9 +601,7 @@ export class InstagramAdapter
     threadId: string,
     options: FetchOptions = {}
   ): Promise<FetchResult<InstagramRawMessage>> {
-    const messages = [...(this.messageCache.get(threadId) ?? [])].sort((a, b) =>
-      this.compareMessages(a, b)
-    );
+    const messages = this.messageCache.messages(threadId);
     return this.paginateMessages(messages, options);
   }
 
@@ -605,13 +609,7 @@ export class InstagramAdapter
     _threadId: string,
     messageId: string
   ): Promise<Message<InstagramRawMessage> | null> {
-    for (const messages of this.messageCache.values()) {
-      const found = messages.find((message) => message.id === messageId);
-      if (found) {
-        return found;
-      }
-    }
-    return null;
+    return this.messageCache.find(messageId) ?? null;
   }
 
   async fetchThread(threadId: string): Promise<ThreadInfo> {
@@ -1002,9 +1000,7 @@ export class InstagramAdapter
   }
 
   protected cacheMessage(message: Message<InstagramRawMessage>): void {
-    const messages = this.messageCache.get(message.threadId) ?? [];
-    upsertMessage(messages, message, (a, b) => this.compareMessages(a, b));
-    this.messageCache.set(message.threadId, messages);
+    this.messageCache.upsert(message);
   }
 
   protected compareMessages(
@@ -1066,23 +1062,6 @@ export function createInstagramAdapter(
     logger: config?.logger ?? new ConsoleLogger("info").child("instagram"),
     userName: config?.userName,
   });
-}
-
-function truncateUtf8(text: string, maxBytes: number): string {
-  const encoder = new TextEncoder();
-  if (encoder.encode(text).byteLength <= maxBytes) {
-    return text;
-  }
-  const suffix = "...";
-  const available = maxBytes - encoder.encode(suffix).byteLength;
-  let result = "";
-  for (const character of text) {
-    if (encoder.encode(result + character).byteLength > available) {
-      break;
-    }
-    result += character;
-  }
-  return result + suffix;
 }
 
 async function toInstagramBuffer(

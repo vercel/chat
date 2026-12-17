@@ -3,6 +3,7 @@ import { processCardCallbackUrls } from "./callback-url";
 import { cardToFallbackText } from "./cards";
 import { ChatBinding, type ChatSingleton } from "./chat-singleton";
 import { fromFullStream } from "./from-full-stream";
+import { hasNextPage } from "./history/pagination";
 import { type ChatElement, isJSX, toCardElement } from "./jsx-runtime";
 import {
   paragraph,
@@ -11,8 +12,10 @@ import {
   text as textNode,
   toPlainText,
 } from "./markdown";
-import { Message } from "./message";
+import { Message, sentMessageMetadata } from "./message";
 import { isPostableObject, postPostableObject } from "./postable-object";
+import type { StreamingPlanData } from "./streaming-plan";
+import { type ChatTelemetry, traceOperation } from "./telemetry";
 import type { ThreadHistoryCache } from "./thread-history";
 import type {
   Adapter,
@@ -22,6 +25,7 @@ import type {
   ChannelInfo,
   ChannelVisibility,
   EphemeralMessage,
+  MessageMetadata,
   PostableMessage,
   PostableObject,
   PostEphemeralOptions,
@@ -55,6 +59,7 @@ interface ChannelImplConfigWithAdapter {
   id: string;
   isDM?: boolean;
   stateAdapter: StateAdapter;
+  telemetry?: ChatTelemetry | undefined;
   threadHistory?: ThreadHistoryCache;
 }
 
@@ -86,6 +91,20 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<string> {
   );
 }
 
+async function accumulateStreamText(
+  stream: AsyncIterable<unknown>
+): Promise<string> {
+  let accumulated = "";
+  for await (const chunk of fromFullStream(stream)) {
+    if (typeof chunk === "string") {
+      accumulated += chunk;
+    } else if (chunk.type === "markdown_text") {
+      accumulated += chunk.text;
+    }
+  }
+  return accumulated;
+}
+
 export class ChannelImpl<TState = Record<string, unknown>>
   implements Channel<TState>
 {
@@ -100,6 +119,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
   private _stateAdapterInstance?: StateAdapter;
   private _name: string | null = null;
   private readonly _threadHistory?: ThreadHistoryCache;
+  private readonly _telemetry?: ChatTelemetry;
 
   constructor(config: ChannelImplConfig) {
     this.id = config.id;
@@ -113,6 +133,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
       this._adapter = config.adapter;
       this._stateAdapterInstance = config.stateAdapter;
       this._threadHistory = config.threadHistory;
+      this._telemetry = config.telemetry;
     }
   }
 
@@ -200,7 +221,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
             yield message;
           }
 
-          if (!result.nextCursor || result.messages.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.messages)) {
             break;
           }
 
@@ -244,7 +265,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
             yield thread;
           }
 
-          if (!result.nextCursor || result.threads.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.threads)) {
             break;
           }
 
@@ -269,6 +290,12 @@ export class ChannelImpl<TState = Record<string, unknown>>
     };
   }
 
+  private resolveTelemetry(): ChatTelemetry | undefined {
+    return (
+      this._telemetry ?? this._binding?.resolveOwner(this.adapter)?.telemetry
+    );
+  }
+
   async post<T extends PostableObject>(message: T): Promise<T>;
   async post(
     message:
@@ -280,22 +307,41 @@ export class ChannelImpl<TState = Record<string, unknown>>
   async post(
     message: string | PostableMessage | ChatElement
   ): Promise<SentMessage | PostableObject> {
+    const telemetry = this.resolveTelemetry();
+    if (!telemetry) {
+      return await this.postMessage(message);
+    }
+    return await traceOperation(
+      telemetry,
+      "chat.channel.post",
+      { "chat.platform": this.adapter.name },
+      () => this.postMessage(message)
+    );
+  }
+
+  private async postMessage(
+    message: string | PostableMessage | ChatElement
+  ): Promise<SentMessage | PostableObject> {
     if (isPostableObject(message)) {
+      // Channels have no native streaming: accumulate and post as single message
+      if (message.kind === "stream") {
+        const { stream, options } = message.getPostData() as StreamingPlanData;
+        await this.postSingleMessage({
+          markdown: await accumulateStreamText(stream),
+          ...(options.aiGenerated ? { aiGenerated: true } : {}),
+          ...(options.feedbackButtons ? { feedbackButtons: true } : {}),
+        });
+        return message;
+      }
       await this.handlePostableObject(message);
       return message;
     }
 
     // Handle AsyncIterable (streaming) — accumulate and post as single message
     if (isAsyncIterable(message)) {
-      let accumulated = "";
-      for await (const chunk of fromFullStream(message)) {
-        if (typeof chunk === "string") {
-          accumulated += chunk;
-        } else if (chunk.type === "markdown_text") {
-          accumulated += chunk.text;
-        }
-      }
-      return this.postSingleMessage({ markdown: accumulated });
+      return this.postSingleMessage({
+        markdown: await accumulateStreamText(message),
+      });
     }
 
     // Auto-convert JSX elements to CardElement
@@ -344,6 +390,23 @@ export class ChannelImpl<TState = Record<string, unknown>>
   }
 
   async postEphemeral(
+    user: string | Author,
+    message: AdapterPostableMessage | ChatElement,
+    options: PostEphemeralOptions
+  ): Promise<EphemeralMessage | null> {
+    const telemetry = this.resolveTelemetry();
+    if (!telemetry) {
+      return await this.postEphemeralMessage(user, message, options);
+    }
+    return await traceOperation(
+      telemetry,
+      "chat.channel.postEphemeral",
+      { "chat.platform": this.adapter.name },
+      () => this.postEphemeralMessage(user, message, options)
+    );
+  }
+
+  private async postEphemeralMessage(
     user: string | Author,
     message: AdapterPostableMessage | ChatElement,
     options: PostEphemeralOptions
@@ -492,7 +555,8 @@ export class ChannelImpl<TState = Record<string, unknown>>
   private createSentMessage(
     messageId: string,
     postable: AdapterPostableMessage,
-    threadIdOverride?: string
+    threadIdOverride?: string,
+    previousMetadata?: MessageMetadata
   ): SentMessage {
     const adapter = this.adapter;
     const threadId = threadIdOverride || this.id;
@@ -514,10 +578,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
         isBot: true,
         isMe: true,
       },
-      metadata: {
-        dateSent: new Date(),
-        edited: false,
-      },
+      metadata: sentMessageMetadata(previousMetadata),
       attachments,
       links: [],
 
@@ -543,7 +604,12 @@ export class ChannelImpl<TState = Record<string, unknown>>
           type: "thread",
         });
         await adapter.editMessage(threadId, messageId, editPostable);
-        return self.createSentMessage(messageId, editPostable, threadId);
+        return self.createSentMessage(
+          messageId,
+          editPostable,
+          threadId,
+          sentMessage.metadata
+        );
       },
 
       async delete(): Promise<void> {

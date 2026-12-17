@@ -23,8 +23,8 @@ History scopes are configured under the `history` key on `ChatConfig`.
       type: 'UserHistoryConfig | undefined',
     },
     thread: {
-      description: 'Per-thread message history backfill. Used by adapters that set `persistThreadHistory: true` (e.g. WhatsApp, and Telegram by default). Replaces the legacy `threadHistory` / `messageHistory` fields.',
-      type: '{ maxMessages?: number; ttlMs?: number } | undefined',
+      description: 'Per-thread message history backfill. Used by adapters that set `persistThreadHistory: true` (e.g. WhatsApp, and Telegram by default). Set `storeFormatted: false` to store the `text` of each message without its `formatted` tree. Replaces the legacy `threadHistory` / `messageHistory` fields.',
+      type: '{ maxMessages?: number; ttlMs?: number; storeFormatted?: boolean } | undefined',
     },
   }}
 />
@@ -213,6 +213,10 @@ Fetches messages from a thread. Delegates to `adapter.fetchMessages`. On adapter
       description: '"backward" (newest first, default) or "forward" (oldest first).',
       type: '"backward" | "forward" | undefined',
     },
+    singleNativePage: {
+      description: 'Ask the adapter not to follow platform pagination links for a backward thread read. On platforms that return the oldest replies first, the adapter may return an empty page rather than stale history. Support depends on the adapter.',
+      type: 'boolean | undefined',
+    },
   }}
 />
 
@@ -376,7 +380,7 @@ Converts `history.user.list()` results into `{ role, content }` entries ready to
 ```typescript title="lib/bot.ts" lineNumbers
 const entries = await bot.history.user.list({ userKey });
 const { text } = await generateText({
-  model,
+  model: "openai/gpt-6.3-astra",
   messages: toPromptEntries(entries),
 });
 ```

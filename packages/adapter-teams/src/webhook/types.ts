@@ -1,3 +1,5 @@
+import type { TeamsFeedbackValue } from "./feedback";
+
 export interface TeamsActivity extends Record<string, unknown> {
   channelData?: {
     channel?: { id?: string };
@@ -63,10 +65,12 @@ export interface TeamsParseOptions {
 
 export type TeamsWebhookPayload =
   | TeamsCardActionPayload
+  | TeamsCardSearchPayload
   | TeamsConversationUpdatePayload
   | TeamsDialogOpenPayload
   | TeamsDialogSubmitPayload
   | TeamsInstallationUpdatePayload
+  | TeamsMessageFeedbackPayload
   | TeamsMessagePayload
   | TeamsMessageReactionPayload
   | TeamsUnsupportedPayload;
@@ -91,11 +95,32 @@ export interface TeamsMessageReactionPayload extends TeamsPayloadBase {
   user?: TeamsWebhookUser;
 }
 
+/** A click on Teams' native thumbs up/down buttons (`message/submitAction`). */
+export interface TeamsMessageFeedbackPayload extends TeamsPayloadBase {
+  /** The comment the user typed, when they left one. */
+  comment?: string;
+  kind: "message_feedback";
+  /** The message the feedback is about. */
+  messageId?: string;
+  user?: TeamsWebhookUser;
+  value: TeamsFeedbackValue;
+}
+
 export interface TeamsCardActionPayload extends TeamsPayloadBase {
   actionId?: string;
   kind: "card_action";
   user?: TeamsWebhookUser;
   value?: unknown;
+}
+
+/** An Adaptive Card dynamic typeahead search request (`application/search`). */
+export interface TeamsCardSearchPayload extends TeamsPayloadBase {
+  dataset?: string;
+  kind: "card_search";
+  queryText: string;
+  skip?: number;
+  top?: number;
+  user?: TeamsWebhookUser;
 }
 
 export interface TeamsDialogOpenPayload extends TeamsPayloadBase {

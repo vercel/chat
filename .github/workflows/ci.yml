@@ -27,7 +27,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
@@ -64,7 +64,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
@@ -89,7 +89,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
@@ -110,7 +110,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
@@ -129,8 +129,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22, 24]
-    name: build-and-test (Node ${{ matrix.node-version }})
+        node-version: [24, 26]
+        shard: [core, adapters-a, adapters-b, integration]
+    name: build-and-test (Node ${{ matrix.node-version }}, ${{ matrix.shard }})
     env:
       SLACK_BOT_TOKEN: xoxb-mock
       SLACK_SIGNING_SECRET: mock
@@ -145,36 +146,107 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
 
       - name: Setup Node.js
+        id: node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: "pnpm"
+          # The package-only store also depends on the pnpm version pinned at the root.
+          cache-dependency-path: |
+            package.json
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install package dependencies
+        run: pnpm --filter . --filter './packages/*' install --frozen-lockfile --network-concurrency=32
 
-      - name: Build
-        run: pnpm turbo build --filter='!example-nextjs-chat' --filter='!example-nuxt-chat' --filter='!example-tanstack-start-chat'
+      - name: Cache Turbo tasks
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
-      - name: Test
-        run: pnpm test
+      # Assign each package to one test shard. Turbo also builds its dependencies.
+      # Keep Telegram and Web off the shard with Slack and Teams to balance cold runs.
+      - name: Build and test packages
+        env:
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          filters=()
+          for dir in packages/*; do
+            [[ -f "$dir/package.json" ]] || continue
+            case "${dir#packages/}" in
+              integration-tests) shard=integration ;;
+              adapter-shared|adapter-telegram) shard=core ;;
+              adapter-[a-n]*|adapter-web) shard=adapters-a ;;
+              adapter-*) shard=adapters-b ;;
+              *) shard=core ;;
+            esac
+            if [[ "$shard" == "$SHARD" ]]; then
+              filters+=("--filter=./$dir")
+            fi
+          done
+          if (( ${#filters[@]} == 0 )); then
+            echo "No packages selected for $SHARD" >&2
+            exit 1
+          fi
+          # Each dependency's own shard checks the published types. Integration
+          # tests run against the same JavaScript without rebuilding declarations.
+          if [[ "$SHARD" == integration ]]; then
+            export CHAT_INTEGRATION_JS_ONLY=1
+          fi
+          pnpm turbo run build test "${filters[@]}" --output-logs=new-only
 
-  # Guards the ai@^6 || ^7 peer range: the workspace devDependency pins ai@7, so
-  # the matrix above only exercises v7. This job forces the v6 constellation and
-  # builds/typechecks/tests the ai-dependent packages so a v6 regression cannot
-  # land unnoticed.
-  ai-sdk-v6-compat:
+      - name: Verify the integration shard built without declarations
+        if: matrix.shard == 'integration'
+        shell: bash
+        run: |
+          shopt -s globstar nullglob
+          declarations=(packages/*/dist/**/*.d.ts)
+          if (( ${#declarations[@]} )); then
+            printf 'Unexpected integration declaration: %s\n' "${declarations[@]}" >&2
+            exit 1
+          fi
+
+  state-adapters:
     runs-on: ubuntu-latest
-    name: ai-sdk-v6-compat
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - "127.0.0.1:6379:6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: chat_test
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - "127.0.0.1:5432:5432"
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d chat_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
@@ -182,52 +254,42 @@ jobs:
           node-version-file: .nvmrc
           cache: "pnpm"
 
-      - name: Pin AI SDK to v6
+      - name: Install state adapter dependencies
+        run: pnpm --filter . --filter '@chat-adapter/state-*...' install --frozen-lockfile
+
+      - name: Build state adapters and dependencies
+        run: pnpm turbo run build --filter='@chat-adapter/state-*'
+
+      # Run package tests directly so Turbo cannot replay cached results or filter out test URLs.
+      - name: Test state adapters with Redis and PostgreSQL
+        env:
+          REDIS_TEST_URL: redis://127.0.0.1:6379
+          POSTGRES_TEST_URL: postgres://postgres:postgres@127.0.0.1:5432/chat_test
+        shell: bash
         run: |
-          node -e '
-            const fs = require("node:fs");
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            pkg.pnpm ??= {};
-            pkg.pnpm.overrides = {
-              ...pkg.pnpm.overrides,
-              ai: "6.0.182",
-              "@ai-sdk/react": "3.0.184",
-              "@ai-sdk/svelte": "4.0.182",
-              "@ai-sdk/vue": "3.0.182",
-            };
-            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
-          '
+          pnpm --filter '@chat-adapter/state-*' run test --reporter=default --reporter=json --outputFile.json=state-results.json
+          node --input-type=commonjs <<'NODE'
+          const assert = require('node:assert/strict');
+          for (const adapter of ['memory', 'redis', 'ioredis', 'pg']) {
+            const report = require(`./packages/state-${adapter}/state-results.json`);
+            const cases = report.testResults.flatMap(file => file.assertionResults);
+            assert(cases.some(test => test.ancestorTitles.some(name => name.startsWith('StateAdapter ('))),
+              `Missing state-${adapter} contract`);
+            assert.equal(report.numPassedTests, report.numTotalTests, `Skipped state-${adapter} tests`);
+          }
+          NODE
 
-      - name: Install dependencies (ai@6)
-        run: pnpm install --no-frozen-lockfile
-
-      - name: Verify ai@6 resolved
-        run: |
-          if ls node_modules/.pnpm | grep -qE '^ai@6\.'; then
-            echo "ai@6 resolved"
-          else
-            echo "expected ai@6 to resolve; got:"
-            ls node_modules/.pnpm | grep -E '^ai@' || true
-            exit 1
-          fi
-
-      - name: Build, typecheck, and test against ai@6
-        run: pnpm turbo build typecheck test --filter=chat --filter=@chat-adapter/web
-
-  # Separate "build-and-test" job to set as required in branch protections,
-  # as the matrix build names above change each time Node versions change.
+  # Stable required check across Node versions, package shards, and state backends.
   build-and-test:
     runs-on: ubuntu-latest
-    needs: [build-and-test-matrix, ai-sdk-v6-compat]
+    needs: [build-and-test-matrix, state-adapters]
     if: ${{ !cancelled() }}
     name: build-and-test (Summary)
     steps:
-      - name: All matrix versions passed
-        if: ${{ !(contains(needs.*.result, 'failure')) }}
-        run: exit 0
-      - name: Some matrix version failed
-        if: ${{ contains(needs.*.result, 'failure') }}
-        run: exit 1
+      - name: Check all build and test jobs passed
+        run: |
+          test "${{ needs.build-and-test-matrix.result }}" = success
+          test "${{ needs.state-adapters.result }}" = success
 
   # Decides whether a PR touches anything the docs site is built from, so
   # docs-a11y can skip PRs that cannot change it. Pushes to main always run.
@@ -283,7 +345,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
@@ -361,7 +423,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
 
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0

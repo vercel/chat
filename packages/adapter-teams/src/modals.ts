@@ -21,11 +21,13 @@ import {
   Fact,
   FactSet,
   NumberInput,
+  QueryData,
   SubmitAction,
   TextBlock,
 } from "@microsoft/teams.cards";
 import type {
   DateInputElement,
+  ExternalSelectElement,
   FieldsElement,
   ModalChild,
   ModalElement,
@@ -33,9 +35,8 @@ import type {
   NumberInputElement,
   RadioSelectElement,
   SelectElement,
-  TextElement,
 } from "chat";
-import { textInputToAdaptive } from "./cards";
+import { textInputToAdaptive, textToAdaptive } from "./cards";
 
 const convertEmoji = createEmojiConverter("teams");
 
@@ -105,7 +106,7 @@ function modalChildToAdaptiveElements(child: ModalChild): CardElementArray {
     case "select":
       return [selectToAdaptive(child)];
     case "external_select":
-      throw new Error("ExternalSelect is only supported by the Slack adapter");
+      return [externalSelectToAdaptive(child)];
     case "radio_select":
       return [radioSelectToAdaptive(child)];
     case "text":
@@ -162,6 +163,31 @@ function selectToAdaptive(select: SelectElement): ChoiceSetInput {
   return new ChoiceSetInput(...choices).withOptions(options);
 }
 
+function externalSelectToAdaptive(
+  select: ExternalSelectElement
+): ChoiceSetInput {
+  const choices = select.initialOption
+    ? [
+        new Choice({
+          title: convertEmoji(select.initialOption.label),
+          value: select.initialOption.value,
+        }),
+      ]
+    : [];
+
+  const options: ChoiceSetInputOptions = {
+    id: select.id,
+    label: convertEmoji(select.label),
+    style: "filtered",
+    isRequired: !(select.optional ?? false),
+    placeholder: select.placeholder,
+    value: select.initialOption?.value,
+    "choices.data": new QueryData({ dataset: select.id }),
+  };
+
+  return new ChoiceSetInput(...choices).withOptions(options);
+}
+
 function radioSelectToAdaptive(
   radioSelect: RadioSelectElement
 ): ChoiceSetInput {
@@ -178,20 +204,6 @@ function radioSelectToAdaptive(
   };
 
   return new ChoiceSetInput(...choices).withOptions(options);
-}
-
-function textToAdaptive(text: TextElement): TextBlock {
-  const options: { wrap: boolean; weight?: "Bolder"; isSubtle?: boolean } = {
-    wrap: true,
-  };
-
-  if (text.style === "bold") {
-    options.weight = "Bolder";
-  } else if (text.style === "muted") {
-    options.isSubtle = true;
-  }
-
-  return new TextBlock(convertEmoji(text.content), options);
 }
 
 function fieldsToAdaptive(fields: FieldsElement): FactSet {

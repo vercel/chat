@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { sampleSearchInvoke } from "../test-utils";
 import {
   extractTeamsAttachments,
   extractTeamsContinuation,
@@ -78,6 +79,67 @@ describe("Teams webhook primitives", () => {
         type: "invoke",
       })
     ).toMatchObject({ kind: "dialog_submit" });
+  });
+
+  it("classifies application/search invokes with their query and paging", () => {
+    const searchInvoke = sampleSearchInvoke();
+
+    const payload = parseTeamsWebhookBody(searchInvoke);
+
+    expect(payload).toMatchObject({
+      dataset: "assignee",
+      kind: "card_search",
+      queryText: "ada",
+      skip: 0,
+      top: 15,
+      user: {
+        aadObjectId: searchInvoke.from.aadObjectId,
+        id: searchInvoke.from.id,
+        name: "Test User",
+      },
+    });
+    expect(payload.raw).toBe(searchInvoke);
+
+    expect(
+      parseTeamsWebhookBody({
+        ...searchInvoke,
+        value: {
+          ...searchInvoke.value,
+          queryOptions: { top: 25, skip: 50 },
+        },
+      })
+    ).toMatchObject({ kind: "card_search", skip: 50, top: 25 });
+  });
+
+  it("tolerates missing or malformed fields on application/search invokes", () => {
+    const searchInvoke = sampleSearchInvoke();
+    const missing = parseTeamsWebhookBody({
+      ...searchInvoke,
+      value: undefined,
+    });
+    expect(missing).toMatchObject({
+      kind: "card_search",
+      queryText: "",
+    });
+    expect(missing).not.toHaveProperty("dataset");
+    expect(missing).not.toHaveProperty("top");
+    expect(missing).not.toHaveProperty("skip");
+
+    const malformed = parseTeamsWebhookBody({
+      ...searchInvoke,
+      value: {
+        dataset: 42,
+        queryText: null,
+        queryOptions: { top: Number.NaN, skip: "0" },
+      },
+    });
+    expect(malformed).toMatchObject({
+      kind: "card_search",
+      queryText: "",
+    });
+    expect(malformed).not.toHaveProperty("dataset");
+    expect(malformed).not.toHaveProperty("top");
+    expect(malformed).not.toHaveProperty("skip");
   });
 
   it("classifies reaction and lifecycle activities", () => {
@@ -163,6 +225,120 @@ describe("Teams webhook primitives", () => {
         value: { msteams: { type: "messageBack" } },
       })
     ).toMatchObject({ actionId: undefined, kind: "card_action" });
+  });
+
+  describe("message/submitAction invokes", () => {
+    // Modeled on Microsoft's documented feedback payload; no captured traffic
+    // exists yet.
+    const feedbackInvoke = (value: unknown) => ({
+      ...baseActivity,
+      id: "invoke-id",
+      name: "message/submitAction",
+      replyToId: "1700000000000",
+      type: "invoke",
+      value,
+    });
+
+    it("classifies a thumbs up as positive message feedback", () => {
+      const raw = feedbackInvoke({
+        actionName: "feedback",
+        actionValue: { reaction: "like", feedback: "" },
+      });
+
+      expect(parseTeamsWebhookBody(raw)).toStrictEqual({
+        continuation: {
+          activityId: "invoke-id",
+          channelId: "channel-id",
+          conversationId: "conversation-id",
+          replyToId: "1700000000000",
+          serviceUrl: "https://smba.example/",
+          teamId: "team-id",
+          tenantId: "tenant-id",
+        },
+        kind: "message_feedback",
+        messageId: "1700000000000",
+        raw,
+        user: { aadObjectId: "aad-id", id: "user-id", name: "Ada" },
+        value: "positive",
+      });
+    });
+
+    it("classifies a thumbs down with the comment the user typed", () => {
+      expect(
+        parseTeamsWebhookBody(
+          feedbackInvoke({
+            actionName: "feedback",
+            actionValue: {
+              reaction: "dislike",
+              feedback: JSON.stringify({ feedbackText: "Missing last week." }),
+            },
+          })
+        )
+      ).toMatchObject({
+        comment: "Missing last week.",
+        kind: "message_feedback",
+        messageId: "1700000000000",
+        value: "negative",
+      });
+    });
+
+    it("omits the comment when it isn't in Teams' feedbackText envelope", () => {
+      const payload = parseTeamsWebhookBody(
+        feedbackInvoke({
+          actionName: "feedback",
+          actionValue: { reaction: "like", feedback: "Missing last week." },
+        })
+      );
+
+      expect(payload).toMatchObject({
+        kind: "message_feedback",
+        value: "positive",
+      });
+      expect(payload).not.toHaveProperty("comment");
+    });
+
+    it("leaves the message ID unset when the invoke has no replyToId", () => {
+      const { replyToId: _replyToId, ...invoke } = feedbackInvoke({
+        actionName: "feedback",
+        actionValue: { reaction: "like", feedback: "" },
+      });
+
+      const payload = parseTeamsWebhookBody(invoke);
+
+      expect(payload.kind).toBe("message_feedback");
+      expect(payload).toHaveProperty("messageId", undefined);
+    });
+
+    it.each([
+      [
+        "another action name",
+        { actionName: "report", actionValue: { reaction: "like" } },
+      ],
+      ["a missing action name", { actionValue: { reaction: "like" } }],
+      [
+        "a reaction Teams doesn't document",
+        { actionName: "feedback", actionValue: { reaction: "laugh" } },
+      ],
+      ["a missing action value", { actionName: "feedback" }],
+      ["a missing value", undefined],
+    ])("marks %s as unsupported", (_kind, value) => {
+      expect(parseTeamsWebhookBody(feedbackInvoke(value))).toMatchObject({
+        kind: "unsupported",
+        reason: "Unsupported Teams activity type: invoke",
+      });
+    });
+
+    it("does not treat another invoke carrying a feedback value as feedback", () => {
+      expect(
+        parseTeamsWebhookBody({
+          ...feedbackInvoke({
+            actionName: "feedback",
+            actionValue: { reaction: "like", feedback: "" },
+          }),
+          name: "composeExtension/submitAction",
+        })
+      ).toMatchObject({ kind: "unsupported" });
+    });
   });
 
   it("marks unknown and unhandled activity types as unsupported", () => {

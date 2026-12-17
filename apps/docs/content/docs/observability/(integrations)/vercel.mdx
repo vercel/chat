@@ -1,0 +1,64 @@
+---
+title: Vercel Observability
+description: Find the Chat SDK spans and server logs for a webhook or web chat request on Vercel.
+type: guide
+prerequisites:
+  - /docs/usage
+related:
+  - /docs/observability/opentelemetry
+  - /docs/observability/debugging
+  - /docs/observability/reference
+---
+
+Use [Vercel Observability](https://vercel.com/docs/observability) to inspect a request from your deployment down to the handler that posted the reply. This guide uses the Next.js App Router with the Node.js runtime. Custom spans from Edge functions don't appear in Vercel traces.
+
+## Register the tracer
+
+Vercel can capture infrastructure and framework spans automatically. To see custom spans from `chat/otel`, [configure `@vercel/otel`](https://vercel.com/docs/tracing/instrumentation) in the app. If your app already calls `registerOTel`, keep that registration and skip to the bot setup. Don't start a second tracer provider.
+
+```bash
+pnpm add @vercel/otel @opentelemetry/api@1.9.0 @opentelemetry/api-logs
+```
+
+Put `instrumentation.ts` next to the `app` directory. For a project with `src/app`, use `src/instrumentation.ts`:
+
+```typescript title="src/instrumentation.ts"
+import { registerOTel } from "@vercel/otel";
+
+export function register() {
+  registerOTel({ serviceName: process.env.VERCEL_PROJECT_NAME || "chat-bot" });
+}
+```
+
+## Enable Chat SDK spans
+
+In the [Next.js example](https://github.com/vercel/chat/tree/main/examples/nextjs-chat), set the `CHAT_OTEL_ENABLED` environment variable to `1` for **Preview**. The example reads this flag when it creates the bot.
+
+In your own app, add `telemetry` directly. You don't need the example's flag. For instance, if you followed the [Slack and Redis setup](/docs/usage#basic-setup), keep your existing platform credentials, state, and handlers:
+
+```typescript title="src/lib/bot.ts"
+import { Chat } from "chat";
+import { OpenTelemetry } from "chat/otel";
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createRedisState } from "@chat-adapter/state-redis";
+
+export const bot = new Chat({
+  userName: "mybot",
+  adapters: { slack: createSlackAdapter() },
+  state: createRedisState(),
+  telemetry: new OpenTelemetry(),
+});
+```
+
+## Find a request
+
+1. Deploy the app to a preview environment. In the Vercel project, open **Settings → Tracing**. Check that a [sampling rule](https://vercel.com/docs/tracing/configure-tracing) covers **Preview** and the actual request path. For a short test, set the rate to 100% for `/api/chat` in the example. Vercel uses the first matching rule.
+2. Open `/chat` on the preview deployment. Send `post-card`, then select **Say Hello**. In your own bot, trigger a handler that posts a reply instead.
+3. Open **Traces** in the project sidebar. In **Spans**, search for `span.name:chat.webhook`. Open the request and expand the [trace waterfall](https://vercel.com/docs/tracing). In the example, the first request runs `chat.onDirectMessage` and the second runs `chat.onAction`. Both should include `chat.thread.post`.
+4. Open **Logs** and filter by the same deployment and request path. The example writes [evlog](/docs/observability/evlog) events to [runtime logs](https://vercel.com/docs/logs/runtime). Look for `eventType` and, on recorded spans, `traceId`.
+
+Restore the sampling rate after testing. If the request appears but the bot spans don't, check that the deployment includes the instrumentation file and the bot has telemetry enabled. For webhooks, sample `/api/webhooks/` rather than `/api/chat`.
+
+## What about metrics?
+
+This setup covers tracing and runtime logs. To collect the [Chat SDK counters and histograms](/docs/observability/reference#metrics), configure an OpenTelemetry meter provider and metric reader. [Vercel custom metrics](https://vercel.com/docs/observability/custom-metrics) use a separate `metric()` API from `@vercel/functions`. Registering the tracer doesn't turn Chat SDK metrics into calls to that API.

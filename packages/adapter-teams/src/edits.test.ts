@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import {
   createMockChatInstance,
   createMockLogger,
@@ -6,11 +5,9 @@ import {
 } from "@chat-adapter/tests";
 import { Chat, type Message, type WebhookOptions } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import channelPost from "../fixtures/channel-mention.json";
+import personalEdit from "../fixtures/personal-edit.json";
 import { appId, botId, TestTeamsAdapter } from "./test-utils";
-
-const BODY_PATTERN = /body: '((?:[^'\\]|\\.)*)'/g;
-const JSON_BLOCK_PATTERN = /```json\n(.+)\n```/g;
-const JS_STRING_ESCAPE = /\\(.)/g;
 
 const logger = createMockLogger();
 
@@ -27,56 +24,9 @@ interface SampleActivity {
   [key: string]: unknown;
 }
 
-/**
- * Activities from sample-messages.md: the logged `body: '…'` strings and the
- * fenced JSON blocks. Lookups below throw when a sample is missing, so a
- * format change fails the tests instead of leaving them with nothing to check.
- */
-async function loadSamples(): Promise<SampleActivity[]> {
-  const markdown = await readFile(
-    new URL("../sample-messages.md", import.meta.url),
-    { encoding: "utf8" }
-  );
-  // Each logged body is a single-quoted JS string literal holding JSON.
-  const logged = Array.from(markdown.matchAll(BODY_PATTERN), ([, literal]) =>
-    JSON.parse(literal.replace(JS_STRING_ESCAPE, "$1"))
-  );
-  const blocks = Array.from(markdown.matchAll(JSON_BLOCK_PATTERN), ([, json]) =>
-    JSON.parse(json)
-  );
-  return [...logged, ...blocks] as SampleActivity[];
-}
-
-const samples = await loadSamples();
-
-function sample(
-  description: string,
-  predicate: (activity: SampleActivity) => boolean
-): SampleActivity {
-  const found = samples.find(predicate);
-  if (!found) {
-    throw new Error(`sample-messages.md has no ${description}`);
-  }
-  return structuredClone(found);
-}
-
-/** Microsoft's documented personal-chat edit. */
-const documentedEdit = () =>
-  sample(
-    "documented editMessage",
-    (a) =>
-      a.type === "messageUpdate" && a.channelData.eventType === "editMessage"
-  );
-
-/** A captured top-level channel post that @mentions the bot. */
-const channelMention = () =>
-  sample(
-    "channel message mentioning the bot",
-    (a) =>
-      a.type === "message" &&
-      a.conversation.conversationType === "channel" &&
-      !!a.entities?.some((e) => e.type === "mention")
-  );
+/** Microsoft's documented personal-chat edit, not a captured update. */
+const documentedEdit = (): SampleActivity => structuredClone(personalEdit);
+const channelMention = (): SampleActivity => structuredClone(channelPost);
 
 /**
  * Synthetic channel edit: the captured channel post re-sent as a

@@ -1,4 +1,4 @@
-import type { TeamsFieldElement } from "../cards-primitives";
+import type { TeamsFieldElement, TeamsTextElement } from "../cards-primitives";
 
 export interface TeamsModalElement {
   callbackId: string;
@@ -15,13 +15,11 @@ export type TeamsModalChild =
   | TeamsModalDateInputElement
   | TeamsModalNumberInputElement
   | TeamsModalSelectElement
+  | TeamsModalExternalSelectElement
   | TeamsModalRadioSelectElement;
 
-export interface TeamsModalTextElement {
-  content: string;
-  style?: "bold" | "muted" | "plain";
-  type: "text";
-}
+/** Text in a dialog takes the same fields as text on a card. */
+export type TeamsModalTextElement = TeamsTextElement;
 
 export interface TeamsFieldsModalElement {
   children: TeamsFieldElement[];
@@ -72,6 +70,15 @@ export interface TeamsModalSelectElement {
   options: TeamsModalSelectOption[];
   placeholder?: string;
   type: "select";
+}
+
+export interface TeamsModalExternalSelectElement {
+  id: string;
+  initialOption?: TeamsModalSelectOption;
+  label: string;
+  optional?: boolean;
+  placeholder?: string;
+  type: "external_select";
 }
 
 export interface TeamsModalRadioSelectElement

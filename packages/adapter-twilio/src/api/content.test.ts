@@ -241,8 +241,14 @@ describe("getOrCreateTwilioContent", () => {
       fetch: request,
     });
 
-    for (const [url] of request.mock.calls) {
-      expect(String(url)).toContain("https://twilio.mock.test/v1/Content");
-    }
+    expect(
+      request.mock.calls.map(([url, init]) => {
+        const { origin, pathname } = new URL(String(url));
+        return [init?.method, origin + pathname];
+      })
+    ).toEqual([
+      ["GET", "https://twilio.mock.test/v1/Content"],
+      ["POST", "https://twilio.mock.test/v1/Content"],
+    ]);
   });
 });

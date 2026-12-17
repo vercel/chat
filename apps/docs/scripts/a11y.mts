@@ -20,7 +20,14 @@ const WCAG_TAGS = [
   "wcag22aa",
 ];
 const COLOR_SCHEMES = ["light", "dark"] as const;
-const EXTRA_PATHS = ["/", "/adapters", "/resources"];
+// Include both the prompt grid and a page that renders the shared agent prompt.
+const EXTRA_PATHS = [
+  "/",
+  "/adapters",
+  "/resources",
+  "/prompts",
+  "/prompts/daily-digest",
+];
 // Pages spend most of their time loading, so this can exceed the CPU count.
 const CONCURRENCY = 6;
 const SITEMAP_LINK = /\]\((\/[^)\s]*)\)/g;

@@ -1,0 +1,31 @@
+---
+title: Bring a bot into Gmail threads
+description: "Choose which incoming emails reach your bot with a Gmail label and send replies in the same conversation."
+date: "2026-09-18"
+version: "4.41.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/gmail%404.41.0
+---
+
+Your support team can now hand an email to a bot by applying a Gmail label. The Gmail adapter treats incoming mail with that label as a mention, so customers don't need to address the bot by name.
+
+Someone asks how to return an item, then sends an order number in the same thread. Your team applies the `Returns` label to both emails.
+
+If the adapter picks them up in one sync, it sends only the newer email to your handler. The original question stays in the thread history.
+
+Here, `bot` watches `Returns` for requests that need shipping instructions. Calling `thread.post()` sends the email immediately in the original Gmail thread:
+
+```ts
+bot.onNewMention(async (thread) => {
+  if (thread.adapter.name !== "gmail") return;
+  await thread.post(
+    "Pack the item with your order slip. Use the prepaid " +
+      "return label to mail it back at any post office."
+  );
+});
+```
+
+By default, the adapter uses `Reply-To` when present and falls back to `From`. It doesn't copy the original `Cc` list into the reply.
+
+Gmail labels apply to individual messages. If the customer asks about a refund, leave `Returns` off that reply so the bot won't repeat the shipping instructions.
+
+[Choose the Gmail label to watch](/adapters/official/gmail#select-the-intake-label) and set `GMAIL_LABEL_ID` to its ID, not its display name.

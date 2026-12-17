@@ -74,6 +74,8 @@ export {
   ValidationError,
 } from "./errors";
 
+export { markdownMentionsUser } from "./markdown-mentions";
+
 // Bare @mention resolution (skips code, URLs, hosts, and existing tokens)
 export {
   type MentionReplacer,
@@ -84,6 +86,11 @@ export {
 // In-memory message history for platforms without a history API
 export {
   compareMessagesByTime,
+  DEFAULT_MAX_MESSAGE_STORE_WEIGHT,
+  DEFAULT_MAX_MESSAGES_PER_THREAD,
+  estimateMessageWeight,
+  MessageStore,
+  type MessageStoreOptions,
   messageSequence,
   paginateMessages,
   upsertMessage,
@@ -98,5 +105,12 @@ export {
   verifyMetaWebhookChallenge,
 } from "./meta";
 
+// Outbound plain text for platforms without inline links
+export { formatPlainTextLink, toPlainTextWithLinks } from "./plain-text";
+
 // Retry-After header parsing (delay in seconds or an HTTP date)
 export { parseRetryAfter } from "./retry-after";
+export {
+  truncateText as truncateTextWithLinks,
+  truncateUtf8 as truncateUtf8WithLinks,
+} from "./truncate";

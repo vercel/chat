@@ -10,6 +10,7 @@ import {
 import {
   createMockChatInstance,
   createMockLogger,
+  inboundMarkdownContract,
   selfMessageContract,
   threadIdContract,
 } from "@chat-adapter/tests";
@@ -17,9 +18,6 @@ import {
   type ChatInstance,
   DEFAULT_MAX_INCOMING_PARSE_LENGTH,
   getEmoji,
-  paragraph,
-  root,
-  text,
 } from "chat";
 import {
   afterEach,
@@ -27,7 +25,7 @@ import {
   describe,
   expect,
   it,
-  type MockInstance,
+  onTestFinished,
   vi,
 } from "vitest";
 import {
@@ -55,9 +53,6 @@ const AUTH_REQUIRED = /Authentication is required/;
 const BLANK_NOTE_REASON = /\(400\): Note can't be blank$/;
 const FIELD_ERRORS_REASON = /\(422\): note is too long, contains spam$/;
 const ERROR_FIELD_REASON = /\(400\): body is missing$/;
-const MARKDOWN_BODY = "**bold** with [a link](https://example.com) and `code`";
-const MARKDOWN_PLAIN_TEXT = "bold with a link and code";
-const OVER_LIMIT_BODY = `**bold** ${"a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH)}`;
 
 const ENV_KEYS = [
   "GITLAB_TOKEN",
@@ -738,53 +733,28 @@ describe("comment events", () => {
 });
 
 describe("inbound markdown parsing", () => {
-  let toAstSpy: MockInstance<GitLabFormatConverter["toAst"]>;
-
-  beforeEach(() => {
-    toAstSpy = vi.spyOn(GitLabFormatConverter.prototype, "toAst");
-  });
-
-  afterEach(() => {
-    toAstSpy.mockRestore();
-  });
-
   async function receiveNote(note: string) {
     const { adapter, chat } = await setup();
     await adapter.handleWebhook(
       webhookRequest(noteEvent({ attributes: { note } }))
     );
     const [, , message] = vi.mocked(chat.processMessage).mock.calls[0];
+    if (typeof message === "function") {
+      throw new Error("Expected a parsed GitLab note");
+    }
     return message;
   }
 
-  it("parses a markdown comment once into text and formatted", async () => {
-    const message = await receiveNote(MARKDOWN_BODY);
-
-    expect(message.text).toBe(MARKDOWN_PLAIN_TEXT);
-    expect(message.formatted).toMatchObject({
-      children: [
-        {
-          type: "paragraph",
-          children: expect.arrayContaining([
-            expect.objectContaining({ type: "strong" }),
-          ]),
-        },
-      ],
-    });
-    expect(toAstSpy).toHaveBeenCalledOnce();
-  });
-
-  it("keeps an over-limit comment verbatim without parsing", async () => {
-    const message = await receiveNote(OVER_LIMIT_BODY);
-
-    expect(message.text).toBe(OVER_LIMIT_BODY);
-    expect(message.formatted).toEqual(
-      root([paragraph([text(OVER_LIMIT_BODY)])])
-    );
-    expect(toAstSpy).not.toHaveBeenCalled();
+  inboundMarkdownContract({
+    name: "gitlab",
+    converter: GitLabFormatConverter.prototype,
+    maxLength: DEFAULT_MAX_INCOMING_PARSE_LENGTH,
+    receive: receiveNote,
   });
 
   it("detects a mention in an over-limit comment", async () => {
+    const toAstSpy = vi.spyOn(GitLabFormatConverter.prototype, "toAst");
+    onTestFinished(() => toAstSpy.mockRestore());
     const message = await receiveNote(
       `@project_42_bot_abc123 ${"a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH)}`
     );
