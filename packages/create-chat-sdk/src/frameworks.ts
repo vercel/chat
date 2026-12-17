@@ -1,0 +1,51 @@
+import { generateNextConfig } from "./generators/next-config.js";
+import {
+  generateNuxtConfig,
+  generateNuxtDiscordGatewayRoute,
+  generateNuxtWebRoute,
+} from "./generators/nuxt.js";
+import {
+  generateDiscordGatewayRoute,
+  generateWebRoute,
+} from "./generators/routes.js";
+import type { Framework, ProjectConfig } from "./types.js";
+
+interface FrameworkSpec {
+  auth: string;
+  bot: string;
+  config: string;
+  discord: string;
+  env: string;
+  generateConfig: (config: ProjectConfig) => string;
+  generateDiscord: () => string;
+  generateWeb: () => string;
+  web: string;
+  webhook: string;
+}
+
+export const frameworks = {
+  nextjs: {
+    auth: "src/lib/auth-stub.ts",
+    bot: "src/lib/bot.ts",
+    config: "next.config.ts",
+    discord: "src/app/api/discord/gateway/route.ts",
+    env: ".env.local",
+    generateConfig: generateNextConfig,
+    generateDiscord: generateDiscordGatewayRoute,
+    generateWeb: generateWebRoute,
+    web: "src/app/api/chat/route.ts",
+    webhook: "src/app/api/webhooks/[platform]/route.ts",
+  },
+  nuxt: {
+    auth: "server/lib/auth-stub.ts",
+    bot: "server/lib/bot.ts",
+    config: "nuxt.config.ts",
+    discord: "server/api/discord/gateway.get.ts",
+    env: ".env",
+    generateConfig: generateNuxtConfig,
+    generateDiscord: generateNuxtDiscordGatewayRoute,
+    generateWeb: generateNuxtWebRoute,
+    web: "server/api/chat.post.ts",
+    webhook: "server/api/webhooks/[platform].ts",
+  },
+} as const satisfies Record<Framework, FrameworkSpec>;

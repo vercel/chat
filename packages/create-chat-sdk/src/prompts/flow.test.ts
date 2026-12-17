@@ -25,12 +25,25 @@ describe("runPrompts", () => {
       .mockResolvedValueOnce("my-bot")
       .mockResolvedValueOnce("desc");
     vi.mocked(multiselect).mockResolvedValueOnce(["slack"]);
-    vi.mocked(select).mockResolvedValueOnce("redis");
+    vi.mocked(select)
+      .mockResolvedValueOnce("nuxt")
+      .mockResolvedValueOnce("redis")
+      .mockResolvedValueOnce("secrets");
     vi.mocked(confirm).mockResolvedValueOnce(true);
 
     const result = await runPrompts({ quiet: false, yes: false });
 
-    expect(multiselect).toHaveBeenCalled();
+    expect(select).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        initialValue: "nextjs",
+        options: [
+          { label: "Next.js", value: "nextjs" },
+          { label: "Nuxt", value: "nuxt" },
+        ],
+      })
+    );
+    expect(result?.framework).toBe("nuxt");
     expect(multiselect).toHaveBeenCalledWith(
       expect.objectContaining({
         options: expect.arrayContaining([
@@ -59,6 +72,7 @@ describe("runPrompts", () => {
 
     const result = await runPrompts({
       quiet: false,
+      framework: "nuxt",
       vendor: true,
       yes: false,
     });
@@ -71,12 +85,41 @@ describe("runPrompts", () => {
       })
     );
     const options = vi.mocked(multiselect).mock.calls[0]?.[0].options ?? [];
+    expect(result?.framework).toBe("nuxt");
+    expect(select).toHaveBeenCalledTimes(1);
     expect(options).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ value: "slack" })])
     );
     expect(result?.platformAdapters.map((adapter) => adapter.slug)).toEqual([
       "agentphone",
     ]);
+  });
+
+  it("defaults to Next.js with --adapter even without --yes", async () => {
+    const result = await runPrompts({
+      description: "",
+      install: false,
+      name: "my-bot",
+      quiet: false,
+      selectedAdapters: ["slack"],
+      yes: false,
+    });
+
+    expect(result?.framework).toBe("nextjs");
+    expect(select).not.toHaveBeenCalled();
+    expect(multiselect).not.toHaveBeenCalled();
+  });
+
+  it("honors --framework nuxt in yes mode", async () => {
+    const result = await runPrompts({
+      framework: "nuxt",
+      quiet: true,
+      selectedAdapters: ["slack"],
+      yes: true,
+    });
+
+    expect(result?.framework).toBe("nuxt");
+    expect(select).not.toHaveBeenCalled();
   });
 
   it("uses flagged adapters and logs the resolved selection", async () => {
@@ -123,6 +166,8 @@ describe("runPrompts", () => {
     await expect(
       runPrompts({ name: "my-bot", quiet: true, yes: true })
     ).rejects.toThrow("at least one platform adapter");
+    expect(select).not.toHaveBeenCalled();
+    expect(multiselect).not.toHaveBeenCalled();
   });
 
   it("rejects a state-only selection in non-interactive mode", async () => {
@@ -146,6 +191,8 @@ describe("runPrompts", () => {
     });
 
     expect(result?.description).toBe("");
+    expect(result?.framework).toBe("nextjs");
+    expect(select).not.toHaveBeenCalled();
     expect(result?.platformAdapters.map((adapter) => adapter.slug)).toEqual([
       "slack",
     ]);
@@ -175,23 +222,35 @@ describe("runPrompts", () => {
     expect(await runPrompts({ quiet: false, yes: false })).toBeNull();
 
     vi.mocked(text).mockResolvedValueOnce("my-bot").mockResolvedValueOnce("");
+    vi.mocked(select).mockResolvedValueOnce(CANCEL);
+    expect(await runPrompts({ quiet: false, yes: false })).toBeNull();
+    expect(multiselect).not.toHaveBeenCalled();
+
+    vi.mocked(text).mockResolvedValueOnce("my-bot").mockResolvedValueOnce("");
+    vi.mocked(select).mockResolvedValueOnce("nextjs");
     vi.mocked(multiselect).mockResolvedValueOnce(CANCEL as never);
     expect(await runPrompts({ quiet: false, yes: false })).toBeNull();
 
     vi.mocked(text).mockResolvedValueOnce("my-bot").mockResolvedValueOnce("");
     vi.mocked(multiselect).mockResolvedValueOnce(["slack"]);
-    vi.mocked(select).mockResolvedValueOnce(CANCEL as never);
+    vi.mocked(select)
+      .mockResolvedValueOnce("nextjs")
+      .mockResolvedValueOnce(CANCEL as never);
     expect(await runPrompts({ quiet: false, yes: false })).toBeNull();
 
     vi.mocked(text).mockResolvedValueOnce("my-bot").mockResolvedValueOnce("");
     vi.mocked(multiselect).mockResolvedValueOnce(["slack"]);
-    vi.mocked(select).mockResolvedValueOnce("memory");
+    vi.mocked(select)
+      .mockResolvedValueOnce("nextjs")
+      .mockResolvedValueOnce("memory")
+      .mockResolvedValueOnce("secrets");
     vi.mocked(confirm).mockResolvedValueOnce(CANCEL as never);
     expect(await runPrompts({ quiet: false, yes: false })).toBeNull();
 
     vi.mocked(text).mockResolvedValueOnce("my-bot").mockResolvedValueOnce("");
     vi.mocked(multiselect).mockResolvedValueOnce(["slack"]);
     vi.mocked(select)
+      .mockResolvedValueOnce("nextjs")
       .mockResolvedValueOnce("memory")
       .mockResolvedValueOnce(CANCEL as never);
     expect(await runPrompts({ quiet: false, yes: false })).toBeNull();
@@ -211,6 +270,7 @@ describe("runPrompts", () => {
     vi.mocked(text).mockResolvedValueOnce("my-bot").mockResolvedValueOnce("");
     vi.mocked(multiselect).mockResolvedValueOnce([slug]);
     vi.mocked(select)
+      .mockResolvedValueOnce("nextjs")
       .mockResolvedValueOnce("memory")
       .mockResolvedValueOnce("connect");
     vi.mocked(confirm).mockResolvedValueOnce(true);
@@ -236,6 +296,7 @@ describe("runPrompts", () => {
     vi.mocked(text).mockResolvedValueOnce("my-bot").mockResolvedValueOnce("");
     vi.mocked(multiselect).mockResolvedValueOnce(["slack"]);
     vi.mocked(select)
+      .mockResolvedValueOnce("nextjs")
       .mockResolvedValueOnce("memory")
       .mockResolvedValueOnce("secrets");
     vi.mocked(confirm).mockResolvedValueOnce(true);
@@ -251,8 +312,13 @@ describe("runPrompts", () => {
     vi.mocked(select).mockResolvedValueOnce("memory");
     vi.mocked(confirm).mockResolvedValueOnce(true);
 
-    const result = await runPrompts({ quiet: false, yes: false });
+    const result = await runPrompts({
+      framework: "nextjs",
+      quiet: false,
+      yes: false,
+    });
 
+    expect(result?.framework).toBe("nextjs");
     expect(select).toHaveBeenCalledTimes(1);
     expect(result?.useConnect).toBe(false);
   });

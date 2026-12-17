@@ -23,6 +23,7 @@
     "dist",
     "docs",
     "_template",
+    "_frameworks",
     "README.md"
   ],
   "scripts": {

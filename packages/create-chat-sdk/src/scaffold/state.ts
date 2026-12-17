@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
+import { frameworks } from "../frameworks.js";
 import { readProjectJson, writeProjectJson } from "./fs.js";
 
 const paths = [
-  "src/app/api/chat/route.ts",
-  "src/app/api/discord/gateway/route.ts",
-  "src/lib/auth-stub.ts",
+  ...Object.values(frameworks).flatMap(({ auth, discord, web }) => [
+    auth,
+    discord,
+    web,
+  ]),
   "vercel.json",
 ] as const;
 

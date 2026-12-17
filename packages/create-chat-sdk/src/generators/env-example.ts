@@ -6,6 +6,7 @@ import type {
   VercelConnectSpec,
 } from "@chat-adapter/catalog";
 import { getCliScaffoldSpec } from "../catalog/index.js";
+import { frameworks } from "../frameworks.js";
 import type { ProjectConfig } from "../types.js";
 import { needsDiscordGateway } from "./routes.js";
 
@@ -125,7 +126,7 @@ const connectNoteLines = (config: ProjectConfig): string[] => {
       ? ["# Native webhook adapters still require verification secrets below."]
       : []),
     "# Vercel injects VERCEL_OIDC_TOKEN at runtime;",
-    "# for local development run `vercel env pull` to populate it. Set each",
+    `# for local development run \`vercel env pull ${frameworks[config.framework].env}\` to populate it. Set each`,
     "# connector UID below (or in your Vercel project's environment variables).",
     "",
   ];

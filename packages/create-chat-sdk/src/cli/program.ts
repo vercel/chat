@@ -5,7 +5,7 @@ import {
   listCliStateAdapters,
 } from "../catalog/index.js";
 import { isPackageManager } from "../prompts/validate.js";
-import type { PackageManager } from "../types.js";
+import type { Framework, PackageManager } from "../types.js";
 import { determineAgent } from "./agent.js";
 import { runCli } from "./run.js";
 
@@ -60,6 +60,12 @@ export function createProgram(): Command {
     )
     .argument("[name]", "name of the project")
     .option("-d, --description <text>", "project description")
+    .addOption(
+      new Option(
+        "--framework <name>",
+        "framework to use (default: nextjs)"
+      ).choices(["nextjs", "nuxt"] satisfies Framework[])
+    )
     .option(
       "--adapter <values...>",
       "platform or state adapters to include (skips interactive adapter prompts)"
@@ -110,6 +116,7 @@ export function createProgram(): Command {
           connect?: boolean;
           description?: string;
           force?: boolean;
+          framework?: Framework;
           git?: boolean;
           interactive?: boolean;
           pm?: PackageManager;
@@ -132,6 +139,7 @@ export function createProgram(): Command {
           description: opts.description,
           detectedAgent,
           force: opts.force ?? false,
+          framework: opts.framework,
           initializeGit: opts.git !== false,
           install: opts.skipInstall ? false : undefined,
           name,

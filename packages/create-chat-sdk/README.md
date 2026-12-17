@@ -5,7 +5,7 @@
 [![Agent Stack](https://img.shields.io/badge/Agent%20Stack-000?style=flat-square&logo=vercel&logoColor=FFF&labelColor=000&color=000)](https://vercel.com/kb/agent-stack)
 [![MIT License](https://img.shields.io/badge/License-MIT-000?style=flat-square&logo=opensourceinitiative&logoColor=white&labelColor=000&color=000)](../../LICENSE)
 
-Scaffold a webhook-only [Chat SDK](https://chat-sdk.dev) bot project from the command line.
+Create a webhook-only [Chat SDK](https://chat-sdk.dev) bot with Next.js or Nuxt.
 
 Documentation: [chat-sdk.dev/docs/create-chat-sdk](https://chat-sdk.dev/docs/create-chat-sdk) · Guides: [vercel.com/kb/chat-sdk](https://vercel.com/kb/chat-sdk)
 
@@ -23,15 +23,23 @@ yarn create chat-sdk my-bot
 bunx create-chat-sdk@latest my-bot
 ```
 
+Choose **Next.js** (the default) or **Nuxt** at the framework prompt. The CLI skips this prompt if you pass `--framework`, `--adapter`, or `--yes` (`-y`). Without an explicit `--framework`, commands that skip the prompt use Next.js. Use a new directory to switch frameworks, even with `--force`.
+
 ## Non-interactive mode
 
-Pass platform and state adapters with `--adapter`:
+Pass at least one platform adapter with `--adapter` and use `-y` to skip all prompts. For example, create a Slack bot with Redis on Next.js:
 
 ```bash
 npm create chat-sdk@latest -- my-bot --adapter slack redis -y
 ```
 
-With npm, the `--` separator is required — npm consumes flags before it instead of forwarding them to the CLI. `pnpm create` and `yarn create` forward flags without it.
+To create the same bot on Nuxt, pass `--framework nuxt`:
+
+```bash
+npm create chat-sdk@latest -- my-bot --framework nuxt --adapter slack redis -y
+```
+
+With npm, the `--` separator is required because npm consumes flags before it instead of forwarding them to the CLI. `pnpm create` and `yarn create` forward flags without it.
 
 Adapter values come from [`@chat-adapter/catalog`](https://chat-sdk.dev/docs/adapter-catalog). The default interactive prompt lists official adapters. Pass `--vendor` to list vendor-official adapters instead. For automation and coding agents, pass official or vendor adapter slugs directly with `--adapter`. Community adapters are not scaffolded.
 
@@ -45,9 +53,9 @@ Pass `--connect` or choose **Vercel Connect** at the interactive prompt to use m
 npm create chat-sdk@latest -- my-bot --adapter slack --connect -y
 ```
 
-The generated bot spreads the matching helper from `@vercel/connect/chat` into the adapter factory, adds `@vercel/connect` to dependencies, and lists each connector UID (such as `SLACK_CONNECTOR`) in `.env.example`. Native webhook verification secrets are retained for adapters such as Notion and Telegram.
+The CLI adds `@vercel/connect` to your dependencies. The generated bot spreads the matching helper from `@vercel/connect/chat` into the adapter factory. Set each connector UID in the environment variable listed in `.env.example`, such as `SLACK_CONNECTOR`.
 
-For Resend, use `--adapter resend --connect`. Set `RESEND_CONNECTOR` to your connector UID, replace `fromAddress` in `src/lib/bot.ts` with a verified sender address, and forward Connect triggers to `/api/webhooks/resend`. You don't need `RESEND_API_KEY` or `RESEND_WEBHOOK_SECRET` in this mode.
+For Resend, use `--adapter resend --connect`. Set `RESEND_CONNECTOR` to your connector UID, replace `fromAddress` in `src/lib/bot.ts` (Next.js) or `server/lib/bot.ts` (Nuxt) with a verified sender address, and forward Connect triggers to `/api/webhooks/resend`. You don't need `RESEND_API_KEY` or `RESEND_WEBHOOK_SECRET` in this mode.
 
 For Linear, `--adapter linear --connect` explicitly sets `mode: "agent-sessions"`, the recommended setup for Connect bots. Enable **Agent session events** on the Linear app and use an app-actor installation. The adapter itself still defaults to `"comments"` when `mode` is omitted.
 
@@ -69,6 +77,8 @@ Arguments:
 
 Options:
   -d, --description <text>  project description
+  --framework <name>        framework to use (default: nextjs) (choices:
+                            "nextjs", "nuxt")
   --adapter <values...>     platform or state adapters to include
   --vendor                  list vendor-official adapters in the interactive
                             prompt
@@ -88,17 +98,20 @@ Color output follows the [NO_COLOR standard](https://no-color.org/) — set `NO_
 
 ## Generated project
 
-The generated project is a minimal Next.js API app:
+The CLI generates a webhook-only app without pages, layouts, or a client UI. Both frameworks use the same API endpoints but store the handlers in different files.
 
-- `src/lib/bot.ts` — generated Chat SDK bot configuration
-- `src/app/api/webhooks/[platform]/route.ts` — dynamic webhook route
-- `src/app/api/chat/route.ts` — generated only when the Web adapter is selected
-- `.env.example` — generated from selected adapter env specs
-- `next.config.ts` — generated server config and externals
-- `package.json` — generated adapter, peer, and extra dependencies
-- `.chat-sdk.json` — generated file ownership used by safe `--force` reruns
+| File | Next.js (`nextjs`) | Nuxt (`nuxt`) |
+| --- | --- | --- |
+| Bot configuration and handlers | `src/lib/bot.ts` | `server/lib/bot.ts` |
+| Platform webhook | `src/app/api/webhooks/[platform]/route.ts` | `server/api/webhooks/[platform].ts` |
+| Web adapter only: chat route | `src/app/api/chat/route.ts` | `server/api/chat.post.ts` |
+| Web adapter only: authentication stub | `src/lib/auth-stub.ts` | `server/lib/auth-stub.ts` |
+| Discord only: Gateway listener | `src/app/api/discord/gateway/route.ts` | `server/api/discord/gateway.get.ts` |
+| Framework configuration | `next.config.ts` | `nuxt.config.ts` |
 
-The template does not include pages, layouts, or a client UI.
+In both projects, `.env.example` lists the environment variables for your adapters. The generated `package.json` includes dependencies and scripts for `dev`, `typecheck`, `build`, and `start`. The CLI tracks generated files in `.chat-sdk.json` for `--force` reruns. With Discord, the CLI also generates a `vercel.json` cron job for `/api/discord/gateway`.
+
+For local development, copy `.env.example` to `.env.local` for Next.js or `.env` for Nuxt. If you use Vercel Connect, run `vercel link` and then `vercel env pull .env.local` (Next.js) or `vercel env pull .env` (Nuxt) instead. Fill in any missing values from `.env.example` before you run `npm run dev`.
 
 ## Development
 

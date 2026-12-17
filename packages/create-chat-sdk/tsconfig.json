@@ -11,5 +11,5 @@
     "sourceMap": false
   },
   "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist", "_template"]
+  "exclude": ["node_modules", "dist", "_template", "_frameworks"]
 }

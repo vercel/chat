@@ -49,7 +49,10 @@ afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-describe("CLI adapter matrix", () => {
+describe.each([
+  ["nextjs", "src/lib/bot.ts", "next"],
+  ["nuxt", "server/lib/bot.ts", "nuxt"],
+])("%s CLI adapter matrix", (framework, botPath, dependency) => {
   for (const slug of ADAPTER_NAMES) {
     const adapter = getAdapter(slug);
     if (!adapter) {
@@ -65,15 +68,19 @@ describe("CLI adapter matrix", () => {
       const adapters =
         adapter.type === "state" ? ["slack", slug] : [slug, "memory"];
 
-      await runCli(name, adapters);
+      await runCli(name, adapters, ["--framework", framework]);
       expect(process.exitCode).toBeUndefined();
 
-      const botTs = readProjectFile(name, "src/lib/bot.ts");
+      const botTs = readProjectFile(name, botPath);
       const envExample = readProjectFile(name, ".env.example");
       const packageJson = JSON.parse(readProjectFile(name, "package.json")) as {
         dependencies?: Record<string, string>;
       };
 
+      expect(packageJson.dependencies?.[dependency]).toBeTruthy();
+      expect(
+        packageJson.dependencies?.[framework === "nuxt" ? "next" : "nuxt"]
+      ).toBeUndefined();
       const slot = adapter.type === "state" ? "state" : adapter.slug;
       expect(botTs).toContain(`${slot}: ${adapter.factoryExport}(`);
       expect(packageJson.dependencies?.[adapter.packageName]).toBe("latest");
@@ -86,6 +93,28 @@ describe("CLI adapter matrix", () => {
 });
 
 describe("CLI Vercel Connect mode", () => {
+  it("configures Nuxt Connect in the server and uses the Nuxt environment file", async () => {
+    await runCli(
+      "connected",
+      ["slack", "memory"],
+      ["--framework", "nuxt", "--connect"]
+    );
+    expect(process.exitCode).toBeUndefined();
+    const manifest = JSON.parse(readProjectFile("connected", "package.json"));
+    expect(manifest.dependencies["@vercel/connect"]).toBe("latest");
+    const bot = readProjectFile("connected", "server/lib/bot.ts");
+    expect(bot).toContain(
+      '...connectSlackAdapter(requireEnv("SLACK_CONNECTOR"))'
+    );
+    const env = readProjectFile("connected", ".env.example");
+    expect(env).toContain("SLACK_CONNECTOR=");
+    expect(env).not.toContain("SLACK_BOT_TOKEN=");
+    const instructions = readProjectFile("connected", "README.md");
+    expect(instructions).toContain("vercel env pull .env\n");
+    expect(instructions).not.toContain(".env.local");
+    expect(instructions).not.toContain("cp .env.example");
+  });
+
   for (const adapter of listPlatformAdapters()) {
     const connect = adapter.vercelConnect;
     if (!(connect && isCliCompatibleAdapter(adapter.slug))) {
