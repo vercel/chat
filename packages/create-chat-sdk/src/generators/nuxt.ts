@@ -12,7 +12,8 @@ export function generateNuxtConfig(config: ProjectConfig): string {
   devtools: { enabled: false },
   hooks: {
     "nitro:config"(config) {
-      // Don't acknowledge unknown webhooks with Nuxt's welcome page.
+      // Return 404 for unknown webhooks instead of Nuxt's welcome page.
+      // Remove this hook if you add app/app.vue or app/pages/ to render pages.
       config.renderer = undefined;
     },
   },
@@ -22,25 +23,25 @@ ${nitro}});
 
 export const generateNuxtWebRoute = (): string =>
   `import { waitUntil } from "@vercel/functions";
-import { defineEventHandler, toWebRequest } from "h3";
+import { defineHandler } from "nuxt/server";
 import { bot } from "../lib/bot";
 
-export default defineEventHandler((event) =>
-  bot.webhooks.web(toWebRequest(event), { waitUntil })
+export default defineHandler((event) =>
+  bot.webhooks.web(event.req, { waitUntil })
 );
 `;
 
 export const generateNuxtDiscordGatewayRoute = (): string =>
   `import { waitUntil } from "@vercel/functions";
-import { defineEventHandler, getHeader } from "h3";
+import { defineHandler, getRequestHeader } from "nuxt/server";
 import { bot } from "../../lib/bot";
 
-export default defineEventHandler(async (event) => {
+export default defineHandler(async (event) => {
   const cronSecret = process.env.CRON_SECRET;
   if (!cronSecret) {
     return new Response("CRON_SECRET not configured", { status: 500 });
   }
-  if (getHeader(event, "authorization") !== \`Bearer \${cronSecret}\`) {
+  if (getRequestHeader(event, "authorization") !== \`Bearer \${cronSecret}\`) {
     return new Response("Unauthorized", { status: 401 });
   }
 

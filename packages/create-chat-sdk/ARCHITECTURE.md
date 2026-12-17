@@ -13,8 +13,7 @@ packages/create-chat-sdk/
 │   │   ├── program.ts
 │   │   └── run.ts
 │   ├── catalog/
-│   │   ├── frameworks.ts
-│   ├── index.ts
+│   │   ├── index.ts
 │   │   ├── scaffold-spec.ts
 │   │   └── selection.ts
 │   ├── generators/
@@ -105,7 +104,7 @@ The scaffold spec is declared with `satisfies Record<AdapterSlug, CliScaffoldSpe
 
 `prompts/flow.ts` resolves the framework before scaffolding. The default is Next.js. Both templates contain a webhook handler, a package manifest, TypeScript configuration, and a `gitignore` file that the CLI renames to `.gitignore`. Neither template includes pages or layouts.
 
-`src/frameworks.ts` maps the framework to its file paths, environment filename, and generators. The bot, adapter dependencies, environment variables, and cron schedule use the same selection logic for both frameworks. The Nuxt handlers convert H3 events to Web requests without reading the body first. They pass Vercel's `waitUntil` to the SDK so the function can finish background work after acknowledging a webhook.
+`src/frameworks.ts` maps the framework to its file paths, environment filename, and generators. The bot, adapter dependencies, environment variables, and cron schedule use the same selection logic for both frameworks. The Nuxt handlers use `nuxt/server` and pass the original Web `Request` from `event.req` to the adapter without reading the body first. They pass Vercel's `waitUntil` to the SDK so the function can finish background work after acknowledging a webhook.
 
 On `--force` reruns, the CLI removes optional files only if it recorded them in `.chat-sdk.json` and the new selection no longer needs them. Choose a new directory to switch frameworks.
 

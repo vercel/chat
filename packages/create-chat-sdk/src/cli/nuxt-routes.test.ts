@@ -2,16 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
-import {
-  createApp,
-  createRouter,
-  defineEventHandler,
-  type EventHandler,
-  getHeader,
-  getRouterParam,
-  toWebHandler,
-  toWebRequest,
-} from "h3";
 import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProgram } from "./program.js";
@@ -45,8 +35,15 @@ afterAll(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-// Execute the emitted TypeScript against H3. Only the bot and Vercel's
-// invocation context are stand-ins, so H3 handles routing and conversion.
+interface RequestEvent {
+  context: { params: Record<string, string> };
+  req: Request;
+}
+
+type Handler = (event: RequestEvent) => Response | Promise<Response>;
+
+// Give the emitted handlers only the portable Nuxt event surface. Accessing
+// legacy fields such as event.method must fail even when Nitro supports them.
 function loadRoutes(env: NodeJS.ProcessEnv = {}) {
   const waitUntil = vi.fn();
   const response = new Response("accepted", {
@@ -63,7 +60,16 @@ function loadRoutes(env: NodeJS.ProcessEnv = {}) {
     },
   };
   const modules = new Map<string, unknown>([
-    ["h3", { defineEventHandler, getHeader, getRouterParam, toWebRequest }],
+    [
+      "nuxt/server",
+      {
+        defineHandler: (handler: Handler) => handler,
+        getRequestHeader: (event: RequestEvent, name: string) =>
+          event.req.headers.get(name) ?? undefined,
+        getRouterParam: (event: RequestEvent, name: string) =>
+          event.context.params[name],
+      },
+    ],
     ["@vercel/functions", { waitUntil }],
     [path.join(tmpDir, "bot/server/lib/bot"), { bot }],
   ]);
@@ -78,7 +84,7 @@ function loadRoutes(env: NodeJS.ProcessEnv = {}) {
         },
       }
     );
-    const exports = {} as { default: EventHandler };
+    const exports = {} as { default: Handler };
     runInNewContext(
       outputText,
       {
@@ -92,15 +98,17 @@ function loadRoutes(env: NodeJS.ProcessEnv = {}) {
       },
       { filename }
     );
-    return exports.default;
+    return (req: Request, params: Record<string, string> = {}) =>
+      exports.default({ req, context: { params } });
   }
-  const app = createApp();
-  const router = createRouter();
-  router.use("/api/webhooks/:platform", load("api/webhooks/[platform].ts"));
-  router.post("/api/chat", load("api/chat.post.ts"));
-  router.get("/api/discord/gateway", load("api/discord/gateway.get.ts"));
-  app.use(router);
-  return { bot, handle: toWebHandler(app), startGatewayListener, waitUntil };
+  return {
+    bot,
+    chat: load("api/chat.post.ts"),
+    gateway: load("api/discord/gateway.get.ts"),
+    webhook: load("api/webhooks/[platform].ts"),
+    startGatewayListener,
+    waitUntil,
+  };
 }
 
 const payload = ' { "text": "Hello, 世界" }\n';
@@ -129,10 +137,10 @@ describe("generated Nuxt routes", () => {
     ["POST", "web"],
     ["POST", "discord"],
   ] as const)("forwards the raw %s request to %s", async (method, platform) => {
-    const { bot, handle, waitUntil } = loadRoutes();
+    const { bot, webhook, waitUntil } = loadRoutes();
     const request = webhookRequest(method, platform);
     const adapter = bot.webhooks[platform];
-    const result = await handle(request);
+    const result = await webhook(request, { platform });
     expect(result.status).toBe(202);
     expect(result.headers.get("x-adapter")).toBe("test");
     expect(await result.text()).toBe("accepted");
@@ -148,19 +156,21 @@ describe("generated Nuxt routes", () => {
     ["GET", "constructor", 404],
     ["PUT", "discord", 405],
   ] as const)("rejects %s for %s with %i", async (method, platform, status) => {
-    const { bot, handle } = loadRoutes();
-    const result = await handle(webhookRequest(method, platform));
+    const { bot, webhook } = loadRoutes();
+    const result = await webhook(webhookRequest(method, platform), {
+      platform,
+    });
     expect(result.status).toBe(status);
     expect(bot.webhooks.discord).not.toHaveBeenCalled();
     expect(bot.webhooks.web).not.toHaveBeenCalled();
   });
 
   it("forwards chat messages to the web adapter", async () => {
-    const { bot, handle, waitUntil } = loadRoutes();
+    const { bot, chat, waitUntil } = loadRoutes();
     const request = new Request("https://example.com/api/chat", {
       method: "POST",
     });
-    expect(await (await handle(request)).text()).toBe("accepted");
+    expect(await (await chat(request)).text()).toBe("accepted");
     expect(bot.webhooks.web).toHaveBeenCalledExactlyOnceWith(request, {
       waitUntil,
     });
@@ -176,8 +186,8 @@ describe("generated Nuxt routes", () => {
     ],
     ["missing host", { CRON_SECRET: "test" }, 500],
   ] as const)("rejects gateway requests: %s", async (_, env, status) => {
-    const { bot, handle, startGatewayListener } = loadRoutes(env);
-    expect((await handle(gatewayRequest())).status).toBe(status);
+    const { bot, gateway, startGatewayListener } = loadRoutes(env);
+    expect((await gateway(gatewayRequest())).status).toBe(status);
     expect(bot.initialize).not.toHaveBeenCalled();
     expect(startGatewayListener).not.toHaveBeenCalled();
   });
@@ -186,12 +196,12 @@ describe("generated Nuxt routes", () => {
     ["prod.example.com", "prod.example.com"],
     [undefined, "preview.example.com"],
   ])("starts the gateway with production URL %s and host %s", async (production, host) => {
-    const { bot, handle, startGatewayListener, waitUntil } = loadRoutes({
+    const { bot, gateway, startGatewayListener, waitUntil } = loadRoutes({
       CRON_SECRET: "test",
       VERCEL_PROJECT_PRODUCTION_URL: production,
       VERCEL_URL: "preview.example.com",
     });
-    expect(await (await handle(gatewayRequest())).text()).toBe("accepted");
+    expect(await (await gateway(gatewayRequest())).text()).toBe("accepted");
     expect(bot.initialize).toHaveBeenCalledBefore(bot.getAdapter);
     expect(bot.getAdapter).toHaveBeenCalledExactlyOnceWith("discord");
     expect(startGatewayListener).toHaveBeenCalledExactlyOnceWith(
