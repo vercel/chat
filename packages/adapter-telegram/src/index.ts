@@ -3,13 +3,17 @@ import {
   AdapterRateLimitError,
   AuthenticationError,
   cardToFallbackText,
+  compareMessagesByTime,
+  messageSequence as defaultMessageSequence,
   extractCard,
   extractFiles,
   extractPostableAttachments,
   MessageStore,
   NetworkError,
   PermissionError,
+  paginateMessages as paginateCachedMessages,
   ResourceNotFoundError,
+  toBuffer,
   toPlainTextWithLinks,
   truncateTextWithLinks,
   ValidationError,
@@ -172,7 +176,6 @@ const trimTrailingSlashes = (url: string): string => {
   }
   return url.slice(0, end);
 };
-const MESSAGE_SEQUENCE_PATTERN = /:(\d+)$/;
 const ATTACHMENT_UPLOADS = {
   audio: { field: "audio", method: "sendAudio" },
   file: { field: "document", method: "sendDocument" },
@@ -3559,58 +3562,14 @@ export class TelegramAdapter
   protected async toTelegramBuffer(
     data: Buffer | Blob | ArrayBuffer
   ): Promise<Buffer> {
-    if (Buffer.isBuffer(data)) {
-      return data;
-    }
-    if (data instanceof ArrayBuffer) {
-      return Buffer.from(data);
-    }
-    if (data instanceof Blob) {
-      return Buffer.from(await data.arrayBuffer());
-    }
-    throw new ValidationError("telegram", "Unsupported file data type");
+    return await toBuffer(data, { platform: "telegram" });
   }
 
   protected paginateMessages(
     messages: Message<TelegramRawMessage>[],
     options: FetchOptions
   ): FetchResult<TelegramRawMessage> {
-    const limit = Math.max(1, Math.min(options.limit ?? 50, 100));
-    const direction = options.direction ?? "backward";
-
-    if (messages.length === 0) {
-      return { messages: [] };
-    }
-
-    const messageIndexById = new Map(
-      messages.map((message, index) => [message.id, index])
-    );
-
-    if (direction === "backward") {
-      const end =
-        options.cursor && messageIndexById.has(options.cursor)
-          ? (messageIndexById.get(options.cursor) ?? messages.length)
-          : messages.length;
-      const start = Math.max(0, end - limit);
-      const page = messages.slice(start, end);
-
-      return {
-        messages: page,
-        nextCursor: start > 0 ? page[0]?.id : undefined,
-      };
-    }
-
-    const start =
-      options.cursor && messageIndexById.has(options.cursor)
-        ? (messageIndexById.get(options.cursor) ?? -1) + 1
-        : 0;
-    const end = Math.min(messages.length, start + limit);
-    const page = messages.slice(start, end);
-
-    return {
-      messages: page,
-      nextCursor: end < messages.length ? page.at(-1)?.id : undefined,
-    };
+    return paginateCachedMessages(messages, options);
   }
 
   protected cacheMessage(message: Message<TelegramRawMessage>): void {
@@ -3631,18 +3590,11 @@ export class TelegramAdapter
     a: Message<TelegramRawMessage>,
     b: Message<TelegramRawMessage>
   ): number {
-    const timeDiff =
-      a.metadata.dateSent.getTime() - b.metadata.dateSent.getTime();
-    if (timeDiff !== 0) {
-      return timeDiff;
-    }
-
-    return this.messageSequence(a.id) - this.messageSequence(b.id);
+    return compareMessagesByTime(a, b, (id) => this.messageSequence(id));
   }
 
   protected messageSequence(messageId: string): number {
-    const match = messageId.match(MESSAGE_SEQUENCE_PATTERN);
-    return match ? Number.parseInt(match[1], 10) : 0;
+    return defaultMessageSequence(messageId);
   }
 
   protected createDraftId(): number {

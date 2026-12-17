@@ -1,29 +1,18 @@
 import {
   decodeCallbackData,
   encodeCallbackData,
+  extractMetaTemplateButtons,
   findCardActions,
   formatPlainTextLink,
   toPlainTextWithLinks,
   truncateTextWithLinks,
   truncateWithEllipsis,
 } from "@chat-adapter/shared";
-import type {
-  ActionsElement,
-  ButtonElement,
-  CardChild,
-  CardElement,
-  LinkButtonElement,
-} from "chat";
+import type { ActionsElement, CardChild, CardElement } from "chat";
 import { cardChildToFallbackText, parseMarkdown } from "chat";
-import type {
-  InstagramButton,
-  InstagramQuickReply,
-  InstagramTemplatePayload,
-} from "./types";
+import type { InstagramQuickReply, InstagramTemplatePayload } from "./types";
 
-const MAX_TEMPLATE_BUTTONS = 3;
 const MAX_QUICK_REPLIES = 13;
-const MAX_BUTTON_TITLE_LENGTH = 20;
 const MAX_QUICK_REPLY_TITLE_LENGTH = 20;
 const MAX_TITLE_LENGTH = 80;
 const MAX_SUBTITLE_LENGTH = 80;
@@ -70,8 +59,8 @@ export function cardToInstagram(card: CardElement): InstagramCardResult {
       };
     }
 
-    const buttons = extractTemplateButtons(actions);
-    if (buttons.length > 0 && buttons.length <= MAX_TEMPLATE_BUTTONS) {
+    const buttons = extractMetaTemplateButtons(actions);
+    if (buttons.length > 0) {
       if (card.title || card.imageUrl) {
         const title =
           (card.title && markdownToPlainText(card.title)) || text || "Message";
@@ -157,32 +146,4 @@ function extractQuickReplies(actions: ActionsElement): InstagramQuickReply[] {
     });
   }
   return replies.slice(0, MAX_QUICK_REPLIES);
-}
-
-function extractTemplateButtons(actions: ActionsElement): InstagramButton[] {
-  const buttons: InstagramButton[] = [];
-  for (const action of actions.children) {
-    if (action.type === "button" && action.id) {
-      buttons.push(buttonToPostback(action));
-    } else if (action.type === "link-button") {
-      buttons.push(linkButtonToWebUrl(action));
-    }
-  }
-  return buttons.slice(0, MAX_TEMPLATE_BUTTONS);
-}
-
-function buttonToPostback(button: ButtonElement): InstagramButton {
-  return {
-    type: "postback",
-    title: truncateWithEllipsis(button.label, MAX_BUTTON_TITLE_LENGTH),
-    payload: encodeInstagramCallbackData(button.id, button.value),
-  };
-}
-
-function linkButtonToWebUrl(button: LinkButtonElement): InstagramButton {
-  return {
-    type: "web_url",
-    title: truncateWithEllipsis(button.label, MAX_BUTTON_TITLE_LENGTH),
-    url: button.url,
-  };
 }

@@ -7,6 +7,7 @@ import {
 import {
   AdapterRateLimitError,
   AuthenticationError,
+  collectStreamText,
   decodeKey,
   decryptToken,
   type EncryptedTokenData,
@@ -771,15 +772,8 @@ export class TwitchAdapter
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<TwitchRawMessage>> {
-    let accumulated = "";
-    for await (const chunk of textStream) {
-      if (typeof chunk === "string") {
-        accumulated += chunk;
-      } else if (chunk.type === "markdown_text") {
-        accumulated += chunk.text;
-      }
-    }
-    return await this.postMessage(threadId, { markdown: accumulated });
+    const text = await collectStreamText(textStream);
+    return await this.postMessage(threadId, { markdown: text });
   }
 
   /**

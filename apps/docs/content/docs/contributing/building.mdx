@@ -179,7 +179,6 @@ Create an adapter class that implements the `Adapter` interface from `chat`. Sta
 
 ```typescript title="src/adapter.ts" lineNumbers
 import {
-  extractCard,
   extractFiles,
   toBuffer,
   ValidationError,
@@ -400,22 +399,19 @@ async postMessage(
 ): Promise<RawMessage<unknown>> {
   const { roomId, eventId } = this.decodeThreadId(threadId);
 
-  const card = extractCard(message);
   const files = extractFiles(message);
 
   // Upload files if present
   for (const file of files) {
-    const buffer = await toBuffer(file.data);
+    const buffer = await toBuffer(file.data, { platform: "matrix" });
     // Upload to Matrix media repo...
   }
 
   // Render text content
-  const text = card
-    ? this.converter.renderPostable({ card: message.card })
-    : this.converter.renderPostable(message);
+  const text = this.converter.renderPostable(message);
 
   const response = await this.sendMatrixMessage(roomId, text, eventId);
-  return { raw: response, id: response.event_id };
+  return { raw: response, id: response.event_id, threadId };
 }
 
 async editMessage(
@@ -426,7 +422,7 @@ async editMessage(
   const { roomId } = this.decodeThreadId(threadId);
   const text = this.converter.renderPostable(message);
   const response = await this.editMatrixMessage(roomId, messageId, text);
-  return { raw: response, id: response.event_id };
+  return { raw: response, id: response.event_id, threadId };
 }
 
 async deleteMessage(threadId: string, messageId: string): Promise<void> {
@@ -754,7 +750,13 @@ import {
 } from "@chat-adapter/shared";
 ```
 
+If your platform posts a single message at the end of a stream, use `await collectStreamText(chunks)` to collect strings and `markdown_text` chunks in order. It ignores reasoning and status updates. Your adapter decides whether to post an empty result.
+
+For plain-text platforms, extend `PlainTextFormatConverter`. Pass an array of paragraphs to `this.parsePlainTextBlocks()` to turn bare URLs into links without parsing Markdown. Use `this.nodeToText()` to render links with their destinations.
+
 ### Card helpers
+
+Use `cardToMarkdown(card)` for platforms that accept Markdown comments. To escape link and image destinations, pass a function as the second argument. For Instagram and Messenger templates, `extractMetaTemplateButtons(actions)` returns up to three buttons in the original order.
 
 ```typescript
 import {

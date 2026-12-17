@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   AuthenticationError,
-  extractCard,
+  collectStreamText,
   markdownMentionsUser,
   ValidationError,
 } from "@chat-adapter/shared";
@@ -30,8 +30,8 @@ import type {
   UserInfo,
   WebhookOptions,
 } from "chat";
-import { ConsoleLogger, convertEmojiPlaceholders, Message } from "chat";
-import { cardToGitHubMarkdown } from "./cards";
+import { ConsoleLogger, Message } from "chat";
+import { renderGitHubComment } from "./cards";
 import { GitHubFormatConverter } from "./markdown";
 import type {
   GitHubAdapterAutoConfig,
@@ -979,17 +979,7 @@ export class GitHubAdapter
 
     const octokit = await this.getOctokitForThread(owner, repo);
 
-    // Render message to GitHub markdown
-    let body: string;
-    const card = extractCard(message);
-    if (card) {
-      body = cardToGitHubMarkdown(card);
-    } else {
-      body = this.formatConverter.renderPostable(message);
-    }
-
-    // Convert emoji placeholders to unicode
-    body = convertEmojiPlaceholders(body, "github");
+    const body = renderGitHubComment(message, this.formatConverter);
 
     if (reviewCommentId) {
       // Review comment thread - reply with in_reply_to
@@ -1063,17 +1053,7 @@ export class GitHubAdapter
 
     const octokit = await this.getOctokitForThread(owner, repo);
 
-    // Render message to GitHub markdown
-    let body: string;
-    const card = extractCard(message);
-    if (card) {
-      body = cardToGitHubMarkdown(card);
-    } else {
-      body = this.formatConverter.renderPostable(message);
-    }
-
-    // Convert emoji placeholders to unicode
-    body = convertEmojiPlaceholders(body, "github");
+    const body = renderGitHubComment(message, this.formatConverter);
 
     if (reviewCommentId) {
       // Review comment
@@ -1138,14 +1118,7 @@ export class GitHubAdapter
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<GitHubRawMessage>> {
-    let text = "";
-    for await (const chunk of textStream) {
-      if (typeof chunk === "string") {
-        text += chunk;
-      } else if (chunk.type === "markdown_text") {
-        text += chunk.text;
-      }
-    }
+    const text = await collectStreamText(textStream);
     return this.postMessage(threadId, { markdown: text });
   }
 

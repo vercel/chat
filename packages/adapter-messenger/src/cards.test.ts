@@ -645,7 +645,7 @@ describe("Messenger cards", () => {
         expect(result.type).toBe("text");
       });
 
-      it("falls back to text for cards with select elements", () => {
+      it("falls back to text when a select appears alongside a button", () => {
         const card: CardElement = {
           type: "card",
           title: "With select",
@@ -653,6 +653,7 @@ describe("Messenger cards", () => {
             {
               type: "actions",
               children: [
+                { type: "button", id: "skip", label: "Skip" },
                 {
                   type: "select",
                   id: "sel1",
@@ -664,7 +665,10 @@ describe("Messenger cards", () => {
           ],
         };
         const result = cardToMessenger(card);
-        expect(result.type).toBe("text");
+        expect(result).toEqual({
+          type: "text",
+          text: "With select\n\n[Skip] | [Choose]",
+        });
       });
 
       it("falls back to text for cards with radio_select elements", () => {

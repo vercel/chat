@@ -29,11 +29,10 @@ packages/adapter-linear/
 ├── src/
 │   ├── index.ts             # LinearAdapter + createLinearAdapter
 │   ├── index.test.ts
-│   ├── cards.ts             # PostableMessage / Card → Linear comment body
 │   ├── cards.test.ts
 │   ├── markdown.ts          # LinearFormatConverter (mdast ↔ Linear MD)
 │   ├── markdown.test.ts
-│   ├── utils.ts             # GraphQL helpers, identifier parsing
+│   ├── utils.ts             # Comment rendering, GraphQL helpers, identifier parsing
 │   ├── utils.test.ts
 │   └── types.ts             # Linear webhook + GraphQL typings
 ├── package.json
