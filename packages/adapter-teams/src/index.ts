@@ -14,6 +14,7 @@ import type {
   IAdaptiveCardActionInvokeActivity,
   IConversationUpdateActivity,
   IMessageActivity,
+  IMessageExtensionQueryLinkInvokeActivity,
   IMessageReactionActivity,
   IMessageSubmitActionInvokeActivity,
   IMessageUpdateActivity,
@@ -21,6 +22,7 @@ import type {
   ITaskFetchInvokeActivity,
   ITaskSubmitInvokeActivity,
   MessageReactionType,
+  MessagingExtensionResponse,
   SentActivity,
   TaskModuleResponse,
 } from "@microsoft/teams.api";
@@ -119,10 +121,18 @@ import type {
   TeamsChannelContext,
   TeamsDmContext,
   TeamsGraphContext,
+  TeamsLinkUnfurlEvent,
   TeamsPostableMessage,
   TeamsThreadId,
 } from "./types";
+import {
+  LINK_UNFURL_TIMEOUT_MS,
+  linkUnfurlResultToAttachments,
+  unfurlInvokeResponse,
+  urlHostForLog,
+} from "./unfurl";
 import { parseTeamsSearchInvoke } from "./webhook/search";
+import { parseTeamsLinkUnfurlInvoke } from "./webhook/unfurl";
 
 /**
  * Data payload from an Action.Submit button click. Teams merges the card's own
@@ -318,6 +328,16 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
       this.cacheSearchUserContext(ctx.activity);
       return this.handleCardSearch(ctx);
     });
+
+    this.app.on(
+      "message.ext.query-link",
+      async (
+        ctx: IActivityContext<IMessageExtensionQueryLinkInvokeActivity>
+      ) => {
+        this.cacheUserContext(ctx.activity);
+        return this.handleLinkUnfurl(ctx);
+      }
+    );
 
     // Teams expects an empty 200 for message/submitAction, which the SDK
     // sends when the handler returns nothing.
@@ -970,6 +990,86 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
     } catch (error) {
       this.logger.error("Teams card.search failed", { actionId, error });
       return searchInvokeResponse();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Handle link unfurling invokes (`composeExtension/queryLink`).
+   * Calls `config.onLinkUnfurl` and returns Microsoft's synchronous
+   * `MessagingExtensionResponse` (or an empty 200 result on miss/timeout/error).
+   */
+  protected async handleLinkUnfurl(
+    ctx: IActivityContext<IMessageExtensionQueryLinkInvokeActivity>
+  ): Promise<MessagingExtensionResponse> {
+    const onLinkUnfurl = this.config.onLinkUnfurl;
+    if (!onLinkUnfurl) {
+      return unfurlInvokeResponse();
+    }
+
+    const activity = ctx.activity;
+    const unfurl = parseTeamsLinkUnfurlInvoke(activity.value);
+    if (!unfurl.url) {
+      this.logger.debug("Ignoring Teams message.ext.query-link without a url");
+      return unfurlInvokeResponse();
+    }
+
+    const host = urlHostForLog(unfurl.url);
+    const event: TeamsLinkUnfurlEvent = {
+      adapter: this,
+      raw: activity,
+      url: unfurl.url,
+      user: this.authorFromActivity(activity),
+    };
+
+    this.logger.debug("Processing Teams message.ext.query-link", { host });
+
+    // The unfurl card goes in the invoke response itself, so a handler that
+    // takes too long is answered with an empty result before Teams times out.
+    const timedOut = Symbol("link_unfurl_timeout");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<typeof timedOut>((resolve) => {
+      timer = setTimeout(() => resolve(timedOut), LINK_UNFURL_TIMEOUT_MS);
+    });
+
+    try {
+      const load = this.withoutNativeStream(() =>
+        Promise.resolve().then(() => onLinkUnfurl(event))
+      );
+      const result = await Promise.race([load, timeout]);
+      if (result === timedOut) {
+        this.logger.warn("Teams message.ext.query-link timed out", {
+          host,
+          timeoutMs: LINK_UNFURL_TIMEOUT_MS,
+        });
+        load.catch(() =>
+          this.logger.error(
+            "Teams message.ext.query-link failed after timeout",
+            { host }
+          )
+        );
+        return unfurlInvokeResponse();
+      }
+      if (result == null) {
+        this.logger.debug("Teams message.ext.query-link returned no card", {
+          host,
+        });
+        return unfurlInvokeResponse();
+      }
+      const attachments = linkUnfurlResultToAttachments(result);
+      if (!attachments) {
+        this.logger.error(
+          "Teams message.ext.query-link returned an invalid card",
+          { host }
+        );
+        return unfurlInvokeResponse();
+      }
+      return unfurlInvokeResponse(attachments);
+    } catch {
+      // Callback errors can include the full pasted URL.
+      this.logger.error("Teams message.ext.query-link failed", { host });
+      return unfurlInvokeResponse();
     } finally {
       clearTimeout(timer);
     }
@@ -2506,6 +2606,10 @@ export type {
   TeamsAdapterConfig,
   TeamsAuthCertificate,
   TeamsAuthFederated,
+  TeamsLinkUnfurlEvent,
+  TeamsLinkUnfurlHandler,
+  TeamsLinkUnfurlPreview,
+  TeamsLinkUnfurlResult,
   TeamsPostableAdaptiveCard,
   TeamsPostableMessage,
   TeamsThreadId,

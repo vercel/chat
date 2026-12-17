@@ -603,6 +603,88 @@ The adapter answers every verified search invoke with an HTTP 200 response so Te
 
 `<ExternalSelect>` in [modals](/docs/modals#externalselect) uses the same mechanism: the adapter renders it as an `Input.ChoiceSet` with `style: "filtered"` and `choices.data` set to `{ type: "Data.Query", dataset: select.id }`, and dispatches typeahead queries to `bot.onOptionsLoad(select.id, ...)`. If `initialOption` is set, the adapter includes it in `choices` and sets `value` so the pre-selected label renders before the user searches. Teams does not support `minQueryLength`, so the adapter ignores that prop.
 
+## Link unfurling (`onLinkUnfurl`)
+
+When a user pastes a recognized URL into the Teams compose box, Teams sends a `composeExtension/queryLink` invoke to the bot. Pass an `onLinkUnfurl` callback to `createTeamsAdapter` to handle these invokes and return Microsoft's synchronous `composeExtension` result response (`type: "result"`, `attachmentLayout: "list"`).
+
+Declare the domains your app unfurls in your Teams app manifest under `composeExtensions[].messageHandlers` and `validDomains`:
+
+```json title="manifest.json"
+{
+  "composeExtensions": [
+    {
+      "botId": "<your-microsoft-app-id>",
+      "messageHandlers": [
+        {
+          "type": "link",
+          "value": {
+            "domains": ["app.example.com", "*.example.com"]
+          }
+        }
+      ]
+    }
+  ],
+  "validDomains": ["app.example.com", "*.example.com"]
+}
+```
+
+Treat pasted URLs as untrusted input, even when Teams sends a verified webhook. Validate the URL before looking up the resource. Your app must check that the user can access the resource and share its preview in the target conversation.
+
+Return a Chat SDK `Card` (or JSX `<Card>`), `{ card, preview }` when you want Teams' compact thumbnail preview card alongside the Adaptive Card, `{ adaptiveCard, preview }` for a raw Adaptive Card object, or `null` / `undefined` to skip unfurling.
+
+In this example, implement `lookupFeatureForPreview` in your app to return `undefined` if either permission check fails:
+
+```typescript title="lib/bot.ts"
+import { createTeamsAdapter } from "@chat-adapter/teams";
+import { Card, CardText, Field, Fields } from "chat";
+
+const teams = createTeamsAdapter({
+  onLinkUnfurl: async ({ url, user, raw }) => {
+    if (!URL.canParse(url)) {
+      return undefined;
+    }
+    const { origin, pathname } = new URL(url);
+    const featureId = /^\/features\/([\w-]+)$/.exec(pathname)?.[1];
+    if (origin !== "https://app.example.com" || !featureId) {
+      return undefined;
+    }
+
+    const feature = await lookupFeatureForPreview(featureId, user, raw);
+    if (!feature) {
+      return undefined;
+    }
+
+    return {
+      card: Card({
+        title: feature.name,
+        width: "full",
+        children: [
+          Fields([
+            Field({ label: "Visitors", value: feature.visitors }),
+            Field({ label: "Clicks", value: feature.clicks }),
+          ]),
+          CardText("Results are a snapshot as of posting.", { style: "muted" }),
+        ],
+      }),
+      preview: {
+        title: feature.name,
+        text: "View in app",
+        imageUrl: "https://cdn.example.com/icon.png",
+      },
+    };
+  },
+});
+```
+
+`event.raw` holds the full Teams invoke activity, including `channelData.tenant.id` in shared channels and `value.state` during OAuth link-unfurling flows.
+
+The adapter answers every verified link-unfurling invoke with an HTTP 200 response so Teams does not show "Unable to reach app". The `attachments` array is empty in these cases:
+
+- No `onLinkUnfurl` callback is configured, or it returns `null` or `undefined`.
+- The callback throws or returns an invalid card value. The adapter logs an error.
+- The callback takes longer than 4 seconds (staying within Teams' 5-second invoke timeout). The adapter logs a warning and discards the late result.
+- The invoke omits `value.url`. The adapter skips `onLinkUnfurl`.
+
 ## User lookup
 
 `bot.getUser()` looks up user profiles through the Microsoft Graph API. To enable it:
@@ -718,6 +800,7 @@ export async function POST(request: Request) {
 | `message_reaction` | Reaction activities |
 | `card_action` | Adaptive Card actions and `Action.Submit` message activities |
 | `card_search` | Adaptive Card dynamic typeahead search requests (`application/search` invokes), with `dataset`, `queryText`, `top`, and `skip` |
+| `link_unfurl` | Link unfurling requests (`composeExtension/queryLink` invokes), with `url` and optional `state` |
 | `dialog_open` | Task Module `task/fetch` invokes |
 | `dialog_submit` | Task Module `task/submit` invokes |
 | `message_feedback` | Feedback button clicks (`message/submitAction` invokes), with `value`, `comment`, and `messageId` |

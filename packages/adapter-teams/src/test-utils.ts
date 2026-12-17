@@ -1,5 +1,6 @@
 import type { WebhookOptions } from "chat";
 import { vi } from "vitest";
+import queryLinkInvoke from "../fixtures/query-link-invoke.json";
 import searchInvoke from "../fixtures/search-invoke.json";
 import { TeamsAdapter } from "./index";
 
@@ -20,6 +21,11 @@ export const token = {
 /** Modeled on Microsoft's dynamic search example, not a captured invoke. */
 export function sampleSearchInvoke() {
   return structuredClone(searchInvoke);
+}
+
+/** Sanitized channel `composeExtension/queryLink` capture. */
+export function sampleQueryLinkInvoke() {
+  return structuredClone(queryLinkInvoke);
 }
 
 /** TeamsAdapter with hooks to drive the Microsoft SDK router without a network. */

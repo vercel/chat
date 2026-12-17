@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sampleSearchInvoke } from "../test-utils";
+import { sampleQueryLinkInvoke, sampleSearchInvoke } from "../test-utils";
 import {
   extractTeamsAttachments,
   extractTeamsContinuation,
@@ -140,6 +140,64 @@ describe("Teams webhook primitives", () => {
     expect(malformed).not.toHaveProperty("dataset");
     expect(malformed).not.toHaveProperty("top");
     expect(malformed).not.toHaveProperty("skip");
+  });
+
+  it("classifies composeExtension/queryLink invokes with their url and optional state", () => {
+    const queryLinkInvoke = sampleQueryLinkInvoke();
+
+    const payload = parseTeamsWebhookBody(queryLinkInvoke);
+
+    expect(payload).toMatchObject({
+      kind: "link_unfurl",
+      url: "https://app.example.com/features/checkout-button",
+      user: {
+        aadObjectId: queryLinkInvoke.from.aadObjectId,
+        id: queryLinkInvoke.from.id,
+        name: "Test User",
+      },
+    });
+    expect(payload).not.toHaveProperty("state");
+    expect(payload.raw).toBe(queryLinkInvoke);
+
+    expect(
+      parseTeamsWebhookBody({
+        ...queryLinkInvoke,
+        value: {
+          ...queryLinkInvoke.value,
+          state: "auth-magic-code",
+        },
+      })
+    ).toMatchObject({
+      kind: "link_unfurl",
+      state: "auth-magic-code",
+      url: "https://app.example.com/features/checkout-button",
+    });
+  });
+
+  it("tolerates missing or malformed fields on composeExtension/queryLink invokes", () => {
+    const queryLinkInvoke = sampleQueryLinkInvoke();
+    const missing = parseTeamsWebhookBody({
+      ...queryLinkInvoke,
+      value: undefined,
+    });
+    expect(missing).toMatchObject({
+      kind: "link_unfurl",
+      url: "",
+    });
+    expect(missing).not.toHaveProperty("state");
+
+    const malformed = parseTeamsWebhookBody({
+      ...queryLinkInvoke,
+      value: {
+        state: "",
+        url: 123,
+      },
+    });
+    expect(malformed).toMatchObject({
+      kind: "link_unfurl",
+      url: "",
+    });
+    expect(malformed).not.toHaveProperty("state");
   });
 
   it("classifies reaction and lifecycle activities", () => {
