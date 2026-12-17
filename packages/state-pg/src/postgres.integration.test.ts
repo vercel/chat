@@ -399,6 +399,88 @@ describe.skipIf(!testUrl)("PostgreSQL migration-owned schema", () => {
     expect(await adapter.dequeue("thread")).toEqual(entry);
   });
 
+  it("uses the database clock for new and reclaimed locks despite app clock skew", async () => {
+    // The single-connection pool keeps now() fixed throughout the transaction.
+    await runtime.query("BEGIN");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+    try {
+      const { rows } = await runtime.query("SELECT now() AS start");
+      const expected = rows[0].start.getTime() + ttlMs;
+      await runtime.query(
+        "INSERT INTO chat_state_locks (key_prefix, thread_id, token, expires_at) VALUES ('chat-sdk', 'reclaimed', 'old', now())"
+      );
+      for (const id of ["fresh", "reclaimed"]) {
+        const lock = await state.acquireLock(id, ttlMs);
+        expect(lock?.expiresAt).toBe(Date.now() + ttlMs);
+        const stored = await runtime.query(
+          "SELECT expires_at FROM chat_state_locks WHERE key_prefix = 'chat-sdk' AND thread_id = $1",
+          [id]
+        );
+        expect(stored.rows[0].expires_at.getTime()).toBe(expected);
+        expect(await state.acquireLock(id, ttlMs)).toBeNull();
+      }
+    } finally {
+      clock.mockRestore();
+      await runtime.query("ROLLBACK");
+    }
+  });
+
+  it("get() removes only the expired cache entry and preserves JSON null", async () => {
+    await runtime.query(
+      `INSERT INTO chat_state_cache (key_prefix, cache_key, value, expires_at) VALUES
+         ('chat-sdk', 'stale', '1', now()),
+         ('other', 'stale', '2', now()),
+         ('chat-sdk', 'untouched', '3', now())`
+    );
+    expect(await state.get("stale")).toBeNull();
+    const remaining = await runtime.query(
+      "SELECT value FROM chat_state_cache WHERE cache_key IN ('stale', 'untouched') ORDER BY value"
+    );
+    expect(remaining.rows).toEqual([{ value: "2" }, { value: "3" }]);
+    await state.set("json-null", null);
+    expect(await state.get("json-null")).toBeNull();
+    expect(await state.setIfNotExists("json-null", 1)).toBe(false);
+  });
+
+  it("get() keeps a value renewed between the read and cleanup", async () => {
+    await runtime.query(
+      "INSERT INTO chat_state_cache (key_prefix, cache_key, value, expires_at) VALUES ('chat-sdk', 'renew', '1', now())"
+    );
+    // With max: 1 the write queues behind the SELECT, ahead of its cleanup.
+    const read = state.get("renew");
+    await state.set("renew", "fresh");
+    expect(await read).toBeNull();
+    expect(await state.get("renew")).toBe("fresh");
+  });
+
+  it("dequeue() purges only this queue's expired rows and pops one live entry in FIFO order", async () => {
+    await runtime.query(
+      `INSERT INTO chat_state_queues (key_prefix, thread_id, value, expires_at) VALUES
+         ('chat-sdk', 'fifo', '"expired"', now()),
+         ('chat-sdk', 'fifo', '{"message":{"id":"first"}}', now() + interval '1 day'),
+         ('chat-sdk', 'fifo', '"expired"', now()),
+         ('chat-sdk', 'fifo', '{"message":{"id":"second"}}', now() + interval '1 day'),
+         ('other', 'fifo', '"other prefix"', now()),
+         ('chat-sdk', 'unrelated', '"other thread"', now())`
+    );
+    expect(await state.dequeue("fifo")).toEqual({ message: { id: "first" } });
+    const remaining = await runtime.query(
+      "SELECT value FROM chat_state_queues WHERE thread_id IN ('fifo', 'unrelated') ORDER BY seq"
+    );
+    expect(remaining.rows.map((row) => JSON.parse(row.value))).toEqual([
+      { message: { id: "second" } },
+      "other prefix",
+      "other thread",
+    ]);
+    expect(await state.dequeue("fifo")).toEqual({ message: { id: "second" } });
+    expect(await state.dequeue("fifo")).toBeNull();
+    expect(await state.dequeue("unrelated")).toBeNull();
+    const expired = await runtime.query(
+      "SELECT value FROM chat_state_queues WHERE thread_id = 'unrelated'"
+    );
+    expect(expired.rows).toEqual([]);
+  });
+
   it("claims an absent key and preserves future-expiring and permanent values", async () => {
     expect(await state.setIfNotExists("absent", "first", ttlMs)).toBe(true);
     const before = await runtime.query(
