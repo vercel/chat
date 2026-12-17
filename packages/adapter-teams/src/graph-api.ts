@@ -45,6 +45,9 @@ type ChatMessageListResponse = Awaited<
   ReturnType<typeof App.prototype.graph.call<typeof chats.messages.list>>
 >;
 type GraphMessage = NonNullable<ChatMessageListResponse["value"]>[number];
+type GraphIdentity =
+  | GraphMessage["from"]
+  | NonNullable<GraphMessage["mentions"]>[number]["mentioned"];
 
 interface GraphMessagePage {
   "@odata.nextLink"?: string | null;
@@ -503,10 +506,6 @@ export class TeamsGraphReader {
             serviceUrl,
           });
 
-          const isFromBot =
-            msg.from?.application?.id === this.deps.botId ||
-            msg.from?.user?.id === this.deps.botId;
-
           threads.push({
             id: threadId,
             rootMessage: new Message({
@@ -530,7 +529,7 @@ export class TeamsGraphReader {
                   msg.from?.application?.displayName ||
                   "unknown",
                 isBot: !!msg.from?.application,
-                isMe: isFromBot,
+                isMe: this.isBotIdentity(msg.from),
               },
               metadata: {
                 dateSent: msg.createdDateTime
@@ -570,10 +569,6 @@ export class TeamsGraphReader {
             serviceUrl,
           });
 
-          const isFromBot =
-            msg.from?.application?.id === this.deps.botId ||
-            msg.from?.user?.id === this.deps.botId;
-
           threads.push({
             id: threadId,
             rootMessage: new Message({
@@ -597,7 +592,7 @@ export class TeamsGraphReader {
                   msg.from?.application?.displayName ||
                   "unknown",
                 isBot: !!msg.from?.application,
-                isMe: isFromBot,
+                isMe: this.isBotIdentity(msg.from),
               },
               metadata: {
                 dateSent: msg.createdDateTime
@@ -1003,18 +998,23 @@ export class TeamsGraphReader {
     return [...attachments, ...images];
   }
 
-  private mentionsBot({ mentions }: GraphMessage): boolean | undefined {
+  private isBotIdentity(identity: GraphIdentity): boolean {
     const botId = this.deps.botId.toLowerCase();
-    if (!botId && mentions?.length) {
+    if (!botId) {
+      return false;
+    }
+    return [identity?.application?.id, identity?.user?.id].some((id) => {
+      const accountId = id?.toLowerCase();
+      return accountId === botId || accountId === `28:${botId}`;
+    });
+  }
+
+  private mentionsBot({ mentions }: GraphMessage): boolean | undefined {
+    if (!this.deps.botId && mentions?.length) {
       return;
     }
     // A missing collection is unknown. An empty collection rules out a mention.
-    return mentions?.some(({ mentioned }) => {
-      const id = (
-        mentioned?.application?.id ?? mentioned?.user?.id
-      )?.toLowerCase();
-      return id === botId || id === `28:${botId}`;
-    });
+    return mentions?.some(({ mentioned }) => this.isBotIdentity(mentioned));
   }
 
   private mapGraphMessages(
@@ -1025,10 +1025,6 @@ export class TeamsGraphReader {
     return graphMessages
       .filter((msg) => msg.id)
       .map((msg) => {
-        const isFromBot =
-          msg.from?.application?.id === this.deps.botId ||
-          msg.from?.user?.id === this.deps.botId;
-
         return new Message({
           id: msg.id as string,
           threadId,
@@ -1050,7 +1046,7 @@ export class TeamsGraphReader {
               msg.from?.application?.displayName ||
               "unknown",
             isBot: !!msg.from?.application,
-            isMe: isFromBot,
+            isMe: this.isBotIdentity(msg.from),
           },
           metadata: {
             dateSent: msg.createdDateTime

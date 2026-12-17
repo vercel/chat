@@ -509,7 +509,7 @@ describe("channel pagination", () => {
   });
   const roots = [root(1, 1), root(2, 2), root(3, 3), root(4, 4), root(5, 4)];
 
-  function fixture() {
+  function fixture(botId = "test-app") {
     // Graph orders roots by activity in their reply chains, not creation time.
     const pages = [
       {
@@ -535,7 +535,7 @@ describe("channel pagination", () => {
     };
     const reader = new TeamsGraphReader({
       attachmentFetchers: createAttachmentFetchers(),
-      botId: "test-app",
+      botId,
       graph: graph as unknown as GraphClient,
       formatConverter: new TeamsFormatConverter(),
       getGraphContext: async () => context,
@@ -704,6 +704,64 @@ describe("channel pagination", () => {
     expect(result.nextCursor).toBe(roots[0].createdDateTime);
   });
 
+  it.each([
+    "channel",
+    "groupChat",
+  ] as const)("distinguishes senders from mentions in %s history and thread roots", async (conversationType) => {
+    const { reader, graph } = fixture("TEST-APP");
+    const id =
+      conversationType === "channel"
+        ? channelId
+        : encodeThreadId({
+            conversationId: "19:group-chat@thread.v2",
+            conversationType,
+            serviceUrl: "https://smba.trafficmanager.net/teams/",
+          });
+    const bot = { application: { id: "test-app" } };
+    const prefixedBot = { application: { id: "28:Test-App" } };
+    const botUser = { user: { id: "TEST-APP" } };
+    const prefixedUser = { user: { id: "28:test-app" } };
+    const otherBot = { application: { id: "28:other-app" } };
+    const user = { user: { id: "8:test-app" } };
+    const empty = { user: { id: "" } };
+    const reply = graphReplyMentions.value[2];
+    const cases = [
+      { from: bot, mentioned: otherBot, isMe: true, isMention: false },
+      { from: prefixedBot, mentioned: user, isMe: true, isMention: false },
+      { from: botUser, mentioned: empty, isMe: true, isMention: false },
+      { from: prefixedUser, mentioned: user, isMe: true, isMention: false },
+      { from: otherBot, mentioned: bot, isMe: false, isMention: true },
+      { from: user, mentioned: prefixedBot, isMe: false, isMention: true },
+      { from: empty, mentioned: botUser, isMe: false, isMention: true },
+      { from: user, mentioned: prefixedUser, isMe: false, isMention: true },
+    ];
+    const value = cases.map(({ from, mentioned }, index) => ({
+      ...root(index + 1, index + 1),
+      body: reply.body,
+      from,
+      mentions: [{ ...reply.mentions[0], mentioned }],
+    }));
+    graph.call.mockResolvedValue({ value });
+    const { messages } = await reader.fetchChannelMessages(id, {
+      direction: "forward",
+    });
+    const { threads } = await reader.listThreads(id);
+    const expected = cases.map(({ isMe, isMention }) => ({
+      author: { isMe },
+      isMention,
+    }));
+    expect(messages).toMatchObject(expected);
+    expect(threads.map((thread) => thread.rootMessage)).toMatchObject(expected);
+  });
+
+  it("does not treat an empty application ID as the unconfigured bot", async () => {
+    const { reader, graph } = fixture("");
+    const value = [{ ...roots[0], from: { application: { id: "" } } }];
+    graph.call.mockResolvedValue({ value });
+    const { messages } = await reader.fetchChannelMessages(channelId);
+    expect(messages[0].author.isMe).toBe(false);
+  });
+
   it("uses edit timestamps instead of modification timestamps in channel history", async () => {
     const { reader, graph } = fixture();
     const modified = "2026-10-05T00:00:00Z";
@@ -844,6 +902,22 @@ describe("channel reply pagination", () => {
       messages.map((message) => message.id)
     );
     expect(graph.http.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("recognizes the bot on a directly fetched channel parent", async () => {
+    const { graph, reader } = fixture();
+    const parent = {
+      ...messages[0],
+      from: { application: { id: "28:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" } },
+    };
+    graph.call.mockImplementation(async (_endpoint, params) =>
+      params.$top ? { value: [] } : parent
+    );
+    const result = await reader.fetchMessages(threadId);
+    expect(result.messages[0].author).toMatchObject({
+      isBot: true,
+      isMe: true,
+    });
   });
 
   it("uses Graph mention IDs, not display names, on a complete reply page", async () => {

@@ -45,15 +45,19 @@ async function readWindow(
         trigger = entry;
         earlier.clear();
       }
-    } else if (trigger || entry.metadata.dateSent < message.metadata.dateSent) {
+    } else if (
+      earlier.size < MAX_HISTORY &&
+      (trigger || entry.metadata.dateSent < message.metadata.dateSent)
+    ) {
       // Once we find the ID, trust history order over timestamps. Some
       // platforms round incoming messages to seconds but not our replies.
       // With no ID, even a tied timestamp could be a later handler's reply.
       earlier.set(entry.id, entry);
     }
+    // A full timestamp fallback is provisional until we find the incoming ID.
     if (
       thread.signal.aborted ||
-      earlier.size === MAX_HISTORY ||
+      (trigger && earlier.size === MAX_HISTORY) ||
       scanned >= BUDGET.maxPages * BUDGET.pageSize
     ) {
       break;

@@ -369,8 +369,16 @@ describe("decide", () => {
     ]);
   });
 
-  it("finds the trigger beyond a page of same-second deliveries", async () => {
+  it.each([
+    0, 500,
+  ])("finds the trigger on page two when the live timestamp is %i ms ahead of stored deliveries", async (offset) => {
     const { thread, message, adapter } = setup();
+    const live = createTestMessage(message.id, message.text, {
+      metadata: {
+        dateSent: new Date(message.metadata.dateSent.getTime() + offset),
+        edited: false,
+      },
+    });
     const { model, doDecide } = mockDecision(1);
     const rows = (prefix: string, count: number) =>
       Array.from({ length: count }, (_, i) =>
@@ -386,7 +394,10 @@ describe("decide", () => {
         messages: [...prior, message],
         nextCursor: "more",
       });
-    await decide.shouldRespond({ model })(thread, message);
+    expect(await decide.shouldRespond({ model })(thread, live)).toBe(true);
+    expect(doDecide.mock.calls[0][0].state).toMatchObject([
+      { value: { history: prior.map(({ text }) => ({ text })) } },
+    ]);
     expect(adapter.fetchMessages).toHaveBeenCalledTimes(2);
     expect(adapter.fetchMessages).toHaveBeenLastCalledWith(thread.id, {
       direction: "backward",
@@ -394,8 +405,45 @@ describe("decide", () => {
       limit: 8,
       singleNativePage: true,
     });
+  });
+
+  it.each([
+    { trigger: "absent", expected: [9, 10, 11, 12, 13, 14, 15] },
+    { trigger: "last scanned entry", expected: [] },
+  ])("bounds the timestamp fallback when the trigger is $trigger", async ({
+    trigger,
+    expected,
+  }) => {
+    const { thread, message, adapter } = setup();
+    const { model, doDecide } = mockDecision(1);
+    const history = Array.from({ length: 16 }, (_, i) =>
+      createTestMessage(String(i), `Turn ${i}`, {
+        metadata: {
+          dateSent: new Date(
+            message.metadata.dateSent.getTime() - (16 - i) * 1000
+          ),
+          edited: false,
+        },
+      })
+    );
+    if (trigger === "last scanned entry") {
+      history[0] = createTestMessage(message.id, message.text, {
+        metadata: history[0].metadata,
+      });
+    }
+    vi.mocked(adapter.fetchMessages)
+      .mockResolvedValueOnce({
+        messages: history.slice(8),
+        nextCursor: "older",
+      })
+      .mockResolvedValueOnce({
+        messages: history.slice(0, 8),
+        nextCursor: "more",
+      });
+    expect(await decide.shouldRespond({ model })(thread, message)).toBe(true);
+    expect(adapter.fetchMessages).toHaveBeenCalledTimes(2);
     expect(doDecide.mock.calls[0][0].state).toMatchObject([
-      { value: { history: prior.map(({ text }) => ({ text })) } },
+      { value: { history: expected.map((i) => ({ text: `Turn ${i}` })) } },
     ]);
   });
 
