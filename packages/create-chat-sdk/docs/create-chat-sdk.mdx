@@ -1,12 +1,12 @@
 ---
 title: CLI
-description: Create a webhook-only Chat SDK bot with Next.js or Nuxt 4.
+description: Create a webhook-only Chat SDK bot with Next.js or Nuxt.
 related:
   - /docs
   - /docs/getting-started
 ---
 
-`create-chat-sdk` creates a Next.js or Nuxt 4 app for your Chat SDK bot. The CLI generates the bot configuration, routes, environment variable template, and dependencies for the adapters you select.
+`create-chat-sdk` creates a Next.js or Nuxt app for your Chat SDK bot. The CLI generates the bot configuration, routes, environment variable template, and dependencies for the adapters you select.
 
 ## Quick start
 
@@ -53,7 +53,7 @@ Pass at least one platform adapter with `--adapter` and use `-y` to skip all pro
 npm create chat-sdk@latest -- my-bot --adapter slack redis -y
 ```
 
-To create the same bot on Nuxt 4, pass `--framework nuxt`:
+To create the same bot on Nuxt, pass `--framework nuxt`:
 
 ```bash
 npm create chat-sdk@latest -- my-bot --framework nuxt --adapter slack redis -y
@@ -82,7 +82,7 @@ npm create chat-sdk@latest -- my-bot --adapter slack memory -y --force
 
 The CLI generates a webhook-only app without pages, layouts, or a client UI. Both frameworks use the same API endpoints but store the handlers in different files.
 
-| File | Next.js (`nextjs`) | Nuxt 4 (`nuxt`) |
+| File | Next.js (`nextjs`) | Nuxt (`nuxt`) |
 | --- | --- | --- |
 | Bot configuration and handlers | `src/lib/bot.ts` | `server/lib/bot.ts` |
 | Platform webhook | `src/app/api/webhooks/[platform]/route.ts` | `server/api/webhooks/[platform].ts` |

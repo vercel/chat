@@ -5,7 +5,7 @@
 [![Agent Stack](https://img.shields.io/badge/Agent%20Stack-000?style=flat-square&logo=vercel&logoColor=FFF&labelColor=000&color=000)](https://vercel.com/kb/agent-stack)
 [![MIT License](https://img.shields.io/badge/License-MIT-000?style=flat-square&logo=opensourceinitiative&logoColor=white&labelColor=000&color=000)](../../LICENSE)
 
-Create a webhook-only [Chat SDK](https://chat-sdk.dev) bot with Next.js or Nuxt 4.
+Create a webhook-only [Chat SDK](https://chat-sdk.dev) bot with Next.js or Nuxt.
 
 Documentation: [chat-sdk.dev/docs/create-chat-sdk](https://chat-sdk.dev/docs/create-chat-sdk) · Guides: [vercel.com/kb/chat-sdk](https://vercel.com/kb/chat-sdk)
 
@@ -33,7 +33,7 @@ Pass at least one platform adapter with `--adapter` and use `-y` to skip all pro
 npm create chat-sdk@latest -- my-bot --adapter slack redis -y
 ```
 
-To create the same bot on Nuxt 4, pass `--framework nuxt`:
+To create the same bot on Nuxt, pass `--framework nuxt`:
 
 ```bash
 npm create chat-sdk@latest -- my-bot --framework nuxt --adapter slack redis -y
@@ -100,7 +100,7 @@ Color output follows the [NO_COLOR standard](https://no-color.org/) — set `NO_
 
 The CLI generates a webhook-only app without pages, layouts, or a client UI. Both frameworks use the same API endpoints but store the handlers in different files.
 
-| File | Next.js (`nextjs`) | Nuxt 4 (`nuxt`) |
+| File | Next.js (`nextjs`) | Nuxt (`nuxt`) |
 | --- | --- | --- |
 | Bot configuration and handlers | `src/lib/bot.ts` | `server/lib/bot.ts` |
 | Platform webhook | `src/app/api/webhooks/[platform]/route.ts` | `server/api/webhooks/[platform].ts` |
