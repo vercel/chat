@@ -47,7 +47,7 @@ import type {
   PullRequestReviewCommentWebhookPayload,
 } from "./types";
 
-const REACTION_MODIFIERS = /[\uFE0F\p{Emoji_Modifier}]+$/u;
+const UNICODE_REACTION = /^(\p{Emoji})\uFE0F?\p{Emoji_Modifier}?$/u;
 const COMMENT_ID_PATTERN = /^[1-9]\d*$/;
 const REVIEW_COMMENT_THREAD_PATTERN = /^([^/]+)\/([^:]+):(\d+):rc:(\d+)$/;
 const ISSUE_THREAD_PATTERN = /^([^/]+)\/([^:]+):issue:(\d+)$/;
@@ -1302,7 +1302,7 @@ export class GitHubAdapter
     };
 
     // GitHub has one reaction per emoji, regardless of presentation or skin tone.
-    const key = emojiName.replace(REACTION_MODIFIERS, "");
+    const key = UNICODE_REACTION.exec(emojiName)?.[1] ?? emojiName;
     return Object.hasOwn(mapping, key) ? mapping[key] : "+1";
   }
 
