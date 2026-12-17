@@ -1301,6 +1301,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
   protected readonly _client: WebClient;
   protected readonly tokenClientCache = new Map<string, WebClient>();
+  private readonly userFetches = new Map<string, Promise<CachedUser | null>>();
   /** In-flight `usergroups.list` calls, keyed like the cached directory. */
   protected readonly usergroupFetches = new Map<
     string,
@@ -2322,7 +2323,36 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    */
   protected async lookupUser(userId: string): Promise<CachedUser | null> {
     const cacheKey = `slack:user:${this.installationCacheScope()}${userId}`;
+    // An explicit token without an installation ID may belong to another workspace.
+    const context = this.requestContext.getStore();
+    if (context && !context.installationId) {
+      return this.loadUser(userId, cacheKey);
+    }
 
+    const pending = this.userFetches.get(cacheKey);
+    if (pending) {
+      return pending;
+    }
+
+    // A user_change can invalidate this lookup and start a replacement.
+    const isCurrent = (): boolean =>
+      this.userFetches.get(cacheKey) === fetching;
+    const fetching = this.loadUser(userId, cacheKey, isCurrent);
+    this.userFetches.set(cacheKey, fetching);
+    try {
+      return await fetching;
+    } finally {
+      if (isCurrent()) {
+        this.userFetches.delete(cacheKey);
+      }
+    }
+  }
+
+  private async loadUser(
+    userId: string,
+    cacheKey: string,
+    isCurrent?: () => boolean
+  ): Promise<CachedUser | null> {
     // Check cache first (via state adapter for serverless compatibility)
     if (this.chat) {
       const cached = await this.chat.getState().get<CachedUser>(cacheKey);
@@ -2365,8 +2395,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         realName,
       };
 
-      // Cache the result via state adapter
-      if (this.chat) {
+      if (this.chat && (!isCurrent || isCurrent())) {
         await this.chat
           .getState()
           .set<CachedUser>(cacheKey, cached, SlackAdapter.USER_CACHE_TTL_MS);
@@ -4852,10 +4881,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return;
     }
 
+    const cacheKey = `slack:user:${this.installationCacheScope()}${event.user.id}`;
+    this.userFetches.delete(cacheKey);
     try {
-      await this.chat
-        .getState()
-        .delete(`slack:user:${this.installationCacheScope()}${event.user.id}`);
+      await this.chat.getState().delete(cacheKey);
     } catch (error) {
       this.logger.warn("Failed to invalidate user cache", {
         userId: event.user.id,

@@ -1013,6 +1013,8 @@ When incoming mrkdwn exceeds the Markdown parsing limits, the adapter keeps form
 
 If a message with a list contains unsupported rich text elements, such as a `message_mention`, the adapter uses Slack's `event.text` fallback for the body. This preserves the fallback's content, but list structure is unavailable for those messages.
 
+When several messages need the same user's profile, one adapter instance shares a single pending `users.info` request per installation. For example, reading a thread with 10 messages from one author requires only one profile request on a cache miss. If you use `withBotToken`, pass `installationId` to share pending lookups.
+
 ### User group mentions
 
 Slack sends a user group mention as `<!subteam^S0123456789>` without a name. The adapter looks up the group's handle with `usergroups.list` and renders it in `message.text` as `@handle`, the same way it resolves `<@U…>` user and `<#C…>` channel mentions. Slack has no single-group lookup, so the adapter lists the workspace's groups, including disabled ones, and caches every handle in one state entry. The entry is scoped to the installation, and to the workspace on an org-wide install. Messages handled by the same process while a list call is in flight share that call.
