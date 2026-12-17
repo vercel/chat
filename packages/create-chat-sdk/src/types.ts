@@ -1,6 +1,11 @@
 import type { AdapterSlug, CatalogAdapter } from "@chat-adapter/catalog";
 
 /**
+ * Frameworks supported by the webhook scaffold.
+ */
+export type Framework = "nextjs" | "nuxt";
+
+/**
  * Package managers supported by generated install commands.
  */
 export type PackageManager = "npm" | "yarn" | "pnpm" | "bun";
@@ -27,6 +32,10 @@ export interface ProjectConfig extends AdapterSelection {
    * Optional package description.
    */
   description: string;
+  /**
+   * Framework for the generated app. Defaults to `nextjs`.
+   */
+  framework: Framework;
   /**
    * Project package name and output directory name.
    */

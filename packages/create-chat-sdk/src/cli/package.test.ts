@@ -79,6 +79,18 @@ describe("built CLI package", () => {
     const files = new Set(packed.files.map((file) => file.path));
 
     expect(files).toContain("dist/index.js");
+    for (const framework of ["nuxt", "nextjs"]) {
+      for (const file of ["package.json", "gitignore", "tsconfig.json"]) {
+        expect(files).toContain(`_frameworks/${framework}/${file}`);
+      }
+    }
+    expect(files).toContain(
+      "_frameworks/nuxt/server/api/webhooks/[platform].ts"
+    );
+    expect(files).toContain(
+      "_frameworks/nextjs/src/app/api/webhooks/[platform]/route.ts"
+    );
+    expect(files).toContain("_frameworks/nextjs/next-env.d.ts");
     expect(files).toContain("docs/create-chat-sdk.mdx");
     expect(files).toContain("README.md");
     expect(files).toContain("_template/AGENTS.md");

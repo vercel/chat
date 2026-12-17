@@ -53,7 +53,7 @@ export interface CliScaffoldSpec {
    */
   extraDependencies?: readonly string[];
   /**
-   * Factory invocation shape used in generated `src/lib/bot.ts`.
+   * Factory invocation shape used in the generated bot module.
    */
   invocation: ScaffoldInvocation;
   /**

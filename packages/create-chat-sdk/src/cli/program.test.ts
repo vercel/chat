@@ -50,6 +50,8 @@ describe("createProgram", () => {
     program.outputHelp();
     expect(output).toContain("Available adapters:");
     expect(output).toContain("Examples:");
+    expect(output).toContain("--framework <name>");
+    expect(output).toContain("default: nextjs");
     const connect = program.options.find(
       (option) => option.long === "--connect"
     );
@@ -79,6 +81,7 @@ describe("createProgram", () => {
       description: "desc",
       detectedAgent: undefined,
       force: false,
+      framework: undefined,
       initializeGit: true,
       install: false,
       name: "my-bot",
@@ -88,6 +91,41 @@ describe("createProgram", () => {
       vendor: false,
       yes: true,
     });
+  });
+
+  it.each([
+    "nextjs",
+    "nuxt",
+  ])("accepts --framework %s after adapters", async (framework) => {
+    await createProgram().parseAsync([
+      "node",
+      "create-chat-sdk",
+      "my-bot",
+      "--adapter",
+      "slack",
+      "redis",
+      "--framework",
+      framework,
+      "--yes",
+    ]);
+
+    expect(runCli).toHaveBeenCalledWith(
+      expect.objectContaining({
+        framework,
+        selectedAdapters: ["slack", "redis"],
+        yes: true,
+      })
+    );
+  });
+
+  it("rejects unsupported frameworks before prompting or scaffolding", async () => {
+    const program = createProgram().exitOverride();
+    program.configureOutput({ writeErr: () => {} });
+
+    await expect(
+      program.parseAsync(["node", "create-chat-sdk", "--framework", "vue"])
+    ).rejects.toThrow("Allowed choices are nextjs, nuxt");
+    expect(runCli).not.toHaveBeenCalled();
   });
 
   it("passes --connect to runCli", async () => {
@@ -146,6 +184,7 @@ describe("createProgram", () => {
       description: undefined,
       detectedAgent: undefined,
       force: false,
+      framework: undefined,
       initializeGit: true,
       install: false,
       name: "my-bot",
@@ -166,6 +205,7 @@ describe("createProgram", () => {
       description: undefined,
       detectedAgent: undefined,
       force: false,
+      framework: undefined,
       initializeGit: false,
       install: undefined,
       name: "my-bot",
@@ -186,6 +226,7 @@ describe("createProgram", () => {
       description: undefined,
       detectedAgent: undefined,
       force: true,
+      framework: undefined,
       initializeGit: true,
       install: undefined,
       name: "my-bot",
@@ -210,6 +251,7 @@ describe("createProgram", () => {
       description: undefined,
       detectedAgent: "cursor",
       force: false,
+      framework: undefined,
       initializeGit: true,
       install: undefined,
       name: "my-bot",
@@ -256,6 +298,7 @@ describe("createProgram", () => {
       description: undefined,
       detectedAgent: undefined,
       force: false,
+      framework: undefined,
       initializeGit: true,
       install: undefined,
       name: "my-bot",
@@ -276,6 +319,7 @@ describe("createProgram", () => {
       description: undefined,
       detectedAgent: undefined,
       force: false,
+      framework: undefined,
       initializeGit: true,
       install: undefined,
       name: "my-bot",

@@ -1077,6 +1077,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: ^5.0.3
         version: 5.0.3(vitest@5.0.3)
+      h3:
+        specifier: 1.15.11
+        version: 1.15.11
       tsup:
         specifier: ^8.3.5
         version: 8.5.1(@swc/core@1.15.3(@swc/helpers@0.5.23))(jiti@2.7.0)(postcss@8.5.35)(tsx@4.22.3)(typescript@6.0.3)(yaml@2.9.0)

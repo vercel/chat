@@ -7,18 +7,21 @@
 ```txt
 packages/create-chat-sdk/
 ├── src/
+│   ├── frameworks.ts
 │   ├── index.ts
 │   ├── cli/
 │   │   ├── program.ts
 │   │   └── run.ts
 │   ├── catalog/
-│   │   ├── index.ts
+│   │   ├── frameworks.ts
+│   ├── index.ts
 │   │   ├── scaffold-spec.ts
 │   │   └── selection.ts
 │   ├── generators/
 │   │   ├── bot.ts
 │   │   ├── env-example.ts
 │   │   ├── next-config.ts
+│   │   ├── nuxt.ts
 │   │   ├── package-json.ts
 │   │   ├── readme.ts
 │   │   └── routes.ts
@@ -34,16 +37,15 @@ packages/create-chat-sdk/
 ├── docs/
 │   └── create-chat-sdk.mdx
 ├── _template/
-│   ├── src/app/api/webhooks/[platform]/route.ts
 │   ├── .agents/skills/chat-sdk/SKILL.md
 │   ├── AGENTS.md
 │   ├── README.md
-│   ├── .env.example
-│   ├── .gitignore
-│   ├── next-env.d.ts
-│   ├── next.config.ts
-│   ├── package.json
-│   └── tsconfig.json
+│   └── .env.example
+├── _frameworks/
+│   ├── nextjs/
+│   │   └── src/app/api/webhooks/[platform]/route.ts
+│   └── nuxt/
+│       └── server/api/webhooks/[platform].ts
 ├── README.md
 ├── ARCHITECTURE.md
 ├── tsup.config.ts
@@ -69,11 +71,11 @@ index.ts ──► cli/program.ts
                 ▼
            scaffold/run.ts
                 │
-                ├── copy _template/
+                ├── copy _template/ and _frameworks/<framework>/
                 ├── generators/bot.ts
                 ├── generators/env-example.ts
                 ├── generators/package-json.ts
-                ├── generators/next-config.ts
+                ├── frameworks.ts → generators/next-config.ts or nuxt.ts
                 ├── generators/readme.ts
                 └── generators/routes.ts
 ```
@@ -101,7 +103,11 @@ The scaffold spec is declared with `satisfies Record<AdapterSlug, CliScaffoldSpe
 
 ## Template model
 
-The generated app is a webhook-only Next.js API app. The template intentionally does not include pages, layouts, or client UI. `src/lib/bot.ts`, `.env.example`, `next.config.ts`, `README.md`, and optional Web adapter route files are generated from the selected adapters.
+`prompts/flow.ts` resolves the framework before scaffolding. The default is Next.js. Both templates contain a webhook handler, a package manifest, TypeScript configuration, and a `gitignore` file that the CLI renames to `.gitignore`. Neither template includes pages or layouts.
+
+`src/frameworks.ts` maps the framework to its file paths, environment filename, and generators. The bot, adapter dependencies, environment variables, and cron schedule use the same selection logic for both frameworks. The Nuxt handlers convert H3 events to Web requests without reading the body first. They pass Vercel's `waitUntil` to the SDK so the function can finish background work after acknowledging a webhook.
+
+On `--force` reruns, the CLI removes optional files only if it recorded them in `.chat-sdk.json` and the new selection no longer needs them. Choose a new directory to switch frameworks.
 
 ## Testing
 
@@ -109,5 +115,6 @@ Tests use Vitest with v8 coverage and enforce 100% line, branch, function, and s
 
 - `catalog/selection.test.ts` verifies slug resolution and scaffold-spec coverage.
 - `generators/generators.test.ts` verifies code generation for every catalog adapter.
-- `cli/e2e.test.ts` scaffolds every catalog adapter through the real CLI path.
+- `cli/e2e.test.ts` scaffolds each supported catalog adapter for both frameworks.
+- `cli/nuxt-routes.test.ts` executes the generated route handlers with test adapters.
 - `scaffold/run.test.ts` uses real temp directories and verifies spinner cleanup on failures.

@@ -1,0 +1,24 @@
+{
+  "name": "chat-sdk-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "nuxt dev",
+    "build": "nuxt build",
+    "start": "node .output/server/index.mjs",
+    "postinstall": "nuxt prepare",
+    "typecheck": "nuxt typecheck"
+  },
+  "dependencies": {
+    "@vercel/functions": "^3.9.9",
+    "h3": "^1.15.11",
+    "nuxt": "^4.4.7",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3",
+    "vue-tsc": "^3.3.4"
+  }
+}

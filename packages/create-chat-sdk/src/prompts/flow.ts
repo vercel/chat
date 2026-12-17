@@ -13,7 +13,7 @@ import {
   listCliStateAdapters,
 } from "../catalog/index.js";
 import { resolveAdapterSelection } from "../catalog/selection.js";
-import type { PackageManager, ProjectConfig } from "../types.js";
+import type { Framework, PackageManager, ProjectConfig } from "../types.js";
 import { detectPackageManager, validatePackageName } from "./validate.js";
 
 /**
@@ -26,6 +26,7 @@ import { detectPackageManager, validatePackageName } from "./validate.js";
 interface PromptInputs {
   connect?: boolean;
   description?: string;
+  framework?: Framework;
   initializeGit?: boolean;
   install?: boolean;
   name?: string;
@@ -86,6 +87,23 @@ export async function runPrompts(
     ? resolveAdapterSelection(inputs.selectedAdapters)
     : undefined;
 
+  const skipsAdapterPrompt = inputs.yes || Boolean(flaggedSelection);
+  const framework =
+    inputs.framework ??
+    (skipsAdapterPrompt
+      ? "nextjs"
+      : await select<Framework>({
+          initialValue: "nextjs",
+          message: "Select a framework:",
+          options: [
+            { label: "Next.js", value: "nextjs" },
+            { label: "Nuxt", value: "nuxt" },
+          ],
+        }));
+  if (isCancel(framework)) {
+    return null;
+  }
+
   let platformValues: readonly string[];
   if (flaggedSelection) {
     platformValues = flaggedSelection.platformAdapters.map(
@@ -131,7 +149,6 @@ export async function runPrompts(
   // Any non-interactive path (yes mode or an explicit --adapter selection that
   // skips the platform prompt) must include a platform adapter; otherwise the
   // CLI would report success for a bot that cannot receive any event.
-  const skipsAdapterPrompt = inputs.yes || Boolean(flaggedSelection);
   if (skipsAdapterPrompt && selection.platformAdapters.length === 0) {
     throw new Error(
       "Select at least one platform adapter. Pass --adapter with a platform (for example: --adapter slack)."
@@ -149,7 +166,7 @@ export async function runPrompts(
         `Ignoring --connect: supported adapters are ${connectAdapterNames}.`
       );
     }
-  } else if (!(inputs.yes || flaggedSelection) && connectCapable) {
+  } else if (!skipsAdapterPrompt && connectCapable) {
     const authMode = await select({
       message: "How should adapters authenticate?",
       options: [
@@ -185,6 +202,7 @@ export async function runPrompts(
 
   const config: ProjectConfig = {
     description: String(rawDescription || ""),
+    framework,
     name,
     packageManager:
       inputs.packageManager ??

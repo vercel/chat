@@ -77,7 +77,7 @@ const importLine = (adapter: CatalogAdapter): string =>
   `import { ${adapter.factoryExport} } from ${quote(adapter.importPath ?? adapter.packageName)};`;
 
 /**
- * Generate the contents of `src/lib/bot.ts`.
+ * Generate the contents of the bot module.
  *
  * @param config - Resolved project configuration.
  * @returns TypeScript source for the bot entry point.
