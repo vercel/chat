@@ -85,6 +85,25 @@ describe("GitHub emulator: review comment round-trip", () => {
     expect(replies[0].pull_number).toBe(emulator.prNumber);
   });
 
+  it("fetches the root and reply in the same review thread", async () => {
+    const threadId = reviewCommentThreadId();
+    const reply = await chat.thread(threadId).post("Fixed");
+    const rootId = String(emulator.reviewCommentId);
+    expect(await adapter.fetchMessage(threadId, rootId)).toMatchObject({
+      id: rootId,
+      threadId,
+    });
+    expect(await adapter.fetchMessage(threadId, reply.id)).toMatchObject({
+      id: reply.id,
+      threadId,
+      text: "Fixed",
+      raw: {
+        type: "review_comment",
+        comment: { in_reply_to_id: emulator.reviewCommentId },
+      },
+    });
+  });
+
   it("editMessage updates a review comment via pulls.updateReviewComment", async () => {
     const thread = chat.thread(reviewCommentThreadId());
     const message = await thread.post("first take");
