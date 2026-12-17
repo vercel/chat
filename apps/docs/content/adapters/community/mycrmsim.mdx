@@ -1,0 +1,74 @@
+---
+title: myCRMSIM
+description: Community myCRMSIM adapter for Chat SDK. Send and receive iMessage, SMS, WhatsApp, and RCS through a myCRMSIM workspace.
+packageName: chat-adapter-mycrmsim
+slug: mycrmsim
+type: platform
+tagline: Community myCRMSIM adapter for Chat SDK. Send and receive iMessage, SMS, WhatsApp, and RCS through a myCRMSIM workspace, with tapbacks, edit, unsend, and iMessage checks.
+community: true
+mdxBody: true
+---
+
+## Install
+
+<PackageInstall package="chat-adapter-mycrmsim @chat-adapter/state-memory" />
+
+## Quick start
+
+```typescript title="lib/bot.ts" lineNumbers
+import { Chat } from "chat";
+import { createMyCrmSimAdapter } from "chat-adapter-mycrmsim";
+import { createMemoryState } from "@chat-adapter/state-memory";
+
+const chat = new Chat({
+  userName: "my-bot",
+  adapters: {
+    mycrmsim: createMyCrmSimAdapter(),
+  },
+  state: createMemoryState(),
+});
+```
+
+The memory state adapter keeps subscriptions and locks in process memory, which suits local development. Use [Redis](/adapters/official/redis) or [PostgreSQL](/adapters/official/postgres) in production.
+
+## Configuration
+
+### Environment variables
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `MYCRMSIM_API_KEY` | Yes | Workspace (Custom Location) API key, from Developers → API Keys |
+| `MYCRMSIM_LOCATION_ID` | Yes | The workspace's location id, from its Setup Guide |
+| `MYCRMSIM_USER_ID` | Yes | Your myCRMSIM user id, from the Setup Guide |
+| `MYCRMSIM_WEBHOOK_SECRET` | No | Value your inbound webhook sends in a custom header; requests without it get 401 |
+| `MYCRMSIM_WEBHOOK_HEADER` | No | Header name (default `x-webhook-key`) |
+| `MYCRMSIM_BASE_URL` | No | API host (default `https://backend.mysmsgateway.app`) |
+
+## Webhooks
+
+Set the workspace's inbound webhook URL to your server, with a custom header carrying your secret. Incoming messages (`MESSAGE` events) are routed to your bot. Call, status, and test events are ignored.
+
+```typescript title="app/api/webhooks/mycrmsim/route.ts" lineNumbers
+import { after } from "next/server";
+import { chat } from "@/lib/bot";
+
+export async function POST(request: Request) {
+  await chat.initialize();
+  return chat.webhooks.mycrmsim(request, {
+    waitUntil: (task) => after(() => task),
+  });
+}
+```
+
+## Features
+
+- **Channels**: the workspace's Message Routing decides whether a message goes out over iMessage, SMS, WhatsApp, or RCS.
+- **Tapbacks**: add love, like, dislike, laugh, emphasize, or question. Removing a tapback is not supported.
+- **Edit and unsend**: iMessage Advanced Mode only, within 15 and 2 minutes.
+- **Attachments**: one file per message.
+- **`checkIMessage(contact)`**: whether a number or Apple ID email has iMessage.
+- **Not supported**: cards, streaming, typing indicators, and message history (the API has no history endpoint).
+
+## Thread IDs
+
+`mycrmsim:<location>:<contact>`, with base64url segments. A contact is a phone number or, for iMessage, an Apple ID email.

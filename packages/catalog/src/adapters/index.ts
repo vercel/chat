@@ -5,6 +5,7 @@ import { chatwoot } from "./community/chatwoot";
 import { cloudflareDo } from "./community/cloudflare-do";
 import { line } from "./community/line";
 import { mattermost } from "./community/mattermost";
+import { mycrmsim } from "./community/mycrmsim";
 import { mysql } from "./community/mysql";
 import { qq } from "./community/qq";
 import { rocketchat } from "./community/rocketchat";
@@ -127,4 +128,5 @@ export const COMMUNITY_ADAPTERS = {
   wwebjs,
   chatwoot,
   supergreen,
+  mycrmsim,
 } as const satisfies Record<string, CommunityAdapter>;
