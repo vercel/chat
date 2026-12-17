@@ -1,111 +1,12 @@
-# Replay Test Fixtures
+# Replay test fixtures
 
-Replay tests verify the Chat SDK handles real webhook payloads correctly by recording production interactions and replaying them in tests.
+Replay tests pass saved webhook payloads through the SDK without contacting a live platform.
 
-## Quick Start: SHA-Based Recording Workflow
+## Add a fixture
 
-The recommended workflow ties recordings to git commits, making it easy to capture and convert production interactions into tests.
-
-### 1. Deploy with recording enabled
-
-```bash
-# Set in Vercel environment variables (or .env.local for local dev)
-RECORDING_ENABLED=true
-REDIS_URL=redis://...
-```
-
-When deployed, recordings are automatically tagged with `VERCEL_GIT_COMMIT_SHA`:
-
-```
-session-{SHA}-{timestamp}-{random}
-```
-
-### 2. Interact with your bot
-
-Perform the interactions you want to test:
-
-- @mention the bot in Slack, Teams, or Google Chat
-- Click buttons in cards (actions)
-- Add emoji reactions
-- Send follow-up messages
-- Request DMs ("DM me")
-
-### 3. Find recordings for your SHA
-
-```bash
-cd examples/nextjs-chat
-
-# List all recording sessions
-pnpm recording:list
-
-# Find sessions for current commit
-pnpm recording:list | grep $(git rev-parse HEAD | cut -c1-7)
-
-# Output shows sessions with entry counts:
-#   session-abc123... (5 entries)
-```
-
-### 4. Export recordings
-
-```bash
-# Export a specific session (note: filter out pnpm output)
-pnpm recording:export session-abc123 2>&1 | \
-  grep -v "^>" | grep -v "^\[dotenv" | grep -v "^$" > /tmp/recording.json
-
-# Verify the export
-cat /tmp/recording.json | jq 'length'
-```
-
-### 5. Analyze the recording
-
-```bash
-# Group webhooks by platform
-cat /tmp/recording.json | jq '[.[] | select(.type == "webhook")] | group_by(.platform) | .[] | {platform: .[0].platform, count: length}'
-
-# View Slack webhook details
-cat /tmp/recording.json | jq '[.[] | select(.type == "webhook" and .platform == "slack") | .body | fromjson | .event | {type, text: .text[0:50], channel_type}]'
-
-# View Google Chat webhook details
-cat /tmp/recording.json | jq '[.[] | select(.type == "webhook" and .platform == "gchat") | .body | fromjson | if .chat then {type: "direct", text: .chat.messagePayload.message.text[0:50]} else {type: "pubsub"} end]'
-```
-
-### 6. Extract webhook payloads into fixtures
-
-```bash
-# Extract Slack webhooks
-cat /tmp/recording.json | jq '[.[] | select(.type == "webhook" and .platform == "slack") | .body | fromjson]'
-
-# Extract Google Chat webhooks
-cat /tmp/recording.json | jq '[.[] | select(.type == "webhook" and .platform == "gchat") | .body | fromjson]'
-
-# Extract Teams webhooks
-cat /tmp/recording.json | jq '[.[] | select(.type == "webhook" and .platform == "teams") | .body | fromjson]'
-```
-
-### 7. Create fixture file
-
-Create a JSON file in the appropriate fixtures directory:
-
-```json
-{
-  "botName": "My Bot",
-  "botUserId": "U123...",
-  "mention": {
-    /* first webhook - the @mention */
-  },
-  "followUp": {
-    /* follow-up message webhook */
-  }
-}
-```
-
-### 8. Write the replay test
-
-See existing tests for examples:
-
-- `replay.test.ts` - Basic mention and follow-up messaging
-- `replay-actions-reactions.test.ts` - Button clicks and emoji reactions
-- `replay-dm.test.ts` - Direct message flows
+1. Choose a JSON fixture for the same platform and interaction. Use its structure for the new payloads.
+2. Remove credentials and replace identifying data before saving the file. Keep references to the same user, channel, and thread consistent across events.
+3. Load the fixture in a replay test. For examples, see [mentions and follow-ups](../../src/replay.test.ts), [actions and reactions](../../src/replay-actions-reactions.test.ts), and [direct messages](../../src/replay-dm.test.ts).
 
 ## Fixture Directory Structure
 
@@ -216,31 +117,7 @@ Raw emoji format: Slack shortcode without colons (e.g., `+1`, `heart`)
 
 Raw emoji format: Teams reaction type (e.g., `like`, `heart`)
 
-## Recording Implementation Details
-
-The recorder (`examples/nextjs-chat/src/lib/recorder.ts`) stores entries in Redis:
-
-- Key: `recording:{sessionId}`
-- TTL: 24 hours
-- Entry types: `webhook` (incoming) and `api-call` (outgoing)
-
-Session ID format when `VERCEL_GIT_COMMIT_SHA` is set:
-
-```
-session-{SHA}-{ISO timestamp}-{random 6 chars}
-```
-
-This makes it easy to find all recordings from a specific deployment.
-
 ## Troubleshooting
-
-### Recording export shows log output instead of JSON
-
-The pnpm command outputs logging to stdout. Filter it out:
-
-```bash
-pnpm recording:export <session-id> 2>&1 | grep -v "^>" | grep -v "^\[dotenv" | grep -v "^$"
-```
 
 ### DM tests failing with subscription issues
 

@@ -6,7 +6,6 @@ import {
   withEvlog,
 } from "@/lib/evlog";
 import { runChat } from "@/lib/logging";
-import { recorder } from "@/lib/recorder";
 
 type Platform = keyof typeof bot.webhooks;
 
@@ -36,21 +35,15 @@ async function handlePost(
 ): Promise<Response> {
   const { platform } = await params;
   const { handler, requestLog } = getWebhookHandler(platform);
-  const recordingRequest = recorder.isEnabled ? request.clone() : null;
 
   // Handle the webhook with waitUntil for background processing
   // Next.js after() ensures work completes after the response is sent
-  const response = await runChat(
+  return await runChat(
     requestLog,
     platform,
     (options) => handler(request, options),
     (task) => after(task)
   );
-  // Only successful, adapter-verified deliveries are eligible for recording.
-  if (recordingRequest && response.ok) {
-    await recorder.recordWebhook(platform, recordingRequest);
-  }
-  return response;
 }
 
 // GET handler — serves as health check, but also forwards to webhook handler

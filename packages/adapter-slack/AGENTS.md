@@ -366,9 +366,7 @@ falling back to `appToken`).
   parsers, format converter, card builder, and crypto helpers in
   isolation using `createMockState` from `packages/chat/src/mock-adapter.ts`.
 - **Replay tests** — `packages/integration-tests/src/replay-*.test.ts`
-  feed recorded fixtures through the full webhook flow. Re-record by
-  running the bot locally against a real workspace and exporting via
-  `pnpm recording:export <session-id>` from `examples/nextjs-chat`.
+  feed recorded fixtures through the full webhook flow.
 - **Adapter contract tests** — exercise `Adapter` interface conformance
   via the shared test kit at `packages/tests`.
 

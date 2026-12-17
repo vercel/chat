@@ -85,7 +85,7 @@ When editing a specific package, read its **AGENTS.md** if present (most adapter
 
 - `createMockAdapter(name)`, `createMockState()`, `createTestMessage()`, `mockLogger`
 
-For production-traffic replay tests, see [packages/integration-tests/fixtures/replay/README.md](packages/integration-tests/fixtures/replay/README.md). Recordings export via `pnpm recording:list` / `pnpm recording:export <session-id>` from `examples/nextjs-chat`.
+For production-traffic replay tests, see [packages/integration-tests/fixtures/replay/README.md](packages/integration-tests/fixtures/replay/README.md).
 
 ## Docs and releases
 
