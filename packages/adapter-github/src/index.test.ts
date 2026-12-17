@@ -32,12 +32,14 @@ const mockIssuesCreateComment = vi.fn();
 const mockIssuesUpdateComment = vi.fn();
 const mockIssuesDeleteComment = vi.fn();
 const mockIssuesGet = vi.fn();
+const mockIssuesGetComment = vi.fn();
 const mockIssuesListComments = vi.fn();
 const mockPullsCreateReplyForReviewComment = vi.fn();
 const mockPullsUpdateReviewComment = vi.fn();
 const mockPullsDeleteReviewComment = vi.fn();
 const mockPullsListReviewComments = vi.fn();
 const mockPullsGet = vi.fn();
+const mockPullsGetReviewComment = vi.fn();
 const mockPullsList = vi.fn();
 const mockReactionsCreateForIssueComment = vi.fn();
 const mockReactionsCreateForPullRequestReviewComment = vi.fn();
@@ -59,6 +61,7 @@ vi.mock("@octokit/rest", () => {
       updateComment: mockIssuesUpdateComment,
       deleteComment: mockIssuesDeleteComment,
       get: mockIssuesGet,
+      getComment: mockIssuesGetComment,
       listComments: mockIssuesListComments,
     };
     pulls = {
@@ -67,6 +70,7 @@ vi.mock("@octokit/rest", () => {
       deleteReviewComment: mockPullsDeleteReviewComment,
       listReviewComments: mockPullsListReviewComments,
       get: mockPullsGet,
+      getReviewComment: mockPullsGetReviewComment,
       list: mockPullsList,
     };
     reactions = {
@@ -1737,7 +1741,10 @@ describe("GitHubAdapter", () => {
       });
     });
 
-    it("should remove bot reaction from a review comment", async () => {
+    it.each([
+      "heart",
+      "❤️",
+    ])("removes the bot reaction %s from a review comment", async (emoji) => {
       const botUserId = 777;
       const adapterWithBot = new GitHubAdapter({
         token: "test-token",
@@ -1755,7 +1762,7 @@ describe("GitHubAdapter", () => {
       await adapterWithBot.removeReaction(
         "github:acme/app:42:rc:200",
         "200",
-        "heart"
+        emoji
       );
 
       expect(mockReactionsDeleteForPullRequestComment).toHaveBeenCalledWith({
@@ -1819,6 +1826,18 @@ describe("GitHubAdapter", () => {
       ["confetti", "hooray"],
       ["rocket", "rocket"],
       ["eyes", "eyes"],
+      ["👍", "+1"],
+      ["👎", "-1"],
+      ["👎🏽", "-1"],
+      ["😄", "laugh"],
+      ["😂", "laugh"],
+      ["😆", "laugh"],
+      ["🎉", "hooray"],
+      ["😕", "confused"],
+      ["❤️", "heart"],
+      ["❤", "heart"],
+      ["🚀", "rocket"],
+      ["👀", "eyes"],
     ];
 
     for (const [input, expected] of cases) {
@@ -2333,6 +2352,113 @@ describe("GitHubAdapter", () => {
     });
   });
 
+  describe("fetchMessage", () => {
+    it.each([
+      "issue",
+      "pr",
+    ] as const)("fetches a single %s conversation comment", async (type) => {
+      const threadId =
+        type === "issue" ? "github:acme/app:issue:42" : "github:acme/app:42";
+      mockIssuesGetComment.mockResolvedValueOnce({
+        data: {
+          ...makeIssueCommentPayload().comment,
+          issue_url: "https://api.github.com/repos/acme/app/issues/42",
+          body: "Hello **@test-bot**",
+        },
+      });
+      const message = await adapter.fetchMessage(threadId, "100");
+      expect(mockIssuesGetComment).toHaveBeenCalledWith({
+        owner: "acme",
+        repo: "app",
+        comment_id: 100,
+      });
+      expect(message).toMatchObject({
+        id: "100",
+        threadId,
+        text: "Hello @test-bot",
+        isMention: true,
+        raw: { type: "issue_comment", threadType: type, prNumber: 42 },
+      });
+    });
+
+    it.each([
+      undefined,
+      200,
+    ])("fetches a review comment with parent %s", async (parent) => {
+      const threadId = "github:acme/app:42:rc:200";
+      const id = parent ? 201 : 200;
+      mockPullsGetReviewComment.mockResolvedValueOnce({
+        data: {
+          ...makeReviewCommentPayload().comment,
+          id,
+          in_reply_to_id: parent,
+          pull_request_url: "https://api.github.com/repos/acme/app/pulls/42",
+        },
+      });
+      const message = await adapter.fetchMessage(threadId, String(id));
+      expect(mockPullsGetReviewComment).toHaveBeenCalledWith({
+        owner: "acme",
+        repo: "app",
+        comment_id: id,
+      });
+      expect(message).toMatchObject({
+        id: String(id),
+        threadId,
+        raw: { type: "review_comment", comment: { path: "src/index.ts" } },
+      });
+    });
+
+    it("does not return a comment from a different conversation or review thread", async () => {
+      mockIssuesGetComment.mockResolvedValueOnce({
+        data: {
+          ...makeIssueCommentPayload().comment,
+          issue_url: "https://api.github.com/repos/acme/app/issues/42",
+        },
+      });
+      expect(
+        await adapter.fetchMessage("github:acme/app:43", "100")
+      ).toBeNull();
+      mockPullsGetReviewComment.mockResolvedValue({
+        data: {
+          ...makeReviewCommentPayload().comment,
+          pull_request_url: "https://api.github.com/repos/acme/app/pulls/42",
+        },
+      });
+      expect(
+        await adapter.fetchMessage("github:acme/app:42:rc:201", "200")
+      ).toBeNull();
+      expect(
+        await adapter.fetchMessage("github:acme/app:43:rc:200", "200")
+      ).toBeNull();
+    });
+
+    it("returns null for missing comments and propagates other errors", async () => {
+      const error = Object.assign(new Error("API unavailable"), {
+        status: 503,
+      });
+      mockIssuesGetComment
+        .mockRejectedValueOnce({ status: 404 })
+        .mockRejectedValueOnce(error);
+      expect(
+        await adapter.fetchMessage("github:acme/app:42", "100")
+      ).toBeNull();
+      await expect(
+        adapter.fetchMessage("github:acme/app:42", "100")
+      ).rejects.toBe(error);
+    });
+
+    it.each([
+      "100abc",
+      "0",
+      "-1",
+      "1e2",
+      "9007199254740993",
+    ])("skips invalid comment ID %s", async (id) => {
+      expect(await adapter.fetchMessage("github:acme/app:42", id)).toBeNull();
+      expect(mockIssuesGetComment).not.toHaveBeenCalled();
+    });
+  });
+
   describe("fetchMessages", () => {
     it("should fetch issue comments for PR-level thread", async () => {
       mockIssuesListComments.mockResolvedValueOnce({
@@ -2525,7 +2651,7 @@ describe("GitHubAdapter", () => {
         pull_number: 42,
       });
       expect(result.id).toBe("github:acme/app:42");
-      expect(result.channelId).toBe("acme/app");
+      expect(result.channelId).toBe("github:acme/app");
       expect(result.channelName).toBe("app #42");
       expect(result.isDM).toBe(false);
       expect(result.metadata).toEqual({
@@ -2549,6 +2675,7 @@ describe("GitHubAdapter", () => {
 
       const result = await adapter.fetchThread("github:acme/app:42:rc:200");
 
+      expect(result.channelId).toBe("github:acme/app");
       expect(result.metadata.reviewCommentId).toBe(200);
     });
 
@@ -2570,7 +2697,7 @@ describe("GitHubAdapter", () => {
       });
       expect(mockPullsGet).not.toHaveBeenCalled();
       expect(result.id).toBe("github:acme/app:issue:10");
-      expect(result.channelId).toBe("acme/app");
+      expect(result.channelId).toBe("github:acme/app");
       expect(result.channelName).toBe("app #10");
       expect(result.isDM).toBe(false);
       expect(result.metadata).toEqual({

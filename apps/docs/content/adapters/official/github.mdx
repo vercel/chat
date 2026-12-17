@@ -252,16 +252,18 @@ In issue and pull request comments, including review comments, `onNewMention` ig
 
 ## Reactions
 
-| SDK emoji | GitHub reaction |
-|-----------|----------------|
-| `thumbs_up` | +1 |
-| `thumbs_down` | -1 |
-| `laugh` | laugh |
-| `confused` | confused |
-| `heart` | heart |
-| `hooray` | hooray |
-| `rocket` | rocket |
-| `eyes` | eyes |
+Pass an SDK emoji name or a Unicode emoji to `addReaction` and `removeReaction`.
+
+| SDK emoji | Unicode | GitHub reaction |
+|-----------|---------|-----------------|
+| `thumbs_up` | 👍 | +1 |
+| `thumbs_down` | 👎 | -1 |
+| `laugh` | 😄, 😆, 😂 | laugh |
+| `confused` | 😕 | confused |
+| `heart` | ❤️, ❤ | heart |
+| `hooray` | 🎉 | hooray |
+| `rocket` | 🚀 | rocket |
+| `eyes` | 👀 | eyes |
 
 ## Installation lookup
 
@@ -308,6 +310,10 @@ Issues and pull requests map to threads, and comments map to messages:
 | PR-level | PR Conversation tab | `github:{owner}/{repo}:{prNumber}` |
 | Review comments | PR Files Changed tab | `github:{owner}/{repo}:{prNumber}:rc:{commentId}` |
 | Issue comments | Issue thread | `github:{owner}/{repo}:issue:{issueNumber}` |
+
+`fetchThread(threadId)` returns a channel ID in the format `github:{owner}/{repo}`. Pass it to `fetchChannelInfo` to look up the repository.
+
+Use `fetchMessage(threadId, messageId)` to read one comment without loading the thread history. Pass the GitHub comment ID as a string. For a review reply, use the root comment ID in the thread ID and the reply ID as `messageId`. The method returns `null` if GitHub returns 404, the ID is invalid, or the comment belongs to another thread.
 
 ## Feature support
 

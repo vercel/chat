@@ -94,6 +94,32 @@ describe("GitHub emulator: issue/PR comment round-trip", () => {
     expect(comments[0].comment_type).toBe("issue");
   });
 
+  it.each([
+    "issue",
+    "pr",
+  ] as const)("reads a posted %s comment and its repository by ID", async (type) => {
+    const channelId = `github:${emulator.owner}/${emulator.repo}`;
+    const threadId =
+      type === "issue"
+        ? `${channelId}:issue:${emulator.issueNumber}`
+        : `${channelId}:${emulator.prNumber}`;
+    const sent = await chat.thread(threadId).post("Draft");
+    await sent.edit("Updated");
+    const thread = await adapter.fetchThread(threadId);
+    expect(thread.channelId).toBe(channelId);
+    expect((await adapter.fetchChannelInfo(thread.channelId)).name).toBe(
+      `${emulator.owner}/${emulator.repo}`
+    );
+    expect(await adapter.fetchMessage(threadId, sent.id)).toMatchObject({
+      id: sent.id,
+      threadId,
+      text: "Updated",
+      raw: { type: "issue_comment", threadType: type },
+    });
+    await sent.delete();
+    expect(await adapter.fetchMessage(threadId, sent.id)).toBeNull();
+  });
+
   it("editMessage updates the stored comment body via issues.updateComment", async () => {
     const threadId = `github:${emulator.owner}/${emulator.repo}:${emulator.prNumber}`;
     const thread = chat.thread(threadId);

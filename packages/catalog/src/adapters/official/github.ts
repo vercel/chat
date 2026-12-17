@@ -64,7 +64,7 @@ export const github = {
     nativeClient: "yes",
     customApiEndpoint: "yes",
     fetchMessages: "yes",
-    fetchSingleMessage: "no",
+    fetchSingleMessage: "yes",
     fetchThreadInfo: "yes",
     fetchChannelMessages: "yes",
     listThreads: "yes",
