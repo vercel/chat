@@ -16,21 +16,20 @@ permissions:
 jobs:
   changeset:
     runs-on: ubuntu-latest
-    # Skipped on the release PR: it consumes every changeset and bumps the
-    # versions, which is exactly the state `changeset status` reports as an
-    # error, so the check always fails there.
+    timeout-minutes: 10
     if: github.event_name == 'pull_request' && github.head_ref != 'changeset-release/main'
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -59,15 +58,18 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -84,15 +86,18 @@ jobs:
   konsistent:
     name: 'Code Consistency'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -105,15 +110,18 @@ jobs:
 
   typecheck:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -126,6 +134,7 @@ jobs:
 
   build-and-test-matrix:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -143,18 +152,19 @@ jobs:
       RECORDING_ENABLED: "false"
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
 
       - name: Setup Node.js
         id: node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ matrix.node-version }}
           cache: "pnpm"
-          # The package-only store also depends on the pnpm version pinned at the root.
           cache-dependency-path: |
             package.json
             pnpm-lock.yaml
@@ -164,15 +174,13 @@ jobs:
         run: pnpm --filter . --filter './packages/*' install --frozen-lockfile --network-concurrency=32
 
       - name: Cache Turbo tasks
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .turbo/cache
           key: turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
           restore-keys: |
             turbo-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
-      # Assign each package to one test shard. Turbo also builds its dependencies.
-      # Keep Telegram and Web off the shard with Slack and Teams to balance cold runs.
       - name: Build and test packages
         env:
           SHARD: ${{ matrix.shard }}
@@ -196,8 +204,6 @@ jobs:
             echo "No packages selected for $SHARD" >&2
             exit 1
           fi
-          # Each dependency's own shard checks the published types. Integration
-          # tests run against the same JavaScript without rebuilding declarations.
           if [[ "$SHARD" == integration ]]; then
             export CHAT_INTEGRATION_JS_ONLY=1
           fi
@@ -214,9 +220,9 @@ jobs:
             exit 1
           fi
 
-  # Stable required check across Node versions and package shards.
   build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     needs: [build-and-test-matrix]
     if: ${{ !cancelled() }}
     name: build-and-test (Summary)
@@ -224,19 +230,19 @@ jobs:
       - name: Check all matrix jobs passed
         run: test "${{ needs.build-and-test-matrix.result }}" = success
 
-  # Decides whether a PR touches anything the docs site is built from, so
-  # docs-a11y can skip PRs that cannot change it. Pushes to main always run.
   docs-changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     name: docs-a11y (Changes)
     outputs:
       changed: ${{ steps.changes.outputs.changed }}
     steps:
       - name: Checkout
         if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Test docs change detection
         if: github.event_name == 'pull_request'
@@ -253,11 +259,7 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Use the event's base commit so reruns do not depend on a moving branch.
-          # Keep diff failures outside the condition so they fail the job.
           changed_files=$(git diff --no-renames --name-only "$BASE_SHA"...HEAD)
-          # The docs app, the adapter catalog and package READMEs it renders,
-          # and the dependency and build config it is built with.
           if printf '%s\n' "$changed_files" | grep -E '^(apps/docs/|packages/catalog/|packages/[^/]+/README\.md$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|turbo\.json$|\.nvmrc$|\.github/workflows/ci\.yml$|\.github/scripts/docs-changes\.test\.mjs$)' > /dev/null; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
@@ -265,8 +267,6 @@ jobs:
             echo "No docs changes detected, skipping docs-a11y."
           fi
 
-  # Builds the docs site, serves it locally, and runs axe-core against every
-  # page in light and dark mode. See apps/docs/scripts/a11y.mts.
   docs-a11y:
     runs-on: ubuntu-latest
     name: docs-a11y
@@ -275,13 +275,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -289,14 +291,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build docs
+        run: pnpm turbo build --filter=docs
+
       - name: Install Playwright Chromium
         run: pnpm --filter docs exec playwright install --with-deps chromium
 
       - name: Test accessibility runner
         run: pnpm --filter docs exec node --test scripts/a11y.test.mts
-
-      - name: Build docs
-        run: pnpm turbo build --filter=docs
 
       - name: Run accessibility checks
         run: |
@@ -313,16 +315,17 @@ jobs:
         if: failure()
         run: cat docs-server.log
 
-  # Finds every app under examples/ so the matrix below picks up new examples
-  # without editing this file.
   examples-discover:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     name: examples (Discover)
     outputs:
       examples: ${{ steps.discover.outputs.examples }}
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Discover examples
         id: discover
@@ -331,11 +334,9 @@ jobs:
           echo "Found examples: $examples"
           echo "examples=$examples" >> "$GITHUB_OUTPUT"
 
-  # Builds, typechecks, and tests each example against the workspace packages,
-  # so a PR that breaks an example fails its own "examples / <name>" check.
-  # Scripts an example does not define are skipped.
   examples:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: examples-discover
     strategy:
       fail-fast: false
@@ -353,13 +354,15 @@ jobs:
       RECORDING_ENABLED: "false"
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -372,10 +375,9 @@ jobs:
           EXAMPLE: ${{ matrix.example }}
         run: pnpm turbo run build typecheck test --filter="./examples/$EXAMPLE"
 
-  # Stable check name for branch protection, since the per-example names above
-  # change whenever an example is added or removed.
   examples-summary:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     needs: [examples]
     if: ${{ !cancelled() }}
     name: examples (Summary)
