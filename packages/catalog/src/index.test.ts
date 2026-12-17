@@ -12,6 +12,7 @@ import {
   getFeatureSupport,
   getSecretEnvVars,
   isAdapterSlug,
+  isCatalogSlug,
   listAdapters,
   listEnvVars,
   listPlatformAdapters,
@@ -237,6 +238,90 @@ describe("adapters catalog", () => {
     }
   });
 
+  test("entries have distinct import paths even when they share a package", () => {
+    const owners = new Map<string, string>();
+    for (const entry of listAdapters()) {
+      let path = entry.packageName;
+      if (entry.group !== "community" && entry.importPath !== undefined) {
+        path = entry.importPath;
+        expect(path.startsWith(`${entry.packageName}/`), entry.slug).toBe(true);
+      }
+      expect(
+        owners.get(path),
+        `${entry.slug}: duplicate import path ${path}`
+      ).toBeUndefined();
+      owners.set(path, entry.slug);
+    }
+  });
+
+  test("descriptions and supplied feature labels are not blank", () => {
+    for (const entry of listAdapters()) {
+      expect(entry.description.trim(), entry.slug).not.toBe("");
+      for (const [key, value] of Object.entries(entry.features)) {
+        if (typeof value === "object" && value.label !== undefined) {
+          expect(value.label.trim(), `${entry.slug}: ${key}`).not.toBe("");
+        }
+      }
+    }
+  });
+
+  test("credential modes have distinct labels and variables", () => {
+    for (const slug of ADAPTER_NAMES) {
+      const { env } = getAdapter(slug);
+      if (!env.credentialModes) {
+        continue;
+      }
+      expect(env.credentialModes.length, slug).toBeGreaterThan(0);
+      const labels = new Set<string>();
+      for (const mode of env.credentialModes) {
+        const label = mode.label.trim();
+        expect(label, slug).not.toBe("");
+        expect(labels, slug).not.toContain(label);
+        labels.add(label);
+        const keys = mode.vars.map(({ key }) => key);
+        expect(new Set(keys).size, `${slug}: ${label}`).toBe(keys.length);
+        if (keys.length === 0) {
+          expect(env.config, `${slug}: ${label}`).toContain("client");
+        }
+      }
+    }
+  });
+
+  test.each([
+    ["redis", "REDIS_URL"],
+    ["postgres", "POSTGRES_URL"],
+  ] as const)("%s offers a URL or a client without env vars", (slug, url) => {
+    const { env } = getAdapter(slug);
+    expect(env.config).toContain("client");
+    const modes = env.credentialModes?.map((mode) =>
+      mode.vars.map(({ key }) => key)
+    );
+    expect(modes).toEqual([[url], []]);
+  });
+
+  test("shared credential variables agree on masking and aliases", () => {
+    for (const slug of ADAPTER_NAMES) {
+      const seen = new Map<string, EnvVar>();
+      const { env } = getAdapter(slug);
+      const variables = [
+        ...(env.required ?? []),
+        ...(env.credentialModes ?? []).flatMap((mode) => mode.vars),
+        ...(env.optional ?? []),
+      ];
+      for (const variable of variables) {
+        const previous = seen.get(variable.key);
+        if (previous) {
+          const context = `${slug}: ${variable.key}`;
+          expect(variable.secret, context).toBe(previous.secret);
+          expect(new Set(variable.aliases), context).toEqual(
+            new Set(previous.aliases)
+          );
+        }
+        seen.set(variable.key, variable);
+      }
+    }
+  });
+
   test("official adapters point at packages and READMEs in this repo", () => {
     expect(OFFICIAL_ADAPTERS.length).toBeGreaterThan(0);
     for (const adapter of OFFICIAL_ADAPTERS) {
@@ -302,7 +387,7 @@ describe("adapters catalog", () => {
         Object.keys(adapter.features).length,
         `${adapter.slug}: no features declared`
       ).toBeGreaterThan(0);
-      const allowed = new Set(
+      const allowed = new Set<string>(
         getFeatureCategories(adapter.type).flatMap((category) =>
           category.features.map((feature) => feature.key)
         )
@@ -437,6 +522,19 @@ describe("isAdapterSlug", () => {
   });
 });
 
+describe("isCatalogSlug", () => {
+  test("accepts all groups and rejects unknown and inherited names", () => {
+    for (const slug of [
+      ...Object.keys(ADAPTERS),
+      ...Object.keys(COMMUNITY_ADAPTERS),
+    ]) {
+      expect(isCatalogSlug(slug), slug).toBe(true);
+    }
+    expect(isCatalogSlug("not-real")).toBe(false);
+    expect(isCatalogSlug("toString")).toBe(false);
+  });
+});
+
 describe("listEnvVars", () => {
   test("returns an empty array for unknown slugs", () => {
     expect(listEnvVars("not-real")).toEqual([]);
@@ -551,6 +649,65 @@ describe("listAdapters", () => {
     expect(slugs).not.toContain("mattermost");
   });
 
+  test("requires every feature, accepting partial support only on request", () => {
+    const options = {
+      type: "platform",
+      features: ["streaming", "modals"],
+    } as const;
+    const full = listAdapters(options);
+    expect(full).toContain(ADAPTERS.slack);
+    expect(full).not.toContain(ADAPTERS.teams);
+    expect(full).not.toContain(ADAPTERS.web);
+    expect(full).not.toContain(COMMUNITY_ADAPTERS.chatwoot);
+
+    expect(listAdapters({ ...options, includePartial: false })).toEqual(full);
+
+    const partial = listAdapters({ ...options, includePartial: true });
+    expect(partial).toContain(ADAPTERS.slack);
+    expect(partial).toContain(ADAPTERS.teams);
+    expect(partial).toContain(COMMUNITY_ADAPTERS.webex);
+    expect(partial).toContain(COMMUNITY_ADAPTERS.chatwoot);
+    expect(partial).not.toContain(ADAPTERS.web);
+    expect(partial).not.toContain(COMMUNITY_ADAPTERS.mattermost);
+  });
+
+  test("combines state capabilities with group filters in catalog order", () => {
+    const options = {
+      type: "state",
+      group: "official",
+      features: ["distributedLocking", "subscriptions"],
+    } as const;
+    const full = [ADAPTERS.redis, ADAPTERS.ioredis, ADAPTERS.postgres];
+    expect(listAdapters(options)).toEqual(full);
+    expect(listAdapters({ ...options, includePartial: true })).toEqual([
+      ...full,
+      ADAPTERS.memory,
+    ]);
+    expect(
+      listAdapters({ ...options, features: ["cluster"], includePartial: true })
+    ).toEqual([]);
+  });
+
+  test("an empty feature list leaves other filters intact", () => {
+    expect(listAdapters({ features: [], group: "community" })).toEqual(
+      Object.values(COMMUNITY_ADAPTERS)
+    );
+  });
+
+  test("matches an exact package name, including all its subpath adapters", () => {
+    const packageName = "@chat-adapter/x";
+    expect(listAdapters({ packageName })).toEqual([ADAPTERS.x, ADAPTERS.xchat]);
+    expect(listAdapters({ packageName, features: ["addReactions"] })).toEqual([
+      ADAPTERS.xchat,
+    ]);
+    expect(listAdapters({ packageName, type: "state" })).toEqual([]);
+    expect(listAdapters({ packageName: "@chat-adapter/x/chat" })).toEqual([]);
+    expect(listAdapters({ packageName: "" })).toEqual([]);
+    expect(listAdapters({ packageName: "chat-adapter-mattermost" })).toEqual([
+      COMMUNITY_ADAPTERS.mattermost,
+    ]);
+  });
+
   test("returns nothing for an empty group list", () => {
     expect(listAdapters({ group: [] })).toEqual([]);
   });
@@ -621,9 +778,10 @@ describe("getFeatureCategories", () => {
   });
 
   test("uses unique keys across platform and state categories", () => {
-    const keys = [...PLATFORM_FEATURE_CATEGORIES, ...STATE_FEATURE_CATEGORIES]
-      .flatMap((category) => category.features)
-      .map((feature) => feature.key);
+    const keys = [
+      ...PLATFORM_FEATURE_CATEGORIES,
+      ...STATE_FEATURE_CATEGORIES,
+    ].flatMap((category) => category.features.map((feature) => feature.key));
     expect(new Set(keys).size).toBe(keys.length);
   });
 });
