@@ -237,19 +237,19 @@ importers:
         version: 4.1.18
       '@vercel/connect':
         specifier: ^0.3.0
-        version: 0.3.0(@ai-sdk/mcp@2.0.8(zod@4.6.5))(@chat-adapter/slack@packages+adapter-slack)(ai@7.0.17(zod@4.6.5))
+        version: 0.3.0(@ai-sdk/mcp@2.0.8(zod@4.6.5))(@chat-adapter/slack@packages+adapter-slack)(ai@7.1.4(zod@4.6.5))
       '@vercel/oidc':
         specifier: 5.0.1
         version: 5.0.1
       ai:
-        specifier: ^7.0.0
-        version: 7.0.17(zod@4.6.5)
+        specifier: ^7.1.4
+        version: 7.1.4(zod@4.6.5)
       chat:
         specifier: workspace:*
         version: link:../../packages/chat
       evlog:
         specifier: ^2.39.0
-        version: 2.39.0(ai@7.0.17(zod@4.6.5))(next@16.4.6(@opentelemetry/api@1.9.0)(@types/node@25.3.2)(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react@19.2.3)
+        version: 2.39.0(ai@7.1.4(zod@4.6.5))(next@16.4.6(@opentelemetry/api@1.9.0)(@types/node@25.3.2)(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react@19.2.3)
       next:
         specifier: ^16.4.6
         version: 16.4.6(@opentelemetry/api@1.9.0)(@types/node@25.3.2)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
@@ -318,14 +318,14 @@ importers:
         specifier: ^1.9.0
         version: 1.9.0
       ai:
-        specifier: ^7.0.0
-        version: 7.0.17(zod@4.6.5)
+        specifier: ^7.1.4
+        version: 7.1.4(zod@4.6.5)
       chat:
         specifier: workspace:*
         version: link:../../packages/chat
       evlog:
         specifier: ^2.39.0
-        version: 2.39.0(@nuxt/kit@4.4.7(magicast@0.5.3))(ai@7.0.17(zod@4.6.5))(h3@1.15.11)(ofetch@1.5.1)(vite@8.3.3(@types/node@25.9.2)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.48.0)(tsx@4.22.3)(yaml@2.9.0))
+        version: 2.39.0(@nuxt/kit@4.4.7(magicast@0.5.3))(ai@7.1.4(zod@4.6.5))(h3@1.15.11)(ofetch@1.5.1)(vite@8.3.3(@types/node@25.9.2)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.48.0)(tsx@4.22.3)(yaml@2.9.0))
       h3:
         specifier: 1.15.11
         version: 1.15.11
@@ -20116,13 +20116,13 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@0.3.0(@ai-sdk/mcp@2.0.8(zod@4.6.5))(@chat-adapter/slack@packages+adapter-slack)(ai@7.0.17(zod@4.6.5))':
+  '@vercel/connect@0.3.0(@ai-sdk/mcp@2.0.8(zod@4.6.5))(@chat-adapter/slack@packages+adapter-slack)(ai@7.1.4(zod@4.6.5))':
     dependencies:
       '@vercel/oidc': 3.7.1
     optionalDependencies:
       '@ai-sdk/mcp': 2.0.8(zod@4.6.5)
       '@chat-adapter/slack': link:packages/adapter-slack
-      ai: 7.0.17(zod@4.6.5)
+      ai: 7.1.4(zod@4.6.5)
 
   '@vercel/connect@2.9.8(@ai-sdk/mcp@2.0.8(zod@4.6.5))(@chat-adapter/slack@packages+adapter-slack)(ai@7.1.4(zod@4.6.5))(eve@1.10.0(@nuxt/kit@4.4.8(magicast@0.5.5))(@nuxt/schema@4.4.7)(@opentelemetry/api@1.9.0)(ai@7.1.4(zod@4.6.5))(chat@packages+chat)(next@16.4.6(@opentelemetry/api@1.9.0)(@types/node@25.3.2)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react@19.3.0)(svelte@5.55.7)(vite@8.3.3(@types/node@25.3.2)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.48.0)(tsx@4.22.3)(yaml@2.9.0))(vue@3.5.39(typescript@5.9.3)))':
     dependencies:
@@ -22662,16 +22662,16 @@ snapshots:
 
   eventsource-parser@3.1.1: {}
 
-  evlog@2.39.0(ai@7.0.17(zod@4.6.5))(next@16.4.6(@opentelemetry/api@1.9.0)(@types/node@25.3.2)(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react@19.2.3):
+  evlog@2.39.0(ai@7.1.4(zod@4.6.5))(next@16.4.6(@opentelemetry/api@1.9.0)(@types/node@25.3.2)(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react@19.2.3):
     optionalDependencies:
-      ai: 7.0.17(zod@4.6.5)
+      ai: 7.1.4(zod@4.6.5)
       next: 16.4.6(@opentelemetry/api@1.9.0)(@types/node@25.3.2)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       react: 19.2.3
 
-  evlog@2.39.0(@nuxt/kit@4.4.7(magicast@0.5.3))(ai@7.0.17(zod@4.6.5))(h3@1.15.11)(ofetch@1.5.1)(vite@8.3.3(@types/node@25.9.2)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.48.0)(tsx@4.22.3)(yaml@2.9.0)):
+  evlog@2.39.0(@nuxt/kit@4.4.7(magicast@0.5.3))(ai@7.1.4(zod@4.6.5))(h3@1.15.11)(ofetch@1.5.1)(vite@8.3.3(@types/node@25.9.2)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.48.0)(tsx@4.22.3)(yaml@2.9.0)):
     optionalDependencies:
       '@nuxt/kit': 4.4.7(magicast@0.5.3)
-      ai: 7.0.17(zod@4.6.5)
+      ai: 7.1.4(zod@4.6.5)
       h3: 1.15.11
       ofetch: 1.5.1
       vite: 8.3.3(@types/node@25.9.2)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.48.0)(tsx@4.22.3)(yaml@2.9.0)
