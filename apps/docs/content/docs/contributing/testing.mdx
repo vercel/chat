@@ -453,22 +453,9 @@ Cover these flows in your integration tests:
 | Self-message filtering | Messages from the bot itself are ignored |
 | DM flow | Direct messages are detected and routed correctly |
 
-## Recording and replay tests (advanced)
+## Replay webhook fixtures
 
-To debug production issues, you can record webhook interactions and replay them as test fixtures. The recording tooling lives in the Chat SDK repo's `examples/nextjs-chat` app, and the `pnpm recording:*` commands run from there.
-
-1. Enable recording by setting `RECORDING_ENABLED=true` in your deployed environment. Recordings are tagged with the current git SHA.
-
-2. Interact with the bot. Each message you send, button you click, and reaction you add is recorded.
-
-3. Export the recordings:
-
-```sh title="Terminal"
-pnpm recording:list
-pnpm recording:export session-<id>
-```
-
-4. Extract the webhook payloads from the recording. Remove credentials and replace identifying data before saving the fixtures as JSON:
+To reproduce a webhook interaction in a test, save the payloads as a JSON fixture. Remove credentials and replace identifying data before saving the file. Keep user and thread IDs consistent across events.
 
 ```json title="fixtures/replay/matrix-mention.json"
 {
@@ -479,7 +466,7 @@ pnpm recording:export session-<id>
 }
 ```
 
-5. Write replay tests that use the fixtures in your test context:
+Pass each payload to `sendWebhook` in the order it arrived:
 
 ```typescript title="src/replay.test.ts" lineNumbers
 import { describe, it, expect } from "vitest";
@@ -487,7 +474,7 @@ import fixture from "../fixtures/replay/matrix-mention.json";
 import { createMatrixTestContext } from "./test-utils";
 
 describe("replay: mention flow", () => {
-  it("handles recorded mention interaction", async () => {
+  it("handles a mention and follow-up", async () => {
     const ctx = createMatrixTestContext({
       onMention: async (thread) => {
         await thread.subscribe();
