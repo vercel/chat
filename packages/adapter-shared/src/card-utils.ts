@@ -43,14 +43,23 @@ export function findCardActions(children: CardChild[]): ActionsElement | null {
 }
 
 /**
- * Truncate text to at most `maxLength` UTF-16 code units, replacing the last
- * kept character with an ellipsis (`…`) when it is cut.
+ * Truncate text to at most `maxLength` UTF-16 code units without splitting a
+ * surrogate pair. End truncated text with an ellipsis (`…`) if it fits.
  */
 export function truncateWithEllipsis(text: string, maxLength: number): string {
   if (text.length <= maxLength) {
     return text;
   }
-  return `${text.slice(0, maxLength - 1)}\u2026`;
+  if (maxLength < 1) {
+    return "";
+  }
+
+  let end = Math.trunc(maxLength) - 1;
+  // A code point above U+FFFF needs both UTF-16 code units.
+  if ((text.codePointAt(end - 1) ?? 0) > 0xffff) {
+    end--;
+  }
+  return `${text.slice(0, end)}\u2026`;
 }
 
 /**
@@ -207,7 +216,10 @@ function childToFallbackText(
  * Escapes `|` to `\|` and replaces newlines with spaces.
  */
 export function escapeTableCell(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, " ");
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .replace(/\r\n|[\r\n]/g, " ");
 }
 
 /**
