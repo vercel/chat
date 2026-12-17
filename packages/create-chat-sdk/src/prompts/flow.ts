@@ -13,7 +13,12 @@ import {
   listCliStateAdapters,
 } from "../catalog/index.js";
 import { resolveAdapterSelection } from "../catalog/selection.js";
-import type { Framework, PackageManager, ProjectConfig } from "../types.js";
+import {
+  type Framework,
+  frameworkOptions,
+  type PackageManager,
+  type ProjectConfig,
+} from "../types.js";
 import { detectPackageManager, validatePackageName } from "./validate.js";
 
 /**
@@ -95,10 +100,7 @@ export async function runPrompts(
       : await select<Framework>({
           initialValue: "nextjs",
           message: "Select a framework:",
-          options: [
-            { label: "Next.js", value: "nextjs" },
-            { label: "Nuxt", value: "nuxt" },
-          ],
+          options: [...frameworkOptions],
         }));
   if (isCancel(framework)) {
     return null;

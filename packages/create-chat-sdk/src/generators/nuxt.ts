@@ -1,5 +1,5 @@
 import type { ProjectConfig } from "../types.js";
-import { needsDiscordGateway } from "./routes.js";
+import { discordGatewayHandler, needsDiscordGateway } from "./routes.js";
 
 export function generateNuxtConfig(config: ProjectConfig): string {
   // Nitro targets a shared Vercel function. A route-level maxDuration export
@@ -33,29 +33,10 @@ export default defineHandler((event) =>
 
 export const generateNuxtDiscordGatewayRoute = (): string =>
   `import { waitUntil } from "@vercel/functions";
-import { defineHandler, getRequestHeader } from "nuxt/server";
+import { defineHandler } from "nuxt/server";
 import { bot } from "../../lib/bot";
 
-export default defineHandler(async (event) => {
-  const cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret) {
-    return new Response("CRON_SECRET not configured", { status: 500 });
-  }
-  if (getRequestHeader(event, "authorization") !== \`Bearer \${cronSecret}\`) {
-    return new Response("Unauthorized", { status: 401 });
-  }
+${discordGatewayHandler}
 
-  const host = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
-  if (!host) {
-    return new Response("Webhook host not configured", { status: 500 });
-  }
-
-  await bot.initialize();
-  return bot.getAdapter("discord").startGatewayListener(
-    { waitUntil },
-    600_000,
-    undefined,
-    \`https://\${host}/api/webhooks/discord\`
-  );
-});
+export default defineHandler((event) => handleGateway(event.req));
 `;

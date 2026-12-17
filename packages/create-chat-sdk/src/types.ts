@@ -3,7 +3,13 @@ import type { AdapterSlug, CatalogAdapter } from "@chat-adapter/catalog";
 /**
  * Frameworks supported by the webhook scaffold.
  */
-export type Framework = "nextjs" | "nuxt";
+export const frameworkOptions = [
+  { label: "Next.js", value: "nextjs" },
+  { label: "Nuxt", value: "nuxt" },
+  { label: "TanStack Start", value: "tanstack-start" },
+] as const;
+
+export type Framework = (typeof frameworkOptions)[number]["value"];
 
 /**
  * Package managers supported by generated install commands.

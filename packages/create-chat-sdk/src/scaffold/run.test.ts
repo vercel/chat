@@ -151,9 +151,68 @@ describe("scaffold", () => {
     expect(JSON.parse(read(".chat-sdk.json")).files).toEqual([]);
   });
 
+  it("removes the TanStack Start gateway, cron, and duration together on rerun", async () => {
+    const options = { force: true, quiet: true, yes: true };
+    const config = makeConfig({
+      framework: "tanstack-start",
+      platformAdapters: [getAdapter("discord"), getAdapter("web")],
+    });
+    const dir = path.join(tmpDir, config.name);
+    const vitePlugins = () => {
+      const { outputText } = ts.transpileModule(
+        fs.readFileSync(path.join(dir, "vite.config.ts"), "utf8"),
+        {
+          compilerOptions: {
+            module: ts.ModuleKind.CommonJS,
+            target: ts.ScriptTarget.ES2022,
+          },
+        }
+      );
+      const modules = new Map<string, unknown>([
+        ["vite", { defineConfig: (value: unknown) => value }],
+        ["@tanstack/react-start/plugin/vite", { tanstackStart: () => "start" }],
+        ["nitro/vite", { nitro: (options: unknown) => ({ options }) }],
+        ["@vitejs/plugin-react", () => "react"],
+      ]);
+      const exports = {} as { default: { plugins: unknown[] } };
+      runInNewContext(outputText, {
+        exports,
+        require: (id: string) => modules.get(id),
+      });
+      return exports.default.plugins;
+    };
+    await scaffold(config, options);
+    expect(vitePlugins()).toEqual([
+      "start",
+      {
+        options: {
+          vercel: {
+            functionRules: { "/api/discord/gateway": { maxDuration: 800 } },
+          },
+        },
+      },
+      "react",
+    ]);
+    const gateway = path.join(dir, "src/routes/api/discord/gateway.ts");
+    const cron = path.join(dir, "vercel.json");
+    expect(fs.existsSync(gateway)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(cron, "utf8")).crons).toEqual([
+      { path: "/api/discord/gateway", schedule: "*/9 * * * *" },
+    ]);
+    await scaffold(
+      { ...config, platformAdapters: [getAdapter("web")] },
+      options
+    );
+    expect(fs.existsSync(gateway)).toBe(false);
+    expect(fs.existsSync(cron)).toBe(false);
+    expect(fs.existsSync(path.join(dir, "src/routes/api/chat.ts"))).toBe(true);
+    expect(vitePlugins()).toEqual(["start", { options: undefined }, "react"]);
+  });
+
   it.each([
     "nextjs",
     "nuxt",
+    "tanstack-start",
   ] as const)("refuses to overwrite a %s project with a different framework", async (framework) => {
     const options = { force: true, quiet: true, yes: true };
     const config = makeConfig({ framework });

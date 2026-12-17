@@ -5,7 +5,11 @@ import {
   listCliStateAdapters,
 } from "../catalog/index.js";
 import { isPackageManager } from "../prompts/validate.js";
-import type { Framework, PackageManager } from "../types.js";
+import {
+  type Framework,
+  frameworkOptions,
+  type PackageManager,
+} from "../types.js";
 import { determineAgent } from "./agent.js";
 import { runCli } from "./run.js";
 
@@ -64,7 +68,7 @@ export function createProgram(): Command {
       new Option(
         "--framework <name>",
         "framework to use (default: nextjs)"
-      ).choices(["nextjs", "nuxt"] satisfies Framework[])
+      ).choices(frameworkOptions.map(({ value }) => value))
     )
     .option(
       "--adapter <values...>",

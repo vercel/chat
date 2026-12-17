@@ -40,6 +40,7 @@ describe("runPrompts", () => {
         options: [
           { label: "Next.js", value: "nextjs" },
           { label: "Nuxt", value: "nuxt" },
+          { label: "TanStack Start", value: "tanstack-start" },
         ],
       })
     );
