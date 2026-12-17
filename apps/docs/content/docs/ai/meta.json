@@ -3,6 +3,7 @@
   "pages": [
     "index",
     "ai-sdk-tools",
+    "decision-filters",
     "to-ai-messages",
     "generative-ui",
     "tanstack-ai",

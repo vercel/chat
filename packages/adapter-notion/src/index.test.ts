@@ -2695,6 +2695,23 @@ describe("fetchMessages", () => {
     expect(result.nextCursor).toBe("cursor-2");
   });
 
+  it("omits a partial oldest-first page for a single native page read", async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        object: "list",
+        results: [fixtureComment({ id: "old", discussion_id: DISCUSSION_ID })],
+        next_cursor: "cursor-2",
+        has_more: true,
+      })
+    );
+    const result = await createTestAdapter().fetchMessages(
+      `notion:${PAGE_ID}:${DISCUSSION_ID}`,
+      { limit: 8, singleNativePage: true }
+    );
+    expect(result.messages).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("backward direction returns newest comments when multiple on one page", async () => {
     fetchMock.mockResolvedValue(
       Response.json({

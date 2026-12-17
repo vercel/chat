@@ -7573,7 +7573,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         threadTs,
         threadId,
         limit,
-        options.cursor
+        options.cursor,
+        options.singleNativePage
       );
     } catch (error) {
       this.handleSlackError(error);
@@ -7641,7 +7642,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     threadTs: string,
     threadId: string,
     limit: number,
-    cursor?: string
+    cursor?: string,
+    singleNativePage = false
   ): Promise<FetchResult<unknown>> {
     // Cursor is a timestamp - fetch messages before this time
     // For the initial call (no cursor), we want the most recent messages
@@ -7662,13 +7664,22 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         await this.withToken({
           channel,
           ts: threadTs,
-          // Every page is read, so use Slack's maximum page size to minimize calls.
-          limit: 1000,
+          // Full history walks every page. A bounded read only needs one
+          // page large enough to cover ordinary threads.
+          limit: singleNativePage ? Math.max(100, limit) : 1000,
           latest,
           cursor: slackCursor,
           inclusive: false, // Don't include the cursor message itself
         })
       );
+      // Slack returns the oldest replies first, even with `latest` set.
+      // Don't mistake a truncated first page for the end of the thread.
+      if (
+        singleNativePage &&
+        (result.has_more || result.response_metadata?.next_cursor)
+      ) {
+        return { messages: [] };
+      }
       const page = (result.messages || []) as SlackEvent[];
       // Keep the parent once, even if earlier pages were empty.
       const pageMessages = page.filter((message) => {

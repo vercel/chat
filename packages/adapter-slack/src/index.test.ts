@@ -8783,6 +8783,35 @@ describe("fetchMessages", () => {
     expect(exhausted.nextCursor).toBeUndefined();
   });
 
+  it.each([
+    { has_more: true },
+    { response_metadata: { next_cursor: "more" } },
+  ])("does not return the oldest replies or follow a cursor on a bounded read: %j", async (pagination) => {
+    const adapter = createSlackAdapter({
+      botToken: "xoxb-test-token",
+      signingSecret: secret,
+      logger: mockLogger,
+      botUserId: "U_BOT",
+    });
+    const replies = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      messages: [
+        { type: "message", user: "U1", text: "old", ts: "1000.000000" },
+      ],
+      ...pagination,
+    });
+    mockClientMethod(adapter, "conversations.replies", replies);
+    await adapter.initialize(
+      createMockChatInstance({ state: createMockState() })
+    );
+    const result = await adapter.fetchMessages("slack:C123:1000.000000", {
+      limit: 8,
+      singleNativePage: true,
+    });
+    expect(result.messages).toEqual([]);
+    expect(replies).toHaveBeenCalledOnce();
+  });
+
   it("continues through an empty Slack page with a next cursor", async () => {
     const adapter = createSlackAdapter({
       botToken: "xoxb-test-token",

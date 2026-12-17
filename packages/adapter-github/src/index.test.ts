@@ -2443,6 +2443,46 @@ describe("GitHubAdapter", () => {
       expect(result.messages[2].id).toBe("109");
     });
 
+    it("takes the latest comments when a bounded read fits in one native page", async () => {
+      const comments = [1, 2, 3].map((id) => ({
+        id,
+        body: `Comment ${id}`,
+        user: { id: 1, login: "user1", type: "User" },
+        created_at: `2024-01-0${id}T00:00:00Z`,
+        updated_at: `2024-01-0${id}T00:00:00Z`,
+        html_url: `https://github.com/acme/app/pull/42#issuecomment-${id}`,
+      }));
+      mockIssuesListComments.mockResolvedValueOnce({
+        data: comments,
+        headers: {},
+      });
+      const result = await adapter.fetchMessages("github:acme/app:42", {
+        limit: 2,
+        singleNativePage: true,
+      });
+      expect(mockIssuesListComments).toHaveBeenCalledWith(
+        expect.objectContaining({ per_page: 100 })
+      );
+      expect(result.messages.map((message) => message.id)).toEqual(["2", "3"]);
+    });
+
+    it("omits incomplete oldest-first pages for bounded reads", async () => {
+      const page = {
+        data: [{ id: 200 }],
+        headers: {
+          link: '<https://api.github.com/example?page=2>; rel="next"',
+        },
+      };
+      mockIssuesListComments.mockResolvedValueOnce(page);
+      mockPullsListReviewComments.mockResolvedValueOnce(page);
+      for (const id of ["github:acme/app:42", "github:acme/app:42:rc:200"]) {
+        const result = await adapter.fetchMessages(id, {
+          singleNativePage: true,
+        });
+        expect(result.messages).toEqual([]);
+      }
+    });
+
     it("should respect forward direction with limit", async () => {
       const manyComments = Array.from({ length: 10 }, (_, i) => ({
         id: 100 + i,

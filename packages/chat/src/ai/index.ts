@@ -117,6 +117,7 @@ export function createChatTools({
 /** The shape of the object returned by {@link createChatTools}. */
 export type ChatTools = ReturnType<typeof createChatTools>;
 
+export { type DecideOptions, type DecisionFilter, decide } from "./decide";
 export {
   type AiAssistantMessage,
   type AiFilePart,

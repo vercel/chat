@@ -17,7 +17,7 @@
     "@chat-adapter/state-redis": "workspace:*",
     "@chat-adapter/web": "workspace:*",
     "@opentelemetry/api": "^1.9.0",
-    "ai": "^7.0.0",
+    "ai": "^7.1.4",
     "chat": "workspace:*",
     "evlog": "^2.39.0",
     "h3": "1.15.11",

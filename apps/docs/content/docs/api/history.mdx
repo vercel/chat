@@ -213,6 +213,10 @@ Fetches messages from a thread. Delegates to `adapter.fetchMessages`. On adapter
       description: '"backward" (newest first, default) or "forward" (oldest first).',
       type: '"backward" | "forward" | undefined',
     },
+    singleNativePage: {
+      description: 'Ask the adapter not to follow platform pagination links for a backward thread read. On platforms that return the oldest replies first, the adapter may return an empty page rather than stale history. Support depends on the adapter.',
+      type: 'boolean | undefined',
+    },
   }}
 />
 

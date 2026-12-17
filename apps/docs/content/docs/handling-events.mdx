@@ -20,7 +20,9 @@ When a message arrives, the SDK evaluates handlers in this order:
 1. Direct messages: if the thread is a DM and any `onDirectMessage` handlers are registered, they fire before `onSubscribedMessage`, `onNewMention`, and pattern handlers.
 2. Subscribed threads: if the thread is subscribed, `onSubscribedMessage` fires and no other message handler runs. DMs reach this step only when no `onDirectMessage` handlers are registered.
 3. Mentions: if the bot is @-mentioned in an unsubscribed thread, `onNewMention` fires. For backward compatibility, unsubscribed DMs are treated as mentions when no `onDirectMessage` handler is registered.
-4. Pattern routing: `onNewMessage` handlers run one after another in registration order. Regex handlers fire when their pattern matches the message text. Handlers registered without a pattern fire for every message that reaches this step, including messages with empty text.
+4. Pattern routing: `onNewMessage` handlers run one after another in registration order. Regex handlers fire when their pattern matches the message text. A handler registered on its own receives every message that reaches this step, including messages with empty text.
+
+After routing, Chat SDK checks each handler's optional [`filter`](/docs/api/chat#message-filters). Returning `false` skips only that handler. For example, a [decision filter](/docs/ai/decision-filters) can skip replies to conversations between other people without unsubscribing your bot.
 
 Reactions, slash commands, actions, and modals have their own dedicated routing and are not affected by subscription state.
 

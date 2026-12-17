@@ -31,7 +31,7 @@
     "@tailwindcss/postcss": "^4.1.18",
     "@vercel/connect": "^0.3.0",
     "@vercel/oidc": "5.0.1",
-    "ai": "^7.0.0",
+    "ai": "^7.1.4",
     "chat": "workspace:*",
     "evlog": "^2.39.0",
     "next": "^16.4.6",

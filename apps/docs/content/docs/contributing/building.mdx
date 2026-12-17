@@ -521,6 +521,10 @@ async removeReaction(
 
 `fetchMessages` should return messages in chronological order (oldest first). The `nextCursor` enables pagination.
 
+For backward reads with [`singleNativePage`](/docs/api/history#fetchoptions), avoid following platform pagination links. If the API returns the oldest messages first and the results span multiple pages, return an empty page rather than stale history.
+
+If a thread can mix audiences, such as private replies and group email, set `readonly hasMixedThreadHistory = true` on your adapter. [Decision filters](/docs/ai/decision-filters#choose-which-messages-to-include) then use only the current message unless the application supplies its own history.
+
 ```typescript title="src/adapter.ts" lineNumbers
 async fetchMessages(
   threadId: string,
