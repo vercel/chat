@@ -1,0 +1,111 @@
+---
+title: Decision filters
+description: Use a decision model to choose when your bot replies, subscribes to a thread, or stops following it.
+type: guide
+prerequisites:
+  - /docs/usage
+related:
+  - /docs/handling-events
+  - /docs/api/chat
+  - /docs/api/thread
+---
+
+When your bot subscribes to a thread, it can receive replies meant for someone else. Use `decide.shouldRespond()` from `chat/ai` to skip the reply handler for side conversations and acknowledgments.
+
+## Set up the decision model
+
+In your [bot project](/docs/usage), install AI SDK 7 and Zod. Decision filters require [`experimental_decide`](https://vercel.com/docs/ai-gateway/getting-started/decision), available in `ai` starting with 7.0.128.
+
+<PackageInstall package="ai@^7.1.4 zod" />
+
+The default model is [Gemini Decision 2](https://vercel.com/ai-gateway/models/google/gemini-decision-2) (`google/gemini-decision-2`). For local development, set `AI_GATEWAY_API_KEY` in your server environment. On Vercel, the AI SDK [authenticates with your project's OIDC token](https://vercel.com/docs/ai-gateway/authentication-and-byok) when you omit the key.
+
+## Filter replies
+
+Add this handler to a bot that already subscribes to threads. Chat SDK checks the filter before calling `generateText`, so the reply model only runs when the filter returns `true`.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { generateText } from "ai";
+import { decide } from "chat/ai";
+
+bot.onSubscribedMessage(
+  { filter: decide.shouldRespond() },
+  async (thread, message) => {
+    const { text } = await generateText({
+      model: "openai/gpt-6-astra",
+      prompt: message.text,
+    });
+    await thread.post(text);
+  }
+);
+```
+
+By default, `shouldRespond()` accepts direct messages and explicit @-mentions of your bot without fetching history or calling the decision model. This includes mentions in [messages grouped into the same turn](/docs/concurrency#messagecontext). Custom `instructions` disable this shortcut. No other decision helper uses it.
+
+You can pass `{ filter }` before the handler on `onNewMention`, `onSubscribedMessage`, `onNewMessage`, and `onDirectMessage`. For rules you can express in code, use a [custom message filter](/docs/api/chat#message-filters) without a model.
+
+## Decide when to follow a thread
+
+Each helper returns an async function with the signature `(thread, message, context?) => Promise<boolean>`. Call it directly when you want to make a decision inside a handler. The helpers don't change subscriptions. Call `thread.subscribe()` or `thread.unsubscribe()` to change which [handler receives future messages](/docs/handling-events#how-routing-works).
+
+`shouldSubscribe()` favors ongoing tasks over one-off requests. `shouldUnsubscribe()` checks whether someone asked the bot to leave or the conversation clearly ended. A side conversation alone isn't a reason to stop listening.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { decide } from "chat/ai";
+
+const shouldSubscribe = decide.shouldSubscribe();
+const shouldUnsubscribe = decide.shouldUnsubscribe();
+
+bot.onNewMention(async (thread, message, context) => {
+  const follow = await shouldSubscribe(thread, message, context);
+  if (follow) {
+    await thread.subscribe();
+  }
+  await thread.post(
+    follow ? "I'll follow this thread." : "Mention me for follow-ups."
+  );
+});
+
+bot.onSubscribedMessage({ filter: shouldUnsubscribe }, async (thread) => {
+  await thread.unsubscribe();
+});
+```
+
+## Ask your own question
+
+Pass a yes-or-no question to `decide()` when the built-in decisions don't fit. For example, respond to requests for deployment help even when nobody mentions your bot:
+
+```typescript title="lib/bot.ts" lineNumbers
+import { decide } from "chat/ai";
+
+const needsDeployHelp = decide("Is someone asking how to deploy this project?", {
+  model: "typesafe-ai/jev",
+});
+
+bot.onNewMessage({ filter: needsDeployHelp }, async (thread) => {
+  await thread.post("Push to the main branch to deploy this project.");
+});
+```
+
+## Choose a different model
+
+To switch models, pass an AI Gateway decision model ID such as [Jev](https://vercel.com/ai-gateway/models/typesafe-ai/jev) (`typesafe-ai/jev`) or [GPT-6 Luna Decisions](https://vercel.com/ai-gateway/models/openai/gpt-6-luna-decisions) (`openai/gpt-6-luna-decisions`).
+
+All four helpers accept the same [options](/docs/ai/types#decideoptions). For example, use a different model for `shouldRespond` and narrow its criteria with `instructions`:
+
+```typescript
+import { decide } from "chat/ai";
+
+const filter = decide.shouldRespond({
+  model: "openai/gpt-6-luna-decisions",
+  instructions: "Only respond to questions about deploying this project.",
+});
+```
+
+## Context and failures
+
+Each decision that needs inference makes its own model call. Chat SDK sends the bot's username, DM and mention flags, speaker labels, and text from up to 8 recent messages, including the incoming message. It limits each message to 2,000 characters and doesn't download attachments. The model's answer passes the filter only if the probability of "yes" is greater than `0.5`.
+
+If fetching history or calling the model fails, the filter returns `false`. Pass an `onError` callback to handle failures yourself. Chat SDK awaits the callback and propagates any error it throws. Otherwise, Chat SDK logs a generic warning. Aborted turns return `false` without reporting an error.
+
+An empty question throws when you create the filter. Chat SDK checks for the AI SDK decision API only when a decision needs the model. If your version lacks `experimental_decide`, the filter throws on the first message that needs inference, not on a DM or mention that takes the `shouldRespond()` shortcut.

@@ -1,6 +1,6 @@
 ---
 title: Overview
-description: AI utilities that ship with Chat SDK, including agent tools, message conversion, and supporting types.
+description: AI utilities that ship with Chat SDK, including agent tools, decision filters, message conversion, and supporting types.
 type: overview
 ---
 
@@ -15,7 +15,7 @@ Chat SDK provides tools and message converters for the [AI SDK](https://ai-sdk.d
 <PackageInstall package="ai zod" />
 
 ```ts
-import { createChatTools, toAiMessages } from "chat/ai";
+import { createChatTools, decide, toAiMessages } from "chat/ai";
 ```
   </CodeBlockTab>
   <CodeBlockTab value="tanstack-ai">
@@ -34,6 +34,7 @@ The TanStack AI examples use [AI Gateway](/docs/ai/tanstack-ai#install). `create
 | Page | What it gives you |
 |---|---|
 | [AI SDK Tools](/docs/ai/ai-sdk-tools) | `createChatTools` and standalone tool factories that let an agent post messages, send DMs, react, edit, delete, and manage subscriptions across every adapter your `Chat` instance has registered. Write tools and `getUser` require approval by default, and presets limit which tools the agent gets. |
+| [Decision filters](/docs/ai/decision-filters) | Use `decide` to check whether your bot should reply, follow a thread, or stop following it. |
 | [`toAiMessages`](/docs/ai/to-ai-messages) | Convert Chat SDK [`Message[]`](/docs/api/message) into the `{ role, content }[]` shape expected by AI SDK calls. Handles role mapping, attachments, links, sorting, and optional per-message transforms. |
 | [TanStack AI](/docs/ai/tanstack-ai) | `toTanStackMessages` and `createTanStackTools` from `chat/ai/tanstack`: the same history conversion and tools, shaped for `chat()` from `@tanstack/ai`, plus serving a TanStack AI browser chat through the Web adapter. No runtime dependency on `@tanstack/ai`. |
 | [Types](/docs/ai/types) | Reference for the types exported from `chat/ai`: agent message shapes, tool option contracts, presets, approval config, and the binding type that ties tools to your `Chat` instance. |

@@ -1032,8 +1032,8 @@ importers:
         specifier: ^25.3.2
         version: 25.3.2
       ai:
-        specifier: ^7.0.0
-        version: 7.0.17(zod@4.6.5)
+        specifier: ^7.1.4
+        version: 7.1.4(zod@4.6.5)
       es-module-lexer:
         specifier: ^2.3.0
         version: 2.3.0

@@ -75,7 +75,9 @@ import type {
   MessageContext,
   MessageDeletedEvent,
   MessageDeletedHandler,
+  MessageFilter,
   MessageHandler,
+  MessageHandlerOptions,
   MessageUpdatedHandler,
   ModalCloseEvent,
   ModalCloseHandler,
@@ -181,9 +183,17 @@ interface StoredModalContext {
   thread?: SerializedThread;
 }
 
-interface MessagePattern<TState = Record<string, unknown>> {
+interface MessageRegistration<TState> {
+  filter?: MessageFilter<TState>;
   handler: MessageHandler<TState>;
   pattern?: RegExp;
+}
+
+function patternLabel<TState>({
+  pattern,
+  filter,
+}: MessageRegistration<TState>) {
+  return pattern?.toString() ?? (filter ? "filtered" : "unfiltered");
 }
 
 /** Filter can be EmojiValue objects, emoji names, or raw emoji formats */
@@ -350,12 +360,12 @@ export class Chat<
   >();
   private readonly _lockScope: ChatConfig["lockScope"];
 
-  private readonly mentionHandlers: MentionHandler<TState>[] = [];
-  private readonly directMessageHandlers: DirectMessageHandler<TState>[] = [];
-  private readonly messagePatterns: MessagePattern<TState>[] = [];
+  private readonly mentionHandlers: MessageRegistration<TState>[] = [];
+  private readonly directMessageHandlers: MessageRegistration<TState>[] = [];
+  private readonly messagePatterns: MessageRegistration<TState>[] = [];
   private readonly messageUpdatedHandlers: MessageUpdatedHandler<TState>[] = [];
   private readonly messageDeletedHandlers: MessageDeletedHandler[] = [];
-  private readonly subscribedMessageHandlers: SubscribedMessageHandler<TState>[] =
+  private readonly subscribedMessageHandlers: MessageRegistration<TState>[] =
     [];
   private readonly reactionHandlers: ReactionPattern[] = [];
   private readonly actionHandlers: ActionPattern[] = [];
@@ -647,6 +657,46 @@ export class Chat<
     await this.ensureInitialized();
   }
 
+  private resolveMessageHandler<
+    H extends MessageHandler<TState> | DirectMessageHandler<TState>,
+  >(
+    name: string,
+    optionsOrHandler: MessageHandlerOptions<TState> | H,
+    handler?: H
+  ): { filter?: MessageFilter<TState>; handler: H } {
+    if (typeof optionsOrHandler === "function") {
+      if (handler !== undefined) {
+        throw new ChatError(
+          `${name} received a handler followed by an extra argument. Pass the handler last.`,
+          "INVALID_PATTERN"
+        );
+      }
+      return { handler: optionsOrHandler };
+    }
+    if (
+      Array.isArray(optionsOrHandler) ||
+      typeof optionsOrHandler?.filter !== "function"
+    ) {
+      throw new ChatError(
+        `Invalid first argument to ${name}. To filter messages, use ${name}({ filter }, handler) with a filter function.`,
+        "INVALID_PATTERN"
+      );
+    }
+    if (typeof handler !== "function") {
+      throw new ChatError(
+        `${name}({ filter }, handler) requires a handler function, received ${typeof handler}`,
+        "INVALID_HANDLER"
+      );
+    }
+    return { filter: optionsOrHandler.filter, handler };
+  }
+
+  /** Register a handler for new mentions that pass the filter. */
+  onNewMention(
+    options: MessageHandlerOptions<TState>,
+    handler: MentionHandler<TState>
+  ): void;
+
   /**
    * Register a handler for new @-mentions of the bot.
    *
@@ -673,10 +723,26 @@ export class Chat<
    * });
    * ```
    */
-  onNewMention(handler: MentionHandler<TState>): void {
-    this.mentionHandlers.push(handler);
+  onNewMention(handler: MentionHandler<TState>): void;
+  onNewMention(
+    optionsOrHandler: MessageHandlerOptions<TState> | MentionHandler<TState>,
+    handler?: MentionHandler<TState>
+  ): void {
+    this.mentionHandlers.push(
+      this.resolveMessageHandler("onNewMention", optionsOrHandler, handler)
+    );
     this.logger.debug("Registered mention handler");
   }
+
+  /**
+   * Register a handler for direct messages that pass the filter.
+   * The filter receives context as its third argument. The handler receives
+   * the channel third and context fourth. Skipped DMs stay on this route.
+   */
+  onDirectMessage(
+    options: MessageHandlerOptions<TState>,
+    handler: DirectMessageHandler<TState>
+  ): void;
 
   /**
    * Register a handler for direct messages.
@@ -699,8 +765,23 @@ export class Chat<
    * });
    * ```
    */
-  onDirectMessage(handler: DirectMessageHandler<TState>): void {
-    this.directMessageHandlers.push(handler);
+  onDirectMessage(handler: DirectMessageHandler<TState>): void;
+  onDirectMessage(
+    optionsOrHandler:
+      | MessageHandlerOptions<TState>
+      | DirectMessageHandler<TState>,
+    handler?: DirectMessageHandler<TState>
+  ): void {
+    const { filter, handler: handle } = this.resolveMessageHandler(
+      "onDirectMessage",
+      optionsOrHandler,
+      handler
+    );
+    this.directMessageHandlers.push({
+      filter,
+      handler: (thread, message, context) =>
+        handle(thread, message, thread.channel, context),
+    });
     this.logger.debug("Registered direct message handler");
   }
 
@@ -717,10 +798,11 @@ export class Chat<
   onNewMessage(handler: MessageHandler<TState>): void;
 
   /**
-   * Register a handler for messages matching a regex pattern.
+   * Register a handler for messages that reach pattern routing and match a
+   * regular expression or pass a filter.
    *
-   * @param pattern - Regular expression to match against message text
-   * @param handler - Handler called when pattern matches
+   * @param patternOrOptions - Regular expression to match against message text or a filter to run before the handler
+   * @param handler - Handler to call for matching messages
    *
    * @example
    * ```typescript
@@ -728,45 +810,46 @@ export class Chat<
    * chat.onNewMessage(/^!help/, async (thread, message) => {
    *   await thread.post("Available commands: !help, !status, !ping");
    * });
+   *
+   * chat.onNewMessage(
+   *   { filter: (_, message) => message.attachments.length > 0 },
+   *   async (thread) => {
+   *     await thread.post("Thanks for the attachment!");
+   *   }
+   * );
    * ```
    */
-  onNewMessage(pattern: RegExp, handler: MessageHandler<TState>): void;
+  onNewMessage(
+    patternOrOptions: RegExp | MessageHandlerOptions<TState>,
+    handler: MessageHandler<TState>
+  ): void;
 
   onNewMessage(
-    patternOrHandler: RegExp | MessageHandler<TState>,
+    patternOrHandler:
+      | RegExp
+      | MessageHandlerOptions<TState>
+      | MessageHandler<TState>,
     handler?: MessageHandler<TState>
   ): void {
-    if (typeof patternOrHandler === "function") {
-      if (handler !== undefined) {
+    let registration: MessageRegistration<TState>;
+    if (patternOrHandler instanceof RegExp) {
+      if (typeof handler !== "function") {
         throw new ChatError(
-          "onNewMessage received a handler as its first argument and an extra second argument. Pass the pattern first: onNewMessage(pattern, handler), or only a handler: onNewMessage(handler).",
-          "INVALID_PATTERN"
+          `onNewMessage(pattern, handler) requires a handler function, received ${typeof handler}`,
+          "INVALID_HANDLER"
         );
       }
-      this.messagePatterns.push({ handler: patternOrHandler });
-      this.logger.debug("Registered message pattern handler", {
-        pattern: "unfiltered",
-      });
-      return;
-    }
-
-    if (!(patternOrHandler instanceof RegExp)) {
-      throw new ChatError(
-        `onNewMessage expects a RegExp or a handler function as its first argument, received ${typeof patternOrHandler}`,
-        "INVALID_PATTERN"
+      registration = { pattern: patternOrHandler, handler };
+    } else {
+      registration = this.resolveMessageHandler(
+        "onNewMessage",
+        patternOrHandler,
+        handler
       );
     }
-
-    if (typeof handler !== "function") {
-      throw new ChatError(
-        `onNewMessage(pattern, handler) requires a handler function, received ${typeof handler}`,
-        "INVALID_HANDLER"
-      );
-    }
-
-    this.messagePatterns.push({ pattern: patternOrHandler, handler });
+    this.messagePatterns.push(registration);
     this.logger.debug("Registered message pattern handler", {
-      pattern: patternOrHandler.toString(),
+      pattern: patternLabel(registration),
     });
   }
 
@@ -792,6 +875,12 @@ export class Chat<
     this.logger.debug("Registered message deleted handler");
   }
 
+  /** Register a handler for messages in subscribed threads that pass the filter. */
+  onSubscribedMessage(
+    options: MessageHandlerOptions<TState>,
+    handler: SubscribedMessageHandler<TState>
+  ): void;
+
   /**
    * Register a handler for messages in subscribed threads.
    *
@@ -815,8 +904,20 @@ export class Chat<
    * });
    * ```
    */
-  onSubscribedMessage(handler: SubscribedMessageHandler<TState>): void {
-    this.subscribedMessageHandlers.push(handler);
+  onSubscribedMessage(handler: SubscribedMessageHandler<TState>): void;
+  onSubscribedMessage(
+    optionsOrHandler:
+      | MessageHandlerOptions<TState>
+      | SubscribedMessageHandler<TState>,
+    handler?: SubscribedMessageHandler<TState>
+  ): void {
+    this.subscribedMessageHandlers.push(
+      this.resolveMessageHandler(
+        "onSubscribedMessage",
+        optionsOrHandler,
+        handler
+      )
+    );
     this.logger.debug("Registered subscribed message handler");
   }
 
@@ -3858,13 +3959,13 @@ export class Chat<
         threadId,
         handlerCount: this.directMessageHandlers.length,
       });
-      const channel = thread.channel;
-      for (const handler of this.directMessageHandlers) {
-        await this.traceHandler("onDirectMessage", adapter, () =>
-          handler(thread, message, channel, context)
-        );
-      }
-      return true;
+      return this.runHandlers(
+        "onDirectMessage",
+        this.directMessageHandlers,
+        thread,
+        message,
+        context
+      );
     }
 
     // Backward compat: treat DMs as mentions when no DM handlers registered.
@@ -3880,14 +3981,13 @@ export class Chat<
         threadId,
         handlerCount: this.subscribedMessageHandlers.length,
       });
-      await this.runHandlers(
+      return this.runHandlers(
         "onSubscribedMessage",
         this.subscribedMessageHandlers,
         thread,
         message,
         context
       );
-      return this.subscribedMessageHandlers.length > 0;
     }
 
     // Check for @-mention of bot
@@ -3896,55 +3996,35 @@ export class Chat<
         threadId,
         text: message.text.slice(0, 100),
       });
-      await this.runHandlers(
+      return this.runHandlers(
         "onNewMention",
         this.mentionHandlers,
         thread,
         message,
         context
       );
-      return this.mentionHandlers.length > 0;
     }
 
     // Check message patterns
     this.logger.debug("Checking message patterns", {
       patternCount: this.messagePatterns.length,
-      patterns: this.messagePatterns.map(
-        (p) => p.pattern?.toString() ?? "unfiltered"
-      ),
+      patterns: this.messagePatterns.map(patternLabel),
       messageText: message.text,
     });
-    let matchedPattern = false;
-    for (const { pattern, handler } of this.messagePatterns) {
-      if (pattern?.global || pattern?.sticky) {
-        pattern.lastIndex = 0;
-      }
-      const matches = !pattern || pattern.test(message.text);
-      const patternLabel = pattern?.toString() ?? "unfiltered";
-      this.logger.debug("Pattern test", {
-        pattern: patternLabel,
-        text: message.text,
-        matches,
-      });
-      if (matches) {
-        this.logger.debug("Message matched pattern - calling handler", {
-          pattern: patternLabel,
-        });
-        matchedPattern = true;
-        await this.traceHandler("onNewMessage", adapter, () =>
-          handler(thread, message, context)
-        );
-      }
-    }
-
-    // Log if no handlers matched
-    if (!matchedPattern) {
+    const matched = await this.runHandlers(
+      "onNewMessage",
+      this.messagePatterns,
+      thread,
+      message,
+      context
+    );
+    if (!matched) {
       this.logger.debug("No handlers matched message", {
         threadId,
         text: message.text.slice(0, 100),
       });
     }
-    return matchedPattern;
+    return matched;
   }
 
   private setMentionFlags(
@@ -4178,22 +4258,40 @@ export class Chat<
   }
 
   private async runHandlers(
-    name: "onSubscribedMessage" | "onNewMention",
-    handlers: Array<
-      (
-        thread: Thread<TState>,
-        message: Message,
-        context?: MessageContext
-      ) => void | Promise<void>
-    >,
+    name:
+      | "onDirectMessage"
+      | "onSubscribedMessage"
+      | "onNewMention"
+      | "onNewMessage",
+    handlers: MessageRegistration<TState>[],
     thread: Thread<TState>,
     message: Message,
     context?: MessageContext
-  ): Promise<void> {
-    for (const handler of handlers) {
+  ): Promise<boolean> {
+    let matched = false;
+    for (const registration of handlers) {
+      const { filter, handler, pattern } = registration;
+      if (pattern?.global || pattern?.sticky) {
+        pattern.lastIndex = 0;
+      }
+      const matches = filter
+        ? await filter(thread, message, context)
+        : !pattern || pattern.test(message.text);
+      if (name === "onNewMessage") {
+        this.logger.debug("Pattern test", {
+          pattern: patternLabel(registration),
+          text: message.text,
+          matches,
+        });
+      }
+      if (!matches) {
+        continue;
+      }
+      matched = true;
       await this.traceHandler(name, thread.adapter, () =>
         handler(thread, message, context)
       );
     }
+    return matched;
   }
 }

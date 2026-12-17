@@ -2032,6 +2032,23 @@ export interface FileUpload {
 // =============================================================================
 
 /**
+ * Decide whether to run one handler after Chat routes a message.
+ * Return `false` to skip that handler without changing the route or skipping
+ * other handlers. For direct messages, read the channel from `thread.channel`.
+ */
+export type MessageFilter<TState = Record<string, unknown>> = (
+  thread: Thread<TState>,
+  message: Message,
+  context?: MessageContext
+) => boolean | Promise<boolean>;
+
+/** Options for registering a filtered message handler. */
+export interface MessageHandlerOptions<TState = Record<string, unknown>> {
+  /** Chat awaits this filter immediately before running the handler. */
+  filter: MessageFilter<TState>;
+}
+
+/**
  * Handler for new @-mentions of the bot.
  *
  * **Important**: This handler is ONLY called for mentions in **unsubscribed** threads.
@@ -2066,10 +2083,10 @@ export type MentionHandler<TState = Record<string, unknown>> = (
 /**
  * Handler for direct messages (1:1 conversations with the bot).
  *
- * Registered via `chat.onDirectMessage(handler)`. Called for every message
- * received in a DM thread when at least one direct message handler is
- * registered. Direct message handlers run before `onSubscribedMessage`,
- * `onNewMention`, and pattern handlers.
+ * Register with `chat.onDirectMessage(handler)` or
+ * `chat.onDirectMessage({ filter }, handler)`. When you register a direct
+ * message handler, DMs route only to direct message handlers, even if all
+ * filters return `false`.
  *
  * If no `onDirectMessage` handlers are registered, DMs continue through normal
  * routing. Unsubscribed DMs fall through to `onNewMention` for backward
@@ -2083,15 +2100,12 @@ export type DirectMessageHandler<TState = Record<string, unknown>> = (
 ) => void | Promise<void>;
 
 /**
- * Handler for messages reaching pattern routing, optionally filtered by a
- * regex pattern.
+ * Handler for messages that reach pattern routing.
  *
- * Registered via `chat.onNewMessage(handler)` or
- * `chat.onNewMessage(pattern, handler)`. Called when a message matches the
- * pattern in an unsubscribed, unmentioned, non-DM thread. The handler-only
- * form is unfiltered and receives every message reaching pattern routing,
- * including messages without text. All `onNewMessage` handlers run
- * sequentially in registration order.
+ * `chat.onNewMessage(handler)` receives every message that reaches this route,
+ * including messages without text. Use `chat.onNewMessage(pattern, handler)`
+ * to match text or `chat.onNewMessage({ filter }, handler)` to check the
+ * thread, message, or context. Handlers run sequentially in registration order.
  */
 export type MessageHandler<TState = Record<string, unknown>> = (
   thread: Thread<TState>,

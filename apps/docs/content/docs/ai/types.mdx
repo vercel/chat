@@ -5,6 +5,7 @@ type: reference
 related:
   - /docs/ai
   - /docs/ai/ai-sdk-tools
+  - /docs/ai/decision-filters
   - /docs/ai/to-ai-messages
 ---
 
@@ -20,6 +21,8 @@ import type {
   AiImagePart,
   AiFilePart,
   ToAiMessagesOptions,
+  DecideOptions,
+  DecisionFilter,
   ChatBinding,
   ChatTools,
   ChatToolName,
@@ -32,6 +35,30 @@ import type {
   ToolOverrides,
   ReadScope,
 } from "chat/ai";
+```
+
+## Decision filters
+
+### DecideOptions
+
+[`decide`](/docs/ai/decision-filters) accepts these options after the question. Pass them as the only argument to `decide.shouldRespond`, `decide.shouldSubscribe`, or `decide.shouldUnsubscribe`.
+
+| Option | Description |
+|---|---|
+| `instructions` | Additional criteria for the decision. Supplying instructions disables the `shouldRespond` shortcut for DMs and mentions. |
+| `model` | An AI SDK decision model instance or model ID. Defaults to `google/gemini-decision-2`. |
+| `onError` | A sync or async callback that receives the error (`unknown`) and replaces the default warning if fetching history or calling the model fails. |
+
+### DecisionFilter
+
+The function returned by `decide` and its presets. Use it as a [message filter](/docs/api/chat#message-filters) or call it directly.
+
+```typescript
+type DecisionFilter = (
+  thread: Thread<unknown>,
+  message: Message,
+  context?: MessageContext
+) => Promise<boolean>;
 ```
 
 ## Conversation messages
