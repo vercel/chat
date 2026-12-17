@@ -4,6 +4,7 @@ import type { Client as GraphClient } from "@microsoft/teams.graph";
 import { chats, shares, teams } from "@microsoft/teams.graph-endpoints";
 import type {
   Attachment,
+  Author,
   ChannelInfo,
   FetchOptions,
   FetchResult,
@@ -517,20 +518,7 @@ export class TeamsGraphReader {
                 this.extractTextFromGraphMessage(msg)
               ).formatted,
               raw: msg,
-              author: {
-                userId:
-                  msg.from?.user?.id || msg.from?.application?.id || "unknown",
-                userName:
-                  msg.from?.user?.displayName ||
-                  msg.from?.application?.displayName ||
-                  "unknown",
-                fullName:
-                  msg.from?.user?.displayName ||
-                  msg.from?.application?.displayName ||
-                  "unknown",
-                isBot: !!msg.from?.application,
-                isMe: this.isBotIdentity(msg.from),
-              },
+              author: this.authorFromGraph(msg.from),
               metadata: {
                 dateSent: msg.createdDateTime
                   ? new Date(msg.createdDateTime)
@@ -580,20 +568,7 @@ export class TeamsGraphReader {
                 this.extractTextFromGraphMessage(msg)
               ).formatted,
               raw: msg,
-              author: {
-                userId:
-                  msg.from?.user?.id || msg.from?.application?.id || "unknown",
-                userName:
-                  msg.from?.user?.displayName ||
-                  msg.from?.application?.displayName ||
-                  "unknown",
-                fullName:
-                  msg.from?.user?.displayName ||
-                  msg.from?.application?.displayName ||
-                  "unknown",
-                isBot: !!msg.from?.application,
-                isMe: this.isBotIdentity(msg.from),
-              },
+              author: this.authorFromGraph(msg.from),
               metadata: {
                 dateSent: msg.createdDateTime
                   ? new Date(msg.createdDateTime)
@@ -1009,6 +984,20 @@ export class TeamsGraphReader {
     });
   }
 
+  private authorFromGraph(from: GraphMessage["from"]): Author {
+    const userId = from?.user?.id || from?.application?.id || "unknown";
+    const displayName =
+      from?.user?.displayName || from?.application?.displayName || "unknown";
+    const isMe = this.isBotIdentity(from);
+    return {
+      userId,
+      userName: displayName,
+      fullName: displayName,
+      isBot: isMe || !!from?.application || userId.startsWith("28:"),
+      isMe,
+    };
+  }
+
   private mentionsBot({ mentions }: GraphMessage): boolean | undefined {
     if (!this.deps.botId && mentions?.length) {
       return;
@@ -1034,20 +1023,7 @@ export class TeamsGraphReader {
             this.extractTextFromGraphMessage(msg)
           ).formatted,
           raw: msg,
-          author: {
-            userId:
-              msg.from?.user?.id || msg.from?.application?.id || "unknown",
-            userName:
-              msg.from?.user?.displayName ||
-              msg.from?.application?.displayName ||
-              "unknown",
-            fullName:
-              msg.from?.user?.displayName ||
-              msg.from?.application?.displayName ||
-              "unknown",
-            isBot: !!msg.from?.application,
-            isMe: this.isBotIdentity(msg.from),
-          },
+          author: this.authorFromGraph(msg.from),
           metadata: {
             dateSent: msg.createdDateTime
               ? new Date(msg.createdDateTime)

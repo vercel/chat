@@ -370,7 +370,7 @@ describe("decide", () => {
   });
 
   it.each([
-    0, 500,
+    0, 500, 1000,
   ])("finds the trigger on page two when the live timestamp is %i ms ahead of stored deliveries", async (offset) => {
     const { thread, message, adapter } = setup();
     const live = createTestMessage(message.id, message.text, {
@@ -447,6 +447,41 @@ describe("decide", () => {
     ]);
   });
 
+  it.each([
+    8, 15, 16,
+  ])("excludes %i newer messages rounded to the trigger's second within a two-page budget", async (count) => {
+    const { thread, message, adapter } = setup();
+    const { model, doDecide } = mockDecision(1);
+    const storedTime = new Date("2026-12-16T12:00:00.000Z");
+    const live = createTestMessage(message.id, message.text, {
+      metadata: {
+        dateSent: new Date(storedTime.getTime() + 500),
+        edited: false,
+      },
+    });
+    const stored = Array.from({ length: count + 1 }, (_, index) =>
+      createTestMessage(
+        index === 0 ? message.id : `later-${index}`,
+        index === 0 ? message.text : `Later ${index}`,
+        { metadata: { dateSent: storedTime, edited: false } }
+      )
+    );
+    vi.mocked(adapter.fetchMessages)
+      .mockResolvedValueOnce({
+        messages: stored.slice(-8),
+        nextCursor: "older",
+      })
+      .mockResolvedValueOnce({
+        messages: stored.slice(-16, -8),
+        nextCursor: count === 16 ? "oldest" : undefined,
+      });
+    expect(await decide.shouldRespond({ model })(thread, live)).toBe(true);
+    expect(doDecide.mock.calls[0][0].state).toMatchObject([
+      { value: { history: [], current: { text: live.text } } },
+    ]);
+    expect(adapter.fetchMessages).toHaveBeenCalledTimes(2);
+  });
+
   it("does not chase an unbounded stream of ambiguous ties", async () => {
     const { thread, message, adapter } = setup();
     const { model, doDecide } = mockDecision(1);
@@ -461,13 +496,22 @@ describe("decide", () => {
     ]);
   });
 
-  it("excludes later messages when history lacks the current message", async () => {
+  it("keeps the previous second but drops ambiguous same-second history without the trigger ID", async () => {
     const { thread, message, adapter } = setup();
     const { model, doDecide } = mockDecision(1);
-    const now = message.metadata.dateSent.getTime();
+    const now = Date.parse("2026-12-16T12:00:00.500Z");
+    const live = createTestMessage(message.id, message.text, {
+      metadata: { dateSent: new Date(now), edited: false },
+    });
     vi.mocked(adapter.fetchMessages).mockResolvedValue({
       messages: [
         createTestMessage("before", "Earlier", {
+          metadata: { dateSent: new Date(now - 501), edited: false },
+        }),
+        createTestMessage("rounded", "Rounded down", {
+          metadata: { dateSent: new Date(now - 500), edited: false },
+        }),
+        createTestMessage("same-second", "Ambiguous", {
           metadata: { dateSent: new Date(now - 1), edited: false },
         }),
         createTestMessage("after", "Later", {
@@ -475,7 +519,7 @@ describe("decide", () => {
         }),
       ],
     });
-    await decide.shouldRespond({ model })(thread, message);
+    expect(await decide.shouldRespond({ model })(thread, live)).toBe(true);
     expect(doDecide.mock.calls[0][0].state).toMatchObject([
       { value: { history: [{ text: "Earlier" }] } },
     ]);

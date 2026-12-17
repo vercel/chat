@@ -722,18 +722,23 @@ describe("channel pagination", () => {
     const botUser = { user: { id: "TEST-APP" } };
     const prefixedUser = { user: { id: "28:test-app" } };
     const otherBot = { application: { id: "28:other-app" } };
+    const otherUser = { user: { id: "28:other-app" } };
     const user = { user: { id: "8:test-app" } };
     const empty = { user: { id: "" } };
     const reply = graphReplyMentions.value[2];
+    const self = { isBot: true, isMe: true };
+    const peerBot = { isBot: true, isMe: false };
+    const nonBot = { isBot: false, isMe: false };
     const cases = [
-      { from: bot, mentioned: otherBot, isMe: true, isMention: false },
-      { from: prefixedBot, mentioned: user, isMe: true, isMention: false },
-      { from: botUser, mentioned: empty, isMe: true, isMention: false },
-      { from: prefixedUser, mentioned: user, isMe: true, isMention: false },
-      { from: otherBot, mentioned: bot, isMe: false, isMention: true },
-      { from: user, mentioned: prefixedBot, isMe: false, isMention: true },
-      { from: empty, mentioned: botUser, isMe: false, isMention: true },
-      { from: user, mentioned: prefixedUser, isMe: false, isMention: true },
+      { from: bot, mentioned: otherBot, author: self, isMention: false },
+      { from: prefixedBot, mentioned: user, author: self, isMention: false },
+      { from: botUser, mentioned: empty, author: self, isMention: false },
+      { from: prefixedUser, mentioned: user, author: self, isMention: false },
+      { from: otherBot, mentioned: bot, author: peerBot, isMention: true },
+      { from: otherUser, mentioned: user, author: peerBot, isMention: false },
+      { from: user, mentioned: prefixedBot, author: nonBot, isMention: true },
+      { from: empty, mentioned: botUser, author: nonBot, isMention: true },
+      { from: user, mentioned: prefixedUser, author: nonBot, isMention: true },
     ];
     const value = cases.map(({ from, mentioned }, index) => ({
       ...root(index + 1, index + 1),
@@ -746,20 +751,26 @@ describe("channel pagination", () => {
       direction: "forward",
     });
     const { threads } = await reader.listThreads(id);
-    const expected = cases.map(({ isMe, isMention }) => ({
-      author: { isMe },
+    const expected = cases.map(({ author, isMention }) => ({
+      author,
       isMention,
     }));
     expect(messages).toMatchObject(expected);
     expect(threads.map((thread) => thread.rootMessage)).toMatchObject(expected);
   });
 
-  it("does not treat an empty application ID as the unconfigured bot", async () => {
+  it("recognizes bots without matching self when the bot ID is empty", async () => {
     const { reader, graph } = fixture("");
-    const value = [{ ...roots[0], from: { application: { id: "" } } }];
+    const value = [
+      { ...roots[0], from: { application: { id: "" } } },
+      { ...roots[1], from: { user: { id: "28:other-app" } } },
+    ];
     graph.call.mockResolvedValue({ value });
     const { messages } = await reader.fetchChannelMessages(channelId);
-    expect(messages[0].author.isMe).toBe(false);
+    expect(messages).toMatchObject([
+      { author: { isBot: true, isMe: false } },
+      { author: { isBot: true, isMe: false } },
+    ]);
   });
 
   it("uses edit timestamps instead of modification timestamps in channel history", async () => {

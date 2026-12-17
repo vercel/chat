@@ -36,6 +36,10 @@ async function readWindow(
 ): Promise<HistoryWindow> {
   const source = thread.iterateMessages?.(BUDGET) ?? thread.messages;
   const earlier = new Map<string, Message>();
+  // History can round a later delivery down to the start of the same second.
+  // Only an ID match establishes the order within that second.
+  const fallbackCutoff =
+    Math.floor(message.metadata.dateSent.getTime() / 1000) * 1000;
   let trigger: Message | undefined;
   let scanned = 0;
   for await (const entry of source) {
@@ -47,11 +51,8 @@ async function readWindow(
       }
     } else if (
       earlier.size < MAX_HISTORY &&
-      (trigger || entry.metadata.dateSent < message.metadata.dateSent)
+      (trigger || entry.metadata.dateSent.getTime() < fallbackCutoff)
     ) {
-      // Once we find the ID, trust history order over timestamps. Some
-      // platforms round incoming messages to seconds but not our replies.
-      // With no ID, even a tied timestamp could be a later handler's reply.
       earlier.set(entry.id, entry);
     }
     // A full timestamp fallback is provisional until we find the incoming ID.

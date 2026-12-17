@@ -123,7 +123,9 @@ const isBug = decide("Is the sender reporting a bug?", {
 });
 ```
 
-Filters on the same turn share the first automatic history read. Chat SDK requests up to two pages of 8 messages to locate the incoming message and its predecessors. Platform page sizes vary. If the adapter can't reach the latest replies in one platform page, it may omit history rather than send stale messages. Each decision that needs inference still makes its own model call.
+Filters on the same turn share the first automatic history read. Chat SDK requests up to two pages of 8 messages to locate the incoming message and its predecessors. If it can't find the incoming message by ID, it only includes fetched messages from earlier seconds. This avoids treating a later reply as earlier when a platform rounds timestamps.
+
+Platform page sizes vary. If the adapter can't reach the latest replies in one platform page, it may omit history rather than send stale messages. Each decision that needs inference still makes its own model call.
 
 ## Results and failures
 
