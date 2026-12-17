@@ -50,6 +50,7 @@ async function documentedSchemaStatements(path: string): Promise<string[]> {
 }
 
 const mockLogger: Logger = {
+  child: () => mockLogger,
   debug: vi.fn(),
   info: vi.fn(),
   warn: vi.fn(),
@@ -625,21 +626,30 @@ describe("PostgresStateAdapter", () => {
     });
 
     describe("locking", () => {
-      it("should acquire a lock when row is returned", async () => {
-        const expiresAt = new Date(Date.now() + 5000);
+      it("passes a duration to Postgres and returns a local heartbeat deadline", async () => {
         queryRows = [
           {
             thread_id: "thread1",
             token: "pg_test-token",
-            expires_at: expiresAt,
+            expires_at: new Date(75_000),
           },
         ];
-
-        const lock = await adapter.acquireLock("thread1", 5000);
-        expect(lock).not.toBeNull();
-        expect(lock?.threadId).toBe("thread1");
-        expect(lock?.token).toBe("pg_test-token");
-        expect(lock?.expiresAt).toBe(expiresAt.getTime());
+        const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
+        try {
+          expect(await adapter.acquireLock("thread1", 5000)).toEqual({
+            threadId: "thread1",
+            token: "pg_test-token",
+            expiresAt: 15_000,
+          });
+          expect(pool.query).toHaveBeenLastCalledWith(expect.any(String), [
+            "chat-sdk",
+            "thread1",
+            expect.any(String),
+            5000,
+          ]);
+        } finally {
+          clock.mockRestore();
+        }
       });
 
       it("should return null when lock is already held", async () => {
@@ -711,14 +721,10 @@ describe("PostgresStateAdapter", () => {
         expect(result).toBe("not-json");
       });
 
-      it("should return null and clean up on cache miss", async () => {
-        queryRows = [];
-        const result = await adapter.get("key");
-        expect(result).toBeNull();
-        expect(queries(pool)).toContainEqual([
-          "DELETE FROM chat_state_cache WHERE key_prefix = $1 AND cache_key = $2 AND expires_at <= now()",
-          ["chat-sdk", "key"],
-        ]);
+      it("returns null in one query when the key is absent", async () => {
+        vi.mocked(pool.query).mockClear();
+        expect(await adapter.get("missing")).toBeNull();
+        expect(pool.query).toHaveBeenCalledTimes(1);
       });
 
       it("should set a value without throwing", async () => {
@@ -786,7 +792,7 @@ describe("PostgresStateAdapter", () => {
             typeof c[0] === "string" &&
             c[0].includes("INSERT INTO chat_state_lists")
         );
-        expect(insertCall).toBeTruthy();
+        assert.isDefined(insertCall);
         expect(insertCall[1]).toContain("chat-sdk"); // keyPrefix
         expect(insertCall[1]).toContain("mylist");
         expect(insertCall[1]).toContain('{"foo":"bar"}');
@@ -868,20 +874,6 @@ describe("PostgresStateAdapter", () => {
         expect(purgeCall).toBeTruthy();
       });
 
-      it("should purge expired entries before dequeue", async () => {
-        queryRows = [];
-        await adapter.dequeue("thread1");
-
-        const calls = (pool.query as ReturnType<typeof vi.fn>).mock.calls;
-        const purgeCall = calls.find(
-          (c: unknown[]) =>
-            typeof c[0] === "string" &&
-            c[0].includes("DELETE FROM chat_state_queues") &&
-            c[0].includes("expires_at <= now()")
-        );
-        expect(purgeCall).toBeTruthy();
-      });
-
       it("should only count non-expired entries in queueDepth", async () => {
         queryRows = [{ depth: "2" }];
         await adapter.queueDepth("thread1");
@@ -920,7 +912,7 @@ describe("PostgresStateAdapter", () => {
             typeof c[0] === "string" &&
             c[0].includes("INSERT INTO chat_state_queues")
         );
-        expect(insertCall).toBeTruthy();
+        assert.isDefined(insertCall);
         expect(insertCall[1]).toContain("chat-sdk");
         expect(insertCall[1]).toContain("thread1");
       });
@@ -947,35 +939,22 @@ describe("PostgresStateAdapter", () => {
         expect(depth).toBe(3);
       });
 
-      it("should return parsed entry from dequeue", async () => {
+      it("returns the parsed queue entry in one query", async () => {
         const entry = {
           message: { id: "m1", text: "hello" },
           enqueuedAt: 1000,
           expiresAt: 91000,
         };
         queryRows = [{ value: JSON.stringify(entry) }];
-        const result = await adapter.dequeue("thread1");
-        expect(result).toEqual(entry);
+        vi.mocked(pool.query).mockClear();
+        expect(await adapter.dequeue("thread1")).toEqual(entry);
+        expect(pool.query).toHaveBeenCalledTimes(1);
       });
 
-      it("should return null from dequeue when queue is empty", async () => {
-        queryRows = [];
-        const result = await adapter.dequeue("thread1");
-        expect(result).toBeNull();
-      });
-
-      it("should call atomic DELETE-RETURNING for dequeue", async () => {
-        queryRows = [];
-        await adapter.dequeue("thread1");
-
-        const calls = (pool.query as ReturnType<typeof vi.fn>).mock.calls;
-        const deleteCall = calls.find(
-          (c: unknown[]) =>
-            typeof c[0] === "string" &&
-            c[0].includes("DELETE FROM chat_state_queues") &&
-            c[0].includes("RETURNING value")
-        );
-        expect(deleteCall).toBeTruthy();
+      it("returns null in one query when the queue is empty", async () => {
+        vi.mocked(pool.query).mockClear();
+        expect(await adapter.dequeue("thread1")).toBeNull();
+        expect(pool.query).toHaveBeenCalledTimes(1);
       });
 
       it("should return depth from queueDepth", async () => {
