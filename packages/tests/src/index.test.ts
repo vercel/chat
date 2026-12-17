@@ -14,6 +14,8 @@ expect.extend(matchers);
 
 const HELLO_WORLD = /world/;
 const CHANNEL = /channel/;
+const STICKY_HELLO = /hello/y;
+const GLOBAL_HELLO = /hello/g;
 
 describe("createMockState", () => {
   it("supports get/set/delete round-trip via the cache", async () => {
@@ -322,5 +324,65 @@ describe("matcher: toHavePostedToChannel", () => {
     expect(adapter).toHavePostedToChannel("slack:C1");
     expect(adapter).toHavePostedToChannel("slack:C1", CHANNEL);
     expect(adapter).not.toHavePostedToChannel("slack:C2");
+  });
+});
+
+describe("message text matchers", () => {
+  it.each(["g", "y"])("preserves lastIndex for /hello/%s", async (flags) => {
+    const adapter = createMockAdapter();
+    const pattern = new RegExp("hello", flags);
+    await adapter.postMessage("t1", "hello");
+    await adapter.postMessage("t2", "goodbye");
+    await adapter.editMessage("t1", "m1", { markdown: "hello again" });
+    await adapter.postChannelMessage?.("c1", { raw: "hello channel" });
+
+    expect(adapter).toHavePosted("t1", pattern);
+    expect(adapter).toHavePosted("t1", pattern);
+    pattern.lastIndex = 2;
+    expect(adapter).toHaveEdited("t1", "m1", pattern);
+    expect(adapter).toHavePostedToChannel("c1", pattern);
+    expect(adapter).not.toHavePosted("t2", pattern);
+    expect(pattern.lastIndex).toBe(2);
+  });
+
+  it("keeps sticky matches anchored to the start of each message", async () => {
+    const adapter = createMockAdapter();
+    await adapter.postMessage("t1", "say hello");
+    expect(adapter).not.toHavePosted("t1", STICKY_HELLO);
+    expect(adapter).toHavePosted("t1", GLOBAL_HELLO);
+  });
+
+  it("reports the text of posts to the requested thread only", async () => {
+    const adapter = createMockAdapter();
+    await adapter.postMessage("t1", "first reply");
+    await adapter.postMessage("t2", "unrelated reply");
+    await adapter.postMessage("t1", { markdown: "second **reply**" });
+
+    const check = () => expect(adapter).toHavePosted("t1", "missing");
+    expect(check).toThrow("first reply");
+    expect(check).toThrow("second **reply**");
+    expect(check).not.toThrow("unrelated reply");
+  });
+
+  it("reports only edits to the requested message", async () => {
+    const adapter = createMockAdapter();
+    await adapter.editMessage("t1", "m1", { raw: "corrected text" });
+    await adapter.editMessage("t1", "m2", "other edit");
+
+    const check = () => expect(adapter).toHaveEdited("t1", "m1", "missing");
+    expect(check).toThrow("corrected text");
+    expect(check).not.toThrow("other edit");
+  });
+
+  it("reports channel fallback text without dumping card contents", async () => {
+    const adapter = createMockAdapter();
+    await adapter.postChannelMessage?.("c1", {
+      card: Card({ title: "unrelated title" }),
+      fallbackText: "card preview",
+    });
+
+    const check = () => expect(adapter).toHavePostedToChannel("c1", "missing");
+    expect(check).toThrow("card preview");
+    expect(check).not.toThrow("unrelated title");
   });
 });
