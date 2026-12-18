@@ -869,6 +869,21 @@ threadIdContract<TelegramThreadId>({
       encoded: "telegram:biz:conn-abc:456",
     },
   ],
+  invalidIds: [
+    ["slack:C123:ts", ValidationError],
+    ["telegram:biz:conn-abc", ValidationError],
+    ["telegram:biz::456", ValidationError],
+    ["telegram:", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      // Keep business and direct chats with the same user separate.
+      ["telegram:biz:conn-abc:456", "telegram:biz:conn-abc:456"],
+      ["telegram:456", "telegram:456"],
+      ["telegram:-100123:42", "telegram:-100123"],
+    ],
+  },
   isDM: {
     fn: (id) => threadIdAdapter.isDM(id),
     dmThreadId: "telegram:456",
@@ -9478,23 +9493,6 @@ describe("Telegram Business mode", () => {
       adapter.removeReaction("telegram:biz:conn-abc:456", "456:77", "thumbs_up")
     ).rejects.toThrow(BUSINESS_REACTION_ERROR);
     expect(telegramMethods()).toEqual(["getMe"]);
-  });
-
-  it("keeps business threads as their own channel", () => {
-    const adapter = createTelegramAdapter({
-      botToken: "token",
-      mode: "webhook",
-      logger: mockLogger,
-      userName: "mybot",
-    });
-
-    expect(adapter.channelIdFromThreadId("telegram:biz:conn-abc:456")).toBe(
-      "telegram:biz:conn-abc:456"
-    );
-    expect(adapter.channelIdFromThreadId("telegram:456")).toBe("telegram:456");
-    expect(adapter.channelIdFromThreadId("telegram:-100123:42")).toBe(
-      "telegram:-100123"
-    );
   });
 
   it("routes callback queries from business chats to the business thread", async () => {

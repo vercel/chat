@@ -11,6 +11,7 @@
 
 import { createGitHubAdapter, type GitHubAdapter } from "@chat-adapter/github";
 import { createMemoryState } from "@chat-adapter/state-memory";
+import { messageLifecycleContract } from "@chat-adapter/tests";
 import { Chat } from "chat";
 import {
   afterAll,
@@ -120,25 +121,28 @@ describe("GitHub emulator: issue/PR comment round-trip", () => {
     expect(await adapter.fetchMessage(threadId, sent.id)).toBeNull();
   });
 
-  it("editMessage updates the stored comment body via issues.updateComment", async () => {
-    const threadId = `github:${emulator.owner}/${emulator.repo}:${emulator.prNumber}`;
-    const thread = chat.thread(threadId);
-
-    const message = await thread.post("draft");
-    await message.edit("final");
-
-    const comments = botCommentsForRepo();
-    expect(comments).toHaveLength(1);
-    expect(comments[0].body).toBe("final");
-  });
-
-  it("deleteMessage removes the comment via issues.deleteComment", async () => {
-    const threadId = `github:${emulator.owner}/${emulator.repo}:${emulator.prNumber}`;
-    const thread = chat.thread(threadId);
-
-    const message = await thread.post("transient");
-    await message.delete();
-
-    expect(botCommentsForRepo()).toHaveLength(0);
-  });
+  for (const kind of ["issue", "pr"] as const) {
+    messageLifecycleContract({
+      name: `GitHub ${kind}`,
+      thread: () => {
+        const repo = `github:${emulator.owner}/${emulator.repo}`;
+        return chat.thread(
+          kind === "issue"
+            ? `${repo}:issue:${emulator.issueNumber}`
+            : `${repo}:${emulator.prNumber}`
+        );
+      },
+      read: () =>
+        botCommentsForRepo()
+          .filter(
+            (comment) =>
+              comment.issue_number ===
+              (kind === "issue" ? emulator.issueNumber : emulator.prNumber)
+          )
+          .map((comment) => ({
+            id: String(comment.id),
+            text: comment.body,
+          })),
+    });
+  }
 });

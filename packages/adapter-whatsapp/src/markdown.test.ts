@@ -1,3 +1,4 @@
+import { renderPostableContract } from "@chat-adapter/tests";
 import { type Root, stringifyMarkdown } from "chat";
 import { describe, expect, it, vi } from "vitest";
 import { WhatsAppFormatConverter } from "./markdown";
@@ -9,6 +10,12 @@ vi.mock("chat", async (importOriginal) => {
 
 describe("WhatsAppFormatConverter", () => {
   const converter = new WhatsAppFormatConverter();
+
+  renderPostableContract({
+    name: "whatsapp",
+    converter,
+    expectedBold: "*bold*",
+  });
 
   describe("toAst", () => {
     it("should parse plain text", () => {
@@ -274,29 +281,6 @@ describe("WhatsAppFormatConverter", () => {
       expect(converter.renderPostable({ markdown })).toBe(expected);
       // Each text node is serialized once, plus at most one sibling peek.
       expect(textCalls).toBeLessThanOrEqual(2 * textNodes);
-    });
-
-    it("should render a plain string", () => {
-      const result = converter.renderPostable("Hello world");
-      expect(result).toBe("Hello world");
-    });
-
-    it("should render a raw message", () => {
-      const result = converter.renderPostable({ raw: "raw content" });
-      expect(result).toBe("raw content");
-    });
-
-    it("should render a markdown message", () => {
-      const result = converter.renderPostable({
-        markdown: "**bold** text",
-      });
-      expect(result).toContain("bold");
-    });
-
-    it("should render an AST message", () => {
-      const ast = converter.toAst("Hello from AST");
-      const result = converter.renderPostable({ ast });
-      expect(result).toContain("Hello from AST");
     });
 
     it("should correctly convert a complex AI-style markdown response", () => {

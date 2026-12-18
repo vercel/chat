@@ -1,3 +1,8 @@
+import {
+  markdownExtractionContract,
+  markdownParserContract,
+  renderPostableContract,
+} from "@chat-adapter/tests";
 import { describe, expect, it } from "vitest";
 import {
   endsWithOrphanBackslash,
@@ -63,6 +68,14 @@ describe("escapeMarkdownV2", () => {
 
 describe("TelegramFormatConverter", () => {
   const converter = new TelegramFormatConverter();
+
+  markdownParserContract({ name: "telegram", converter });
+  markdownExtractionContract({ name: "telegram", converter });
+  renderPostableContract({
+    name: "telegram",
+    converter,
+    expectedBold: "*bold*",
+  });
 
   describe("fromAst — inline formatting", () => {
     it("passes plain text through unchanged", () => {
@@ -357,20 +370,6 @@ describe("TelegramFormatConverter", () => {
   });
 
   describe("renderPostable", () => {
-    it("returns a plain string as-is", () => {
-      expect(converter.renderPostable("Hello world")).toBe("Hello world");
-    });
-
-    it("returns an empty string unchanged", () => {
-      expect(converter.renderPostable("")).toBe("");
-    });
-
-    it("returns a raw message directly", () => {
-      expect(converter.renderPostable({ raw: "raw content" })).toBe(
-        "raw content"
-      );
-    });
-
     it("renders a markdown message as MarkdownV2", () => {
       const result = converter.renderPostable({
         markdown: "**bold** and *italic*",
@@ -379,98 +378,12 @@ describe("TelegramFormatConverter", () => {
       expect(result).toContain("_italic_");
     });
 
-    it("renders an AST message", () => {
-      const ast = converter.toAst("Hello from AST");
-      expect(converter.renderPostable({ ast })).toContain("Hello from AST");
-    });
-
     it("renders a markdown table as a code block", () => {
       const result = converter.renderPostable({
         markdown: "| A | B |\n| --- | --- |\n| 1 | 2 |",
       });
       expect(result).toContain("```");
       expect(result).toContain("A");
-    });
-  });
-
-  describe("toAst", () => {
-    it("parses plain text", () => {
-      const ast = converter.toAst("Hello world");
-      expect(ast.type).toBe("root");
-      expect(ast.children.length).toBeGreaterThan(0);
-    });
-
-    it("parses bold", () => {
-      const ast = converter.toAst("**bold**");
-      expect(ast.type).toBe("root");
-      expect(ast.children.length).toBeGreaterThan(0);
-    });
-
-    it("parses italic", () => {
-      const ast = converter.toAst("*italic*");
-      expect(ast.type).toBe("root");
-      expect(ast.children.length).toBeGreaterThan(0);
-    });
-
-    it("parses inline code", () => {
-      const ast = converter.toAst("`code`");
-      expect(ast.type).toBe("root");
-      expect(ast.children.length).toBeGreaterThan(0);
-    });
-  });
-
-  describe("extractPlainText", () => {
-    it("strips bold markers", () => {
-      expect(converter.extractPlainText("Hello **world**!")).toBe(
-        "Hello world!"
-      );
-    });
-
-    it("strips italic markers", () => {
-      expect(converter.extractPlainText("Hello *world*!")).toBe("Hello world!");
-    });
-
-    it("strips strikethrough markers", () => {
-      expect(converter.extractPlainText("Hello ~~world~~!")).toBe(
-        "Hello world!"
-      );
-    });
-
-    it("extracts link text", () => {
-      expect(
-        converter.extractPlainText("Check [this](https://example.com)")
-      ).toBe("Check this");
-    });
-
-    it("preserves inline code content", () => {
-      expect(converter.extractPlainText("Use `const x = 1`")).toContain(
-        "const x = 1"
-      );
-    });
-
-    it("preserves code block content", () => {
-      expect(converter.extractPlainText("```js\nconst x = 1;\n```")).toContain(
-        "const x = 1;"
-      );
-    });
-
-    it("returns plain text unchanged", () => {
-      expect(converter.extractPlainText("Hello world")).toBe("Hello world");
-    });
-
-    it("returns empty string unchanged", () => {
-      expect(converter.extractPlainText("")).toBe("");
-    });
-
-    it("strips all formatting from complex input", () => {
-      const result = converter.extractPlainText(
-        "**Bold** and *italic* with [link](https://x.com)"
-      );
-      expect(result).toContain("Bold");
-      expect(result).toContain("italic");
-      expect(result).toContain("link");
-      expect(result).not.toContain("**");
-      expect(result).not.toContain("](");
     });
   });
 });

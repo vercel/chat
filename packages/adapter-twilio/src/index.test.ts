@@ -21,19 +21,6 @@ describe("TwilioAdapter", () => {
     resetTwilioContentCacheForTests();
   });
 
-  it("uses the full DM thread id as its channel id", () => {
-    // Encode/decode round-trips and pinned encoded strings live in the shared
-    // `threadIdContract` at the bottom of this file; channelIdFromThreadId is
-    // not covered by the contract, so it stays asserted here.
-    const adapter = createTwilioAdapter();
-
-    expect(
-      adapter.channelIdFromThreadId(
-        "twilio:whatsapp%3A%2B15550000001:whatsapp%3A%2B15550000002"
-      )
-    ).toBe("twilio:whatsapp%3A%2B15550000001:whatsapp%3A%2B15550000002");
-  });
-
   it("isolates concurrent recipients with thread-scoped locks", async () => {
     const state = createMockState();
     const adapter = createTwilioAdapter();
@@ -2006,6 +1993,8 @@ describe("startTyping", () => {
 });
 
 const threadIdAdapter = createTwilioAdapter();
+const WHATSAPP_THREAD_ID =
+  "twilio:whatsapp%3A%2B15550000001:whatsapp%3A%2B15550000002";
 
 threadIdContract<TwilioThreadId>({
   name: "twilio",
@@ -2023,7 +2012,7 @@ threadIdContract<TwilioThreadId>({
         recipient: "whatsapp:+15550000002",
         sender: "whatsapp:+15550000001",
       },
-      encoded: "twilio:whatsapp%3A%2B15550000001:whatsapp%3A%2B15550000002",
+      encoded: WHATSAPP_THREAD_ID,
     },
     {
       // Messaging-service senders (`MG…`) survive the round-trip untouched.
@@ -2031,6 +2020,14 @@ threadIdContract<TwilioThreadId>({
       encoded: "twilio:MG123:%2B15550000002",
     },
   ],
+  invalidIds: [
+    ["twilio:sender:", "Invalid Twilio thread ID"],
+    ["slack:C123:ts", "Invalid Twilio thread ID"],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [[WHATSAPP_THREAD_ID, WHATSAPP_THREAD_ID]],
+  },
 });
 
 const AUTH_TOKEN = "test-auth-token";
