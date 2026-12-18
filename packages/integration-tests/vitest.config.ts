@@ -1,8 +1,9 @@
-import { defineProject } from "vitest/config";
+import { configDefaults, defineProject } from "vitest/config";
 
 export default defineProject({
   test: {
     globals: true,
+    exclude: [...configDefaults.exclude, "src/e2e/**"],
     environment: "node",
     // Keep each file's globals isolated without forking a process per file.
     pool: "threads",

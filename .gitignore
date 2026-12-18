@@ -24,6 +24,7 @@ Thumbs.db
 coverage/
 
 # Next.js
+packages/integration-tests/.next-e2e-*/
 .next/
 out/
 

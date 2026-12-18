@@ -253,8 +253,8 @@ jobs:
           node-version-file: .nvmrc
           cache: "pnpm"
 
-      - name: Install state adapter dependencies
-        run: pnpm --filter . --filter '@chat-adapter/state-*...' install --frozen-lockfile
+      - name: Install state adapter and end-to-end test dependencies
+        run: pnpm --filter . --filter '@chat-adapter/state-*...' --filter '@chat-adapter/integration-tests...' install --frozen-lockfile
 
       - name: Build state adapters and dependencies
         run: pnpm turbo run build --filter='@chat-adapter/state-*'
@@ -276,6 +276,22 @@ jobs:
               `Missing state-${adapter} contract`);
             assert.equal(report.numPassedTests, report.numTotalTests, `Skipped state-${adapter} tests`);
           }
+          NODE
+
+      - name: Test distributed delivery and Next.js webhooks
+        env:
+          REDIS_TEST_URL: redis://127.0.0.1:6379
+          POSTGRES_TEST_URL: postgres://postgres:postgres@127.0.0.1:5432/chat_test
+        run: |
+          pnpm test:e2e --reporter=default --reporter=json --outputFile.json=e2e-results.json
+          node --input-type=commonjs <<'NODE'
+          const assert = require('node:assert/strict');
+          const report = require('./packages/integration-tests/e2e-results.json');
+          for (const suite of ['distributed', 'next']) {
+            const file = report.testResults.find(result => result.name.endsWith(`/e2e/${suite}.test.ts`));
+            assert(file?.assertionResults.length, `Missing ${suite} end-to-end tests`);
+          }
+          assert.equal(report.numPassedTests, report.numTotalTests, 'Skipped end-to-end tests');
           NODE
 
   # Stable required check across Node versions, package shards, and state backends.
