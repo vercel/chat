@@ -8,6 +8,18 @@ Integration tests for the Chat SDK that verify real-world webhook payloads are h
 - **Replay tests** (`replay*.test.ts`) - Replay webhook fixtures
 - **Emulator tests** (`src/emulator/<adapter>/*.test.ts`) - Drive the SDK against an in-process Emulate.dev server, one per supported adapter ([`@emulators/slack`](https://emulate.dev/docs/slack), [`@emulators/github`](https://emulate.dev/docs/github)). Assertions read the emulator's stateful store (messages, comments, reactions, installations) instead of mock call records. Each adapter is wired in via its `apiUrl` config. Inbound deliveries: the Slack flow re-signs `event_callback` payloads with `x-slack-signature` via a small in-test forwarder before handing them to `chat.webhooks.slack(...)`, while the GitHub flow is a near-passthrough because the emulator's `WebhookDispatcher` already signs with `X-Hub-Signature-256` exactly as the adapter expects. Helpers live in [`src/emulator/slack/utils.ts`](./src/emulator/slack/utils.ts) and [`src/emulator/github/utils.ts`](./src/emulator/github/utils.ts).
 
+### AI Gateway tests
+
+The [Slack and AI Gateway tests](./src/emulator/slack/ai-gateway.test.ts) route the AI SDK's `fetch` requests to [Emulate AI](https://emulate.dev/docs/ai) in memory. Each test supplies its own rules. Unmatched requests fail instead of returning a default response. You don't need a Gateway key or a separate server.
+
+The tests check the tool results the model receives and the messages and subscriptions that Chat creates. The Slack emulator doesn't support native streaming, so the successful tool loop collects `fromFullStream` output before posting a text reply. The disconnect test passes the stream directly to `thread.post()`.
+
+Run the tests from the repository root after building the workspace packages:
+
+```bash
+pnpm --filter @chat-adapter/integration-tests exec vitest run ai-gateway.test.ts
+```
+
 ## Replay Tests
 
 Replay tests use recorded webhook payloads from production to verify the SDK handles real interactions correctly.
