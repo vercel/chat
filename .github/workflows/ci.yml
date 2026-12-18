@@ -253,8 +253,8 @@ jobs:
           node-version-file: .nvmrc
           cache: "pnpm"
 
-      - name: Install state adapter and end-to-end test dependencies
-        run: pnpm --filter . --filter '@chat-adapter/state-*...' --filter '@chat-adapter/integration-tests...' install --frozen-lockfile
+      - name: Install state adapter dependencies
+        run: pnpm --filter . --filter '@chat-adapter/state-*...' install --frozen-lockfile
 
       - name: Build state adapters and dependencies
         run: pnpm turbo run build --filter='@chat-adapter/state-*'
@@ -278,10 +278,28 @@ jobs:
           }
           NODE
 
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.0.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v6.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: "pnpm"
+
+      - name: Install end-to-end test dependencies
+        run: pnpm --filter . --filter '@chat-adapter/integration-tests...' install --frozen-lockfile
+
       - name: Test distributed delivery and Next.js webhooks
-        env:
-          REDIS_TEST_URL: redis://127.0.0.1:6379
-          POSTGRES_TEST_URL: postgres://postgres:postgres@127.0.0.1:5432/chat_test
         run: |
           pnpm test:e2e --reporter=default --reporter=json --outputFile.json=e2e-results.json
           node --input-type=commonjs <<'NODE'
@@ -294,10 +312,10 @@ jobs:
           assert.equal(report.numPassedTests, report.numTotalTests, 'Skipped end-to-end tests');
           NODE
 
-  # Stable required check across Node versions, package shards, and state backends.
+  # Stable required check across Node versions, package shards, state backends, and end-to-end tests.
   build-and-test:
     runs-on: ubuntu-latest
-    needs: [build-and-test-matrix, state-adapters]
+    needs: [build-and-test-matrix, state-adapters, e2e]
     if: ${{ !cancelled() }}
     name: build-and-test (Summary)
     steps:
@@ -305,6 +323,7 @@ jobs:
         run: |
           test "${{ needs.build-and-test-matrix.result }}" = success
           test "${{ needs.state-adapters.result }}" = success
+          test "${{ needs.e2e.result }}" = success
 
   # Decides whether a PR touches anything the docs site is built from, so
   # docs-a11y can skip PRs that cannot change it. Pushes to main always run.

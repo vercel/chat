@@ -34,7 +34,7 @@ Run `pnpm test:e2e` from the repository root after `pnpm install`. With Docker r
 - [Distributed delivery](./src/e2e/distributed.test.ts) sends signed Slack events to two Chat instances with independent clients. It checks duplicate deliveries, batching under contention, cancellation, and subscription and thread state after a restart. The cases run against Redis, ioredis, and PostgreSQL.
 - [Next.js webhooks](./src/e2e/next.test.ts) builds and starts a production app with in-memory state. It sends HTTP requests to the route, holds the first reply until the response arrives, and checks both replies in the Slack emulator.
 
-CI runs the same command with its own services. To reuse local test servers, set **both** test URLs. Only use disposable databases: the tests create PostgreSQL tables and write test data under unique prefixes. They don't reset existing databases.
+The `e2e` CI job runs the same command in parallel with `state-adapters` and starts its own Docker containers. To reuse local test servers, set **both** test URLs. Only use disposable databases: the tests create PostgreSQL tables and write test data under unique prefixes. They don't reset existing databases.
 
 ```bash
 REDIS_TEST_URL=redis://127.0.0.1:6379 \
