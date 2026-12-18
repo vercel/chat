@@ -45,4 +45,3 @@ next-env.d.ts
 
 packages/chat/docs
 .deepsec
-/.emulate

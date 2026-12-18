@@ -1144,6 +1144,9 @@ importers:
       '@emulators/github':
         specifier: ^0.6.0
         version: 0.6.0
+      '@emulators/microsoft':
+        specifier: 0.6.0
+        version: 0.6.0
       '@emulators/slack':
         specifier: ^0.6.0
         version: 0.6.0
@@ -1159,9 +1162,6 @@ importers:
       ai:
         specifier: ^7.1.4
         version: 7.1.4(zod@4.6.5)
-      jose:
-        specifier: 6.2.3
-        version: 6.2.3
       next:
         specifier: 16.5.3
         version: 16.5.3(@opentelemetry/api@1.9.0)(@types/node@25.3.2)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
@@ -1980,6 +1980,9 @@ packages:
 
   '@emulators/github@0.6.0':
     resolution: {integrity: sha512-12mpVv8gUrYcAAfohFDLlPWA4y2OoZVWgPbLCabULL9P6D6dzRi4Ik/JyZ1Kc3ryLwUSWmCm6VqVjY1YvVnOvQ==}
+
+  '@emulators/microsoft@0.6.0':
+    resolution: {integrity: sha512-88tCAogiZX2t9/cLurRevr0+g1ZHZNmf65jIXrtk11Ty/ulE62JTFeUySv2Rxv4BYrTEtwY6OVBXUXgkqkTDHg==}
 
   '@emulators/slack@0.6.0':
     resolution: {integrity: sha512-zXrrYFdwFczRO4+BdZmmuWWtwJkI62B7BEy0+E7ddpXOTditaGKzM3Aso8xm/YbRsypkdLfZ/q48RjIfSkxf5Q==}
@@ -15166,6 +15169,11 @@ snapshots:
   '@emulators/github@0.6.0':
     dependencies:
       '@emulators/core': 0.6.0
+
+  '@emulators/microsoft@0.6.0':
+    dependencies:
+      '@emulators/core': 0.6.0
+      jose: 6.2.3
 
   '@emulators/slack@0.6.0':
     dependencies:
