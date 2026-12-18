@@ -11,6 +11,7 @@
   },
   "devDependencies": {
     "@changesets/config": "^3.1.2",
+    "@chat-adapter/tests": "workspace:*",
     "@emulators/core": "^0.6.0",
     "@emulators/github": "^0.6.0",
     "@emulators/slack": "^0.6.0",

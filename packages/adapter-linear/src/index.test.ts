@@ -550,29 +550,18 @@ threadIdContract<LinearThreadId>({
       encoded: "linear:issue-123:c:comment-456:s:session-789",
     },
   ],
-});
-
-describe("decodeThreadId errors", () => {
-  it("should throw on invalid prefix", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("slack:C123:ts123")).toThrow(
-      "Invalid Linear thread ID"
-    );
-  });
-
-  it("should throw on empty issue ID", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("linear:")).toThrow(
-      "Invalid Linear thread ID format"
-    );
-  });
-
-  it("should throw on completely wrong format", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("nonsense")).toThrow(
-      "Invalid Linear thread ID"
-    );
-  });
+  invalidIds: [
+    ["slack:C123:ts123", "Invalid Linear thread ID"],
+    ["linear:", "Invalid Linear thread ID format"],
+    ["nonsense", "Invalid Linear thread ID"],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      ["linear:issue-123", "linear:issue-123"],
+      ["linear:issue-123:c:comment-456", "linear:issue-123"],
+    ],
+  },
 });
 
 describe("renderFormatted", () => {
@@ -875,20 +864,6 @@ describe("linearClient getter", () => {
 // =============================================================================
 
 describe("channelIdFromThreadId", () => {
-  it("should return issue-level channel for issue-level thread", () => {
-    const adapter = createTestAdapter();
-    const result = adapter.channelIdFromThreadId("linear:issue-123");
-    expect(result).toBe("linear:issue-123");
-  });
-
-  it("should strip comment part for comment-level thread", () => {
-    const adapter = createTestAdapter();
-    const result = adapter.channelIdFromThreadId(
-      "linear:issue-123:c:comment-456"
-    );
-    expect(result).toBe("linear:issue-123");
-  });
-
   it("should throw for invalid thread ID", () => {
     const adapter = createTestAdapter();
     expect(() => adapter.channelIdFromThreadId("slack:C123:ts")).toThrow(

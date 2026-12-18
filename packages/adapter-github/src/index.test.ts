@@ -2922,18 +2922,6 @@ describe("GitHubAdapter", () => {
     });
   });
 
-  describe("channelIdFromThreadId", () => {
-    it("should derive channel ID from PR-level thread", () => {
-      const result = adapter.channelIdFromThreadId("github:acme/app:42");
-      expect(result).toBe("github:acme/app");
-    });
-
-    it("should derive channel ID from review comment thread", () => {
-      const result = adapter.channelIdFromThreadId("github:acme/app:42:rc:200");
-      expect(result).toBe("github:acme/app");
-    });
-  });
-
   describe("startTyping", () => {
     it("should be a no-op", async () => {
       // Should not throw
@@ -2956,23 +2944,6 @@ describe("GitHubAdapter", () => {
           reviewCommentId: 999,
         })
       ).toThrow("Review comments are not supported on issue threads");
-    });
-  });
-
-  describe("decodeThreadId", () => {
-    // PR/issue/review-comment decode + round-trip coverage lives in the shared
-    // `threadIdContract` at the bottom of this file; only the malformed-id and
-    // invalid-prefix errors the contract does not cover are kept here.
-    it("should throw for invalid thread ID prefix", () => {
-      expect(() => adapter.decodeThreadId("slack:C123:ts")).toThrow(
-        "Invalid GitHub thread ID"
-      );
-    });
-
-    it("should throw for malformed thread ID", () => {
-      expect(() => adapter.decodeThreadId("github:invalid")).toThrow(
-        "Invalid GitHub thread ID format"
-      );
     });
   });
 
@@ -3071,6 +3042,18 @@ threadIdContract<GitHubThreadId>({
       encoded: "github:my-org/my-cool-app:42",
     },
   ],
+  invalidIds: [
+    ["slack:C123:ts", "Invalid GitHub thread ID"],
+    ["github:invalid", "Invalid GitHub thread ID format"],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      ["github:acme/app:42", "github:acme/app"],
+      ["github:acme/app:42:rc:200", "github:acme/app"],
+      ["github:my-org/my-cool-app:42", "github:my-org/my-cool-app"],
+    ],
+  },
 });
 
 selfMessageContract({

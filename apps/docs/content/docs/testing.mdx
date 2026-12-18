@@ -140,6 +140,45 @@ describe("MyAdapter.handleWebhook", () => {
 });
 ```
 
+## Test thread IDs and message operations
+
+Use `threadIdContract` to verify that thread IDs start with the adapter name and decode to the original values. Include `encoded` to pin an ID that users may already have stored. Pass `invalidIds` to check each rejection against an error class, message substring, or regular expression.
+
+```typescript title="thread-id.test.ts"
+import { threadIdContract } from "@chat-adapter/tests";
+import { createTestAdapter } from "./fixtures";
+
+const adapter = createTestAdapter();
+threadIdContract({
+  name: "example",
+  encode: (data) => adapter.encodeThreadId(data),
+  decode: (id) => adapter.decodeThreadId(id),
+  cases: [{ decoded: { channel: "C1", thread: "T1" }, encoded: "example:C1:T1" }],
+  invalidIds: [["other:C1:T1", "Invalid prefix"]],
+  channelIdFromThreadId: {
+    fn: (id) => adapter.channelIdFromThreadId(id),
+    cases: [["example:C1:T1", "example:C1"]],
+  },
+});
+```
+
+Use `messageLifecycleContract` with a disposable thread on a local emulator. It posts two replies, edits the first, then deletes it. Read the bot's replies in send order from the emulator so a stale SDK cache can't hide a failed edit or deletion.
+
+```typescript title="messages.test.ts"
+import { messageLifecycleContract } from "@chat-adapter/tests";
+import { createTestThread, readBotReplies } from "./fixtures";
+
+messageLifecycleContract({
+  name: "example",
+  thread: createTestThread,
+  read: async () => (await readBotReplies()).map(({ id, text }) => ({ id, text })),
+});
+```
+
+For unsupported methods, call `unsupportedMessageContract` with `name`, `createAdapter`, a valid `threadId` and `messageId`, an `error` class, and `reasons` such as `{ editMessage: "cannot edit" }`. The rejection must match both the class and the reason. Omit supported methods.
+
+Use `messageHistoryContract` only for adapters with a 100-message cache per thread, a default page size of 50, and message IDs as cursors. Provide a fresh initialized adapter through `setup`, two distinct IDs (`threadId` and `controlThreadId`), a `name`, and platform fixtures (`makeEvent` and `makeWebhookRequest`). The suite checks both pagination directions, numeric ID suffixes for timestamp ties, replacement, and eviction after out-of-order webhook delivery.
+
 ## Test Markdown and card rendering
 
 Register a contract at the top level of a Vitest file to run shared cases against your adapter's implementation. Choose the contracts that match your platform. For example, if your adapter accepts Markdown and renders cards as Markdown:
@@ -156,6 +195,13 @@ markdownConverterContract({ name: "my-adapter", converter: new MyFormatConverter
 `markdownCardContract` expects bold titles, Markdown links, and bold labels for action buttons. Use `plainTextCardContract` with a separate plain-text renderer to check that the fallback includes the title, subtitle, body, and fields.
 
 `markdownConverterContract` checks parsing, plain-text extraction, `renderPostable`, and Markdown round trips. If your adapter parses Markdown but renders a different format, use `markdownParserContract` instead. It only needs `converter.toAst`. Keep platform-specific cases, such as escaping issue references, in your adapter's tests.
+
+For a converter that renders a different format, choose the checks that apply:
+
+- `renderPostableContract({ name, converter, expectedBold: "*bold*" })` checks strings, raw text, Markdown, and syntax trees. Set `expectedBold` to the exact output for `**bold**`.
+- `markdownExtractionContract({ name, converter })` checks plain-text extraction from Markdown.
+- `markdownBlocksContract({ name, converter, bullet: "-", blankQuote: ">", preserveCodeLanguage: true })` checks nested lists, quotes, and code fences. Set `preserveCodeLanguage` to `false` if the renderer drops language hints.
+- `plainTextRenderingContract({ name, converter })` checks that plain-text output preserves link destinations, image descriptions, and spacing in quotes.
 
 ### Test inbound Markdown limits
 
@@ -204,4 +250,4 @@ The suite calls `createAdapter` for each test, connects the adapter, and disconn
 
 Helpers that depend on one platform's wire format, such as signed Slack webhooks or Teams claim builders, live in each adapter's own `/testing` subpath rather than in this package. That way, adopting `@chat-adapter/tests` doesn't pull in adapter dependencies you don't use.
 
-If you're contributing adapters or core to this repo, see the [Testing adapters contributing guide](/docs/contributing/testing) for the hand-rolled patterns used inside `packages/`.
+If you're contributing adapters or core to this repo, see the [Testing adapters contributing guide](/docs/contributing/testing) for platform-specific fixtures and integration tests.

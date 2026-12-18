@@ -8,6 +8,7 @@ import {
   createMockState,
   markdownFallbackCases,
   threadIdContract,
+  unsupportedMessageContract,
 } from "@chat-adapter/tests";
 import type { CardElement, Logger, Message } from "chat";
 import {
@@ -54,7 +55,6 @@ function mediaResponse(
   }) as IncomingMessage;
 }
 
-const NOT_SUPPORTED_PATTERN = /not support/i;
 const ACCESS_TOKEN_PATTERN = /accessToken/i;
 const APP_SECRET_PATTERN = /appSecret/i;
 const WHATSAPP_IMAGE_SIZE_LIMIT_PATTERN = /exceeds WhatsApp image limit/;
@@ -101,56 +101,20 @@ threadIdContract<WhatsAppThreadId>({
       encoded: "whatsapp:999888777:919876543210",
     },
   ],
-});
-
-describe("decodeThreadId", () => {
-  // Valid decode + round-trip coverage lives in the shared `threadIdContract`
-  // above; only the malformed-id and invalid-prefix errors it does not cover
-  // are kept here.
-  it("should throw on invalid prefix", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("slack:C123:ts123")).toThrow(
-      "Invalid WhatsApp thread ID"
-    );
-  });
-
-  it("should throw on empty after prefix", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("whatsapp:")).toThrow(
-      "Invalid WhatsApp thread ID format"
-    );
-  });
-
-  it("should throw on missing userWaId", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("whatsapp:123456789:")).toThrow(
-      "Invalid WhatsApp thread ID format"
-    );
-  });
-
-  it("should throw on completely wrong format", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("nonsense")).toThrow(
-      "Invalid WhatsApp thread ID"
-    );
-  });
-
-  it("should throw on extra segments", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("whatsapp:123:456:extra")).toThrow(
-      "Invalid WhatsApp thread ID format"
-    );
-  });
-});
-
-describe("channelIdFromThreadId", () => {
-  it("should return the full thread ID (channel === thread on WhatsApp)", () => {
-    const adapter = createTestAdapter();
-    const result = adapter.channelIdFromThreadId(
-      "whatsapp:123456789:15551234567"
-    );
-    expect(result).toBe("whatsapp:123456789:15551234567");
-  });
+  invalidIds: [
+    ["slack:C123:ts123", "Invalid WhatsApp thread ID"],
+    ["whatsapp:", "Invalid WhatsApp thread ID format"],
+    ["whatsapp:123456789:", "Invalid WhatsApp thread ID format"],
+    ["nonsense", "Invalid WhatsApp thread ID"],
+    ["whatsapp:123:456:extra", "Invalid WhatsApp thread ID format"],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      ["whatsapp:123456789:15551234567", "whatsapp:123456789:15551234567"],
+      ["whatsapp:987654321:44771234567", "whatsapp:987654321:44771234567"],
+    ],
+  },
 });
 
 describe("isDM", () => {
@@ -3713,32 +3677,16 @@ describe("getWhatsAppMediaType", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// editMessage
-// ---------------------------------------------------------------------------
-
-describe("editMessage", () => {
-  it("throws 'not supported' error", async () => {
-    const adapter = createTestAdapter();
-    await expect(
-      adapter.editMessage("whatsapp:123456789:15551234567", "wamid.xxx", {
-        text: "Updated",
-      })
-    ).rejects.toThrow(NOT_SUPPORTED_PATTERN);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// deleteMessage
-// ---------------------------------------------------------------------------
-
-describe("deleteMessage", () => {
-  it("throws 'not supported' error", async () => {
-    const adapter = createTestAdapter();
-    await expect(
-      adapter.deleteMessage("whatsapp:123456789:15551234567", "wamid.xxx")
-    ).rejects.toThrow(NOT_SUPPORTED_PATTERN);
-  });
+unsupportedMessageContract({
+  name: "whatsapp",
+  createAdapter: createTestAdapter,
+  threadId: "whatsapp:123456789:15551234567",
+  messageId: "wamid.xxx",
+  error: Error,
+  reasons: {
+    editMessage: "does not support editing messages",
+    deleteMessage: "does not support deleting messages",
+  },
 });
 
 // ---------------------------------------------------------------------------

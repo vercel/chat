@@ -14,7 +14,7 @@ Chat SDK adapters are the trust boundary between your application and a platform
 All adapters in this repo use [vitest](https://vitest.dev) with `@vitest/coverage-v8`. Community adapters should follow the same convention.
 
 <Callout type="info">
-This page covers the hand-rolled patterns used inside this repo's `packages/`. If you're testing a bot or a custom adapter as a consumer of Chat SDK, use [`@chat-adapter/tests`](/docs/testing). It ships factories and Vitest matchers that cover most of these patterns in a few lines.
+Use the [shared Vitest contracts](/docs/testing#test-thread-ids-and-message-operations) in `@chat-adapter/tests` for behavior your adapter shares with other platforms. Keep platform-specific fixtures and assertions in your adapter package.
 </Callout>
 
 ## Unit tests
@@ -72,45 +72,7 @@ describe("createMatrixAdapter", () => {
 
 ### Thread ID encode/decode
 
-Verify that `encodeThreadId` and `decodeThreadId` roundtrip consistently and reject invalid formats.
-
-```typescript title="src/thread-id.test.ts" lineNumbers
-import { describe, it, expect } from "vitest";
-import { MatrixAdapter } from "./adapter";
-
-const adapter = new MatrixAdapter({
-  homeserverUrl: "https://matrix.example.com",
-  accessToken: "syt_test_token",
-});
-
-describe("thread ID encoding", () => {
-  it("roundtrips room-only thread ID", () => {
-    const data = { roomId: "!abc123:matrix.org" };
-    const encoded = adapter.encodeThreadId(data);
-    const decoded = adapter.decodeThreadId(encoded);
-
-    expect(decoded.roomId).toBe(data.roomId);
-    expect(encoded).toMatch(/^matrix:/);
-  });
-
-  it("roundtrips thread ID with event", () => {
-    const data = {
-      roomId: "!abc123:matrix.org",
-      eventId: "$event456",
-    };
-    const encoded = adapter.encodeThreadId(data);
-    const decoded = adapter.decodeThreadId(encoded);
-
-    expect(decoded.roomId).toBe(data.roomId);
-    expect(decoded.eventId).toBe(data.eventId);
-  });
-
-  it("throws on invalid format", () => {
-    expect(() => adapter.decodeThreadId("invalid")).toThrow();
-    expect(() => adapter.decodeThreadId("slack:C123:ts")).toThrow();
-  });
-});
-```
+Register [`threadIdContract`](/docs/testing#test-thread-ids-and-message-operations) with examples for each supported route. Include room-only and threaded IDs if the platform supports both. Pin the encoded strings and expected channel IDs independently of the adapter's encoder. Include malformed IDs and a valid ID from a different platform to catch decoders that ignore the prefix.
 
 ### Webhook signature verification
 
