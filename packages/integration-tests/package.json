@@ -21,6 +21,7 @@
     "@emulators/github": "^0.6.0",
     "@emulators/linear": "^0.15.0",
     "@emulators/linear-core": "npm:@emulators/core@0.15.0",
+    "@emulators/microsoft": "0.6.0",
     "@emulators/slack": "^0.6.0",
     "@hono/node-server": "^2.1.8",
     "@linear/sdk": "^76.0.0",

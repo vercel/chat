@@ -1159,6 +1159,9 @@ importers:
       '@emulators/linear-core':
         specifier: npm:@emulators/core@0.15.0
         version: '@emulators/core@0.15.0'
+      '@emulators/microsoft':
+        specifier: 0.6.0
+        version: 0.6.0
       '@emulators/slack':
         specifier: ^0.6.0
         version: 0.6.0
@@ -2004,6 +2007,9 @@ packages:
 
   '@emulators/linear@0.15.0':
     resolution: {integrity: sha512-znX6hF1Q9ij+wcTID8Z0pdNyKn3L5M6Io7DvytBKQYnqmSdEFQH8bee0z/F3gavmxpXRYrj/edMSYrG30p0y2A==}
+
+  '@emulators/microsoft@0.6.0':
+    resolution: {integrity: sha512-88tCAogiZX2t9/cLurRevr0+g1ZHZNmf65jIXrtk11Ty/ulE62JTFeUySv2Rxv4BYrTEtwY6OVBXUXgkqkTDHg==}
 
   '@emulators/slack@0.6.0':
     resolution: {integrity: sha512-zXrrYFdwFczRO4+BdZmmuWWtwJkI62B7BEy0+E7ddpXOTditaGKzM3Aso8xm/YbRsypkdLfZ/q48RjIfSkxf5Q==}
@@ -15207,6 +15213,11 @@ snapshots:
     dependencies:
       '@emulators/core': 0.15.0
       graphql: 17.1.0
+
+  '@emulators/microsoft@0.6.0':
+    dependencies:
+      '@emulators/core': 0.6.0
+      jose: 6.2.3
 
   '@emulators/slack@0.6.0':
     dependencies:
