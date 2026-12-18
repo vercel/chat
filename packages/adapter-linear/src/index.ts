@@ -618,6 +618,21 @@ export class LinearAdapter
     return organizationId;
   }
 
+  getConcurrencyScope(): string | undefined {
+    if (!this.isMultiTenantMode()) {
+      return undefined;
+    }
+    const organizationId =
+      this.requestContext.getStore()?.installation.organizationId;
+    if (organizationId) {
+      return organizationId;
+    }
+    throw new AuthenticationError(
+      "linear",
+      "No installation context available. Process a verified webhook or use withInstallation() before handling messages or cancelling turns."
+    );
+  }
+
   /**
    * Get the user ID of the chat bot.
    */

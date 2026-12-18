@@ -5408,6 +5408,88 @@ describe("client credentials auth", () => {
   });
 });
 
+describe("getConcurrencyScope", () => {
+  it.each([
+    ["API key", () => createWebhookAdapter()],
+    ["client credentials", () => createClientCredentialsAdapter()],
+    [
+      "Vercel Connect",
+      () =>
+        new LinearAdapter({
+          accessToken: () => Promise.resolve("lin_connect_token"),
+          webhookVerifier: () => true,
+          userName: "test-bot",
+          logger: createMockLogger(),
+        }),
+    ],
+  ])("is unscoped in %s mode", (_mode, create) => {
+    expect(create().getConcurrencyScope()).toBeUndefined();
+  });
+
+  it("scopes each organization separately in multi-tenant mode", async () => {
+    const adapter = createMultiTenantAdapter();
+    await adapter.initialize(
+      createMockChatInstance({ state: createMockState() })
+    );
+    await adapter.setInstallation(
+      "org-a",
+      createInstallation({ organizationId: "org-a" })
+    );
+    await adapter.setInstallation(
+      "org-b",
+      createInstallation({ organizationId: "org-b" })
+    );
+
+    const scopes: Array<string | undefined> = [];
+    await adapter.withInstallation("org-a", () => {
+      scopes.push(adapter.getConcurrencyScope());
+    });
+    await adapter.withInstallation("org-b", () => {
+      scopes.push(adapter.getConcurrencyScope());
+    });
+
+    expect(scopes).toEqual(["org-a", "org-b"]);
+  });
+
+  it("throws outside an installation context in multi-tenant mode", () => {
+    expect(() => createMultiTenantAdapter().getConcurrencyScope()).toThrow(
+      "No installation context available"
+    );
+  });
+
+  it("aborts a stopped turn within the webhook organization's scope", async () => {
+    const logger = createMockLogger();
+    const adapter = createMultiTenantAdapter(logger, "agent-sessions");
+    let scope: string | undefined;
+    const chat = createMockChatInstance({
+      state: createMockState(),
+      logger,
+      overrides: {
+        abortTurn: vi.fn(async () => {
+          scope = adapter.getConcurrencyScope();
+        }),
+      },
+    });
+    await adapter.initialize(chat);
+    await adapter.setInstallation("org-123", createInstallation());
+    const waitUntil = vi.fn();
+
+    const body = JSON.stringify(
+      createAgentSessionPayload({
+        action: "prompted",
+        activitySignal: "stop",
+      })
+    );
+    await adapter.handleWebhook(buildWebhookRequest(body, signPayload(body)), {
+      waitUntil,
+    });
+    await waitUntil.mock.calls[0][0];
+
+    expect(chat.abortTurn).toHaveBeenCalledTimes(1);
+    expect(scope).toBe("org-123");
+  });
+});
+
 describe("multi-tenant installations", () => {
   it("handleOAuthCallback exchanges code and stores the installation", async () => {
     const logger = createMockLogger();
