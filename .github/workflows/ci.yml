@@ -135,7 +135,7 @@ jobs:
         node-version: [24, 26]
         shard: [core, adapters-a, adapters-b, integration]
     name: >-
-      Tests / ${{
+      Build & Test / ${{
         matrix.shard == 'core' && 'Core' ||
         matrix.shard == 'adapters-a' && 'Adapters 1 of 2' ||
         matrix.shard == 'adapters-b' && 'Adapters 2 of 2' ||
@@ -224,7 +224,7 @@ jobs:
           fi
 
   state-adapters:
-    name: Tests / State Adapters
+    name: Build & Test / State Adapters
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -290,7 +290,7 @@ jobs:
           NODE
 
   e2e:
-    name: Tests / End-to-End
+    name: Build & Test / End-to-End
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -329,7 +329,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-and-test-matrix, state-adapters, e2e]
     if: ${{ !cancelled() }}
-    name: Tests / Summary
+    name: Build & Test / Summary
     steps:
       - name: Check all build and test jobs passed
         run: |
