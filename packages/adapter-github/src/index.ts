@@ -1268,15 +1268,20 @@ export class GitHubAdapter
 
     if (type === "issue" && messageId === threadId) {
       const params = { owner, repo, issue_number: prNumber };
-      const { data } = await octokit.reactions.listForIssue(params);
-      const reaction = data.find(
-        (r) => r.content === content && r.user?.id === this._botUserId
-      );
-      if (reaction) {
-        await octokit.reactions.deleteForIssue({
-          ...params,
-          reaction_id: reaction.id,
-        });
+      for await (const { data } of octokit.paginate.iterator(
+        octokit.reactions.listForIssue,
+        params
+      )) {
+        const reaction = data.find(
+          (r) => r.content === content && r.user?.id === this._botUserId
+        );
+        if (reaction) {
+          await octokit.reactions.deleteForIssue({
+            ...params,
+            reaction_id: reaction.id,
+          });
+          return;
+        }
       }
       return;
     }

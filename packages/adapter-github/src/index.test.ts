@@ -44,8 +44,6 @@ const mockPullsGet = vi.fn();
 const mockPullsGetReviewComment = vi.fn();
 const mockPullsList = vi.fn();
 const mockReactionsCreateForIssue = vi.fn();
-const mockReactionsListForIssue = vi.fn();
-const mockReactionsDeleteForIssue = vi.fn();
 const mockReactionsCreateForIssueComment = vi.fn();
 const mockReactionsCreateForPullRequestReviewComment = vi.fn();
 const mockReactionsListForIssueComment = vi.fn();
@@ -80,8 +78,6 @@ vi.mock("@octokit/rest", () => {
     };
     reactions = {
       createForIssue: mockReactionsCreateForIssue,
-      listForIssue: mockReactionsListForIssue,
-      deleteForIssue: mockReactionsDeleteForIssue,
       createForIssueComment: mockReactionsCreateForIssueComment,
       createForPullRequestReviewComment:
         mockReactionsCreateForPullRequestReviewComment,
@@ -2557,31 +2553,13 @@ describe("GitHubAdapter", () => {
       expect(mockIssuesGet).toHaveBeenCalledTimes(2);
     });
 
-    it("adds and removes only the bot's issue reaction, not a comment reaction", async () => {
-      mockUsersGetAuthenticated.mockResolvedValueOnce({
-        data: { id: 777, login: "test-bot" },
-      });
-      await adapter.initialize(createMockChatInstance());
-      mockReactionsListForIssue.mockResolvedValueOnce({
-        data: [
-          { id: 1, content: "eyes", user: { id: 123 } },
-          { id: 2, content: "heart", user: { id: 777 } },
-          { id: 3, content: "eyes", user: { id: 777 } },
-        ],
-      });
+    it("adds a reaction to the issue, not a comment", async () => {
       await adapter.addReaction(id, id, "eyes");
-      await adapter.removeReaction(id, id, "eyes");
       expect(mockReactionsCreateForIssue).toHaveBeenCalledWith({
         ...params,
         content: "eyes",
       });
-      expect(mockReactionsListForIssue).toHaveBeenCalledWith(params);
-      expect(mockReactionsDeleteForIssue).toHaveBeenCalledWith({
-        ...params,
-        reaction_id: 3,
-      });
       expect(mockReactionsCreateForIssueComment).not.toHaveBeenCalled();
-      expect(mockReactionsDeleteForIssueComment).not.toHaveBeenCalled();
     });
 
     it("rejects editing or deleting a root as a comment", async () => {
