@@ -1138,6 +1138,12 @@ importers:
       '@chat-adapter/tests':
         specifier: workspace:*
         version: link:../tests
+      '@emulators/ai':
+        specifier: 0.15.0
+        version: 0.15.0
+      '@emulators/ai-core':
+        specifier: npm:@emulators/core@0.15.0
+        version: '@emulators/core@0.15.0'
       '@emulators/core':
         specifier: ^0.6.0
         version: 0.6.0
@@ -1971,6 +1977,12 @@ packages:
 
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
+
+  '@emulators/ai@0.15.0':
+    resolution: {integrity: sha512-lpLQdu/4b0WNTxTRA/dDVzFkgy4okXI6O6nC3JoIWK6AMdIEbNMKqnQOjrWxIeJnGCWx7CkTvwboQSHJQh4FmQ==}
+
+  '@emulators/core@0.15.0':
+    resolution: {integrity: sha512-mfAbjjwUBdi7KC7+YO5epdJtPP865A8wJjp3sk6Y31wlJjPe6jL2YeQNeT/m3vAGz9NBkjOnkqbQLElSFn/Ccw==}
 
   '@emulators/core@0.6.0':
     resolution: {integrity: sha512-HFGyF4yA3NoUCYq/5lg7YNXx5Cfaz8oMUz5gfJ/8X+tFdZbi2oKAmQoAzfXV9kiAUWvXlkiahZ1EZDpxeC36gA==}
@@ -15155,6 +15167,14 @@ snapshots:
     dependencies:
       tslib: 2.9.1
     optional: true
+
+  '@emulators/ai@0.15.0':
+    dependencies:
+      '@emulators/core': 0.15.0
+
+  '@emulators/core@0.15.0':
+    dependencies:
+      jose: 6.2.3
 
   '@emulators/core@0.6.0':
     dependencies:
