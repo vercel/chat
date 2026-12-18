@@ -7,8 +7,9 @@ import {
   type WhatsAppAppStateSync,
   type WhatsAppChangeContext,
   type WhatsAppHistoryChunk,
-  type WhatsAppHistoryMediaMessage,
+  type WhatsAppHistoryMedia,
   type WhatsAppMessageEcho,
+  type WhatsAppMessageEchoContext,
   type WhatsAppPhoneNumberChangeContext,
   type WhatsAppStatus,
   type WhatsAppStatusContext,
@@ -49,14 +50,15 @@ describe("subclass extensibility", () => {
       checkChangeMethods(
         echo: WhatsAppMessageEcho,
         chunk: WhatsAppHistoryChunk,
-        media: WhatsAppHistoryMediaMessage,
+        media: WhatsAppHistoryMedia,
         item: WhatsAppAppStateSync,
         update: WhatsAppAccountUpdate,
         phoneContext: WhatsAppPhoneNumberChangeContext,
+        echoContext: WhatsAppMessageEchoContext,
         context: WhatsAppChangeContext
       ) {
         return [
-          () => this.handleMessageEcho(echo, phoneContext),
+          () => this.handleMessageEcho(echo, echoContext),
           () => this.handleHistory(chunk, phoneContext),
           () => this.handleHistoryMedia(media, phoneContext),
           () => this.handleAppStateSync(item, phoneContext),
@@ -162,7 +164,7 @@ describe("change callback types", () => {
     expectTypeOf<
       NonNullable<WhatsAppAdapterConfig["onMessageEcho"]>
     >().parameters.toEqualTypeOf<
-      [echo: WhatsAppMessageEcho, context: WhatsAppPhoneNumberChangeContext]
+      [echo: WhatsAppMessageEcho, context: WhatsAppMessageEchoContext]
     >();
     expectTypeOf<
       NonNullable<WhatsAppAdapterConfig["onHistory"]>
@@ -172,10 +174,7 @@ describe("change callback types", () => {
     expectTypeOf<
       NonNullable<WhatsAppAdapterConfig["onHistoryMedia"]>
     >().parameters.toEqualTypeOf<
-      [
-        message: WhatsAppHistoryMediaMessage,
-        context: WhatsAppPhoneNumberChangeContext,
-      ]
+      [media: WhatsAppHistoryMedia, context: WhatsAppPhoneNumberChangeContext]
     >();
     expectTypeOf<
       NonNullable<WhatsAppAdapterConfig["onAppStateSync"]>
@@ -210,5 +209,16 @@ describe("change callback types", () => {
     >();
     expectTypeOf<string>().toExtend<WhatsAppAccountUpdate["event"]>();
     expectTypeOf<WhatsAppAccountUpdate["event"]>().not.toEqualTypeOf<string>();
+  });
+
+  it("narrows history media by direction", () => {
+    const check = (media: WhatsAppHistoryMedia) => {
+      if (media.direction === "inbound") {
+        expectTypeOf(media.message).toEqualTypeOf<WhatsAppInboundMessage>();
+      } else {
+        expectTypeOf(media.message).toEqualTypeOf<WhatsAppMessageEcho>();
+      }
+    };
+    expectTypeOf(check).toBeFunction();
   });
 });

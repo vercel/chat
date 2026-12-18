@@ -49,6 +49,58 @@
       }
     ]
   },
+  "messageEchoEdit": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "102290129340398",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "contacts": [
+                {
+                  "wa_id": "15551234567",
+                  "user_id": "US.13491208655302741918"
+                }
+              ],
+              "message_echoes": [
+                {
+                  "from": "15550000000",
+                  "to": "15551234567",
+                  "to_user_id": "US.13491208655302741918",
+                  "id": "wamid.echo-edit",
+                  "timestamp": "1749854620",
+                  "type": "edit",
+                  "edit": {
+                    "original_message_id": "wamid.echo-image",
+                    "message": {
+                      "context": {
+                        "id": "M0"
+                      },
+                      "type": "image",
+                      "image": {
+                        "caption": "Updated image caption",
+                        "mime_type": "image/jpeg",
+                        "sha256": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+                        "id": "1234567890",
+                        "url": "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1234567890"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "field": "smb_message_echoes"
+          }
+        ]
+      }
+    ]
+  },
   "history": {
     "object": "whatsapp_business_account",
     "entry": [
@@ -182,6 +234,41 @@
                     "mime_type": "image/jpeg",
                     "sha256": "3f9d94d399fa61c191bc1d4ca71375a035cd9b9f5b1128e1f0963a415c16b0cc",
                     "id": "24230790383178626"
+                  }
+                }
+              ]
+            },
+            "field": "history"
+          }
+        ]
+      }
+    ]
+  },
+  "historyMediaInbound": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "102290129340398",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "messages": [
+                {
+                  "from": "15551234567",
+                  "from_user_id": "US.13491208655302741918",
+                  "id": "wamid.history-4",
+                  "timestamp": "1738796547",
+                  "type": "image",
+                  "image": {
+                    "caption": "Photo from the customer",
+                    "mime_type": "image/jpeg",
+                    "sha256": "3f9d94d399fa61c191bc1d4ca71375a035cd9b9f5b1128e1f0963a415c16b0cc",
+                    "id": "24230790383178627"
                   }
                 }
               ]

@@ -93,10 +93,11 @@ Exports from `src/index.ts`:
   `WhatsAppTemplateMessage` and its component and parameter types,
   `WhatsAppStatus`, `WhatsAppStatusError`, `WhatsAppStatusContext`,
   the change callback types (`WhatsAppChangeContext`,
-  `WhatsAppPhoneNumberChangeContext`, `WhatsAppMessageContent`,
+  `WhatsAppPhoneNumberChangeContext`, `WhatsAppMessageEchoContext`,
+  `WhatsAppEchoContact`, `WhatsAppMessageContent`,
   `WhatsAppEditedMessage`, `WhatsAppMessageEcho`, `WhatsAppHistoryChunk`,
   `WhatsAppHistoryThread`, `WhatsAppHistoryMessage`,
-  `WhatsAppHistoryError`, `WhatsAppHistoryMediaMessage`,
+  `WhatsAppHistoryError`, `WhatsAppHistoryMedia`,
   `WhatsAppAppStateSync`, `WhatsAppAccountUpdate`), and the `WhatsAppGraphError` / `WhatsAppGraphErrorBody` envelope
   types.
 
@@ -194,28 +195,36 @@ thread ID unchanged. `openDM` encodes the user ID with the configured
      BSUID to the same canonical user so the thread survives the
      change.
    - `field: "smb_message_echoes"`, `"history"`, `"smb_app_state_sync"`,
-     and `"account_update"`, and any other field: `collectChangeTasks`
-     queues one call per item for the matching config callback, and
-     nothing when that callback is not set. Echoes go to
-     `handleMessageEcho` for each `value.message_echoes` item. A
-     `history` change goes to `handleHistory` for each `value.history`
-     chunk and to `handleHistoryMedia` for each item in `value.messages`
-     or `value.message_echoes` (the media follow-ups). State sync goes
-     to `handleAppStateSync` for each `value.state_sync` item. An
-     `account_update` value goes to `handleAccountUpdate` whole. Any
-     other field goes to `handleUnhandledChange` with the raw value.
-     None of these reach `chat.process*`. The phone number fields need
-     `metadata`; a change without it is logged and skipped. After the
-     loop, `dispatchChangeTasks` runs the queued calls in payload order
-     as one task, separate from the status task, and registers it once
-     with `waitUntil`. Each `handle*` method awaits its callback and
-     logs an error from it.
+     and `"account_update"`: `collectChangeTasks` queues one `handle*`
+     call per item when the matching config callback is set or a
+     subclass overrides that `handle*` method (`isHandled` compares the
+     method with `WhatsAppAdapter.prototype`). Echoes go to
+     `handleMessageEcho` with the matching `value.contacts` entry in the
+     context. A `history` change goes to `handleHistory` for each
+     `value.history` chunk and to `handleHistoryMedia` for each media
+     follow-up, wrapped as `{ direction: "inbound", message }` from
+     `value.messages` or `{ direction: "outbound", message }` from
+     `value.message_echoes`. State sync goes to `handleAppStateSync` for
+     each `value.state_sync` item, and an `account_update` value goes to
+     `handleAccountUpdate` whole. None of these reach `chat.process*`.
+     When a handler would act but a phone number change has no
+     `metadata`, the adapter logs an error and skips the change.
+   - Any other field, and a typed field that no handler would take,
+     goes to `handleUnhandledChange` with the raw value when
+     `onUnhandledChange` is set or that method is overridden. Otherwise
+     the change is ignored without a log.
+   - After the loop, `dispatchChangeTasks` runs the queued calls in
+     payload order as one task, separate from the status task. Each
+     default `handle*` method awaits its config callback, does nothing
+     when it is not set, and logs an error from it. The dispatcher also
+     logs anything an overridden `handle*` throws. No change task is
+     created when nothing was queued.
 5. **`waitUntil`.** The adapter passes `options` to the `process*`
-   calls and doesn't await them. The status and change tasks aren't
-   awaited either. `dispatchStatuses` registers it once per webhook with
-   `options.waitUntil` when one is provided, and logs a `waitUntil`
-   call that throws. Identity lookups and updates are awaited
-   before the 200.
+   calls and doesn't await them. The status task and the change task
+   aren't awaited either. `dispatchStatuses` and `dispatchChangeTasks`
+   each register their task once per webhook with `options.waitUntil`
+   when one is provided, and log a `waitUntil` call that throws.
+   Identity lookups and updates are awaited before the 200.
 
 There is no mention detection. Inbound messages don't set
 `isMention`.

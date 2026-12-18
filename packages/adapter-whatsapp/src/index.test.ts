@@ -38,6 +38,8 @@ import type {
   WhatsAppAdapterConfig,
   WhatsAppContact,
   WhatsAppInboundMessage,
+  WhatsAppMessageEcho,
+  WhatsAppMessageEchoContext,
   WhatsAppStatus,
   WhatsAppStatusContext,
   WhatsAppUserIdUpdate,
@@ -1791,11 +1793,18 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
     | "onMessageEcho"
     | "onUnhandledChange"
   >;
+  type Callback<K extends keyof ChangeCallbacks> = NonNullable<
+    ChangeCallbacks[K]
+  >;
 
   const phoneNumberContext = {
     displayPhoneNumber: "15550000000",
     entryId: "102290129340398",
     phoneNumberId: "123456789",
+  };
+  const echoContact = {
+    user_id: "US.13491208655302741918",
+    wa_id: "15551234567",
   };
 
   function changeConfig(overrides: ChangeCallbacks & { logger?: Logger } = {}) {
@@ -1810,15 +1819,23 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
     };
   }
 
-  it("passes each message echo to onMessageEcho in order and never dispatches it as a chat message", async () => {
-    const onMessageEcho =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onMessageEcho"]>>();
+  function firstValue<T extends { entry: Array<{ changes: unknown[] }> }>(
+    payload: T
+  ): T["entry"][number]["changes"][number] extends { value: infer V }
+    ? V
+    : never {
+    return (payload.entry[0].changes[0] as { value: never }).value;
+  }
+
+  it("passes each message echo with its contact to onMessageEcho in order and never dispatches it as a chat message", async () => {
+    const onMessageEcho = vi.fn<Callback<"onMessageEcho">>();
     const adapter = new WhatsAppAdapter(changeConfig({ onMessageEcho }));
     const chat = createMockChatInstance();
     await adapter.initialize(chat);
     const waitUntil = vi.fn<WaitUntil>();
-    const [textEcho, revokeEcho] =
-      coexistence.messageEcho.entry[0].changes[0].value.message_echoes;
+    const [textEcho, revokeEcho] = firstValue(
+      coexistence.messageEcho
+    ).message_echoes;
 
     const response = await adapter.handleWebhook(
       webhook(coexistence.messageEcho),
@@ -1827,7 +1844,11 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
 
     expect(response.status).toBe(200);
     await expect(registeredTask(waitUntil)).resolves.toBeUndefined();
-    const context = { ...phoneNumberContext, field: "smb_message_echoes" };
+    const context = {
+      ...phoneNumberContext,
+      contact: echoContact,
+      field: "smb_message_echoes",
+    };
     expect(onMessageEcho.mock.calls).toEqual([
       [textEcho, context],
       [revokeEcho, context],
@@ -1837,8 +1858,26 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
     expect(chat.processReaction).not.toHaveBeenCalled();
   });
 
+  it("passes an edit echo with the edited message and its media URL", async () => {
+    const onMessageEcho = vi.fn<Callback<"onMessageEcho">>();
+    const adapter = new WhatsAppAdapter(changeConfig({ onMessageEcho }));
+    const waitUntil = vi.fn<WaitUntil>();
+
+    await adapter.handleWebhook(webhook(coexistence.messageEchoEdit), {
+      waitUntil,
+    });
+    await registeredTask(waitUntil);
+
+    const [echo] = onMessageEcho.mock.calls[0];
+    expect(echo.type).toBe("edit");
+    expect(echo.edit?.original_message_id).toBe("wamid.echo-image");
+    expect(echo.edit?.message.image?.url).toBe(
+      "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1234567890"
+    );
+  });
+
   it("passes a history chunk with its threads and media placeholders to onHistory", async () => {
-    const onHistory = vi.fn<NonNullable<WhatsAppAdapterConfig["onHistory"]>>();
+    const onHistory = vi.fn<Callback<"onHistory">>();
     const adapter = new WhatsAppAdapter(changeConfig({ onHistory }));
     const waitUntil = vi.fn<WaitUntil>();
 
@@ -1846,7 +1885,7 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
     await registeredTask(waitUntil);
 
     expect(onHistory).toHaveBeenCalledExactlyOnceWith(
-      coexistence.history.entry[0].changes[0].value.history[0],
+      firstValue(coexistence.history).history[0],
       { ...phoneNumberContext, field: "history" }
     );
     const [chunk] = onHistory.mock.calls[0];
@@ -1857,7 +1896,7 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
   });
 
   it("passes a declined history share to onHistory with error code 2593109", async () => {
-    const onHistory = vi.fn<NonNullable<WhatsAppAdapterConfig["onHistory"]>>();
+    const onHistory = vi.fn<Callback<"onHistory">>();
     const adapter = new WhatsAppAdapter(changeConfig({ onHistory }));
     const waitUntil = vi.fn<WaitUntil>();
 
@@ -1874,11 +1913,9 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
     expect(WHATSAPP_HISTORY_SHARING_DECLINED_ERROR_CODE).toBe(2_593_109);
   });
 
-  it("passes a history media follow-up to onHistoryMedia and not to onMessageEcho", async () => {
-    const onHistoryMedia =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onHistoryMedia"]>>();
-    const onMessageEcho =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onMessageEcho"]>>();
+  it("passes a business history media follow-up to onHistoryMedia as outbound and not to onMessageEcho", async () => {
+    const onHistoryMedia = vi.fn<Callback<"onHistoryMedia">>();
+    const onMessageEcho = vi.fn<Callback<"onMessageEcho">>();
     const adapter = new WhatsAppAdapter(
       changeConfig({ onHistoryMedia, onMessageEcho })
     );
@@ -1892,51 +1929,43 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
     await registeredTask(waitUntil);
 
     expect(onHistoryMedia).toHaveBeenCalledExactlyOnceWith(
-      coexistence.historyMedia.entry[0].changes[0].value.message_echoes[0],
+      {
+        direction: "outbound",
+        message: firstValue(coexistence.historyMedia).message_echoes[0],
+      },
       { ...phoneNumberContext, field: "history" }
     );
     expect(onMessageEcho).not.toHaveBeenCalled();
     expect(chat.processMessage).not.toHaveBeenCalled();
   });
 
-  it("passes a history media message sent under messages to onHistoryMedia without dispatching it", async () => {
-    const onHistoryMedia =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onHistoryMedia"]>>();
+  it("passes a user history media follow-up under messages to onHistoryMedia as inbound without dispatching it", async () => {
+    const onHistoryMedia = vi.fn<Callback<"onHistoryMedia">>();
     const adapter = new WhatsAppAdapter(changeConfig({ onHistoryMedia }));
     const chat = createMockChatInstance();
     await adapter.initialize(chat);
     const waitUntil = vi.fn<WaitUntil>();
-    const message = inbound({
-      from: "15551234567",
-      from_user_id: "US.13491208655302741918",
-      id: "wamid.history-media",
-      type: "image",
-      image: { id: "24230790383178626", mime_type: "image/jpeg", sha256: "x" },
-    });
-    const [change] = notification([message]).entry.flatMap(
-      (entry) => entry.changes
-    );
 
-    await adapter.handleWebhook(
-      webhook(changesNotification([[{ ...change, field: "history" }]])),
-      { waitUntil }
-    );
+    await adapter.handleWebhook(webhook(coexistence.historyMediaInbound), {
+      waitUntil,
+    });
     await registeredTask(waitUntil);
 
     expect(onHistoryMedia).toHaveBeenCalledExactlyOnceWith(
-      message,
-      expect.objectContaining({ field: "history", phoneNumberId: "123456789" })
+      {
+        direction: "inbound",
+        message: firstValue(coexistence.historyMediaInbound).messages[0],
+      },
+      { ...phoneNumberContext, field: "history" }
     );
     expect(chat.processMessage).not.toHaveBeenCalled();
   });
 
   it("passes each contact change to onAppStateSync in order", async () => {
-    const onAppStateSync =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onAppStateSync"]>>();
+    const onAppStateSync = vi.fn<Callback<"onAppStateSync">>();
     const adapter = new WhatsAppAdapter(changeConfig({ onAppStateSync }));
     const waitUntil = vi.fn<WaitUntil>();
-    const [added, removed] =
-      coexistence.appStateSync.entry[0].changes[0].value.state_sync;
+    const [added, removed] = firstValue(coexistence.appStateSync).state_sync;
 
     await adapter.handleWebhook(webhook(coexistence.appStateSync), {
       waitUntil,
@@ -1948,15 +1977,10 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
       [added, context],
       [removed, context],
     ]);
-    expect(onAppStateSync.mock.calls.map(([item]) => item.action)).toEqual([
-      "add",
-      "remove",
-    ]);
   });
 
   it("passes a PARTNER_REMOVED account update with its disconnect reason and the partner entry ID", async () => {
-    const onAccountUpdate =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onAccountUpdate"]>>();
+    const onAccountUpdate = vi.fn<Callback<"onAccountUpdate">>();
     const adapter = new WhatsAppAdapter(changeConfig({ onAccountUpdate }));
     const waitUntil = vi.fn<WaitUntil>();
 
@@ -1966,7 +1990,7 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
     await registeredTask(waitUntil);
 
     expect(onAccountUpdate).toHaveBeenCalledExactlyOnceWith(
-      coexistence.partnerRemoved.entry[0].changes[0].value,
+      firstValue(coexistence.partnerRemoved),
       { entryId: "2949482758682047", field: "account_update", time: 1739212624 }
     );
     const [update] = onAccountUpdate.mock.calls[0];
@@ -1978,8 +2002,7 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
   });
 
   it("passes an ACCOUNT_OFFBOARDED account update", async () => {
-    const onAccountUpdate =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onAccountUpdate"]>>();
+    const onAccountUpdate = vi.fn<Callback<"onAccountUpdate">>();
     const adapter = new WhatsAppAdapter(changeConfig({ onAccountUpdate }));
     const waitUntil = vi.fn<WaitUntil>();
 
@@ -1995,11 +2018,9 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
   });
 
   it("passes a field the adapter does not handle to onUnhandledChange with its raw value", async () => {
-    const onUnhandledChange =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onUnhandledChange"]>>();
+    const onUnhandledChange = vi.fn<Callback<"onUnhandledChange">>();
     const adapter = new WhatsAppAdapter(changeConfig({ onUnhandledChange }));
     const waitUntil = vi.fn<WaitUntil>();
-    const { value } = coexistence.templateStatusUpdate.entry[0].changes[0];
 
     await adapter.handleWebhook(webhook(coexistence.templateStatusUpdate), {
       waitUntil,
@@ -2008,7 +2029,7 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
 
     expect(onUnhandledChange).toHaveBeenCalledExactlyOnceWith(
       "message_template_status_update",
-      value,
+      firstValue(coexistence.templateStatusUpdate),
       {
         entryId: "102290129340398",
         field: "message_template_status_update",
@@ -2017,24 +2038,144 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
     );
   });
 
-  it("does not pass handled fields to onUnhandledChange", async () => {
-    const onUnhandledChange =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onUnhandledChange"]>>();
+  it("adds the business phone number to the onUnhandledChange context when the value has metadata", async () => {
+    const onUnhandledChange = vi.fn<Callback<"onUnhandledChange">>();
     const adapter = new WhatsAppAdapter(changeConfig({ onUnhandledChange }));
+    const waitUntil = vi.fn<WaitUntil>();
+    const value = {
+      messaging_product: "whatsapp",
+      metadata: {
+        display_phone_number: "15550000000",
+        phone_number_id: "123456789",
+      },
+      calls: [{ id: "wacid.1", event: "connect" }],
+    };
+
+    await adapter.handleWebhook(
+      webhook({
+        object: "whatsapp_business_account",
+        entry: [
+          { id: "102290129340398", changes: [{ field: "calls", value }] },
+        ],
+      }),
+      { waitUntil }
+    );
+    await registeredTask(waitUntil);
+
+    expect(onUnhandledChange).toHaveBeenCalledExactlyOnceWith("calls", value, {
+      ...phoneNumberContext,
+      field: "calls",
+    });
+  });
+
+  it("falls through to onUnhandledChange for a typed field whose callback is not set", async () => {
+    const onUnhandledChange = vi.fn<Callback<"onUnhandledChange">>();
+    const adapter = new WhatsAppAdapter(changeConfig({ onUnhandledChange }));
+    const waitUntil = vi.fn<WaitUntil>();
+    const payloads = [
+      coexistence.messageEcho,
+      coexistence.history,
+      coexistence.historyMedia,
+      coexistence.appStateSync,
+      coexistence.partnerRemoved,
+    ];
+
+    for (const payload of payloads) {
+      await adapter.handleWebhook(webhook(payload), { waitUntil });
+    }
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+
+    expect(
+      onUnhandledChange.mock.calls.map(([field, value]) => [field, value])
+    ).toEqual(
+      payloads.map((payload) => [
+        payload.entry[0].changes[0].field,
+        payload.entry[0].changes[0].value,
+      ])
+    );
+  });
+
+  it("does not pass a typed field to onUnhandledChange when its callback is set", async () => {
+    const onUnhandledChange = vi.fn<Callback<"onUnhandledChange">>();
+    const adapter = new WhatsAppAdapter(
+      changeConfig({
+        onAccountUpdate: vi.fn(),
+        onAppStateSync: vi.fn(),
+        onHistory: vi.fn(),
+        onHistoryMedia: vi.fn(),
+        onMessageEcho: vi.fn(),
+        onUnhandledChange,
+      })
+    );
     const waitUntil = vi.fn<WaitUntil>();
 
     for (const payload of [
       coexistence.messageEcho,
       coexistence.history,
+      coexistence.historyMedia,
       coexistence.appStateSync,
       coexistence.partnerRemoved,
       events.delivered,
     ]) {
       await adapter.handleWebhook(webhook(payload), { waitUntil });
     }
-    await nextLoopTurn();
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task));
 
     expect(onUnhandledChange).not.toHaveBeenCalled();
+  });
+
+  it("runs an overridden handler without a config callback and does not fall through", async () => {
+    const seen: string[] = [];
+    const onUnhandledChange = vi.fn<Callback<"onUnhandledChange">>();
+    class EchoAdapter extends WhatsAppAdapter {
+      protected override async handleMessageEcho(
+        echo: WhatsAppMessageEcho,
+        context: WhatsAppMessageEchoContext
+      ): Promise<void> {
+        seen.push(`${context.field}:${echo.id}`);
+        await super.handleMessageEcho(echo, context);
+      }
+    }
+    const adapter = new EchoAdapter(changeConfig({ onUnhandledChange }));
+    const waitUntil = vi.fn<WaitUntil>();
+
+    await adapter.handleWebhook(webhook(coexistence.messageEcho), {
+      waitUntil,
+    });
+    await registeredTask(waitUntil);
+
+    expect(seen).toEqual([
+      "smb_message_echoes:wamid.echo-text",
+      "smb_message_echoes:wamid.echo-revoke",
+    ]);
+    expect(onUnhandledChange).not.toHaveBeenCalled();
+  });
+
+  it("creates no task and logs nothing when no change callback is set", async () => {
+    const logger = createMockLogger();
+    const adapter = new WhatsAppAdapter(changeConfig({ logger }));
+    const waitUntil = vi.fn<WaitUntil>();
+    const [withoutMetadata] = structuredClone(coexistence.history).entry[0]
+      .changes;
+    Reflect.deleteProperty(withoutMetadata.value, "metadata");
+
+    for (const payload of [
+      ...Object.values(coexistence),
+      {
+        object: "whatsapp_business_account" as const,
+        entry: [{ id: "102290129340398", changes: [withoutMetadata] }],
+      },
+    ]) {
+      const response = await adapter.handleWebhook(webhook(payload), {
+        waitUntil,
+      });
+      expect(response.status).toBe(200);
+    }
+    await nextLoopTurn();
+
+    expect(waitUntil).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it("runs the changes of one webhook in payload order, each after the previous settles", async () => {
@@ -2079,7 +2220,7 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
     const error = new Error("boom");
     const logger = createMockLogger();
     const onMessageEcho = vi
-      .fn<NonNullable<WhatsAppAdapterConfig["onMessageEcho"]>>()
+      .fn<Callback<"onMessageEcho">>()
       .mockRejectedValueOnce(error);
     const adapter = new WhatsAppAdapter(
       changeConfig({ logger, onMessageEcho })
@@ -2105,10 +2246,40 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
     );
   });
 
-  it("logs a change without metadata and still passes the others", async () => {
+  it("logs an overridden handler that throws and still runs the next change", async () => {
+    const error = new Error("override failed");
     const logger = createMockLogger();
-    const onAppStateSync =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onAppStateSync"]>>();
+    const onMessageEcho = vi.fn<Callback<"onMessageEcho">>();
+    class FailingAccountAdapter extends WhatsAppAdapter {
+      protected override handleAccountUpdate(): Promise<void> {
+        return Promise.reject(error);
+      }
+    }
+    const adapter = new FailingAccountAdapter(
+      changeConfig({ logger, onMessageEcho })
+    );
+    const waitUntil = vi.fn<WaitUntil>();
+    const payload = {
+      object: "whatsapp_business_account" as const,
+      entry: [
+        ...coexistence.accountOffboarded.entry,
+        ...coexistence.messageEcho.entry,
+      ],
+    };
+
+    await adapter.handleWebhook(webhook(payload), { waitUntil });
+    await expect(registeredTask(waitUntil)).resolves.toBeUndefined();
+
+    expect(onMessageEcho).toHaveBeenCalledTimes(2);
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      "Failed to handle WhatsApp webhook change",
+      { error }
+    );
+  });
+
+  it("logs a change without metadata when a handler would act and still passes the others", async () => {
+    const logger = createMockLogger();
+    const onAppStateSync = vi.fn<Callback<"onAppStateSync">>();
     const adapter = new WhatsAppAdapter(
       changeConfig({ logger, onAppStateSync })
     );
@@ -2128,22 +2299,77 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
 
     expect(onAppStateSync).toHaveBeenCalledTimes(2);
     expect(logger.error).toHaveBeenCalledExactlyOnceWith(
-      "Failed to read WhatsApp webhook change",
-      {
-        entryId: "102290129340398",
-        field: "smb_app_state_sync",
-        error: expect.any(TypeError),
-      }
+      "WhatsApp webhook change has no metadata",
+      { entryId: "102290129340398", field: "smb_app_state_sync" }
     );
   });
 
-  it("calls no callback for a webhook with an invalid signature", async () => {
-    const onMessageEcho =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onMessageEcho"]>>();
-    const onAccountUpdate =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onAccountUpdate"]>>();
+  it("logs a throwing waitUntil and still runs the change callbacks", async () => {
+    const logger = createMockLogger();
+    const onAccountUpdate = vi.fn<Callback<"onAccountUpdate">>();
     const adapter = new WhatsAppAdapter(
-      changeConfig({ onAccountUpdate, onMessageEcho })
+      changeConfig({ logger, onAccountUpdate })
+    );
+    const error = new Error("waitUntil failed");
+
+    const response = await adapter.handleWebhook(
+      webhook(coexistence.accountOffboarded),
+      {
+        waitUntil: () => {
+          throw error;
+        },
+      }
+    );
+    await nextLoopTurn();
+
+    expect(response.status).toBe(200);
+    expect(onAccountUpdate).toHaveBeenCalledOnce();
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      "WhatsApp waitUntil failed for webhook changes",
+      { error }
+    );
+  });
+
+  it("registers separate tasks for the statuses and the changes of one webhook", async () => {
+    const onStatus = vi.fn<StatusCallback>();
+    const onAccountUpdate = vi.fn<Callback<"onAccountUpdate">>();
+    const adapter = new WhatsAppAdapter({
+      ...changeConfig({ onAccountUpdate }),
+      onStatus,
+    });
+    const waitUntil = vi.fn<WaitUntil>();
+    const status: WhatsAppStatus = {
+      id: "wamid.outbound",
+      status: "delivered",
+      timestamp: "1700000005",
+      recipient_id: "15551234567",
+    };
+
+    const response = await adapter.handleWebhook(
+      webhook({
+        object: "whatsapp_business_account",
+        entry: [
+          ...statusNotification([status], "123456789").entry,
+          ...coexistence.accountOffboarded.entry,
+        ],
+      }),
+      { waitUntil }
+    );
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+
+    expect(response.status).toBe(200);
+    expect(waitUntil).toHaveBeenCalledTimes(2);
+    expect(onStatus).toHaveBeenCalledExactlyOnceWith(status, {
+      phoneNumberId: "123456789",
+    });
+    expect(onAccountUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("calls no callback for a webhook with an invalid signature", async () => {
+    const onMessageEcho = vi.fn<Callback<"onMessageEcho">>();
+    const onUnhandledChange = vi.fn<Callback<"onUnhandledChange">>();
+    const adapter = new WhatsAppAdapter(
+      changeConfig({ onMessageEcho, onUnhandledChange })
     );
     const waitUntil = vi.fn<WaitUntil>();
     const body = JSON.stringify(coexistence.messageEcho);
@@ -2163,13 +2389,12 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
 
     expect(response.status).toBe(401);
     expect(onMessageEcho).not.toHaveBeenCalled();
-    expect(onAccountUpdate).not.toHaveBeenCalled();
+    expect(onUnhandledChange).not.toHaveBeenCalled();
     expect(waitUntil).not.toHaveBeenCalled();
   });
 
   it("runs the callbacks without waitUntil", async () => {
-    const onAccountUpdate =
-      vi.fn<NonNullable<WhatsAppAdapterConfig["onAccountUpdate"]>>();
+    const onAccountUpdate = vi.fn<Callback<"onAccountUpdate">>();
     const adapter = new WhatsAppAdapter(changeConfig({ onAccountUpdate }));
 
     const response = await adapter.handleWebhook(
@@ -2179,6 +2404,38 @@ describe("handleWebhook - WhatsApp Business app and account changes", () => {
 
     expect(response.status).toBe(200);
     expect(onAccountUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("passes the six change callbacks through createWhatsAppAdapter", async () => {
+    const callbacks = {
+      onAccountUpdate: vi.fn<Callback<"onAccountUpdate">>(),
+      onAppStateSync: vi.fn<Callback<"onAppStateSync">>(),
+      onHistory: vi.fn<Callback<"onHistory">>(),
+      onHistoryMedia: vi.fn<Callback<"onHistoryMedia">>(),
+      onMessageEcho: vi.fn<Callback<"onMessageEcho">>(),
+      onUnhandledChange: vi.fn<Callback<"onUnhandledChange">>(),
+    };
+    const adapter = createWhatsAppAdapter({
+      ...changeConfig(),
+      ...callbacks,
+    });
+    const waitUntil = vi.fn<WaitUntil>();
+
+    for (const payload of [
+      coexistence.messageEcho,
+      coexistence.history,
+      coexistence.historyMedia,
+      coexistence.appStateSync,
+      coexistence.partnerRemoved,
+      coexistence.templateStatusUpdate,
+    ]) {
+      await adapter.handleWebhook(webhook(payload), { waitUntil });
+    }
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+
+    for (const callback of Object.values(callbacks)) {
+      expect(callback).toHaveBeenCalled();
+    }
   });
 });
 

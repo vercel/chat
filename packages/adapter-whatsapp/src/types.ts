@@ -33,7 +33,9 @@ export interface WhatsAppAdapterConfig {
   /**
    * Called for each `account_update` change, such as `PARTNER_REMOVED`,
    * `ACCOUNT_OFFBOARDED`, or `ACCOUNT_RECONNECTED`. Runs like the other
-   * change callbacks; see `onMessageEcho`.
+   * change callbacks; see `onMessageEcho`. When this callback is not set
+   * and `handleAccountUpdate` is not overridden, the change goes to
+   * `onUnhandledChange` instead.
    *
    * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update
    */
@@ -45,7 +47,9 @@ export interface WhatsAppAdapterConfig {
    * Called for each contact change in a `smb_app_state_sync` change, which
    * Meta sends for a business that uses the WhatsApp Business app and Cloud
    * API on the same number. Runs like the other change callbacks; see
-   * `onMessageEcho`.
+   * `onMessageEcho`. When this callback is not set and
+   * `handleAppStateSync` is not overridden, the change goes to
+   * `onUnhandledChange` instead.
    *
    * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_app_state_sync
    */
@@ -58,7 +62,10 @@ export interface WhatsAppAdapterConfig {
    * Business app chat history of a business onboarded onto Cloud API. A
    * chunk has either `threads` or, when the business declined to share its
    * history, `errors` with code `2593109`. Runs like the other change
-   * callbacks; see `onMessageEcho`.
+   * callbacks; see `onMessageEcho`. A `history` change goes to
+   * `onUnhandledChange` instead when neither this callback nor
+   * `onHistoryMedia` (or their overridden `handle*` methods) would receive
+   * any part of it.
    *
    * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/history
    */
@@ -68,34 +75,39 @@ export interface WhatsAppAdapterConfig {
   ) => void | Promise<void>;
   /**
    * Called for each media message that a `history` change delivers after
-   * the chat history, carrying the media asset ID that the `media_placeholder`
-   * entries in the history lack. Meta sends them under `messages` or
-   * `message_echoes`. Runs like the other change callbacks; see
-   * `onMessageEcho`.
+   * the chat history, carrying the media asset ID that the
+   * `media_placeholder` entries in the history lack. Meta sends a message
+   * from the user under `messages` and one from the business under
+   * `message_echoes`; `media.direction` tells them apart. Runs like the
+   * other change callbacks; see `onMessageEcho`.
    *
    * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users
    */
   onHistoryMedia?: (
-    message: WhatsAppHistoryMediaMessage,
+    media: WhatsAppHistoryMedia,
     context: WhatsAppPhoneNumberChangeContext
   ) => void | Promise<void>;
   /**
    * Called for each message in a `smb_message_echoes` change, which Meta
    * sends when the business sends a message from the WhatsApp Business app
-   * on a number that also uses Cloud API. Echoes are never passed to the
-   * chat handlers as incoming messages.
+   * on a number that also uses Cloud API. The context carries the
+   * matching entry of the change's `contacts`. Echoes are never passed to
+   * the chat handlers as incoming messages. When this callback is not set
+   * and `handleMessageEcho` is not overridden, the change goes to
+   * `onUnhandledChange` instead.
    *
    * Like `onStatus`, the change callbacks run after the webhook signature is
    * verified. The changes of one webhook are passed in payload order, each
    * after the previous call settles, in one task that the adapter does not
    * await before responding. It registers the task with `waitUntil` when the
-   * webhook options provide one. Errors are logged.
+   * webhook options provide one. Errors are logged. No task is created when
+   * no change callback is set and no `handle*` method is overridden.
    *
    * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_message_echoes
    */
   onMessageEcho?: (
     echo: WhatsAppMessageEcho,
-    context: WhatsAppPhoneNumberChangeContext
+    context: WhatsAppMessageEchoContext
   ) => void | Promise<void>;
   /**
    * Called for each status update (sent, delivered, read, played, failed)
@@ -114,10 +126,12 @@ export interface WhatsAppAdapterConfig {
   ) => void | Promise<void>;
   /**
    * Called for each change whose `field` the adapter does not handle, with
-   * Meta's `value` unchecked. The adapter handles `messages`,
-   * `user_id_update`, `smb_message_echoes`, `history`, `smb_app_state_sync`,
-   * and `account_update`. Runs like the other change callbacks; see
-   * `onMessageEcho`.
+   * Meta's `value` unchecked, so a field Meta adds later needs no adapter
+   * release. The adapter consumes `messages` and `user_id_update` itself.
+   * A `smb_message_echoes`, `history`, `smb_app_state_sync`, or
+   * `account_update` change also comes here when no typed callback or
+   * overridden `handle*` method would receive it. Runs like the other
+   * change callbacks; see `onMessageEcho`.
    */
   onUnhandledChange?: (
     field: string,
@@ -243,8 +257,7 @@ export interface WhatsAppChangeContext {
 
 /**
  * Context passed to the callbacks for fields that belong to one business
- * phone number: `onMessageEcho`, `onHistory`, `onHistoryMedia`, and
- * `onAppStateSync`.
+ * phone number: `onHistory`, `onHistoryMedia`, and `onAppStateSync`.
  */
 export interface WhatsAppPhoneNumberChangeContext
   extends WhatsAppChangeContext {
@@ -254,16 +267,33 @@ export interface WhatsAppPhoneNumberChangeContext
 }
 
 /**
- * Body of an edited message, as carried by an `edit` message.
+ * A contact in a `smb_message_echoes` change. Meta omits `profile` or
+ * sends only `profile.username`.
  */
-export interface WhatsAppEditedMessage extends WhatsAppMessageContent {
-  context?: { id?: string };
+export interface WhatsAppEchoContact {
+  parent_user_id?: string;
+  profile?: { name?: string; username?: string };
+  user_id?: string;
+  /** Omitted when the user's phone number is unavailable */
+  wa_id?: string;
+}
+
+/**
+ * Context passed to `onMessageEcho`.
+ */
+export interface WhatsAppMessageEchoContext
+  extends WhatsAppPhoneNumberChangeContext {
+  /**
+   * The entry of the change's `contacts` whose `user_id` or `wa_id` matches
+   * the echo's recipient, or the first entry when none matches
+   */
+  contact?: WhatsAppEchoContact;
 }
 
 /**
  * The type-named content of a message. `type` names the field that holds
- * the content, for example `text` or `image`. Common types are typed, and
- * any other content is passed through unchecked.
+ * the content, for example `text` or `image`. Common types are typed; read
+ * any other content from the raw object.
  */
 export interface WhatsAppMessageContent
   extends Partial<
@@ -285,12 +315,20 @@ export interface WhatsAppMessageContent
   /** Present when `type` is `revoke` */
   revoke?: { original_message_id: string };
   type: string;
-  [content: string]: unknown;
+}
+
+/**
+ * Body of an edited message, as carried by an `edit` message.
+ */
+export interface WhatsAppEditedMessage extends WhatsAppMessageContent {
+  context?: { id?: string };
+  image?: NonNullable<WhatsAppInboundMessage["image"]> & { url?: string };
 }
 
 /**
  * A message the business sent from the WhatsApp Business app, delivered
- * under `field: "smb_message_echoes"`.
+ * under `field: "smb_message_echoes"`, and a business media message in a
+ * `history` change.
  *
  * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_message_echoes
  */
@@ -310,19 +348,13 @@ export interface WhatsAppMessageEcho extends WhatsAppMessageContent {
 
 /**
  * A media message that a `history` change delivers after the chat history,
- * with the media asset ID. Meta documents it both as an echo (`from` the
- * business, `to` the user) and as a message from the user.
+ * with the media asset ID. `inbound` messages came from the user, under
+ * `value.messages`; `outbound` messages came from the business, under
+ * `value.message_echoes`.
  */
-export interface WhatsAppHistoryMediaMessage extends WhatsAppMessageContent {
-  from?: string;
-  from_parent_user_id?: string;
-  from_user_id?: string;
-  id: string;
-  timestamp: string;
-  to?: string;
-  to_parent_user_id?: string;
-  to_user_id?: string;
-}
+export type WhatsAppHistoryMedia =
+  | { direction: "inbound"; message: WhatsAppInboundMessage }
+  | { direction: "outbound"; message: WhatsAppMessageEcho };
 
 /**
  * Error on a `history` chunk. Meta sends code `2593109`
@@ -408,19 +440,32 @@ export interface WhatsAppAppStateSync {
     user_id?: string;
     username?: string;
   };
-  metadata?: { timestamp: string };
+  /** Meta's examples send the timestamp as a string */
+  metadata?: { timestamp: string | number };
   type: "contact" | (string & {});
 }
 
 /**
  * The `value` of an `account_update` change. Fields other than `event` are
- * present only for some events, and event-specific objects not typed here
- * are passed through unchecked.
+ * present only for some events. Meta's payload is passed through
+ * unchecked, so an event or field not listed here can still arrive.
  *
  * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update
  */
 export interface WhatsAppAccountUpdate {
+  /** `AUTH_INTL_PRICE_ELIGIBILITY_UPDATE` only */
+  auth_international_rate_eligibility?: {
+    exception_countries?: Array<{ country_code: string; start_time: number }>;
+    start_time?: number;
+  };
+  /** `DISABLED_UPDATE` only */
   ban_info?: { waba_ban_date?: string; waba_ban_state?: string };
+  /** `CALLING_TIER_UPDATE` only */
+  calling_limit_info?: { current_limit: string; previous_limit?: string };
+  /** `CALLING_QUALITY_UPDATE` only */
+  calling_quality_info?: { current_rating: string; previous_rating?: string };
+  /** ISO 3166-1 alpha-2 code; `BUSINESS_PRIMARY_LOCATION_COUNTRY_UPDATE` only */
+  country?: string;
   /** Present on some `PARTNER_REMOVED` events of WhatsApp Business app users */
   disconnection_info?: {
     initiated_by: "SYSTEM" | "USER" | (string & {});
@@ -439,15 +484,48 @@ export interface WhatsAppAccountUpdate {
     | "ACCOUNT_RECONNECTED"
     | "ACCOUNT_RESTRICTION"
     | "ACCOUNT_VIOLATION"
+    | "AD_ACCOUNT_LINKED"
+    | "AUTH_INTL_PRICE_ELIGIBILITY_UPDATE"
+    | "BUSINESS_PRIMARY_LOCATION_COUNTRY_UPDATE"
+    | "CALLING_QUALITY_UPDATE"
+    | "CALLING_TIER_UPDATE"
+    | "CALLING_VOICEMAIL_AUTO_ENABLED"
     | "DISABLED_UPDATE"
+    | "MM_LITE_TERMS_SIGNED"
     | "PARTNER_ADDED"
     | "PARTNER_APP_INSTALLED"
     | "PARTNER_APP_UNINSTALLED"
+    | "PARTNER_CLIENT_CERTIFICATION_STATUS_UPDATE"
     | "PARTNER_REMOVED"
+    | "SERVICE_PRICING_POLICY_UPDATE"
+    | "VOLUME_BASED_PRICING_TIER_UPDATE"
     | (string & {});
+  /** `PARTNER_CLIENT_CERTIFICATION_STATUS_UPDATE` only */
+  partner_client_certification_info?: {
+    client_business_id: string;
+    rejection_reasons?: string[];
+    status: string;
+  };
+  /** Business phone number, on the `CALLING_*` events */
   phone_number?: string;
-  restriction_info?: Array<{ expiration?: number; restriction_type: string }>;
+  /** `ACCOUNT_RESTRICTION` only */
+  restriction_info?: Array<{
+    expiration?: number;
+    remediation?: string;
+    restriction_type: string;
+  }>;
+  /** `SERVICE_PRICING_POLICY_UPDATE` only */
+  service_pricing_policy_info?: { effective_time: number; policy: string };
+  /** `ACCOUNT_VIOLATION` only */
   violation_info?: { violation_type: string };
+  /** `VOLUME_BASED_PRICING_TIER_UPDATE` only */
+  volume_tier_info?: {
+    effective_month?: string;
+    pricing_category?: string;
+    region?: string;
+    tier?: string;
+    tier_update_time?: number;
+  };
   waba_info?: {
     ad_account_linked?: string;
     owner_business_id?: string;
@@ -456,7 +534,6 @@ export interface WhatsAppAccountUpdate {
     solution_partner_business_ids?: string[];
     waba_id?: string;
   };
-  [key: string]: unknown;
 }
 
 /**

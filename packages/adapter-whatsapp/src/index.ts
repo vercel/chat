@@ -54,13 +54,15 @@ import type {
   WhatsAppAppStateSync,
   WhatsAppChangeContext,
   WhatsAppContact,
+  WhatsAppEchoContact,
   WhatsAppHistoryChunk,
-  WhatsAppHistoryMediaMessage,
+  WhatsAppHistoryMedia,
   WhatsAppInboundMessage,
   WhatsAppInteractiveMessage,
   WhatsAppMediaResponse,
   WhatsAppMediaUploadResponse,
   WhatsAppMessageEcho,
+  WhatsAppMessageEchoContext,
   WhatsAppPhoneNumberChangeContext,
   WhatsAppRawMessage,
   WhatsAppSendResponse,
@@ -86,12 +88,32 @@ export { WhatsAppApiError } from "./errors";
  */
 export const WHATSAPP_HISTORY_SHARING_DECLINED_ERROR_CODE = 2_593_109;
 
-/** Change fields that belong to one business phone number */
-const PHONE_NUMBER_CHANGE_FIELDS = new Set([
-  "history",
-  "smb_app_state_sync",
-  "smb_message_echoes",
-]);
+/**
+ * Read a change's `metadata` when it carries a business phone number ID
+ * and display number.
+ */
+function readChangeMetadata(
+  value: unknown
+): WhatsAppWebhookValue["metadata"] | undefined {
+  if (typeof value !== "object" || value === null) {
+    return;
+  }
+  const { metadata } = value as { metadata?: unknown };
+  if (typeof metadata !== "object" || metadata === null) {
+    return;
+  }
+  const { display_phone_number, phone_number_id } = metadata as Record<
+    string,
+    unknown
+  >;
+  if (
+    typeof display_phone_number !== "string" ||
+    typeof phone_number_id !== "string"
+  ) {
+    return;
+  }
+  return { display_phone_number, phone_number_id };
+}
 
 /** Default Graph API version */
 const DEFAULT_API_VERSION = "v25.0";
@@ -320,17 +342,19 @@ export type {
   WhatsAppAdapterConfig,
   WhatsAppAppStateSync,
   WhatsAppChangeContext,
+  WhatsAppEchoContact,
   WhatsAppEditedMessage,
   WhatsAppGraphError,
   WhatsAppGraphErrorBody,
   WhatsAppHistoryChunk,
   WhatsAppHistoryError,
-  WhatsAppHistoryMediaMessage,
+  WhatsAppHistoryMedia,
   WhatsAppHistoryMessage,
   WhatsAppHistoryThread,
   WhatsAppMediaResponse,
   WhatsAppMessageContent,
   WhatsAppMessageEcho,
+  WhatsAppMessageEchoContext,
   WhatsAppPhoneNumberChangeContext,
   WhatsAppRawMessage,
   WhatsAppStatus,
@@ -564,9 +588,12 @@ export class WhatsAppAdapter
   }
 
   /**
-   * Queue the callbacks for a change that is neither `messages` nor
-   * `user_id_update`. Nothing is queued for a field whose callback is not
-   * set, and a change that cannot be read is logged and skipped.
+   * Queue the `handle*` calls for a change that is neither `messages` nor
+   * `user_id_update`. A typed field is queued for its handler when the
+   * config callback is set or the handler is overridden. Otherwise, and for
+   * any other field, the change goes to `handleUnhandledChange` when
+   * `onUnhandledChange` is set or that handler is overridden. Nothing is
+   * queued when no handler would act.
    */
   private collectChangeTasks(
     entry: WhatsAppWebhookEntry,
@@ -575,82 +602,178 @@ export class WhatsAppAdapter
   ): void {
     const { field } = change;
     const value: unknown = change.value;
-    const base: WhatsAppChangeContext = { entryId: entry.id, field };
+    const context: WhatsAppChangeContext = { entryId: entry.id, field };
     if (typeof entry.time === "number") {
-      base.time = entry.time;
+      context.time = entry.time;
+    }
+    const metadata = readChangeMetadata(value);
+    if (metadata) {
+      context.displayPhoneNumber = metadata.display_phone_number;
+      context.phoneNumberId = metadata.phone_number_id;
     }
 
-    try {
-      if (field === "account_update") {
-        if (this.onAccountUpdate) {
-          const update = value as WhatsAppAccountUpdate;
-          tasks.push(() => this.handleAccountUpdate(update, base));
-        }
-        return;
-      }
-
-      if (!PHONE_NUMBER_CHANGE_FIELDS.has(field)) {
-        if (this.onUnhandledChange) {
-          const metadata = (value as Partial<WhatsAppWebhookValue> | null)
-            ?.metadata;
-          const context: WhatsAppChangeContext = metadata
-            ? {
-                ...base,
-                displayPhoneNumber: metadata.display_phone_number,
-                phoneNumberId: metadata.phone_number_id,
-              }
-            : base;
-          tasks.push(() => this.handleUnhandledChange(field, value, context));
-        }
-        return;
-      }
-
-      const { metadata } = change.value;
-      const context: WhatsAppPhoneNumberChangeContext = {
-        ...base,
-        displayPhoneNumber: metadata.display_phone_number,
-        phoneNumberId: metadata.phone_number_id,
-      };
-
-      if (field === "smb_message_echoes") {
-        for (const echo of change.value.message_echoes ?? []) {
-          if (this.onMessageEcho) {
-            tasks.push(() => this.handleMessageEcho(echo, context));
-          }
-        }
-      } else if (field === "smb_app_state_sync") {
-        for (const item of change.value.state_sync ?? []) {
-          if (this.onAppStateSync) {
-            tasks.push(() => this.handleAppStateSync(item, context));
-          }
-        }
-      } else {
-        for (const chunk of change.value.history ?? []) {
-          if (this.onHistory) {
-            tasks.push(() => this.handleHistory(chunk, context));
-          }
-        }
-        const media = [
-          ...(change.value.messages ?? []),
-          ...(change.value.message_echoes ?? []),
-        ] as WhatsAppHistoryMediaMessage[];
-        for (const message of media) {
-          if (this.onHistoryMedia) {
-            tasks.push(() => this.handleHistoryMedia(message, context));
-          }
-        }
-      }
-    } catch (error) {
-      this.logger.error("Failed to read WhatsApp webhook change", {
-        entryId: entry.id,
-        field,
-        error,
-      });
+    const typed = this.collectTypedChangeTasks(field, value, context, metadata);
+    if (typed === "skipped") {
+      return;
+    }
+    if (typed.length > 0) {
+      tasks.push(...typed);
+      return;
+    }
+    if (
+      this.isHandled(
+        this.onUnhandledChange,
+        this.handleUnhandledChange,
+        WhatsAppAdapter.prototype.handleUnhandledChange
+      )
+    ) {
+      tasks.push(() => this.handleUnhandledChange(field, value, context));
     }
   }
 
   /**
-   * Run the queued change callbacks of one webhook in payload order, as a
+   * Build the `handle*` calls for a typed change field. Returns an empty
+   * list when no typed handler would act, so the change falls through to
+   * `onUnhandledChange`, and `"skipped"` when a handler would act but the
+   * change lacks the `metadata` it needs.
+   */
+  private collectTypedChangeTasks(
+    field: string,
+    value: unknown,
+    context: WhatsAppChangeContext,
+    metadata: WhatsAppWebhookValue["metadata"] | undefined
+  ): Array<() => Promise<void>> | "skipped" {
+    if (field === "account_update") {
+      if (
+        !this.isHandled(
+          this.onAccountUpdate,
+          this.handleAccountUpdate,
+          WhatsAppAdapter.prototype.handleAccountUpdate
+        )
+      ) {
+        return [];
+      }
+      const update = value as WhatsAppAccountUpdate;
+      return [() => this.handleAccountUpdate(update, context)];
+    }
+
+    const handled = this.handledPhoneNumberParts(field);
+    if (!handled) {
+      return [];
+    }
+    if (!metadata) {
+      this.logger.error("WhatsApp webhook change has no metadata", {
+        entryId: context.entryId,
+        field,
+      });
+      return "skipped";
+    }
+
+    const phoneContext: WhatsAppPhoneNumberChangeContext = {
+      ...context,
+      displayPhoneNumber: metadata.display_phone_number,
+      phoneNumberId: metadata.phone_number_id,
+    };
+    const change = value as Partial<WhatsAppWebhookValue>;
+    const tasks: Array<() => Promise<void>> = [];
+
+    if (field === "smb_message_echoes") {
+      const contacts: WhatsAppEchoContact[] = change.contacts ?? [];
+      for (const echo of change.message_echoes ?? []) {
+        const contact =
+          contacts.find(
+            (item) =>
+              (echo.to_user_id && item.user_id === echo.to_user_id) ||
+              (echo.to && item.wa_id === echo.to)
+          ) ?? contacts[0];
+        const echoContext: WhatsAppMessageEchoContext = contact
+          ? { ...phoneContext, contact }
+          : phoneContext;
+        tasks.push(() => this.handleMessageEcho(echo, echoContext));
+      }
+    } else if (field === "smb_app_state_sync") {
+      for (const item of change.state_sync ?? []) {
+        tasks.push(() => this.handleAppStateSync(item, phoneContext));
+      }
+    } else {
+      if (handled.history) {
+        for (const chunk of change.history ?? []) {
+          tasks.push(() => this.handleHistory(chunk, phoneContext));
+        }
+      }
+      if (handled.historyMedia) {
+        for (const message of change.messages ?? []) {
+          const media: WhatsAppHistoryMedia = { direction: "inbound", message };
+          tasks.push(() => this.handleHistoryMedia(media, phoneContext));
+        }
+        for (const message of change.message_echoes ?? []) {
+          const media: WhatsAppHistoryMedia = {
+            direction: "outbound",
+            message,
+          };
+          tasks.push(() => this.handleHistoryMedia(media, phoneContext));
+        }
+      }
+    }
+    return tasks;
+  }
+
+  /**
+   * Which parts of a phone number change field have a handler that would
+   * act, or `undefined` when none does or the field is not one of them.
+   */
+  private handledPhoneNumberParts(
+    field: string
+  ): { history: boolean; historyMedia: boolean } | undefined {
+    const base = WhatsAppAdapter.prototype;
+    if (field === "smb_message_echoes") {
+      return this.isHandled(
+        this.onMessageEcho,
+        this.handleMessageEcho,
+        base.handleMessageEcho
+      )
+        ? { history: false, historyMedia: false }
+        : undefined;
+    }
+    if (field === "smb_app_state_sync") {
+      return this.isHandled(
+        this.onAppStateSync,
+        this.handleAppStateSync,
+        base.handleAppStateSync
+      )
+        ? { history: false, historyMedia: false }
+        : undefined;
+    }
+    if (field !== "history") {
+      return;
+    }
+    const history = this.isHandled(
+      this.onHistory,
+      this.handleHistory,
+      base.handleHistory
+    );
+    const historyMedia = this.isHandled(
+      this.onHistoryMedia,
+      this.handleHistoryMedia,
+      base.handleHistoryMedia
+    );
+    return history || historyMedia ? { history, historyMedia } : undefined;
+  }
+
+  /**
+   * Whether a change handler would act: its config callback is set or a
+   * subclass overrides the default `handle*` method.
+   */
+  private isHandled(
+    callback: unknown,
+    method: unknown,
+    defaultMethod: unknown
+  ): boolean {
+    return callback !== undefined || method !== defaultMethod;
+  }
+
+  /**
+   * Run the queued change handlers of one webhook in payload order, as a
    * single task that the webhook response does not await. The task never
    * rejects: a change that fails is logged and the rest still run.
    */
@@ -683,13 +806,16 @@ export class WhatsAppAdapter
 
   /**
    * Await one config callback and log an error from it instead of
-   * rethrowing it.
+   * rethrowing it. Does nothing when the callback is not set.
    */
   private async runChangeCallback(
     name: string,
     context: WhatsAppChangeContext,
-    callback: () => void | Promise<void>
+    callback: (() => void | Promise<void>) | undefined
   ): Promise<void> {
+    if (!callback) {
+      return;
+    }
     try {
       await callback();
     } catch (error) {
@@ -709,14 +835,14 @@ export class WhatsAppAdapter
    */
   protected async handleMessageEcho(
     echo: WhatsAppMessageEcho,
-    context: WhatsAppPhoneNumberChangeContext
+    context: WhatsAppMessageEchoContext
   ): Promise<void> {
     const { onMessageEcho } = this;
-    if (onMessageEcho) {
-      await this.runChangeCallback("onMessageEcho", context, () =>
-        onMessageEcho(echo, context)
-      );
-    }
+    await this.runChangeCallback(
+      "onMessageEcho",
+      context,
+      onMessageEcho && (() => onMessageEcho(echo, context))
+    );
   }
 
   /**
@@ -727,11 +853,11 @@ export class WhatsAppAdapter
     context: WhatsAppPhoneNumberChangeContext
   ): Promise<void> {
     const { onHistory } = this;
-    if (onHistory) {
-      await this.runChangeCallback("onHistory", context, () =>
-        onHistory(chunk, context)
-      );
-    }
+    await this.runChangeCallback(
+      "onHistory",
+      context,
+      onHistory && (() => onHistory(chunk, context))
+    );
   }
 
   /**
@@ -739,15 +865,15 @@ export class WhatsAppAdapter
    * wait for it.
    */
   protected async handleHistoryMedia(
-    message: WhatsAppHistoryMediaMessage,
+    media: WhatsAppHistoryMedia,
     context: WhatsAppPhoneNumberChangeContext
   ): Promise<void> {
     const { onHistoryMedia } = this;
-    if (onHistoryMedia) {
-      await this.runChangeCallback("onHistoryMedia", context, () =>
-        onHistoryMedia(message, context)
-      );
-    }
+    await this.runChangeCallback(
+      "onHistoryMedia",
+      context,
+      onHistoryMedia && (() => onHistoryMedia(media, context))
+    );
   }
 
   /**
@@ -759,11 +885,11 @@ export class WhatsAppAdapter
     context: WhatsAppPhoneNumberChangeContext
   ): Promise<void> {
     const { onAppStateSync } = this;
-    if (onAppStateSync) {
-      await this.runChangeCallback("onAppStateSync", context, () =>
-        onAppStateSync(item, context)
-      );
-    }
+    await this.runChangeCallback(
+      "onAppStateSync",
+      context,
+      onAppStateSync && (() => onAppStateSync(item, context))
+    );
   }
 
   /**
@@ -775,16 +901,16 @@ export class WhatsAppAdapter
     context: WhatsAppChangeContext
   ): Promise<void> {
     const { onAccountUpdate } = this;
-    if (onAccountUpdate) {
-      await this.runChangeCallback("onAccountUpdate", context, () =>
-        onAccountUpdate(update, context)
-      );
-    }
+    await this.runChangeCallback(
+      "onAccountUpdate",
+      context,
+      onAccountUpdate && (() => onAccountUpdate(update, context))
+    );
   }
 
   /**
-   * Pass a change with a field the adapter does not handle to the
-   * `onUnhandledChange` callback and wait for it.
+   * Pass a change that no typed handler takes to the `onUnhandledChange`
+   * callback and wait for it.
    */
   protected async handleUnhandledChange(
     field: string,
@@ -792,11 +918,11 @@ export class WhatsAppAdapter
     context: WhatsAppChangeContext
   ): Promise<void> {
     const { onUnhandledChange } = this;
-    if (onUnhandledChange) {
-      await this.runChangeCallback("onUnhandledChange", context, () =>
-        onUnhandledChange(field, value, context)
-      );
-    }
+    await this.runChangeCallback(
+      "onUnhandledChange",
+      context,
+      onUnhandledChange && (() => onUnhandledChange(field, value, context))
+    );
   }
 
   /**
