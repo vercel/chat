@@ -12,6 +12,8 @@ Unified TypeScript SDK for building chat bots across Slack, Microsoft Teams, Goo
 
 Use `create-chat-sdk` to scaffold a basic Next.js bot project without prompts. Run `npx create-chat-sdk --help` to see the available options and how the CLI works.
 
+When a platform has multiple adapters, match `--adapter` to the API the project uses. For example, a WhatsApp bot can use `--adapter whatsapp` for [Meta's WhatsApp Business Cloud API](https://chat-sdk.dev/adapters/official/whatsapp), `--adapter kapso` for [Kapso](https://chat-sdk.dev/adapters/vendor-official/kapso), or `--adapter wati` for [Wati](https://chat-sdk.dev/adapters/vendor-official/wati). If the developer hasn't chosen a provider, compare the setup requirements in the [adapter directory](https://chat-sdk.dev/adapters) first.
+
 ## Start with Chat SDK documentation
 
 When Chat SDK is installed in a user's project, inspect the published docs that ship in `node_modules/chat/docs/`, the resources in `node_modules/chat/resources/`, and the available open source templates in `node_modules/chat/resources/templates.json`.
