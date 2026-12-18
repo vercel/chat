@@ -213,7 +213,7 @@ function chatNotification(overrides: Partial<TwitchChatMessageEvent> = {}) {
   });
 }
 
-function dispatched(chat: ChatInstance) {
+function lastDispatch(chat: ChatInstance) {
   const calls = vi.mocked(chat.processMessage).mock.calls;
   const call = calls.at(-1);
   if (!call) {
@@ -222,9 +222,17 @@ function dispatched(chat: ChatInstance) {
   return { message: call[2], threadId: call[1] };
 }
 
+function dispatched(chat: ChatInstance) {
+  const { message, threadId } = lastDispatch(chat);
+  if (!(message instanceof Message)) {
+    throw new Error("Expected the chat message to be dispatched directly");
+  }
+  return { message, threadId };
+}
+
 /** Whispers dispatch a message factory; run it like Chat SDK does. */
 async function dispatchedWhisper(chat: ChatInstance) {
-  const { message, threadId } = dispatched(chat);
+  const { message, threadId } = lastDispatch(chat);
   return {
     message: typeof message === "function" ? await message() : message,
     threadId,
@@ -756,11 +764,7 @@ describe("inbound text parsing", () => {
       await adapter.handleWebhook(
         chatNotification({ message: { fragments: [], text: body } })
       );
-      const { message } = dispatched(chat);
-      if (!(message instanceof Message)) {
-        throw new Error("Expected the chat message to be dispatched directly");
-      }
-      return message;
+      return dispatched(chat).message;
     },
     reply: async (body: string) => {
       const { adapter, chat } = await initialized();
@@ -780,8 +784,7 @@ describe("inbound text parsing", () => {
           },
         })
       );
-      const { message } = dispatched(chat);
-      const replyTo = message instanceof Message ? message.replyTo : undefined;
+      const { replyTo } = dispatched(chat).message;
       if (!replyTo) {
         throw new Error("Expected the chat message to carry replyTo");
       }
@@ -934,6 +937,13 @@ describe("postMessage", () => {
     );
   });
 
+  it("flattens standalone carriage returns and CRLF in raw text", async () => {
+    const { adapter } = await initialized();
+    queue(json({ data: [{ is_sent: true, message_id: "sent-1" }] }));
+    await adapter.postMessage(CHAT_THREAD, { raw: "one \r two\r\nthree" });
+    expect(lastHelixCall().body.message).toBe("one two three");
+  });
+
   it("renders cards as plain text", async () => {
     const { adapter } = await initialized();
     queue(json({ data: [{ is_sent: true, message_id: "sent-1" }] }));
@@ -985,6 +995,14 @@ describe("postMessage", () => {
     const message = String(lastHelixCall().body.message);
     expect(Array.from(message).length).toBeLessThanOrEqual(500);
     expect(message.endsWith(" word72…")).toBe(true);
+  });
+
+  it("keeps the last word when it fits exactly before the ellipsis", async () => {
+    const { adapter } = await initialized();
+    const prefix = `${"🎵".repeat(493)} hello`;
+    queue(json({ data: [{ is_sent: true, message_id: "sent-1" }] }));
+    await adapter.postMessage(CHAT_THREAD, `${prefix} world`);
+    expect(lastHelixCall().body.message).toBe(`${prefix}…`);
   });
 
   it("throws when Twitch drops the message", async () => {
@@ -1279,9 +1297,9 @@ describe("whispers", () => {
     const long = "word ".repeat(400).trim();
     queue(new Response(null, { status: 204 }));
     await adapter.postMessage(WHISPER_THREAD, long);
-    const first = String(lastHelixCall().body.message);
-    expect(Array.from(first).length).toBeLessThanOrEqual(500);
-    expect(first.endsWith("…")).toBe(true);
+    expect(lastHelixCall().body.message).toBe(
+      `${"word ".repeat(100).trimEnd()}…`
+    );
 
     await adapter.handleWebhook(
       signedRequest({
@@ -1441,17 +1459,29 @@ describe("stream", () => {
 });
 
 describe("errors", () => {
-  it("maps 429 responses to AdapterRateLimitError with the reset delay", async () => {
-    const { adapter } = await initialized();
-    const reset = Math.floor(Date.now() / 1000) + 30;
-    queue(
-      json({ error: "Too Many Requests", status: 429 }, 429, {
-        "ratelimit-reset": String(reset),
-      })
-    );
-    const error = await adapter.postMessage(CHAT_THREAD, "hi").catch((e) => e);
-    expect(error).toBeInstanceOf(AdapterRateLimitError);
-    expect(error.retryAfter).toBeGreaterThan(25);
+  it.each([
+    [{ "ratelimit-reset": "1700000030" }, 30],
+    [{ "ratelimit-reset": "1700000030", "retry-after": "10" }, 30],
+    [{ "retry-after": "15" }, 15],
+    [
+      {
+        "ratelimit-reset": "123abc",
+        "retry-after": "Tue, 14 Nov 2023 22:14:00 GMT",
+      },
+      40,
+    ],
+    [{ "retry-after": "invalid" }, undefined],
+  ] as const)("reports the 429 delay for %j", async (headers, delay) => {
+    vi.useFakeTimers({ now: 1_700_000_000_000, toFake: ["Date"] });
+    try {
+      const { adapter } = await initialized();
+      queue(json({ error: "Too Many Requests" }, 429, headers));
+      const send = adapter.postMessage(CHAT_THREAD, "hi");
+      await expect(send).rejects.toBeInstanceOf(AdapterRateLimitError);
+      await expect(send).rejects.toHaveProperty("retryAfter", delay);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("maps 422 responses to ValidationError with Twitch's message", async () => {
@@ -1505,6 +1535,24 @@ describe("getUser", () => {
       isBot: false,
       userId: "141981764",
       userName: "twitchdev",
+    });
+  });
+
+  it("identifies the bot by ID even if its login has changed", async () => {
+    const { adapter } = await initialized();
+    queue(
+      json({ data: [{ display_name: "NewBot", id: BOT_ID, login: "newbot" }] }),
+      json({
+        data: [{ display_name: "Viewer", id: VIEWER_ID, login: BOT_LOGIN }],
+      })
+    );
+    expect(await adapter.getUser(BOT_ID)).toMatchObject({
+      isBot: true,
+      userId: BOT_ID,
+    });
+    expect(await adapter.getUser(VIEWER_ID)).toMatchObject({
+      isBot: false,
+      userId: VIEWER_ID,
     });
   });
 
