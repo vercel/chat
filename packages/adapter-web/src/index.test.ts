@@ -1,6 +1,6 @@
 import { ValidationError } from "@chat-adapter/shared";
 import { createMemoryState } from "@chat-adapter/state-memory";
-import { markdownFallbackCases } from "@chat-adapter/tests";
+import { markdownFallbackCases, threadIdContract } from "@chat-adapter/tests";
 import {
   DefaultChatTransport,
   readUIMessageStream,
@@ -30,7 +30,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { webRequestContext } from "./als";
 import { sendWebAction } from "./client-action";
-import { createWebAdapter, WebAdapter } from "./index";
+import { createWebAdapter, WebAdapter, type WebThreadIdData } from "./index";
 import {
   createSseResponse,
   type WebStreamEvent,
@@ -234,22 +234,24 @@ describe("WebAdapter — thread id encoding", () => {
     getUser: () => TEST_USER,
   });
 
-  it("encodes and decodes thread ids round-trip", () => {
-    const data = { userId: "u-test", conversationId: "abc-123" };
-    const encoded = adapter.encodeThreadId(data);
-    expect(encoded).toBe("web:u-test:abc-123");
-    expect(adapter.decodeThreadId(encoded)).toEqual(data);
-  });
-
-  it("rejects malformed thread ids", () => {
-    expect(() => adapter.decodeThreadId("not-a-web-thread")).toThrow();
-    expect(() => adapter.decodeThreadId("slack:C123:1.2")).toThrow();
-  });
-
-  it("uses thread id as channel id (no separate channel concept on web)", () => {
-    expect(adapter.channelIdFromThreadId("web:u-test:abc")).toBe(
-      "web:u-test:abc"
-    );
+  threadIdContract<WebThreadIdData>({
+    name: "web",
+    encode: (data) => adapter.encodeThreadId(data),
+    decode: (id) => adapter.decodeThreadId(id),
+    cases: [
+      {
+        decoded: { userId: "u-test", conversationId: "abc-123" },
+        encoded: "web:u-test:abc-123",
+      },
+    ],
+    invalidIds: [
+      ["not-a-web-thread", ValidationError],
+      ["slack:C123:1.2", ValidationError],
+    ],
+    channelIdFromThreadId: {
+      fn: (id) => adapter.channelIdFromThreadId(id),
+      cases: [["web:u-test:abc", "web:u-test:abc"]],
+    },
   });
 
   it("reports isDM as true for any thread", () => {

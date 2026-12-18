@@ -35,6 +35,7 @@ import {
   type GitLabEmojiWebhookPayload,
   type GitLabNote,
   type GitLabNoteWebhookPayload,
+  type GitLabThreadId,
 } from "./index";
 import { GitLabFormatConverter } from "./markdown";
 
@@ -253,7 +254,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-threadIdContract({
+threadIdContract<GitLabThreadId>({
   name: "gitlab",
   encode: (d) => createAdapter().encodeThreadId(d),
   decode: (id) => createAdapter().decodeThreadId(id),
@@ -285,6 +286,17 @@ threadIdContract({
       encoded: `gitlab:42:issue:17:${DISCUSSION_ID}`,
     },
   ],
+  invalidIds: [
+    ["github:acme/app:1", INVALID_THREAD_ID],
+    ["gitlab:acme:mr:1", INVALID_THREAD_ID],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => createAdapter().channelIdFromThreadId(id),
+    cases: [
+      [`gitlab:42:mr:3:${DISCUSSION_ID}`, "gitlab:42"],
+      ["gitlab:7:issue:17", "gitlab:7"],
+    ],
+  },
 });
 
 selfMessageContract({
@@ -1820,20 +1832,8 @@ describe("thread, channel, and subject metadata", () => {
     });
   });
 
-  it("derives the channel ID from a thread ID", () => {
-    expect(
-      createAdapter().channelIdFromThreadId(`gitlab:42:mr:3:${DISCUSSION_ID}`)
-    ).toBe("gitlab:42");
-  });
-
-  it("rejects malformed thread and channel IDs", async () => {
+  it("rejects malformed channel IDs", async () => {
     const adapter = createAdapter();
-    expect(() => adapter.decodeThreadId("github:acme/app:1")).toThrow(
-      INVALID_THREAD_ID
-    );
-    expect(() => adapter.decodeThreadId("gitlab:acme:mr:1")).toThrow(
-      INVALID_THREAD_ID
-    );
     await expect(adapter.fetchChannelInfo("gitlab:acme/app")).rejects.toThrow(
       INVALID_CHANNEL_ID
     );

@@ -369,6 +369,19 @@ threadIdContract<SlackThreadId>({
     // Top-level (non-threaded) messages encode with an empty threadTs.
     { decoded: { channel: "C12345", threadTs: "" }, encoded: "slack:C12345:" },
   ],
+  invalidIds: [
+    ["invalid", ValidationError],
+    ["slack", ValidationError],
+    ["teams:C12345:123", ValidationError],
+    ["slack:A:B:C:D", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      ["slack:C123:1234567890.000000", "slack:C123"],
+      ["slack:C456:", "slack:C456"],
+    ],
+  },
   isDM: {
     fn: (id) => threadIdAdapter.isDM(id),
     dmThreadId: "slack:D12345:1234567890.123456",
@@ -377,41 +390,18 @@ threadIdContract<SlackThreadId>({
 });
 
 describe("decodeThreadId edge cases", () => {
-  const adapter = createSlackAdapter({
-    botToken: "xoxb-test-token",
-    signingSecret: "test-secret",
-    logger: mockLogger,
-  });
-
   it("decodes channel-only ID (no threadTs)", () => {
-    const result = adapter.decodeThreadId("slack:C12345");
+    const result = threadIdAdapter.decodeThreadId("slack:C12345");
     expect(result).toEqual({
       channel: "C12345",
       threadTs: "",
     });
   });
-
-  it("throws on invalid thread ID format", () => {
-    expect(() => adapter.decodeThreadId("invalid")).toThrow(ValidationError);
-    expect(() => adapter.decodeThreadId("slack")).toThrow(ValidationError);
-    expect(() => adapter.decodeThreadId("teams:C12345:123")).toThrow(
-      ValidationError
-    );
-    expect(() => adapter.decodeThreadId("slack:A:B:C:D")).toThrow(
-      ValidationError
-    );
-  });
 });
 
 describe("isDM edge cases", () => {
-  const adapter = createSlackAdapter({
-    botToken: "xoxb-test-token",
-    signingSecret: "test-secret",
-    logger: mockLogger,
-  });
-
   it("returns false for private channels (G prefix)", () => {
-    expect(adapter.isDM("slack:G12345:1234567890.123456")).toBe(false);
+    expect(threadIdAdapter.isDM("slack:G12345:1234567890.123456")).toBe(false);
   });
 });
 
@@ -9405,30 +9395,6 @@ describe("listThreads", () => {
     await expect(adapter.listThreads("invalid")).rejects.toThrow(
       ValidationError
     );
-  });
-});
-
-// ============================================================================
-// channelIdFromThreadId Tests
-// ============================================================================
-
-describe("channelIdFromThreadId", () => {
-  const adapter = createSlackAdapter({
-    botToken: "xoxb-test-token",
-    signingSecret: "test-secret",
-    logger: mockLogger,
-  });
-
-  it("extracts channel ID from thread ID", () => {
-    const channelId = adapter.channelIdFromThreadId(
-      "slack:C123:1234567890.000000"
-    );
-    expect(channelId).toBe("slack:C123");
-  });
-
-  it("works with empty threadTs", () => {
-    const channelId = adapter.channelIdFromThreadId("slack:C456:");
-    expect(channelId).toBe("slack:C456");
   });
 });
 

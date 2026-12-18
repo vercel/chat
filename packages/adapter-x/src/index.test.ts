@@ -4,11 +4,17 @@ import {
   AuthenticationError,
   ValidationError,
 } from "@chat-adapter/shared";
+import { threadIdContract } from "@chat-adapter/tests";
 import type { ChatInstance, Logger, Message } from "chat";
 import { emoji, link, paragraph, root, text } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import events from "../fixtures/events.json";
-import { createXAdapter, XAdapter, type XRawMessage } from "./index";
+import {
+  createXAdapter,
+  XAdapter,
+  type XRawMessage,
+  type XThreadId,
+} from "./index";
 
 const CONSUMER_SECRET = "test-consumer-secret";
 const ACCESS_TOKEN = "test-access-token";
@@ -996,33 +1002,38 @@ describe("XAdapter", () => {
   });
 
   describe("thread IDs", () => {
-    it("round-trips post and dm thread IDs", () => {
-      const adapter = createAdapter();
-      expect(
-        adapter.encodeThreadId({ conversationId: "500", kind: "post" })
-      ).toBe("x:post:500");
-      expect(adapter.decodeThreadId("x:dm:111")).toEqual({
-        conversationId: "111",
-        kind: "dm",
-      });
-    });
-
-    it("derives channel IDs from thread IDs", () => {
-      const adapter = createAdapter();
-      expect(adapter.channelIdFromThreadId("x:post:500")).toBe("x:public");
-      // A DM has no broader channel, so the thread is its own channel.
-      expect(adapter.channelIdFromThreadId("x:dm:111")).toBe("x:dm:111");
-    });
-
-    it("rejects malformed thread IDs", () => {
-      const adapter = createAdapter();
-      expect(() => adapter.decodeThreadId("slack:C123:456")).toThrow(
-        ValidationError
-      );
-      expect(() => adapter.decodeThreadId("x:group:1")).toThrow(
-        ValidationError
-      );
-      expect(() => adapter.decodeThreadId("x:post:")).toThrow(ValidationError);
+    const adapter = createAdapter();
+    threadIdContract<XThreadId>({
+      name: "x",
+      encode: (data) => adapter.encodeThreadId(data),
+      decode: (id) => adapter.decodeThreadId(id),
+      cases: [
+        {
+          decoded: { conversationId: "500", kind: "post" },
+          encoded: "x:post:500",
+        },
+        {
+          decoded: { conversationId: "111", kind: "dm" },
+          encoded: "x:dm:111",
+        },
+      ],
+      invalidIds: [
+        ["slack:C123:456", ValidationError],
+        ["x:group:1", ValidationError],
+        ["x:post:", ValidationError],
+      ],
+      channelIdFromThreadId: {
+        fn: (id) => adapter.channelIdFromThreadId(id),
+        cases: [
+          ["x:post:500", "x:public"],
+          ["x:dm:111", "x:dm:111"],
+        ],
+      },
+      isDM: {
+        fn: (id) => adapter.isDM(id),
+        dmThreadId: "x:dm:111",
+        nonDmThreadId: "x:post:500",
+      },
     });
 
     it("opens DMs as participant-keyed dm threads", async () => {

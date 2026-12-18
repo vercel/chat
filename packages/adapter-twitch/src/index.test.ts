@@ -11,6 +11,7 @@ import {
   createMockState,
   selfMessageContract,
   threadIdContract,
+  unsupportedMessageContract,
 } from "@chat-adapter/tests";
 import { type ChatInstance, link, Message, paragraph, root, text } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -281,6 +282,20 @@ threadIdContract<TwitchThreadId>({
   ],
   decode: (id) => createAdapter().decodeThreadId(id),
   encode: (decoded) => createAdapter().encodeThreadId(decoded),
+  invalidIds: [
+    ["slack:C1", ValidationError],
+    ["twitch:", ValidationError],
+    ["twitch:whisper", ValidationError],
+    ["twitch:a:b", ValidationError],
+    ["twitch:whisper:", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => createAdapter().channelIdFromThreadId(id),
+    cases: [
+      [CHAT_THREAD, CHAT_THREAD],
+      [WHISPER_THREAD, WHISPER_THREAD],
+    ],
+  },
   isDM: {
     dmThreadId: WHISPER_THREAD,
     fn: (id) => createAdapter().isDM(id),
@@ -1370,25 +1385,23 @@ describe("deleteMessage", () => {
   });
 });
 
-describe("unsupported operations", () => {
-  it("rejects edits and reactions", async () => {
-    const { adapter } = await initialized();
-    await expect(adapter.editMessage(CHAT_THREAD, "m", "x")).rejects.toThrow(
-      ValidationError
-    );
-    await expect(
-      adapter.addReaction(CHAT_THREAD, "m", "heart")
-    ).rejects.toThrow(ValidationError);
-    await expect(
-      adapter.removeReaction(CHAT_THREAD, "m", "heart")
-    ).rejects.toThrow(ValidationError);
-  });
+unsupportedMessageContract({
+  name: "twitch",
+  createAdapter: async () => (await initialized()).adapter,
+  threadId: CHAT_THREAD,
+  messageId: "m",
+  error: ValidationError,
+  reasons: {
+    editMessage: "does not support editing messages",
+    addReaction: "does not support reactions",
+    removeReaction: "does not support reactions",
+  },
+});
 
-  it("treats typing as a no-op", async () => {
-    const { adapter } = await initialized();
-    await expect(adapter.startTyping(CHAT_THREAD)).resolves.toBeUndefined();
-    expect(mockFetch).not.toHaveBeenCalled();
-  });
+it("treats typing as a no-op", async () => {
+  const { adapter } = await initialized();
+  await expect(adapter.startTyping(CHAT_THREAD)).resolves.toBeUndefined();
+  expect(mockFetch).not.toHaveBeenCalled();
 });
 
 describe("stream", () => {
@@ -1556,25 +1569,6 @@ describe("EventSub subscriptions", () => {
 });
 
 describe("thread helpers", () => {
-  it("rejects malformed thread IDs", () => {
-    const adapter = createAdapter();
-    for (const id of [
-      "slack:C1",
-      "twitch:",
-      "twitch:whisper",
-      "twitch:a:b",
-      "twitch:whisper:",
-    ]) {
-      expect(() => adapter.decodeThreadId(id)).toThrow(ValidationError);
-    }
-  });
-
-  it("uses the thread ID as the channel ID", () => {
-    const adapter = createAdapter();
-    expect(adapter.channelIdFromThreadId(CHAT_THREAD)).toBe(CHAT_THREAD);
-    expect(adapter.channelIdFromThreadId(WHISPER_THREAD)).toBe(WHISPER_THREAD);
-  });
-
   it("describes threads", async () => {
     const adapter = createAdapter();
     expect(await adapter.fetchThread(WHISPER_THREAD)).toEqual({
