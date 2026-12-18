@@ -9,7 +9,7 @@ import {
 import { cardToTwitchText } from "./cards";
 import { tableToTwitchText } from "./table";
 
-const LINE_BREAKS = /\s*\n+\s*/g;
+const LINE_BREAKS = /\s*[\r\n]\s*/g;
 
 /**
  * Format converter for Twitch chat.
