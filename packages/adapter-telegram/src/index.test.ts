@@ -10014,13 +10014,16 @@ describe("Telegram Business mode", () => {
       await Promise.all(pendingTasks);
     }
 
-    expect(chatB.processMessage).toHaveBeenCalledTimes(2);
-    expect(chatB.processMessage).toHaveBeenLastCalledWith(
-      instanceB,
-      "telegram:biz:conn-example-abc:100000001",
+    expect(chatB.processMessage).toHaveBeenCalledTimes(1);
+    expect(chatB.processMessageUpdated).toHaveBeenCalledTimes(1);
+    expect(chatB.processMessageUpdated).toHaveBeenCalledWith(
       expect.objectContaining({
-        text: "Hi, I need help with my order #4821",
-        metadata: expect.objectContaining({ edited: true }),
+        adapter: instanceB,
+        threadId: "telegram:biz:conn-example-abc:100000001",
+        message: expect.objectContaining({
+          text: "Hi, I need help with my order #4821",
+          metadata: expect.objectContaining({ edited: true }),
+        }),
       }),
       expect.anything()
     );
