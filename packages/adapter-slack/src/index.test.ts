@@ -7377,6 +7377,67 @@ describe("Attachment.fetchData token resolution", () => {
 // postMessage Tests
 // ============================================================================
 
+describe("card fallback text", () => {
+  const card = Card({ title: "Deployment" });
+  const threadId = "slack:C123:1.1";
+  const blocks = [
+    {
+      type: "header",
+      text: { type: "plain_text", text: "Deployment", emoji: true },
+    },
+  ];
+
+  it.each([
+    ["custom", { card, fallbackText: "Preview ready" }, "Preview ready"],
+    ["empty", { card, fallbackText: "" }, "*Deployment*"],
+    ["omitted", { card }, "*Deployment*"],
+    ["direct card", card, "*Deployment*"],
+  ] as const)("sends the correct text alongside blocks (%s)", async (_, message, text) => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response("ok"));
+    const adapter = createSlackAdapter({
+      botToken: "xoxb-test",
+      signingSecret: "s",
+      fetch,
+      logger: mockLogger,
+    });
+    const post = vi.fn().mockResolvedValue({ ts: "1.2" });
+    const edit = vi.fn().mockResolvedValue({ ts: "1.2" });
+    const ephemeral = vi.fn().mockResolvedValue({ message_ts: "1.3" });
+    const schedule = vi.fn().mockResolvedValue({ scheduled_message_id: "Q1" });
+    mockClientMethod(adapter, "chat.postMessage", post);
+    mockClientMethod(adapter, "chat.update", edit);
+    mockClientMethod(adapter, "chat.postEphemeral", ephemeral);
+    mockClientMethod(adapter, "chat.scheduleMessage", schedule);
+
+    await adapter.postMessage(threadId, message);
+    await adapter.editMessage(threadId, "1.2", message);
+    await adapter.postEphemeral(threadId, "U123", message);
+    await adapter.scheduleMessage(threadId, message, {
+      postAt: new Date(Date.now() + 60_000),
+    });
+    for (const send of [post, edit, ephemeral, schedule]) {
+      expect
+        .soft(send)
+        .toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ text, blocks })
+        );
+    }
+
+    const data = JSON.stringify({
+      responseUrl: "https://hooks.slack.com/respond",
+      userId: "U123",
+    });
+    await adapter.editMessage(threadId, `ephemeral:1.3:${btoa(data)}`, message);
+    expect(JSON.parse(fetch.mock.calls[0][1]?.body as string)).toMatchObject({
+      replace_original: true,
+      text,
+      blocks,
+    });
+  });
+});
+
 describe("postMessage", () => {
   const secret = "test-signing-secret";
 
