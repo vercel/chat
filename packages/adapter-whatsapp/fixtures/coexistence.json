@@ -1,0 +1,306 @@
+{
+  "messageEcho": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "102290129340398",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "contacts": [
+                {
+                  "wa_id": "15551234567",
+                  "user_id": "US.13491208655302741918"
+                }
+              ],
+              "message_echoes": [
+                {
+                  "from": "15550000000",
+                  "to": "15551234567",
+                  "to_user_id": "US.13491208655302741918",
+                  "id": "wamid.echo-text",
+                  "timestamp": "1739321024",
+                  "type": "text",
+                  "text": {
+                    "body": "Your order ships today."
+                  }
+                },
+                {
+                  "from": "15550000000",
+                  "to": "15551234567",
+                  "to_user_id": "US.13491208655302741918",
+                  "id": "wamid.echo-revoke",
+                  "timestamp": "1749854575",
+                  "type": "revoke",
+                  "revoke": {
+                    "original_message_id": "wamid.echo-text"
+                  }
+                }
+              ]
+            },
+            "field": "smb_message_echoes"
+          }
+        ]
+      }
+    ]
+  },
+  "history": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "102290129340398",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "history": [
+                {
+                  "metadata": {
+                    "phase": 0,
+                    "chunk_order": 1,
+                    "progress": 55
+                  },
+                  "threads": [
+                    {
+                      "id": "15551234567",
+                      "context": {
+                        "wa_id": "15551234567",
+                        "user_id": "US.13491208655302741918"
+                      },
+                      "messages": [
+                        {
+                          "from": "15550000000",
+                          "id": "wamid.history-1",
+                          "timestamp": "1739230955",
+                          "type": "text",
+                          "text": {
+                            "body": "Here is the info you requested."
+                          },
+                          "history_context": {
+                            "status": "READ"
+                          }
+                        },
+                        {
+                          "from": "15550000000",
+                          "id": "wamid.history-2",
+                          "timestamp": "1739230970",
+                          "type": "media_placeholder",
+                          "history_context": {
+                            "status": "PLAYED"
+                          }
+                        },
+                        {
+                          "from": "15551234567",
+                          "from_user_id": "US.13491208655302741918",
+                          "id": "wamid.history-3",
+                          "timestamp": "1739230970",
+                          "type": "text",
+                          "text": {
+                            "body": "Thanks!"
+                          },
+                          "history_context": {
+                            "status": "READ"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "field": "history"
+          }
+        ]
+      }
+    ]
+  },
+  "historyDeclined": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "102290129340398",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "history": [
+                {
+                  "errors": [
+                    {
+                      "code": 2593109,
+                      "title": "History sync is turned off by the business from the WhatsApp Business App",
+                      "message": "History sync is turned off by the business from the WhatsApp Business App",
+                      "error_data": {
+                        "details": "History sharing is turned off by the business"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            "field": "history"
+          }
+        ]
+      }
+    ]
+  },
+  "historyMedia": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "102290129340398",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "message_echoes": [
+                {
+                  "from": "15550000000",
+                  "to": "15551234567",
+                  "id": "wamid.history-2",
+                  "timestamp": "1738796547",
+                  "type": "image",
+                  "image": {
+                    "caption": "Product photo",
+                    "mime_type": "image/jpeg",
+                    "sha256": "3f9d94d399fa61c191bc1d4ca71375a035cd9b9f5b1128e1f0963a415c16b0cc",
+                    "id": "24230790383178626"
+                  }
+                }
+              ]
+            },
+            "field": "history"
+          }
+        ]
+      }
+    ]
+  },
+  "appStateSync": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "102290129340398",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "state_sync": [
+                {
+                  "type": "contact",
+                  "contact": {
+                    "full_name": "Test User",
+                    "first_name": "Test",
+                    "phone_number": "15551234567",
+                    "user_id": "US.13491208655302741918"
+                  },
+                  "action": "add",
+                  "metadata": {
+                    "timestamp": "1739321024"
+                  }
+                },
+                {
+                  "type": "contact",
+                  "contact": {
+                    "full_name": "Other User",
+                    "first_name": "Other",
+                    "phone_number": "15557654321",
+                    "user_id": "US.10293847561029384756"
+                  },
+                  "action": "remove",
+                  "metadata": {
+                    "timestamp": "1739321030"
+                  }
+                }
+              ]
+            },
+            "field": "smb_app_state_sync"
+          }
+        ]
+      }
+    ]
+  },
+  "partnerRemoved": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "2949482758682047",
+        "changes": [
+          {
+            "value": {
+              "event": "PARTNER_REMOVED",
+              "waba_info": {
+                "waba_id": "102290129340398",
+                "owner_business_id": "2329417887457253"
+              },
+              "disconnection_info": {
+                "reason": "PRIMARY_INACTIVITY",
+                "initiated_by": "SYSTEM"
+              }
+            },
+            "field": "account_update"
+          }
+        ],
+        "time": 1739212624
+      }
+    ]
+  },
+  "accountOffboarded": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "102290129340398",
+        "changes": [
+          {
+            "value": {
+              "event": "ACCOUNT_OFFBOARDED"
+            },
+            "field": "account_update"
+          }
+        ],
+        "time": 1768477204
+      }
+    ]
+  },
+  "templateStatusUpdate": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "102290129340398",
+        "changes": [
+          {
+            "value": {
+              "event": "APPROVED",
+              "message_template_id": 12345678,
+              "message_template_name": "order_update",
+              "message_template_language": "en_US",
+              "reason": "NONE"
+            },
+            "field": "message_template_status_update"
+          }
+        ],
+        "time": 1739321024
+      }
+    ]
+  }
+}

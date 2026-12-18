@@ -49,12 +49,19 @@ import {
 import { WhatsAppApiError } from "./errors";
 import { WhatsAppFormatConverter } from "./markdown";
 import type {
+  WhatsAppAccountUpdate,
   WhatsAppAdapterConfig,
+  WhatsAppAppStateSync,
+  WhatsAppChangeContext,
   WhatsAppContact,
+  WhatsAppHistoryChunk,
+  WhatsAppHistoryMediaMessage,
   WhatsAppInboundMessage,
   WhatsAppInteractiveMessage,
   WhatsAppMediaResponse,
   WhatsAppMediaUploadResponse,
+  WhatsAppMessageEcho,
+  WhatsAppPhoneNumberChangeContext,
   WhatsAppRawMessage,
   WhatsAppSendResponse,
   WhatsAppStatus,
@@ -63,11 +70,28 @@ import type {
   WhatsAppTemplateMessage,
   WhatsAppThreadId,
   WhatsAppTypingIndicatorResponse,
+  WhatsAppWebhookChange,
+  WhatsAppWebhookEntry,
   WhatsAppWebhookPayload,
   WhatsAppWebhookValue,
 } from "./types";
 
 export { WhatsAppApiError } from "./errors";
+
+/**
+ * Error code on a `history` chunk when the business declined to share its
+ * WhatsApp Business app chat history.
+ *
+ * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/history
+ */
+export const WHATSAPP_HISTORY_SHARING_DECLINED_ERROR_CODE = 2_593_109;
+
+/** Change fields that belong to one business phone number */
+const PHONE_NUMBER_CHANGE_FIELDS = new Set([
+  "history",
+  "smb_app_state_sync",
+  "smb_message_echoes",
+]);
 
 /** Default Graph API version */
 const DEFAULT_API_VERSION = "v25.0";
@@ -292,10 +316,22 @@ export function splitMessage(text: string): string[] {
 
 // Re-export types
 export type {
+  WhatsAppAccountUpdate,
   WhatsAppAdapterConfig,
+  WhatsAppAppStateSync,
+  WhatsAppChangeContext,
+  WhatsAppEditedMessage,
   WhatsAppGraphError,
   WhatsAppGraphErrorBody,
+  WhatsAppHistoryChunk,
+  WhatsAppHistoryError,
+  WhatsAppHistoryMediaMessage,
+  WhatsAppHistoryMessage,
+  WhatsAppHistoryThread,
   WhatsAppMediaResponse,
+  WhatsAppMessageContent,
+  WhatsAppMessageEcho,
+  WhatsAppPhoneNumberChangeContext,
   WhatsAppRawMessage,
   WhatsAppStatus,
   WhatsAppStatusContext,
@@ -344,6 +380,12 @@ export class WhatsAppAdapter
   protected chat: ChatInstance | null = null;
   protected readonly logger: Logger;
   protected readonly onStatus: WhatsAppAdapterConfig["onStatus"];
+  protected readonly onMessageEcho: WhatsAppAdapterConfig["onMessageEcho"];
+  protected readonly onHistory: WhatsAppAdapterConfig["onHistory"];
+  protected readonly onHistoryMedia: WhatsAppAdapterConfig["onHistoryMedia"];
+  protected readonly onAppStateSync: WhatsAppAdapterConfig["onAppStateSync"];
+  protected readonly onAccountUpdate: WhatsAppAdapterConfig["onAccountUpdate"];
+  protected readonly onUnhandledChange: WhatsAppAdapterConfig["onUnhandledChange"];
   protected _botUserId: string | null = null;
   protected readonly formatConverter = new WhatsAppFormatConverter();
 
@@ -369,6 +411,12 @@ export class WhatsAppAdapter
     this.logger = config.logger;
     this.userName = config.userName;
     this.onStatus = config.onStatus;
+    this.onMessageEcho = config.onMessageEcho;
+    this.onHistory = config.onHistory;
+    this.onHistoryMedia = config.onHistoryMedia;
+    this.onAppStateSync = config.onAppStateSync;
+    this.onAccountUpdate = config.onAccountUpdate;
+    this.onUnhandledChange = config.onUnhandledChange;
     const apiVersion = config.apiVersion ?? DEFAULT_API_VERSION;
     const baseUrl = config.apiUrl ?? "https://graph.facebook.com";
     this.graphApiUrl = `${baseUrl}/${apiVersion}`;
@@ -430,6 +478,7 @@ export class WhatsAppAdapter
       context: WhatsAppStatusContext;
       status: WhatsAppStatus;
     }> = [];
+    const changeTasks: Array<() => Promise<void>> = [];
 
     // Process entries
     for (const entry of payload.entry) {
@@ -440,6 +489,7 @@ export class WhatsAppAdapter
         }
 
         if (change.field !== "messages") {
+          this.collectChangeTasks(entry, change, changeTasks);
           continue;
         }
 
@@ -506,7 +556,247 @@ export class WhatsAppAdapter
       this.dispatchStatuses(statuses, options);
     }
 
+    if (changeTasks.length > 0) {
+      this.dispatchChangeTasks(changeTasks, options);
+    }
+
     return new Response("ok", { status: 200 });
+  }
+
+  /**
+   * Queue the callbacks for a change that is neither `messages` nor
+   * `user_id_update`. Nothing is queued for a field whose callback is not
+   * set, and a change that cannot be read is logged and skipped.
+   */
+  private collectChangeTasks(
+    entry: WhatsAppWebhookEntry,
+    change: WhatsAppWebhookChange,
+    tasks: Array<() => Promise<void>>
+  ): void {
+    const { field } = change;
+    const value: unknown = change.value;
+    const base: WhatsAppChangeContext = { entryId: entry.id, field };
+    if (typeof entry.time === "number") {
+      base.time = entry.time;
+    }
+
+    try {
+      if (field === "account_update") {
+        if (this.onAccountUpdate) {
+          const update = value as WhatsAppAccountUpdate;
+          tasks.push(() => this.handleAccountUpdate(update, base));
+        }
+        return;
+      }
+
+      if (!PHONE_NUMBER_CHANGE_FIELDS.has(field)) {
+        if (this.onUnhandledChange) {
+          const metadata = (value as Partial<WhatsAppWebhookValue> | null)
+            ?.metadata;
+          const context: WhatsAppChangeContext = metadata
+            ? {
+                ...base,
+                displayPhoneNumber: metadata.display_phone_number,
+                phoneNumberId: metadata.phone_number_id,
+              }
+            : base;
+          tasks.push(() => this.handleUnhandledChange(field, value, context));
+        }
+        return;
+      }
+
+      const { metadata } = change.value;
+      const context: WhatsAppPhoneNumberChangeContext = {
+        ...base,
+        displayPhoneNumber: metadata.display_phone_number,
+        phoneNumberId: metadata.phone_number_id,
+      };
+
+      if (field === "smb_message_echoes") {
+        for (const echo of change.value.message_echoes ?? []) {
+          if (this.onMessageEcho) {
+            tasks.push(() => this.handleMessageEcho(echo, context));
+          }
+        }
+      } else if (field === "smb_app_state_sync") {
+        for (const item of change.value.state_sync ?? []) {
+          if (this.onAppStateSync) {
+            tasks.push(() => this.handleAppStateSync(item, context));
+          }
+        }
+      } else {
+        for (const chunk of change.value.history ?? []) {
+          if (this.onHistory) {
+            tasks.push(() => this.handleHistory(chunk, context));
+          }
+        }
+        const media = [
+          ...(change.value.messages ?? []),
+          ...(change.value.message_echoes ?? []),
+        ] as WhatsAppHistoryMediaMessage[];
+        for (const message of media) {
+          if (this.onHistoryMedia) {
+            tasks.push(() => this.handleHistoryMedia(message, context));
+          }
+        }
+      }
+    } catch (error) {
+      this.logger.error("Failed to read WhatsApp webhook change", {
+        entryId: entry.id,
+        field,
+        error,
+      });
+    }
+  }
+
+  /**
+   * Run the queued change callbacks of one webhook in payload order, as a
+   * single task that the webhook response does not await. The task never
+   * rejects: a change that fails is logged and the rest still run.
+   */
+  private dispatchChangeTasks(
+    tasks: Array<() => Promise<void>>,
+    options?: WebhookOptions
+  ): void {
+    const task = (async () => {
+      for (const run of tasks) {
+        try {
+          await run();
+        } catch (error) {
+          this.logger.error("Failed to handle WhatsApp webhook change", {
+            error,
+          });
+        }
+      }
+    })();
+    if (!options?.waitUntil) {
+      return;
+    }
+    try {
+      options.waitUntil(task);
+    } catch (error) {
+      this.logger.error("WhatsApp waitUntil failed for webhook changes", {
+        error,
+      });
+    }
+  }
+
+  /**
+   * Await one config callback and log an error from it instead of
+   * rethrowing it.
+   */
+  private async runChangeCallback(
+    name: string,
+    context: WhatsAppChangeContext,
+    callback: () => void | Promise<void>
+  ): Promise<void> {
+    try {
+      await callback();
+    } catch (error) {
+      this.logger.error(`WhatsApp ${name} callback failed`, {
+        entryId: context.entryId,
+        field: context.field,
+        phoneNumberId: context.phoneNumberId,
+        error,
+      });
+    }
+  }
+
+  /**
+   * Pass one message the business sent from the WhatsApp Business app to
+   * the `onMessageEcho` callback and wait for it. Echoes never reach the
+   * chat handlers.
+   */
+  protected async handleMessageEcho(
+    echo: WhatsAppMessageEcho,
+    context: WhatsAppPhoneNumberChangeContext
+  ): Promise<void> {
+    const { onMessageEcho } = this;
+    if (onMessageEcho) {
+      await this.runChangeCallback("onMessageEcho", context, () =>
+        onMessageEcho(echo, context)
+      );
+    }
+  }
+
+  /**
+   * Pass one chat history chunk to the `onHistory` callback and wait for it.
+   */
+  protected async handleHistory(
+    chunk: WhatsAppHistoryChunk,
+    context: WhatsAppPhoneNumberChangeContext
+  ): Promise<void> {
+    const { onHistory } = this;
+    if (onHistory) {
+      await this.runChangeCallback("onHistory", context, () =>
+        onHistory(chunk, context)
+      );
+    }
+  }
+
+  /**
+   * Pass one history media message to the `onHistoryMedia` callback and
+   * wait for it.
+   */
+  protected async handleHistoryMedia(
+    message: WhatsAppHistoryMediaMessage,
+    context: WhatsAppPhoneNumberChangeContext
+  ): Promise<void> {
+    const { onHistoryMedia } = this;
+    if (onHistoryMedia) {
+      await this.runChangeCallback("onHistoryMedia", context, () =>
+        onHistoryMedia(message, context)
+      );
+    }
+  }
+
+  /**
+   * Pass one WhatsApp Business app contact change to the `onAppStateSync`
+   * callback and wait for it.
+   */
+  protected async handleAppStateSync(
+    item: WhatsAppAppStateSync,
+    context: WhatsAppPhoneNumberChangeContext
+  ): Promise<void> {
+    const { onAppStateSync } = this;
+    if (onAppStateSync) {
+      await this.runChangeCallback("onAppStateSync", context, () =>
+        onAppStateSync(item, context)
+      );
+    }
+  }
+
+  /**
+   * Pass one `account_update` change to the `onAccountUpdate` callback and
+   * wait for it.
+   */
+  protected async handleAccountUpdate(
+    update: WhatsAppAccountUpdate,
+    context: WhatsAppChangeContext
+  ): Promise<void> {
+    const { onAccountUpdate } = this;
+    if (onAccountUpdate) {
+      await this.runChangeCallback("onAccountUpdate", context, () =>
+        onAccountUpdate(update, context)
+      );
+    }
+  }
+
+  /**
+   * Pass a change with a field the adapter does not handle to the
+   * `onUnhandledChange` callback and wait for it.
+   */
+  protected async handleUnhandledChange(
+    field: string,
+    value: unknown,
+    context: WhatsAppChangeContext
+  ): Promise<void> {
+    const { onUnhandledChange } = this;
+    if (onUnhandledChange) {
+      await this.runChangeCallback("onUnhandledChange", context, () =>
+        onUnhandledChange(field, value, context)
+      );
+    }
   }
 
   /**
@@ -2484,5 +2774,11 @@ export function createWhatsAppAdapter(
     userName,
     logger,
     onStatus: config?.onStatus,
+    onMessageEcho: config?.onMessageEcho,
+    onHistory: config?.onHistory,
+    onHistoryMedia: config?.onHistoryMedia,
+    onAppStateSync: config?.onAppStateSync,
+    onAccountUpdate: config?.onAccountUpdate,
+    onUnhandledChange: config?.onUnhandledChange,
   });
 }

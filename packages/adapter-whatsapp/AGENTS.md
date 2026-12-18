@@ -87,12 +87,17 @@ Exports from `src/index.ts`:
   `Adapter<WhatsAppThreadId, WhatsAppRawMessage>`. The class
   constructor does not validate its config. Only the factory does.
 - `WhatsAppApiError`, `splitMessage`, `getWhatsAppMediaType`,
-  `validateFileSize`.
+  `validateFileSize`, `WHATSAPP_HISTORY_SHARING_DECLINED_ERROR_CODE`.
 - Types: `WhatsAppAdapterConfig`, `WhatsAppThreadId`,
   `WhatsAppRawMessage`, `WhatsAppMediaType`, `WhatsAppMediaResponse`,
   `WhatsAppTemplateMessage` and its component and parameter types,
   `WhatsAppStatus`, `WhatsAppStatusError`, `WhatsAppStatusContext`,
-  and the `WhatsAppGraphError` / `WhatsAppGraphErrorBody` envelope
+  the change callback types (`WhatsAppChangeContext`,
+  `WhatsAppPhoneNumberChangeContext`, `WhatsAppMessageContent`,
+  `WhatsAppEditedMessage`, `WhatsAppMessageEcho`, `WhatsAppHistoryChunk`,
+  `WhatsAppHistoryThread`, `WhatsAppHistoryMessage`,
+  `WhatsAppHistoryError`, `WhatsAppHistoryMediaMessage`,
+  `WhatsAppAppStateSync`, `WhatsAppAccountUpdate`), and the `WhatsAppGraphError` / `WhatsAppGraphErrorBody` envelope
   types.
 
 Nothing from `cards.ts` or `markdown.ts` is exported from the
@@ -101,7 +106,8 @@ package.
 `WhatsAppAdapterConfig` fields: `accessToken`, `appSecret`,
 `phoneNumberId`, `verifyToken`, `apiVersion` (defaults to `v25.0`),
 `apiUrl` (defaults to `https://graph.facebook.com`), `userName`,
-`logger`, and `onStatus`.
+`logger`, `onStatus`, `onMessageEcho`, `onHistory`, `onHistoryMedia`,
+`onAppStateSync`, `onAccountUpdate`, and `onUnhandledChange`.
 
 Public methods on `WhatsAppAdapter`:
 
@@ -117,7 +123,9 @@ Public methods on `WhatsAppAdapter`:
 The handlers and helpers that subclasses override are `protected`,
 for example `verifySignature`, `handleInboundMessage`,
 `handleReaction`, `handleInteractiveReply`, `handleButtonResponse`,
-`handleStatus`, and `buildMessage`. `subclass.test-d.ts` pins that
+`handleStatus`, `handleMessageEcho`, `handleHistory`,
+`handleHistoryMedia`, `handleAppStateSync`, `handleAccountUpdate`,
+`handleUnhandledChange`, and `buildMessage`. `subclass.test-d.ts` pins that
 surface. Keep it in sync when you add or rename a protected member.
 
 ## Thread ID format
@@ -185,10 +193,26 @@ thread ID unchanged. `openDM` encodes the user ID with the configured
    - `field: "user_id_update"`: aliases the previous and current
      BSUID to the same canonical user so the thread survives the
      change.
-   - Any other field is ignored.
+   - `field: "smb_message_echoes"`, `"history"`, `"smb_app_state_sync"`,
+     and `"account_update"`, and any other field: `collectChangeTasks`
+     queues one call per item for the matching config callback, and
+     nothing when that callback is not set. Echoes go to
+     `handleMessageEcho` for each `value.message_echoes` item. A
+     `history` change goes to `handleHistory` for each `value.history`
+     chunk and to `handleHistoryMedia` for each item in `value.messages`
+     or `value.message_echoes` (the media follow-ups). State sync goes
+     to `handleAppStateSync` for each `value.state_sync` item. An
+     `account_update` value goes to `handleAccountUpdate` whole. Any
+     other field goes to `handleUnhandledChange` with the raw value.
+     None of these reach `chat.process*`. The phone number fields need
+     `metadata`; a change without it is logged and skipped. After the
+     loop, `dispatchChangeTasks` runs the queued calls in payload order
+     as one task, separate from the status task, and registers it once
+     with `waitUntil`. Each `handle*` method awaits its callback and
+     logs an error from it.
 5. **`waitUntil`.** The adapter passes `options` to the `process*`
-   calls and doesn't await them. The status task isn't awaited
-   either. `dispatchStatuses` registers it once per webhook with
+   calls and doesn't await them. The status and change tasks aren't
+   awaited either. `dispatchStatuses` registers it once per webhook with
    `options.waitUntil` when one is provided, and logs a `waitUntil`
    call that throws. Identity lookups and updates are awaited
    before the 200.
@@ -358,6 +382,9 @@ completes. There is no post-then-edit mode.
   payload without `entry` or `changes`.
 
 ## Testing approach
+
+Coexistence and `account_update` payloads live in
+`fixtures/coexistence.json`, based on Meta's reference examples.
 
 - **Unit tests** sit next to each module (`*.test.ts`). `fetch` is
   replaced on `globalThis`. Never call `graph.facebook.com` from unit

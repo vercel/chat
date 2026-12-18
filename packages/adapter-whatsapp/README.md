@@ -96,6 +96,69 @@ Each WhatsApp message gets its own statuses. When a post is split into several m
 
 The adapter calls `onStatus` for the statuses of one webhook in payload order, each after the previous call settles, so a slow callback delays the rest of that webhook's statuses. It doesn't await those calls before it responds to Meta, registers them with `waitUntil` when you pass one to the webhook handler, and logs any error the callback throws. Synchronous work in the callback can still run before the response, so keep it short and move slow work to a queue. The adapter doesn't deduplicate statuses or order them across separate webhooks, and Meta can deliver the same status more than once, so compare `timestamp` and keep the handler idempotent.
 
+## WhatsApp Business app and account webhooks
+
+A business can use the WhatsApp Business app and Cloud API on the same phone number, which Meta calls [onboarding WhatsApp Business app users](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users) (also known as Coexistence). Meta then sends extra webhook fields. Subscribe your Meta app to the ones you need and pass the matching callbacks:
+
+```typescript
+import {
+  createWhatsAppAdapter,
+  WHATSAPP_HISTORY_SHARING_DECLINED_ERROR_CODE,
+} from "@chat-adapter/whatsapp";
+
+createWhatsAppAdapter({
+  // smb_message_echoes: a message the business sent from the app
+  onMessageEcho: async (echo, { phoneNumberId }) => {
+    await saveOutgoing(phoneNumberId, echo.to_user_id ?? echo.to, echo);
+  },
+  // history: one chunk of the app's chat history
+  onHistory: async (chunk, { phoneNumberId }) => {
+    if (
+      chunk.errors?.some(
+        (error) => error.code === WHATSAPP_HISTORY_SHARING_DECLINED_ERROR_CODE
+      )
+    ) {
+      return; // the business declined to share its history
+    }
+    await importHistory(phoneNumberId, chunk);
+  },
+  // history: a media message with its media ID, sent after the history
+  onHistoryMedia: async (message) => {
+    await attachHistoryMedia(message.id, message);
+  },
+  // smb_app_state_sync: a contact added, edited, or removed in the app
+  onAppStateSync: async (item) => {
+    await syncContact(item.action, item.contact);
+  },
+  // account_update: for example PARTNER_REMOVED or ACCOUNT_OFFBOARDED
+  onAccountUpdate: async (update) => {
+    const wabaId = update.waba_info?.waba_id;
+    if (update.event === "PARTNER_REMOVED" && wabaId) {
+      await disconnect(wabaId, update.disconnection_info?.reason);
+    }
+  },
+  // any other field, such as one Meta adds later
+  onUnhandledChange: async (field, value, { entryId }) => {
+    await storeRawChange(entryId, field, value);
+  },
+});
+```
+
+The adapter calls these callbacks only after it verifies the webhook signature. Message echoes and history messages are never passed to your chat handlers as incoming messages, so the bot doesn't answer what the business sent itself.
+
+| Callback | Webhook field | First argument |
+|----------|---------------|----------------|
+| `onMessageEcho` | `smb_message_echoes` | Each `WhatsAppMessageEcho` in `value.message_echoes` |
+| `onHistory` | `history` | Each `WhatsAppHistoryChunk` in `value.history`, with `metadata` (`phase`, `chunk_order`, `progress`) and `threads`, or `errors` when sharing was declined (code `2593109`) |
+| `onHistoryMedia` | `history` | Each `WhatsAppHistoryMediaMessage` that Meta sends after the history, under `value.messages` or `value.message_echoes`, with the media ID that `media_placeholder` entries lack |
+| `onAppStateSync` | `smb_app_state_sync` | Each `WhatsAppAppStateSync` in `value.state_sync` |
+| `onAccountUpdate` | `account_update` | The `WhatsAppAccountUpdate` value |
+| `onUnhandledChange` | Any field the adapter doesn't handle | The field name and the raw `value` |
+
+The callbacks for phone number fields get a `WhatsAppPhoneNumberChangeContext` with `phoneNumberId`, `displayPhoneNumber`, `entryId` (the WhatsApp Business Account ID), and `field`. `onAccountUpdate` and `onUnhandledChange` get a `WhatsAppChangeContext`, where the phone number fields are present only when the change has `metadata`, and `time` is the entry's timestamp when Meta sends one. For partner events such as `PARTNER_REMOVED`, `entryId` is your partner business ID and the account ID is in `update.waba_info.waba_id`.
+
+The adapter runs the callbacks for the changes of one webhook in payload order, each after the previous call settles, in one task that it doesn't await before it responds to Meta. It registers that task with `waitUntil` when you pass one to the webhook handler, and logs any error a callback throws. A history webhook can describe thousands of messages, so store the payload and process it from a queue. History chunks can arrive out of order, so sort them by `chunk_order` within each `phase`, and treat `progress: 100` as the end of the sync.
+
 ## Configuration
 
 All options are auto-detected from environment variables when not provided. You can call `createWhatsAppAdapter()` with no arguments if the env vars are set.
@@ -111,6 +174,12 @@ All options are auto-detected from environment variables when not provided. You 
 | `apiUrl` | No | Override the Meta Graph API base URL. Auto-detected from `WHATSAPP_API_URL` |
 | `logger` | No | Logger instance (defaults to `ConsoleLogger("info")`) |
 | `onStatus` | No | Called with each `WhatsAppStatus` (sent, delivered, read, played, failed) for messages the bot sent, and a context with the business `phoneNumberId`. See [Status updates](#status-updates) |
+| `onMessageEcho` | No | Called with each message the business sent from the WhatsApp Business app (`smb_message_echoes`). See [WhatsApp Business app and account webhooks](#whatsapp-business-app-and-account-webhooks) |
+| `onHistory` | No | Called with each chat history chunk (`history`). See [WhatsApp Business app and account webhooks](#whatsapp-business-app-and-account-webhooks) |
+| `onHistoryMedia` | No | Called with each media message sent after the chat history (`history`). See [WhatsApp Business app and account webhooks](#whatsapp-business-app-and-account-webhooks) |
+| `onAppStateSync` | No | Called with each contact change from the WhatsApp Business app (`smb_app_state_sync`). See [WhatsApp Business app and account webhooks](#whatsapp-business-app-and-account-webhooks) |
+| `onAccountUpdate` | No | Called with each `account_update` change. See [WhatsApp Business app and account webhooks](#whatsapp-business-app-and-account-webhooks) |
+| `onUnhandledChange` | No | Called with the field, raw value, and context of any other webhook change. See [WhatsApp Business app and account webhooks](#whatsapp-business-app-and-account-webhooks) |
 
 *Required at runtime — either via config or environment variable.
 

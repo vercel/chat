@@ -31,6 +31,73 @@ export interface WhatsAppAdapterConfig {
   /** Logger instance for error reporting */
   logger?: Logger;
   /**
+   * Called for each `account_update` change, such as `PARTNER_REMOVED`,
+   * `ACCOUNT_OFFBOARDED`, or `ACCOUNT_RECONNECTED`. Runs like the other
+   * change callbacks; see `onMessageEcho`.
+   *
+   * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update
+   */
+  onAccountUpdate?: (
+    update: WhatsAppAccountUpdate,
+    context: WhatsAppChangeContext
+  ) => void | Promise<void>;
+  /**
+   * Called for each contact change in a `smb_app_state_sync` change, which
+   * Meta sends for a business that uses the WhatsApp Business app and Cloud
+   * API on the same number. Runs like the other change callbacks; see
+   * `onMessageEcho`.
+   *
+   * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_app_state_sync
+   */
+  onAppStateSync?: (
+    item: WhatsAppAppStateSync,
+    context: WhatsAppPhoneNumberChangeContext
+  ) => void | Promise<void>;
+  /**
+   * Called for each chunk in a `history` change, which carries the WhatsApp
+   * Business app chat history of a business onboarded onto Cloud API. A
+   * chunk has either `threads` or, when the business declined to share its
+   * history, `errors` with code `2593109`. Runs like the other change
+   * callbacks; see `onMessageEcho`.
+   *
+   * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/history
+   */
+  onHistory?: (
+    chunk: WhatsAppHistoryChunk,
+    context: WhatsAppPhoneNumberChangeContext
+  ) => void | Promise<void>;
+  /**
+   * Called for each media message that a `history` change delivers after
+   * the chat history, carrying the media asset ID that the `media_placeholder`
+   * entries in the history lack. Meta sends them under `messages` or
+   * `message_echoes`. Runs like the other change callbacks; see
+   * `onMessageEcho`.
+   *
+   * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users
+   */
+  onHistoryMedia?: (
+    message: WhatsAppHistoryMediaMessage,
+    context: WhatsAppPhoneNumberChangeContext
+  ) => void | Promise<void>;
+  /**
+   * Called for each message in a `smb_message_echoes` change, which Meta
+   * sends when the business sends a message from the WhatsApp Business app
+   * on a number that also uses Cloud API. Echoes are never passed to the
+   * chat handlers as incoming messages.
+   *
+   * Like `onStatus`, the change callbacks run after the webhook signature is
+   * verified. The changes of one webhook are passed in payload order, each
+   * after the previous call settles, in one task that the adapter does not
+   * await before responding. It registers the task with `waitUntil` when the
+   * webhook options provide one. Errors are logged.
+   *
+   * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_message_echoes
+   */
+  onMessageEcho?: (
+    echo: WhatsAppMessageEcho,
+    context: WhatsAppPhoneNumberChangeContext
+  ) => void | Promise<void>;
+  /**
    * Called for each status update (sent, delivered, read, played, failed)
    * on a sent message, after the webhook signature is verified. The second
    * argument carries the business phone number the status belongs to, and
@@ -44,6 +111,18 @@ export interface WhatsAppAdapterConfig {
   onStatus?: (
     status: WhatsAppStatus,
     context: WhatsAppStatusContext
+  ) => void | Promise<void>;
+  /**
+   * Called for each change whose `field` the adapter does not handle, with
+   * Meta's `value` unchecked. The adapter handles `messages`,
+   * `user_id_update`, `smb_message_echoes`, `history`, `smb_app_state_sync`,
+   * and `account_update`. Runs like the other change callbacks; see
+   * `onMessageEcho`.
+   */
+  onUnhandledChange?: (
+    field: string,
+    value: unknown,
+    context: WhatsAppChangeContext
   ) => void | Promise<void>;
   /** WhatsApp Business phone number ID (not the phone number itself). Defaults to WHATSAPP_PHONE_NUMBER_ID env var. */
   phoneNumberId?: string;
@@ -92,13 +171,18 @@ export interface WhatsAppWebhookPayload {
 export interface WhatsAppWebhookEntry {
   changes: WhatsAppWebhookChange[];
   id: string;
+  /** Unix timestamp of the webhook, present on some fields */
+  time?: number;
 }
 
 /**
  * A change object containing the actual event data.
  *
- * Only `messages` and `user_id_update` changes are consumed by the
- * adapter; other subscription fields are ignored.
+ * `messages` and `user_id_update` changes are consumed by the adapter.
+ * `smb_message_echoes`, `history`, `smb_app_state_sync`, and
+ * `account_update` are passed to their config callbacks, and any other
+ * field to `onUnhandledChange`. An `account_update` value has its own
+ * shape, `WhatsAppAccountUpdate`.
  */
 export interface WhatsAppWebhookChange {
   field: string;
@@ -110,14 +194,269 @@ export interface WhatsAppWebhookChange {
  */
 export interface WhatsAppWebhookValue {
   contacts?: WhatsAppContact[];
+  /** Chat history chunks; `history` changes only */
+  history?: WhatsAppHistoryChunk[];
+  /** Messages the business sent from the WhatsApp Business app */
+  message_echoes?: WhatsAppMessageEcho[];
   messages?: WhatsAppInboundMessage[];
   messaging_product: "whatsapp";
   metadata: {
     display_phone_number: string;
     phone_number_id: string;
   };
+  /** Contact changes; `smb_app_state_sync` changes only */
+  state_sync?: WhatsAppAppStateSync[];
   statuses?: WhatsAppStatus[];
   user_id_update?: WhatsAppUserIdUpdate[];
+}
+
+// =============================================================================
+// WhatsApp Business app (Coexistence) and account webhooks
+// =============================================================================
+
+/**
+ * Context passed to `onAccountUpdate` and `onUnhandledChange`.
+ */
+export interface WhatsAppChangeContext {
+  /**
+   * Business display phone number from the change's `metadata`, when the
+   * field carries one
+   */
+  displayPhoneNumber?: string;
+  /**
+   * `entry[].id`. This is the WhatsApp Business Account ID for most fields.
+   * For partner events in `account_update`, such as `PARTNER_REMOVED`, it is
+   * the partner's business ID, and the account ID is in
+   * `update.waba_info.waba_id`.
+   */
+  entryId: string;
+  /** The change's `field` */
+  field: string;
+  /**
+   * Business phone number ID from the change's `metadata`, when the field
+   * carries one
+   */
+  phoneNumberId?: string;
+  /** `entry[].time`, when Meta sends it */
+  time?: number;
+}
+
+/**
+ * Context passed to the callbacks for fields that belong to one business
+ * phone number: `onMessageEcho`, `onHistory`, `onHistoryMedia`, and
+ * `onAppStateSync`.
+ */
+export interface WhatsAppPhoneNumberChangeContext
+  extends WhatsAppChangeContext {
+  displayPhoneNumber: string;
+  /** Business phone number ID. It is the second segment of the thread ID. */
+  phoneNumberId: string;
+}
+
+/**
+ * Body of an edited message, as carried by an `edit` message.
+ */
+export interface WhatsAppEditedMessage extends WhatsAppMessageContent {
+  context?: { id?: string };
+}
+
+/**
+ * The type-named content of a message. `type` names the field that holds
+ * the content, for example `text` or `image`. Common types are typed, and
+ * any other content is passed through unchecked.
+ */
+export interface WhatsAppMessageContent
+  extends Partial<
+    Pick<
+      WhatsAppInboundMessage,
+      | "audio"
+      | "document"
+      | "image"
+      | "location"
+      | "reaction"
+      | "sticker"
+      | "text"
+      | "video"
+      | "voice"
+    >
+  > {
+  /** Present when `type` is `edit` */
+  edit?: { message: WhatsAppEditedMessage; original_message_id: string };
+  /** Present when `type` is `revoke` */
+  revoke?: { original_message_id: string };
+  type: string;
+  [content: string]: unknown;
+}
+
+/**
+ * A message the business sent from the WhatsApp Business app, delivered
+ * under `field: "smb_message_echoes"`.
+ *
+ * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_message_echoes
+ */
+export interface WhatsAppMessageEcho extends WhatsAppMessageContent {
+  /** Business phone number that sent the message */
+  from: string;
+  id: string;
+  /** Unix timestamp string */
+  timestamp: string;
+  /** User's phone number, omitted when it is unavailable */
+  to?: string;
+  /** Present when parent BSUIDs are enabled */
+  to_parent_user_id?: string;
+  /** User's business-scoped user ID (BSUID) */
+  to_user_id?: string;
+}
+
+/**
+ * A media message that a `history` change delivers after the chat history,
+ * with the media asset ID. Meta documents it both as an echo (`from` the
+ * business, `to` the user) and as a message from the user.
+ */
+export interface WhatsAppHistoryMediaMessage extends WhatsAppMessageContent {
+  from?: string;
+  from_parent_user_id?: string;
+  from_user_id?: string;
+  id: string;
+  timestamp: string;
+  to?: string;
+  to_parent_user_id?: string;
+  to_user_id?: string;
+}
+
+/**
+ * Error on a `history` chunk. Meta sends code `2593109`
+ * (`WHATSAPP_HISTORY_SHARING_DECLINED_ERROR_CODE`) when the business
+ * declined to share its chat history. Every field is optional because the
+ * payload is passed through unchecked.
+ */
+export type WhatsAppHistoryError = WhatsAppStatusError;
+
+/**
+ * A message in a chat history thread. Business messages carry the business
+ * phone number in `from`; user messages carry the user's identifiers.
+ * Media messages have `type: "media_placeholder"` and no content.
+ */
+export interface WhatsAppHistoryMessage extends WhatsAppMessageContent {
+  /** Business or user phone number, omitted when the user's is unavailable */
+  from?: string;
+  from_parent_user_id?: string;
+  /** Present when the user sent the message */
+  from_user_id?: string;
+  history_context?: {
+    /**
+     * Message status. Meta's guide lists `delivered`, `error`, `pending`,
+     * `played`, `read`, and `sent`, and its reference examples use upper
+     * case, so compare without case.
+     */
+    status: string;
+  };
+  id: string;
+  /** Device timestamp, a Unix timestamp string */
+  timestamp: string;
+}
+
+/**
+ * A chat history thread between the business and one user.
+ */
+export interface WhatsAppHistoryThread {
+  context?: {
+    parent_user_id?: string;
+    user_id?: string;
+    username?: string;
+    wa_id?: string;
+  };
+  /** User's phone number, omitted when it is unavailable */
+  id?: string;
+  messages: WhatsAppHistoryMessage[];
+}
+
+/**
+ * One entry of `value.history` in a `history` change.
+ *
+ * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/history
+ */
+export interface WhatsAppHistoryChunk {
+  /** Present when history sharing failed or was declined */
+  errors?: WhatsAppHistoryError[];
+  metadata?: {
+    /** Order of this chunk within its phase. Chunks may arrive out of order. */
+    chunk_order: number;
+    /** `0`: day 0 to 1, `1`: day 1 to 90, `2`: day 90 to 180 */
+    phase: number;
+    /** Overall progress from 0 to 100. `100` means the sync is complete. */
+    progress: number;
+  };
+  threads?: WhatsAppHistoryThread[];
+}
+
+/**
+ * A contact change from the WhatsApp Business app, delivered under
+ * `field: "smb_app_state_sync"`.
+ *
+ * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/smb_app_state_sync
+ */
+export interface WhatsAppAppStateSync {
+  /** `add` for an added or edited contact, `remove` for a removed one */
+  action: "add" | "remove" | (string & {});
+  contact?: {
+    first_name?: string;
+    full_name?: string;
+    parent_user_id?: string;
+    /** Omitted when the user's phone number is unavailable */
+    phone_number?: string;
+    user_id?: string;
+    username?: string;
+  };
+  metadata?: { timestamp: string };
+  type: "contact" | (string & {});
+}
+
+/**
+ * The `value` of an `account_update` change. Fields other than `event` are
+ * present only for some events, and event-specific objects not typed here
+ * are passed through unchecked.
+ *
+ * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update
+ */
+export interface WhatsAppAccountUpdate {
+  ban_info?: { waba_ban_date?: string; waba_ban_state?: string };
+  /** Present on some `PARTNER_REMOVED` events of WhatsApp Business app users */
+  disconnection_info?: {
+    initiated_by: "SYSTEM" | "USER" | (string & {});
+    reason:
+      | "ACCOUNT_DISCONNECTED"
+      | "BUSINESS_DOWNGRADE"
+      | "CHANGE_NUMBER"
+      | "COMPANION_INACTIVITY"
+      | "PRIMARY_INACTIVITY"
+      | "USER_RE_REGISTERED"
+      | (string & {});
+  };
+  event:
+    | "ACCOUNT_DELETED"
+    | "ACCOUNT_OFFBOARDED"
+    | "ACCOUNT_RECONNECTED"
+    | "ACCOUNT_RESTRICTION"
+    | "ACCOUNT_VIOLATION"
+    | "DISABLED_UPDATE"
+    | "PARTNER_ADDED"
+    | "PARTNER_APP_INSTALLED"
+    | "PARTNER_APP_UNINSTALLED"
+    | "PARTNER_REMOVED"
+    | (string & {});
+  phone_number?: string;
+  restriction_info?: Array<{ expiration?: number; restriction_type: string }>;
+  violation_info?: { violation_type: string };
+  waba_info?: {
+    ad_account_linked?: string;
+    owner_business_id?: string;
+    partner_app_id?: string;
+    solution_id?: string;
+    solution_partner_business_ids?: string[];
+    waba_id?: string;
+  };
+  [key: string]: unknown;
 }
 
 /**

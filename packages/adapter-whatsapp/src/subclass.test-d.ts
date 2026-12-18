@@ -1,8 +1,15 @@
 import { describe, expectTypeOf, it } from "vitest";
 import {
   createWhatsAppAdapter,
+  type WhatsAppAccountUpdate,
   WhatsAppAdapter,
   type WhatsAppAdapterConfig,
+  type WhatsAppAppStateSync,
+  type WhatsAppChangeContext,
+  type WhatsAppHistoryChunk,
+  type WhatsAppHistoryMediaMessage,
+  type WhatsAppMessageEcho,
+  type WhatsAppPhoneNumberChangeContext,
   type WhatsAppStatus,
   type WhatsAppStatusContext,
   type WhatsAppStatusError,
@@ -19,6 +26,12 @@ describe("subclass extensibility", () => {
           this.formatConverter,
           this.verifySignature,
           this.onStatus,
+          this.onMessageEcho,
+          this.onHistory,
+          this.onHistoryMedia,
+          this.onAppStateSync,
+          this.onAccountUpdate,
+          this.onUnhandledChange,
         ] as const;
       }
 
@@ -32,9 +45,29 @@ describe("subclass extensibility", () => {
           () => this.handleStatus(status, { phoneNumberId: "123" }),
         ];
       }
+
+      checkChangeMethods(
+        echo: WhatsAppMessageEcho,
+        chunk: WhatsAppHistoryChunk,
+        media: WhatsAppHistoryMediaMessage,
+        item: WhatsAppAppStateSync,
+        update: WhatsAppAccountUpdate,
+        phoneContext: WhatsAppPhoneNumberChangeContext,
+        context: WhatsAppChangeContext
+      ) {
+        return [
+          () => this.handleMessageEcho(echo, phoneContext),
+          () => this.handleHistory(chunk, phoneContext),
+          () => this.handleHistoryMedia(media, phoneContext),
+          () => this.handleAppStateSync(item, phoneContext),
+          () => this.handleAccountUpdate(update, context),
+          () => this.handleUnhandledChange("field", {}, context),
+        ];
+      }
     }
     expectTypeOf(TestSubclass.prototype.checkAccess).toBeFunction();
     expectTypeOf(TestSubclass.prototype.checkMethods).toBeFunction();
+    expectTypeOf(TestSubclass.prototype.checkChangeMethods).toBeFunction();
   });
 
   it("lets a subclass override handleStatus as an awaited step", () => {
@@ -121,5 +154,61 @@ describe("status callback types", () => {
     }>();
     expectTypeOf({}).toExtend<WhatsAppStatusError>();
     expectTypeOf({ error_data: {} }).toExtend<WhatsAppStatusError>();
+  });
+});
+
+describe("change callback types", () => {
+  it("calls each change callback with its item and context", () => {
+    expectTypeOf<
+      NonNullable<WhatsAppAdapterConfig["onMessageEcho"]>
+    >().parameters.toEqualTypeOf<
+      [echo: WhatsAppMessageEcho, context: WhatsAppPhoneNumberChangeContext]
+    >();
+    expectTypeOf<
+      NonNullable<WhatsAppAdapterConfig["onHistory"]>
+    >().parameters.toEqualTypeOf<
+      [chunk: WhatsAppHistoryChunk, context: WhatsAppPhoneNumberChangeContext]
+    >();
+    expectTypeOf<
+      NonNullable<WhatsAppAdapterConfig["onHistoryMedia"]>
+    >().parameters.toEqualTypeOf<
+      [
+        message: WhatsAppHistoryMediaMessage,
+        context: WhatsAppPhoneNumberChangeContext,
+      ]
+    >();
+    expectTypeOf<
+      NonNullable<WhatsAppAdapterConfig["onAppStateSync"]>
+    >().parameters.toEqualTypeOf<
+      [item: WhatsAppAppStateSync, context: WhatsAppPhoneNumberChangeContext]
+    >();
+    expectTypeOf<
+      NonNullable<WhatsAppAdapterConfig["onAccountUpdate"]>
+    >().parameters.toEqualTypeOf<
+      [update: WhatsAppAccountUpdate, context: WhatsAppChangeContext]
+    >();
+    expectTypeOf<
+      NonNullable<WhatsAppAdapterConfig["onUnhandledChange"]>
+    >().parameters.toEqualTypeOf<
+      [field: string, value: unknown, context: WhatsAppChangeContext]
+    >();
+  });
+
+  it("requires the phone number fields only on the phone number context", () => {
+    expectTypeOf<
+      WhatsAppPhoneNumberChangeContext["phoneNumberId"]
+    >().toEqualTypeOf<string>();
+    expectTypeOf<WhatsAppChangeContext["phoneNumberId"]>().toEqualTypeOf<
+      string | undefined
+    >();
+    expectTypeOf<WhatsAppPhoneNumberChangeContext>().toExtend<WhatsAppChangeContext>();
+  });
+
+  it("keeps the known account update events while accepting any string", () => {
+    expectTypeOf<"PARTNER_REMOVED">().toExtend<
+      WhatsAppAccountUpdate["event"]
+    >();
+    expectTypeOf<string>().toExtend<WhatsAppAccountUpdate["event"]>();
+    expectTypeOf<WhatsAppAccountUpdate["event"]>().not.toEqualTypeOf<string>();
   });
 });
