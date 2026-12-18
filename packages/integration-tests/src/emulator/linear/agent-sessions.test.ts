@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createLinearAdapter } from "@chat-adapter/linear";
 import { createMemoryState } from "@chat-adapter/state-memory";
+import { createServer, serve } from "@emulators/core";
 import {
   getLinearStore,
   linearPlugin,
   seedFromConfig,
 } from "@emulators/linear";
-import { createServer, serve } from "@emulators/linear-core";
 import { AgentActivityType, LinearClient } from "@linear/sdk";
 import { Chat, ConsoleLogger, type Message, type StreamChunk } from "chat";
 import { expect, it, onTestFinished } from "vitest";
