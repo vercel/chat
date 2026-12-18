@@ -16,6 +16,7 @@
     "build:validate": "SLACK_BOT_TOKEN=xoxb-mock SLACK_SIGNING_SECRET=mock TEAMS_APP_ID=mock TEAMS_APP_PASSWORD=mock TEAMS_APP_TENANT_ID=mock GOOGLE_CHAT_CREDENTIALS='{\"type\":\"service_account\",\"project_id\":\"mock\",\"private_key\":\"-----BEGIN RSA PRIVATE KEY-----\\nMOCK\\n-----END RSA PRIVATE KEY-----\",\"client_email\":\"mock@mock.iam.gserviceaccount.com\"}' REDIS_URL=redis://localhost:6379 turbo build",
     "dev": "turbo dev",
     "test": "turbo test --filter='!docs'",
+    "test:e2e": "bash scripts/test-e2e.sh",
     "test:workspace": "vitest run",
     "typecheck": "turbo typecheck",
     "knip": "knip",
