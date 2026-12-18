@@ -119,8 +119,8 @@ export function toGraphMessage(message: GraphChatMessage): TeamsGraphMessage {
 
 export function extractTextFromGraphMessage(message: GraphChatMessage): string {
   const content = message.body?.content ?? "";
-  if (!content) {
-    return "";
+  if (!content || message.body?.contentType === "text") {
+    return content;
   }
   const withoutTags = stripHtmlTags(
     content

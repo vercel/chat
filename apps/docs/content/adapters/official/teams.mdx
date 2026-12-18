@@ -294,6 +294,8 @@ The adapter sets `isBot` for the adapter's own bot, senders with `from.role: "bo
 
 `onMessageUpdated` fires when Teams sends the bot an edited message. Teams sends only the new version, so `previousMessage` is `undefined`, and `isMention` comes from the edited message's mentions. `metadata.dateSent` and `metadata.editedAt` are both the edit time, because Teams doesn't send the original send time. Undeleted messages are ignored.
 
+When you read message history through `fetchMessages`, `fetchChannelMessages`, or `listThreads`, Microsoft Graph supplies the original send time separately. For edited messages, `metadata.dateSent` is the original send time and `metadata.editedAt` is the last edit time. Reactions don't count as edits.
+
 The adapter assumes that a channel edit's `conversation.id` carries `;messageid=<root>`, the same as a new channel message, so the thread ID points at the reply chain. This hasn't been checked against a captured channel edit yet.
 
 In a DM, a stream that an `onMessageUpdated` handler posts goes out as its own message, the same as in group chats and channels. It doesn't use native DM streaming, because that stream belongs to the reply to the original message, which may still be in progress.
@@ -714,9 +716,9 @@ export async function POST(request: Request) {
 
 | Kind | Teams surface |
 |------|---------------|
-| `message` | Message activities |
+| `message` | Message activities. `isMention` compares the mentioned account ID with `botAppId` without regard to case. |
 | `message_reaction` | Reaction activities |
-| `card_action` | Adaptive Card actions and `Action.Submit` message activities |
+| `card_action` | For `adaptiveCard/action` invokes, the parser reads `actionId` from `value.action.data.actionId` and falls back to `value.actionId`. For `Action.Submit` messages, it reads `value.actionId`. |
 | `card_search` | Adaptive Card dynamic typeahead search requests (`application/search` invokes), with `dataset`, `queryText`, `top`, and `skip` |
 | `dialog_open` | Task Module `task/fetch` invokes |
 | `dialog_submit` | Task Module `task/submit` invokes |
@@ -810,6 +812,8 @@ const messages = await listTeamsChannelMessages({
 
 const latestText = messages.items[0]?.text;
 ```
+
+For `contentType: "text"`, the `text` field preserves the message exactly, including whitespace, angle brackets, and literal HTML entities. For `contentType: "html"`, the helpers convert the HTML to plain text.
 
 Graph reads require the same Microsoft Graph permissions as the full adapter. Channel and group-chat reads can use RSC permissions; DM reads require Azure AD application permissions such as `Chat.Read.All`.
 

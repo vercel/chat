@@ -11,6 +11,7 @@ import type {
   ListThreadsOptions,
   ListThreadsResult,
   Logger,
+  MessageMetadata,
   ThreadInfo,
   ThreadSummary,
 } from "chat";
@@ -49,6 +50,15 @@ type GraphMessage = NonNullable<ChatMessageListResponse["value"]>[number];
 type GraphIdentity =
   | GraphMessage["from"]
   | NonNullable<GraphMessage["mentions"]>[number]["mentioned"];
+
+function graphMessageMetadata(msg: GraphMessage): MessageMetadata {
+  const dateSent = msg.createdDateTime
+    ? new Date(msg.createdDateTime)
+    : new Date();
+  return msg.lastEditedDateTime
+    ? { dateSent, edited: true, editedAt: new Date(msg.lastEditedDateTime) }
+    : { dateSent, edited: false };
+}
 
 interface GraphMessagePage {
   "@odata.nextLink"?: string | null;
@@ -519,12 +529,7 @@ export class TeamsGraphReader {
               ).formatted,
               raw: msg,
               author: this.authorFromGraph(msg.from),
-              metadata: {
-                dateSent: msg.createdDateTime
-                  ? new Date(msg.createdDateTime)
-                  : new Date(),
-                edited: !!msg.lastEditedDateTime,
-              },
+              metadata: graphMessageMetadata(msg),
               attachments: this.extractAttachmentsFromGraphMessage(
                 msg,
                 graphContext
@@ -569,12 +574,7 @@ export class TeamsGraphReader {
               ).formatted,
               raw: msg,
               author: this.authorFromGraph(msg.from),
-              metadata: {
-                dateSent: msg.createdDateTime
-                  ? new Date(msg.createdDateTime)
-                  : new Date(),
-                edited: !!msg.lastEditedDateTime,
-              },
+              metadata: graphMessageMetadata(msg),
               attachments: this.extractAttachmentsFromGraphMessage(msg, {
                 chatId,
               }),
@@ -1024,12 +1024,7 @@ export class TeamsGraphReader {
           ).formatted,
           raw: msg,
           author: this.authorFromGraph(msg.from),
-          metadata: {
-            dateSent: msg.createdDateTime
-              ? new Date(msg.createdDateTime)
-              : new Date(),
-            edited: !!msg.lastEditedDateTime,
-          },
+          metadata: graphMessageMetadata(msg),
           attachments: this.extractAttachmentsFromGraphMessage(
             msg,
             conversation
