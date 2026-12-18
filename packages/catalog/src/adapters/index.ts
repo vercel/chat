@@ -57,6 +57,7 @@ import { velt } from "./vendor-official/velt";
 import { wati } from "./vendor-official/wati";
 import { wayza } from "./vendor-official/wayza";
 import { zernio } from "./vendor-official/zernio";
+import { zumpo } from "./vendor-official/zumpo";
 
 /**
  * Official and vendor-official adapters keyed by slug, in the order
@@ -103,6 +104,7 @@ export const ADAPTERS = {
   wayza,
   hibira,
   wati,
+  zumpo,
 } as const satisfies Record<string, CatalogAdapter>;
 
 /**

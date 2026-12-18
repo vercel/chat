@@ -1,0 +1,235 @@
+---
+title: Zumpo
+description: Multi-platform messaging adapter for Chat SDK covering Instagram, Facebook Messenger, WhatsApp, Telegram, X/Twitter, Bluesky, Reddit, LinkedIn, and Threads through one Zumpo API key and webhook.
+packageName: "@zumpo/chat-sdk-adapter"
+slug: zumpo
+type: platform
+tagline: Connect Instagram, Facebook Messenger, WhatsApp, Telegram, X/Twitter, Bluesky, Reddit, LinkedIn, and Threads to Chat SDK through one Zumpo API key and signed webhook.
+community: true
+vendorOfficial: true
+author: Zumpo
+mdxBody: true
+---
+
+## Create a new bot
+
+Scaffold a Next.js bot with the Zumpo adapter using [`create-chat-sdk`](/docs/create-chat-sdk):
+
+<CreateChatSdk adapters="zumpo memory" />
+
+The generated app uses the [Memory state adapter](/adapters/official/memory) for local development. To add the adapter to an existing app, start at [Install](#install).
+
+## Install
+
+<PackageInstall package="@zumpo/chat-sdk-adapter chat @chat-adapter/state-memory" />
+
+The examples below use `@chat-adapter/state-memory` for local development. Use [Redis](/adapters/official/redis) or [PostgreSQL](/adapters/official/postgres) in production.
+
+## Quick start
+
+```typescript title="lib/bot.ts" lineNumbers
+import { Chat } from "chat";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { createZumpoAdapter } from "@zumpo/chat-sdk-adapter";
+
+export const zumpo = createZumpoAdapter();
+
+export const bot = new Chat({
+  userName: "support-bot",
+  adapters: { zumpo },
+  state: createMemoryState(),
+});
+
+bot.onNewMessage(/.*/, async (thread, message) => {
+  const { platform } = message.raw;
+  await thread.post(`Received on ${platform}: ${message.text}`);
+});
+```
+
+Then create the webhook route:
+
+```typescript title="app/api/webhooks/zumpo/route.ts" lineNumbers
+import { after } from "next/server";
+import { bot } from "@/lib/bot";
+
+export async function POST(request: Request): Promise<Response> {
+  return bot.webhooks.zumpo(request, {
+    waitUntil: (task) => after(() => task),
+  });
+}
+```
+
+## Platform setup
+
+Your first 2 connected accounts are free permanently with no credit card required. Live X (Twitter) publishing is billed separately.
+
+1. Sign in to the [Zumpo dashboard](https://zumpo.io) and connect the social accounts your bot will handle.
+2. Open **API Keys**, create an API key (`sk_...`), and set it as `ZUMPO_API_KEY`.
+3. Open **Webhooks**, register your deployed `/api/webhooks/zumpo` endpoint URL, and subscribe to `message.received`, `message.edited`, `reaction.received`, and `comment.received`.
+4. Copy the webhook signing secret (`whsec_...`) and set it as `ZUMPO_WEBHOOK_SECRET`.
+
+## Configuration
+
+`createZumpoAdapter()` reads `ZUMPO_API_KEY` and `ZUMPO_WEBHOOK_SECRET` from environment variables by default, or you can pass options explicitly.
+
+<TypeTable
+  type={{
+    apiKey: {
+      type: "string | (() => string | Promise<string>)",
+      description:
+        "Zumpo API key (`sk_...`), resolved on every outbound API request without caching. Falls back to `ZUMPO_API_KEY`.",
+    },
+    webhookSecret: {
+      type: "string | (() => string | Promise<string>)",
+      description:
+        "Webhook signing secret (`whsec_...`), resolved on every webhook verification without caching. Falls back to `ZUMPO_WEBHOOK_SECRET`.",
+    },
+    userName: {
+      type: "string",
+      default: "\"zumpo-bot\"",
+      description: "Bot display name for Chat SDK.",
+    },
+    baseUrl: {
+      type: "string",
+      default: "\"https://api.zumpo.io/v1\"",
+      description: "Override the Zumpo REST API base URL.",
+    },
+    signatureFormat: {
+      type: "\"auto\" | \"zumpo\" | \"zernio\"",
+      default: "\"auto\"",
+      description:
+        "Accepted webhook signature format (`x-zumpo-signature` or `x-zernio-signature`).",
+    },
+    toleranceSeconds: {
+      type: "number",
+      default: "300",
+      description:
+        "Replay tolerance window in seconds for canonical `x-zumpo-timestamp` deliveries.",
+    },
+    fetch: {
+      type: "typeof fetch",
+      description: "Custom `fetch` implementation for tests or edge runtimes.",
+    },
+    onComment: {
+      type: "(comment: ChatMessage<ZumpoRawMessage>, adapter: ZumpoChatAdapter) => void | Promise<void>",
+      description:
+        "Optional handler invoked for `comment.received` webhooks instead of routing them to `chat.processMessage`.",
+    },
+  }}
+/>
+
+### Environment variables
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `ZUMPO_API_KEY` | Yes, unless `apiKey` is passed | Zumpo API key (`sk_...`) for outbound API requests |
+| `ZUMPO_WEBHOOK_SECRET` | Yes, unless `webhookSecret` is passed | HMAC-SHA256 signing secret (`whsec_...`) for inbound webhook verification |
+
+### Rotating credentials
+
+`apiKey` and `webhookSecret` accept a synchronous or asynchronous resolver function alongside a plain string. The adapter resolves `apiKey` before every outbound API call and `webhookSecret` on every inbound webhook without caching the result, so rotated secrets take effect on the next request:
+
+```typescript
+import { createZumpoAdapter } from "@zumpo/chat-sdk-adapter";
+
+export const zumpo = createZumpoAdapter({
+  apiKey: async () => (await secrets.get("zumpo-api-key")).value,
+  webhookSecret: async () => (await secrets.get("zumpo-webhook-secret")).value,
+});
+```
+
+## Webhooks
+
+`handleWebhook(request, options)` verifies HMAC-SHA256 signatures fail-closed. Requests with a missing or invalid signature receive `401`, and deliveries when `webhookSecret` is empty receive `500`.
+
+- Canonical `x-zumpo-signature` and `x-zumpo-timestamp` deliveries enforce the replay window set by `toleranceSeconds` (300 seconds by default).
+- When `signatureFormat` is `"auto"`, `x-zernio-signature` envelopes are verified automatically alongside canonical Zumpo deliveries.
+- `message.received` and `message.edited` route to `chat.processMessage` (with `metadata.edited` set to `true` on edits).
+- `reaction.received` dispatches to `chat.processReaction` when registered.
+- `comment.received` invokes `onComment` when configured, or falls back to `chat.processMessage`.
+
+## Supported channels
+
+| Channel | Inbound DMs | Outbound replies | Reactions | Comment replies | Inbound metadata |
+| --- | --- | --- | --- | --- | --- |
+| Instagram | Yes | Yes | Yes | Private DM and public reply | `ad_id`, `ref`, `instagramProfile` |
+| Facebook Messenger | Yes | Yes | Yes | Private DM and public reply | `ad_id`, `ref`, postbacks, quick replies |
+| WhatsApp Cloud API | Yes | Yes | Yes | No | `ctwa_clid`, `nfm_reply` (Flows), `button_reply`, `list_reply`, `quotedMessageId` |
+| Telegram | Yes | Yes | Yes | No | `inline_keyboard`, `reply_keyboard`, `callbackData` |
+| X / Twitter | Yes | Yes | No | No | DM threads |
+| Bluesky, Reddit, LinkedIn, and Threads | Yes | Yes | No | Public reply | Thread IDs |
+
+## Comment replies and private DMs
+
+Pass `onComment` to handle `comment.received` events with a private Instagram or Facebook DM reply or a public comment reply:
+
+```typescript
+import { createZumpoAdapter } from "@zumpo/chat-sdk-adapter";
+
+export const zumpo = createZumpoAdapter({
+  onComment: async (comment, adapter) => {
+    const { postId, commentId } = comment.raw.metadata ?? {};
+    if (postId && commentId) {
+      await adapter.sendPrivateReplyToComment(
+        postId,
+        commentId,
+        comment.raw.accountId,
+        "Thanks for commenting! Check your DMs.",
+      );
+    }
+  },
+});
+```
+
+Call `adapter.replyToComment(postId, accountId, message, commentId)` to post a public reply under the original comment.
+
+## Interactive replies and ad attribution
+
+Inbound messages expose parsed ad referral fields, WhatsApp Flow submissions, interactive button and list payloads, quoted message IDs, and sender profile data on `message.raw`:
+
+```typescript
+bot.onNewMessage(/.*/, async (thread, message) => {
+  const { referral, interactiveType, flowResponseData, quotedMessageId } =
+    message.raw.metadata ?? {};
+
+  if (referral?.ctwa_clid) {
+    console.log("CTWA click:", referral.ctwa_clid, referral.headline);
+  }
+
+  if (interactiveType === "nfm_reply" && flowResponseData) {
+    console.log("Flow submission:", flowResponseData);
+  }
+
+  if (quotedMessageId) {
+    await zumpo.reply(thread.id, message.id, "Got your reply!");
+    return;
+  }
+
+  await thread.post(`Received on ${message.raw.platform}: ${message.text}`);
+});
+```
+
+For channels that support keyboards, call `zumpo.sendWithReplyMarkup(thread.id, message, replyMarkup)` to send an `inline_keyboard` or `reply_keyboard`.
+
+## Thread IDs
+
+Thread IDs take the form `zumpo:{platform}:{accountId}:{conversationId}`, for example `zumpo:whatsapp:acc_123:conv_456`. Use `zumpo.decodeThreadId(threadId)` to extract `platform`, `accountId`, and `conversationId`, or `zumpo.encodeThreadId({ platform, accountId, conversationId })` to construct one.
+
+## Limitations
+
+- Outbound `postMessage` sends text only; file attachments are not uploaded.
+- Chat SDK `Card` elements do not render as native cards; use `sendWithReplyMarkup` or `sendPrivateReplyToComment` for buttons and quick replies.
+- Streamed responses are collected and sent as a single message.
+- Editing, deleting, reactions, and typing indicators depend on what the underlying channel supports.
+
+## Feature support
+
+<FeatureSupport />
+
+## Resources
+
+- [Zumpo Chat SDK adapter docs](https://docs.zumpo.io/chat-sdk-adapter)
+- [Zumpo changelog](https://docs.zumpo.io/changelog)
+- [GitHub](https://github.com/Zumpo/chat-sdk-adapter)
+- [npm](https://www.npmjs.com/package/@zumpo/chat-sdk-adapter)
+- [Next.js starter](https://github.com/Zumpo/manychat-alternative-nextjs)
