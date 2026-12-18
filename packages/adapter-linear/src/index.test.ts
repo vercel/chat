@@ -1453,6 +1453,32 @@ describe("comment lifecycle", () => {
     expect(deleted).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{ editedAt: null }, undefined],
+    [
+      { editedAt: "2026-04-01T12:01:00.000Z" },
+      new Date("2026-04-01T12:01:00.000Z"),
+    ],
+    [{}, new Date("2026-04-01T12:02:00.000Z")],
+  ] as const)("preserves the previous edit state for %j after a metadata update", async (prior, expected) => {
+    const { updated, send } = await setup();
+    await send({
+      ...commentUpdate,
+      updatedFrom: {
+        ...commentUpdate.updatedFrom,
+        updatedAt: "2026-04-01T12:02:00.000Z",
+        ...prior,
+      },
+    });
+    expect(updated).toHaveBeenCalledTimes(1);
+    const [, current, previous] = updated.mock.calls[0];
+    expect(current.metadata.editedAt).toEqual(
+      new Date(commentUpdate.data.editedAt)
+    );
+    expect(previous.metadata.edited).toBe(expected !== undefined);
+    expect(previous.metadata.editedAt).toEqual(expected);
+  });
+
   it("routes a reply removal with a snapshot and a root removal without one", async () => {
     const { updated, deleted, send, created } = await setup();
     const removal = {

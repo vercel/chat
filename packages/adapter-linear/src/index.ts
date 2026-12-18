@@ -1595,8 +1595,11 @@ export class LinearAdapter
       comment: {
         ...message.raw.comment,
         body: updatedFrom.body,
+        // Explicit null means the previous text had never been edited.
         updatedAt:
-          updatedFrom.editedAt ?? updatedFrom.updatedAt ?? data.createdAt,
+          updatedFrom.editedAt === null
+            ? data.createdAt
+            : (updatedFrom.editedAt ?? updatedFrom.updatedAt ?? data.createdAt),
       },
     });
     this.chat.processMessageUpdated(
