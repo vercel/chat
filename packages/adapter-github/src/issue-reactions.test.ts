@@ -1,17 +1,33 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createGitHubAdapter } from "./index";
 
-const threadId = "github:acme/app:issue:42";
-const reactions = "https://github.test/repos/acme/app/issues/42/reactions";
+const issue = "github:acme/app:issue:42";
+const targets = [
+  { threadId: issue, messageId: issue, path: "issues/42" },
+  { threadId: issue, messageId: "100", path: "issues/comments/100" },
+  {
+    threadId: "github:acme/app:42:rc:200",
+    messageId: "201",
+    path: "pulls/comments/201",
+  },
+];
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each([
-  true,
-  false,
-])("follows issue reaction pages and stops at the bot's match (found: %s)", async (found) => {
+it.each(
+  targets.flatMap((target) =>
+    [true, false].map((found) => ({ ...target, found }))
+  )
+)("follows $path reaction pages and stops at the bot's match (found: $found)", async ({
+  threadId,
+  messageId,
+  path,
+  found,
+}) => {
+  const endpoint = `/repos/acme/app/${path}/reactions`;
+  const reactions = `https://github.test${endpoint}`;
   // Exercise Octokit's real Link handling, including a page after the match.
   const requests: string[] = [];
   vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
@@ -48,12 +64,10 @@ it.each([
     webhookSecret: "test-secret",
     botUserId: 777,
   });
-  await adapter.removeReaction(threadId, threadId, "eyes");
+  await adapter.removeReaction(threadId, messageId, "eyes");
   expect(requests).toEqual([
-    "GET /repos/acme/app/issues/42/reactions",
-    "GET /repos/acme/app/issues/42/reactions?page=2",
-    found
-      ? "DELETE /repos/acme/app/issues/42/reactions/32"
-      : "GET /repos/acme/app/issues/42/reactions?page=3",
+    `GET ${endpoint}`,
+    `GET ${endpoint}?page=2`,
+    found ? `DELETE ${endpoint}/32` : `GET ${endpoint}?page=3`,
   ]);
 });

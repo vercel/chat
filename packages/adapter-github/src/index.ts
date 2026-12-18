@@ -600,7 +600,7 @@ export class GitHubAdapter
 
   async getUser(userId: string): Promise<UserInfo | null> {
     try {
-      const { data: user } = await this.getOctokit().request(
+      const { data: user } = await this.octokit.request(
         "GET /user/{account_id}",
         { account_id: Number(userId) }
       );
@@ -1286,44 +1286,20 @@ export class GitHubAdapter
       return;
     }
 
-    const commentId = parseCommentId(messageId);
-    // List reactions to find the one to delete
-    const reactions = reviewCommentId
-      ? (
-          await octokit.reactions.listForPullRequestReviewComment({
-            owner,
-            repo,
-            comment_id: commentId,
-          })
-        ).data
-      : (
-          await octokit.reactions.listForIssueComment({
-            owner,
-            repo,
-            comment_id: commentId,
-          })
-        ).data;
-
-    // Find the bot's reaction with matching content
-    const reaction = reactions.find(
-      (r) => r.content === content && r.user?.id === this._botUserId
-    );
-
-    if (reaction) {
-      if (reviewCommentId) {
-        await octokit.reactions.deleteForPullRequestComment({
-          owner,
-          repo,
-          comment_id: commentId,
-          reaction_id: reaction.id,
-        });
-      } else {
-        await octokit.reactions.deleteForIssueComment({
-          owner,
-          repo,
-          comment_id: commentId,
-          reaction_id: reaction.id,
-        });
+    const params = { owner, repo, comment_id: parseCommentId(messageId) };
+    const list = reviewCommentId
+      ? octokit.reactions.listForPullRequestReviewComment
+      : octokit.reactions.listForIssueComment;
+    for await (const { data } of octokit.paginate.iterator(list, params)) {
+      const reaction = data.find(
+        (r) => r.content === content && r.user?.id === this._botUserId
+      );
+      if (reaction) {
+        const remove = reviewCommentId
+          ? octokit.reactions.deleteForPullRequestComment
+          : octokit.reactions.deleteForIssueComment;
+        await remove({ ...params, reaction_id: reaction.id });
+        return;
       }
     }
   }
@@ -1880,7 +1856,7 @@ export class GitHubAdapter
       githubRaw.type === "issue_comment" && githubRaw.threadType === "issue";
 
     try {
-      const octokit = this.octokit;
+      const octokit = await this.getOctokitForThread(owner, repo);
 
       if (isIssue) {
         const { data } = await octokit.rest.issues.get({

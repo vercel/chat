@@ -254,7 +254,7 @@ In an unsubscribed thread, use `onNewMention` for issues that mention your bot i
 
 ## Reactions
 
-Pass an SDK emoji name or a Unicode emoji to `addReaction` and `removeReaction`.
+Pass an SDK emoji name or a Unicode emoji to `addReaction` and `removeReaction`. To remove a reaction, the adapter checks each page until it finds the matching emoji from the bot or runs out of pages.
 
 | SDK emoji | Unicode | GitHub reaction |
 |-----------|---------|-----------------|
@@ -285,6 +285,8 @@ The result depends on the auth mode:
 - With a personal access token, it returns `undefined`.
 - With a single-tenant GitHub App, it returns the configured installation ID.
 - With a multi-tenant GitHub App, it succeeds only after the adapter has received a webhook for that repository and cached the mapping. Use a persistent state adapter so the mapping survives restarts.
+
+In multi-tenant mode, call `github.getUser(userId)` inside a webhook handler. It uses the installation ID from that delivery. Outside the handler, `github.fetchSubject(message.raw)` uses the repository's saved installation ID. On a new worker, call `await bot.initialize()` first and use the same persistent state store.
 
 ## Direct API client
 
