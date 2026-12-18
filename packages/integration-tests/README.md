@@ -6,8 +6,10 @@ Integration tests for the Chat SDK that verify real-world webhook payloads are h
 
 - **Unit tests** (`slack.test.ts`, `teams.test.ts`, `gchat.test.ts`) - Test adapter functionality with mock payloads
 - **Replay tests** (`replay*.test.ts`) - Replay webhook fixtures
-- **Emulator tests** (`src/emulator/<adapter>/*.test.ts`) - Drive the SDK against an in-process Emulate.dev server, one per supported adapter ([`@emulators/slack`](https://emulate.dev/docs/slack), [`@emulators/github`](https://emulate.dev/docs/github)). Assertions read the emulator's stateful store (messages, comments, reactions, installations) instead of mock call records. Each adapter is wired in via its `apiUrl` config. Inbound deliveries: the Slack flow re-signs `event_callback` payloads with `x-slack-signature` via a small in-test forwarder before handing them to `chat.webhooks.slack(...)`, while the GitHub flow is a near-passthrough because the emulator's `WebhookDispatcher` already signs with `X-Hub-Signature-256` exactly as the adapter expects. Helpers live in [`src/emulator/slack/utils.ts`](./src/emulator/slack/utils.ts) and [`src/emulator/github/utils.ts`](./src/emulator/github/utils.ts).
+- **Emulator tests** (`src/emulator/<adapter>/*.test.ts`) - Drive the SDK against an in-process Emulate.dev server, one per supported adapter ([`@emulators/slack`](https://emulate.dev/docs/slack), [`@emulators/github`](https://emulate.dev/docs/github), [`@emulators/linear`](https://emulate.dev/docs/linear)). Assertions read the emulator's stateful store (messages, comments, reactions, installations) instead of mock call records. Each adapter is wired in via its `apiUrl` config. Inbound deliveries: the Slack flow re-signs `event_callback` payloads with `x-slack-signature` via a small in-test forwarder before handing them to `chat.webhooks.slack(...)`, while the GitHub flow is a near-passthrough because the emulator's `WebhookDispatcher` already signs with `X-Hub-Signature-256` exactly as the adapter expects. Helpers live in [`src/emulator/slack/utils.ts`](./src/emulator/slack/utils.ts) and [`src/emulator/github/utils.ts`](./src/emulator/github/utils.ts).
 - **Teams authentication** ([tests](./src/emulator/teams/auth.test.ts)) - Run the Teams token and Graph helpers against the npm release of `@emulators/microsoft` in memory. These tests check client credentials, token scopes, revocation, and directory lookups. The package doesn't serve Teams messages or Bot Connector activities. The replay suite still covers those flows.
+
+The [Linear agent session tests](./src/emulator/linear/agent-sessions.test.ts) send signed webhooks directly to `chat.webhooks.linear` and read replies from the emulator. They start with a saved installation because Emulate 0.15 doesn't expose `viewer.organization`. This tests delegation, comment mentions, and follow-up prompts without contacting Linear. It doesn't test OAuth setup or ordinary comment threads.
 
 ### AI Gateway tests
 
@@ -35,6 +37,10 @@ Replay tests use recorded webhook payloads from production to verify the SDK han
 ```bash
 # Run the default integration suite without Docker
 pnpm --filter @chat-adapter/integration-tests test
+
+# Build dependencies and run only Linear agent sessions
+pnpm turbo build --filter='@chat-adapter/integration-tests...'
+pnpm --filter @chat-adapter/integration-tests exec vitest run src/emulator/linear
 
 # Run with watch mode
 pnpm --filter @chat-adapter/integration-tests test:watch
