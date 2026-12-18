@@ -1,8 +1,9 @@
-import {
-  markdownCardContract,
-  plainTextCardContract,
-} from "@chat-adapter/tests";
-import { cardToLinearMarkdown, cardToPlainText } from "./cards";
+import { markdownCardContract } from "@chat-adapter/tests";
+import { LinearFormatConverter } from "./markdown";
+import { renderMessageToLinearMarkdown } from "./utils";
 
-markdownCardContract({ name: "linear", render: cardToLinearMarkdown });
-plainTextCardContract({ name: "linear", render: cardToPlainText });
+const converter = new LinearFormatConverter();
+markdownCardContract({
+  name: "linear",
+  render: (card) => renderMessageToLinearMarkdown(card, converter),
+});

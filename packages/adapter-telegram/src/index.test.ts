@@ -5851,6 +5851,29 @@ describe("TelegramAdapter", () => {
     expect(forward.nextCursor).toBe("123:2");
   });
 
+  it("pages past a numeric ID tie-breaker when updates arrive out of order", async () => {
+    const adapter = createTelegramAdapter({
+      botToken: "token",
+      mode: "webhook",
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    for (const id of [10, 2, 11]) {
+      adapter.parseMessage(sampleMessage({ message_id: id, date: 1 }));
+    }
+    const page = await adapter.fetchMessages("telegram:123", { limit: 2 });
+    expect(page.messages.map((message) => message.id)).toEqual([
+      "123:10",
+      "123:11",
+    ]);
+    expect(page.nextCursor).toBe("123:10");
+    const older = await adapter.fetchMessages("telegram:123", {
+      cursor: page.nextCursor,
+    });
+    expect(older.messages.map((message) => message.id)).toEqual(["123:2"]);
+    expect(older.nextCursor).toBeUndefined();
+  });
+
   it("keeps only the newest 100 cached messages of a thread", async () => {
     const adapter = createTelegramAdapter({
       botToken: "token",

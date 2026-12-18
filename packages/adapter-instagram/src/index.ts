@@ -1,4 +1,5 @@
 import {
+  collectStreamText,
   compareMessagesByTime,
   messageSequence as defaultMessageSequence,
   extractCard,
@@ -10,6 +11,7 @@ import {
   paginateMessages as paginateCachedMessages,
   parseRetryAfter,
   throwMetaGraphApiError,
+  toBuffer,
   truncateUtf8WithLinks,
   ValidationError,
   verifyMetaSignature,
@@ -582,15 +584,8 @@ export class InstagramAdapter
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<InstagramRawMessage>> {
-    let accumulated = "";
-    for await (const chunk of textStream) {
-      if (typeof chunk === "string") {
-        accumulated += chunk;
-      } else if (chunk.type === "markdown_text") {
-        accumulated += chunk.text;
-      }
-    }
-    return this.postMessage(threadId, { markdown: accumulated });
+    const text = await collectStreamText(textStream);
+    return this.postMessage(threadId, { markdown: text });
   }
 
   async startTyping(threadId: string): Promise<void> {
@@ -793,7 +788,7 @@ export class InstagramAdapter
     if ("filename" in item) {
       const mimeType = item.mimeType ?? inferMimeType(item.filename);
       const type = mediaTypeFromMime(mimeType);
-      const buffer = await toInstagramBuffer(item.data);
+      const buffer = await toBuffer(item.data, { platform: "instagram" });
       validateMediaSize(type, buffer.length);
       return {
         type,
@@ -810,7 +805,7 @@ export class InstagramAdapter
     const data =
       item.data ?? (item.fetchData ? await item.fetchData() : undefined);
     if (data) {
-      const buffer = await toInstagramBuffer(data);
+      const buffer = await toBuffer(data, { platform: "instagram" });
       validateMediaSize(type, buffer.length);
       const filename = item.name ?? `attachment.${extensionForType(type)}`;
       const mimeType = item.mimeType ?? inferMimeType(filename);
@@ -1062,21 +1057,6 @@ export function createInstagramAdapter(
     logger: config?.logger ?? new ConsoleLogger("info").child("instagram"),
     userName: config?.userName,
   });
-}
-
-async function toInstagramBuffer(
-  data: Buffer | Blob | ArrayBuffer
-): Promise<Buffer> {
-  if (Buffer.isBuffer(data)) {
-    return data;
-  }
-  if (data instanceof ArrayBuffer) {
-    return Buffer.from(data);
-  }
-  if (data instanceof Blob) {
-    return Buffer.from(await data.arrayBuffer());
-  }
-  throw new ValidationError("instagram", "Unsupported file data type");
 }
 
 function inferMimeType(filename: string): string {

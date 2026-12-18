@@ -2,10 +2,16 @@
  * Tests for shared adapter utility functions.
  */
 
-import type { AdapterPostableMessage, Attachment, FileUpload } from "chat";
+import type {
+  AdapterPostableMessage,
+  Attachment,
+  FileUpload,
+  StreamChunk,
+} from "chat";
 import { Card, CardText } from "chat";
 import { describe, expect, it } from "vitest";
 import {
+  collectStreamText,
   extractCard,
   extractFiles,
   extractPostableAttachments,
@@ -331,5 +337,37 @@ describe("extractPostableAttachments", () => {
       );
       expect(result).toEqual([]);
     });
+  });
+});
+
+describe("collectStreamText", () => {
+  it("keeps visible text in order without leaking reasoning or status updates", async () => {
+    async function* chunks(): AsyncGenerator<string | StreamChunk> {
+      yield "  Hello";
+      yield { type: "reasoning", text: "private" };
+      yield { type: "plan_update", title: "Plan" };
+      yield { type: "markdown_text", text: " **world**" };
+      yield { type: "task_update", id: "1", title: "Task", status: "complete" };
+      yield "!\n";
+    }
+    await expect(collectStreamText(chunks())).resolves.toBe(
+      "  Hello **world**!\n"
+    );
+  });
+
+  it("returns no text for a status-only stream", async () => {
+    async function* chunks(): AsyncGenerator<StreamChunk> {
+      yield { type: "plan_update", title: "Updating" };
+    }
+    await expect(collectStreamText(chunks())).resolves.toBe("");
+  });
+
+  it("propagates failures rather than returning a partial response", async () => {
+    const error = new Error("Stream interrupted");
+    async function* chunks() {
+      yield "Partial";
+      throw error;
+    }
+    await expect(collectStreamText(chunks())).rejects.toBe(error);
   });
 });

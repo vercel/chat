@@ -107,31 +107,10 @@ export interface MessengerUserProfile {
 
 export type MessengerRawMessage = MessengerMessagingEvent;
 
-export interface MessengerButton {
-  payload?: string;
-  title: string;
-  type: "postback" | "web_url";
-  url?: string;
-}
-
-export interface MessengerTemplateElement {
-  buttons?: MessengerButton[];
-  image_url?: string;
-  subtitle?: string;
-  title: string;
-}
-
-export interface MessengerGenericTemplatePayload {
-  elements: MessengerTemplateElement[];
-  template_type: "generic";
-}
-
-export interface MessengerButtonTemplatePayload {
-  buttons: MessengerButton[];
-  template_type: "button";
-  text: string;
-}
-
-export type MessengerTemplatePayload =
-  | MessengerGenericTemplatePayload
-  | MessengerButtonTemplatePayload;
+export type {
+  MetaButtonTemplatePayload as MessengerButtonTemplatePayload,
+  MetaGenericTemplatePayload as MessengerGenericTemplatePayload,
+  MetaTemplateButton as MessengerButton,
+  MetaTemplateElement as MessengerTemplateElement,
+  MetaTemplatePayload as MessengerTemplatePayload,
+} from "@chat-adapter/shared";

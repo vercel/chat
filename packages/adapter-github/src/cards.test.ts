@@ -1,8 +1,9 @@
-import {
-  markdownCardContract,
-  plainTextCardContract,
-} from "@chat-adapter/tests";
-import { cardToGitHubMarkdown, cardToPlainText } from "./cards";
+import { markdownCardContract } from "@chat-adapter/tests";
+import { renderGitHubComment } from "./cards";
+import { GitHubFormatConverter } from "./markdown";
 
-markdownCardContract({ name: "github", render: cardToGitHubMarkdown });
-plainTextCardContract({ name: "github", render: cardToPlainText });
+const converter = new GitHubFormatConverter();
+markdownCardContract({
+  name: "github",
+  render: (card) => renderGitHubComment(card, converter),
+});

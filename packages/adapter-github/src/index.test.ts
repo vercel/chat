@@ -16,6 +16,7 @@ import {
   DEFAULT_MAX_INCOMING_PARSE_LENGTH,
   Message,
   parseMarkdown,
+  type StreamChunk,
 } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createGitHubAdapter, GitHubAdapter } from "./index";
@@ -1424,7 +1425,7 @@ describe("GitHubAdapter", () => {
 
       expect(mockIssuesCreateComment).toHaveBeenCalledWith(
         expect.objectContaining({
-          body: expect.stringContaining("Deploy Status"),
+          body: "**Deploy Status**\n\nDeploy succeeded",
         })
       );
     });
@@ -1513,7 +1514,7 @@ describe("GitHubAdapter", () => {
 
       expect(mockIssuesUpdateComment).toHaveBeenCalledWith(
         expect.objectContaining({
-          body: expect.stringContaining("Updated Card"),
+          body: "**Updated Card**\n\nNew content",
         })
       );
     });
@@ -1602,10 +1603,16 @@ describe("GitHubAdapter", () => {
         },
       });
 
-      async function* mixedStream() {
+      async function* mixedStream(): AsyncGenerator<string | StreamChunk> {
         yield "Hello";
-        yield { type: "markdown_text" as const, text: " World" };
-        yield { type: "task_update" as const, taskId: "1", status: "done" };
+        yield { type: "reasoning", text: "Do not post this" };
+        yield { type: "markdown_text", text: " World" };
+        yield {
+          type: "task_update",
+          id: "1",
+          title: "Build",
+          status: "complete",
+        };
       }
 
       const result = await adapter.stream("github:acme/app:42", mixedStream());

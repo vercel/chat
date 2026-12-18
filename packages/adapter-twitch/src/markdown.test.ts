@@ -25,17 +25,19 @@ describe("TwitchFormatConverter", () => {
     expect(JSON.stringify(ast)).not.toContain("emphasis");
   });
 
-  it("promotes URLs to link nodes", () => {
-    const ast = converter.toAst("clip: https://clips.twitch.tv/abc nice");
-    const paragraph = ast.children[0];
-    expect(paragraph?.type).toBe("paragraph");
-    const children =
-      paragraph && "children" in paragraph ? paragraph.children : [];
-    expect(children.map((child) => child.type)).toEqual([
-      "text",
-      "link",
-      "text",
-    ]);
+  it("promotes multiple URLs without splitting chat text into paragraphs", () => {
+    const clip = "https://clips.twitch.tv/abc";
+    const docs = "http://chat-sdk.dev";
+    expect(converter.toAst(`${clip}\n\n[${docs}]`)).toEqual(
+      root([
+        paragraph([
+          link(clip, [text(clip)]),
+          text("\n\n["),
+          link(docs, [text(docs)]),
+          text("]"),
+        ]),
+      ])
+    );
   });
 
   it("returns an empty root for empty text", () => {

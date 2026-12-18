@@ -35,22 +35,14 @@ describe("XFormatConverter", () => {
       expect(converter.extractPlainText("2 * 3 * 4")).toBe("2 * 3 * 4");
     });
 
-    it("promotes URLs to link nodes", () => {
-      const ast = converter.toAst("see https://chat-sdk.dev for docs");
-      const paragraph = ast.children[0];
-      expect(paragraph.type).toBe("paragraph");
-      if (paragraph.type !== "paragraph") {
-        return;
-      }
-      expect(paragraph.children.map((child) => child.type)).toEqual([
-        "text",
-        "link",
-        "text",
-      ]);
-      const link = paragraph.children[1];
-      if (link.type === "link") {
-        expect(link.url).toBe("https://chat-sdk.dev");
-      }
+    it("promotes URLs in separate paragraphs without linking delimiters", () => {
+      const url = "https://chat-sdk.dev";
+      expect(converter.toAst(`see (${url})\n\n<${url}>`)).toEqual(
+        root([
+          paragraph([text("see ("), link(url, [text(url)]), text(")")]),
+          paragraph([text("<"), link(url, [text(url)]), text(">")]),
+        ])
+      );
     });
 
     it("preserves single newlines inside a block", () => {
@@ -74,6 +66,12 @@ describe("XFormatConverter", () => {
     it("renders bare links as the url only", () => {
       const ast = parseMarkdown("<https://chat-sdk.dev>");
       expect(converter.fromAst(ast)).toBe("https://chat-sdk.dev");
+    });
+
+    it("keeps thematic breaks between quoted paragraphs", () => {
+      expect(converter.fromMarkdown("> a\n>\n> ---\n>\n> b")).toBe(
+        "a\n\n---\n\nb"
+      );
     });
 
     it("renders unordered lists with bullets", () => {
