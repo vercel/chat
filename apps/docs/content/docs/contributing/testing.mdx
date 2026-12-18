@@ -14,7 +14,7 @@ Chat SDK adapters are the trust boundary between your application and a platform
 All adapters in this repo use [vitest](https://vitest.dev) with `@vitest/coverage-v8`. Community adapters should follow the same convention.
 
 <Callout type="info">
-This page covers the hand-rolled patterns used inside this repo's `packages/`. If you're testing a bot or a custom adapter as a consumer of Chat SDK, use [`@chat-adapter/tests`](/docs/testing). It ships factories and Vitest matchers that cover most of these patterns in a few lines.
+Use the [shared Vitest contracts](/docs/testing#test-thread-ids-and-message-operations) in `@chat-adapter/tests` for behavior your adapter shares with other platforms. Keep platform-specific fixtures and assertions in your adapter package.
 </Callout>
 
 ## Unit tests
@@ -72,45 +72,7 @@ describe("createMatrixAdapter", () => {
 
 ### Thread ID encode/decode
 
-Verify that `encodeThreadId` and `decodeThreadId` roundtrip consistently and reject invalid formats.
-
-```typescript title="src/thread-id.test.ts" lineNumbers
-import { describe, it, expect } from "vitest";
-import { MatrixAdapter } from "./adapter";
-
-const adapter = new MatrixAdapter({
-  homeserverUrl: "https://matrix.example.com",
-  accessToken: "syt_test_token",
-});
-
-describe("thread ID encoding", () => {
-  it("roundtrips room-only thread ID", () => {
-    const data = { roomId: "!abc123:matrix.org" };
-    const encoded = adapter.encodeThreadId(data);
-    const decoded = adapter.decodeThreadId(encoded);
-
-    expect(decoded.roomId).toBe(data.roomId);
-    expect(encoded).toMatch(/^matrix:/);
-  });
-
-  it("roundtrips thread ID with event", () => {
-    const data = {
-      roomId: "!abc123:matrix.org",
-      eventId: "$event456",
-    };
-    const encoded = adapter.encodeThreadId(data);
-    const decoded = adapter.decodeThreadId(encoded);
-
-    expect(decoded.roomId).toBe(data.roomId);
-    expect(decoded.eventId).toBe(data.eventId);
-  });
-
-  it("throws on invalid format", () => {
-    expect(() => adapter.decodeThreadId("invalid")).toThrow();
-    expect(() => adapter.decodeThreadId("slack:C123:ts")).toThrow();
-  });
-});
-```
+Register [`threadIdContract`](/docs/testing#test-thread-ids-and-message-operations) with examples for each supported route. Include room-only and threaded IDs if the platform supports both. Pin the encoded strings and expected channel IDs independently of the adapter's encoder. Include malformed IDs and a valid ID from a different platform to catch decoders that ignore the prefix.
 
 ### Webhook signature verification
 
@@ -161,8 +123,24 @@ describe("handleWebhook", () => {
 
 Cover the main message types: plain text, bot messages, DMs, edited messages, attachments, and formatted text.
 
+When you fix a parser bug or add an event type, add a regression test that uses a representative payload. Reuse an existing fixture or save one in your adapter's `fixtures/` directory. Remove credentials and replace personal data and identifiers with placeholders. Keep the fields that trigger the behavior you're testing.
+
+Import JSON directly in your test. For form-encoded webhooks, keep the original encoding and pass the sanitized request body to the parser. This keeps the example and the test in sync without a separate copy in the documentation.
+
+```json title="fixtures/text-message.json"
+{
+  "event_id": "$evt1",
+  "room_id": "!room1:matrix.org",
+  "body": "Hello world",
+  "sender": "@alice:matrix.org",
+  "sender_display_name": "Alice",
+  "origin_server_ts": 1700000000000
+}
+```
+
 ```typescript title="src/parse-message.test.ts" lineNumbers
 import { describe, it, expect } from "vitest";
+import textMessage from "../fixtures/text-message.json";
 import { MatrixAdapter } from "./adapter";
 
 const adapter = new MatrixAdapter({
@@ -172,16 +150,7 @@ const adapter = new MatrixAdapter({
 
 describe("parseMessage", () => {
   it("parses a plain text message", () => {
-    const raw = {
-      event_id: "$evt1",
-      room_id: "!room1:matrix.org",
-      body: "Hello world",
-      sender: "@alice:matrix.org",
-      sender_display_name: "Alice",
-      origin_server_ts: 1700000000000,
-    };
-
-    const message = adapter.parseMessage(raw);
+    const message = adapter.parseMessage(textMessage);
     expect(message.text).toBe("Hello world");
     expect(message.author.userId).toBe("@alice:matrix.org");
     expect(message.author.isBot).toBe(false);
@@ -446,22 +415,9 @@ Cover these flows in your integration tests:
 | Self-message filtering | Messages from the bot itself are ignored |
 | DM flow | Direct messages are detected and routed correctly |
 
-## Recording and replay tests (advanced)
+## Replay webhook fixtures
 
-To debug production issues, you can record webhook interactions and replay them as test fixtures. The recording tooling lives in the Chat SDK repo's `examples/nextjs-chat` app, and the `pnpm recording:*` commands run from there.
-
-1. Enable recording by setting `RECORDING_ENABLED=true` in your deployed environment. Recordings are tagged with the current git SHA.
-
-2. Interact with the bot. Each message you send, button you click, and reaction you add is recorded.
-
-3. Export the recordings:
-
-```sh title="Terminal"
-pnpm recording:list
-pnpm recording:export session-<id>
-```
-
-4. Create test fixtures by extracting webhook payloads from the exported recording and saving them as JSON:
+To reproduce a webhook interaction in a test, save the payloads as a JSON fixture. Remove credentials and replace identifying data before saving the file. Keep user and thread IDs consistent across events.
 
 ```json title="fixtures/replay/matrix-mention.json"
 {
@@ -472,7 +428,7 @@ pnpm recording:export session-<id>
 }
 ```
 
-5. Write replay tests that use the fixtures in your test context:
+Pass each payload to `sendWebhook` in the order it arrived:
 
 ```typescript title="src/replay.test.ts" lineNumbers
 import { describe, it, expect } from "vitest";
@@ -480,7 +436,7 @@ import fixture from "../fixtures/replay/matrix-mention.json";
 import { createMatrixTestContext } from "./test-utils";
 
 describe("replay: mention flow", () => {
-  it("handles recorded mention interaction", async () => {
+  it("handles a mention and follow-up", async () => {
     const ctx = createMatrixTestContext({
       onMention: async (thread) => {
         await thread.subscribe();

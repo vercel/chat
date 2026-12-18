@@ -24,6 +24,7 @@ import type {
   AdapterPostableMessage,
   AgentSessionStatus,
   Attachment,
+  CardElement,
   ChannelInfo,
   ChannelVisibility,
   ChatInstance,
@@ -74,6 +75,7 @@ import {
   type SlackAppContextChangedEvent,
 } from "./agent-context";
 import { cardToBlockKit, cardToFallbackText } from "./cards";
+import { abortSource, SlackCodeChannels } from "./code";
 import type { EncryptedTokenData } from "./crypto";
 import {
   decodeKey,
@@ -101,7 +103,7 @@ import type { SlackFetch } from "./fetch";
 import { isSlackAuthUrl } from "./file";
 import { escapeSlackText, unescapeSlackText } from "./format";
 import { SlackFormatConverter } from "./markdown";
-import { classifySelfMention } from "./mention";
+import { classifySelfMention, referencesAnyUser } from "./mention";
 import {
   decodeModalMetadata,
   encodeModalMetadata,
@@ -111,9 +113,11 @@ import {
 } from "./modals";
 import { richTextBody } from "./rich-text";
 import { verifySlackRequest } from "./webhook/index";
+import { selectedOptionValues } from "./webhook/utils";
 
 // Enterprise Grid users can have W-prefixed IDs anywhere a U-prefixed ID appears
 const SLACK_USER_ID_EXACT_PATTERN = /^[UW][A-Z0-9]+$/;
+const SLACK_WORKSPACE_ID_PATTERN = /^T[A-Z0-9]+$/;
 const SLACK_RESPONSE_URL_HOSTS = new Set([
   "hooks.slack-gov.com",
   "hooks.slack.com",
@@ -155,6 +159,20 @@ function isTrustedSlackResponseUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function resolveCardFallbackText(
+  message: AdapterPostableMessage,
+  card: CardElement
+): string {
+  if (
+    typeof message !== "string" &&
+    "card" in message &&
+    message.fallbackText
+  ) {
+    return message.fallbackText;
+  }
+  return cardToFallbackText(card);
 }
 
 /**
@@ -286,6 +304,23 @@ function applyMentionNames(text: string, names: SlackMentionNames): string {
  * Supports optional query parameters (e.g., ?thread_ts=...&cid=...).
  */
 const TRAILING_SLASH_PATTERN = /\/$/;
+const CODE_THREAD_SUFFIX_PATTERN = /^code-[0-9a-f]{64}$/;
+const CODE_ROUTING_WAIT_MS = 3000;
+const CODE_ROUTING_GRACE_MS = 250;
+/** Outlives Slack's last retry of an event, about five minutes after the first. */
+const ALIAS_MENTION_TTL_MS = 10 * 60 * 1000;
+
+/** Resolves once the promise settles or the time is up, whichever is first. */
+function settledWithin(promise: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    promise.then(done, done);
+  });
+}
 const DEFAULT_UNFURL_WAIT_MS = 2000;
 const UNFURL_POLL_MS = 150;
 
@@ -310,8 +345,10 @@ import type {
   SlackAdapterConfig,
   SlackAdapterMode,
   SlackBotToken,
+  SlackCode,
   SlackFeedbackButtonsOptions,
   SlackInstallation,
+  SlackInstallationContext,
   SlackSessionTitle,
   SlackStreamResult,
   SlackSuggestedPrompts,
@@ -323,12 +360,14 @@ const DEFAULT_STREAM_SEGMENT_MAX_AGE_MS = 240_000;
 /**
  * Once a segment is past its max age, rotation waits up to this long for a
  * paragraph break so a paragraph, list, or table is not split across two
- * messages. The default max age plus this grace stays below Slack's roughly
- * five-minute stream expiry.
+ * messages. The default max age plus this grace stays well inside the 10
+ * minutes Slack keeps a stream open.
  */
 const STREAM_SEGMENT_ROTATION_GRACE_MS = 30_000;
 /** Slack's error for appending to or stopping a stream it already expired. */
 const STREAM_EXPIRED_ERROR = "message_not_in_streaming_state";
+/** Slack's error for appending to a stream after the user pressed Stop. */
+const STREAM_STOPPED_ERROR = "stopped_by_user";
 /**
  * Slack errors that don't prove a call was rejected: the call may still
  * have been applied, so retrying it could deliver its content twice.
@@ -346,6 +385,11 @@ const MAYBE_APPLIED_ERRORS = new Set([
 const TOKEN_LIFECYCLE_EVENT_TYPES = new Set([
   "app_uninstalled",
   "tokens_revoked",
+]);
+/** Interactive payloads Slack sends for a modal's submit and close. */
+const VIEW_LIFECYCLE_PAYLOAD_TYPES = new Set([
+  "view_submission",
+  "view_closed",
 ]);
 /** Fenced code block delimiter: up to three spaces, then 3+ backticks or tildes. */
 const FENCE_LINE_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
@@ -462,8 +506,20 @@ export type {
   SlackAdapterConfig,
   SlackAdapterMode,
   SlackBotToken,
+  SlackCode,
+  SlackCodeActionOptions,
+  SlackCodeContextItem,
+  SlackCodeCreateOptions,
+  SlackCodeDiff,
+  SlackCodePrStatus,
+  SlackCodeSession,
+  SlackCodeView,
+  SlackCodeViewInput,
+  SlackCodeViewResult,
+  SlackCodeViews,
   SlackFeedbackButtonsOptions,
   SlackInstallation,
+  SlackInstallationContext,
   SlackSessionTitle,
   SlackSessionTitleContext,
   SlackStreamResult,
@@ -520,6 +576,13 @@ const NATIVE_STREAMING_UNSUPPORTED_ERRORS = new Set([
   "unknown_method",
 ]);
 
+/** The delay WebClient read from Slack's `Retry-After` header, in seconds. */
+function retryAfterSeconds(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+}
+
 /**
  * Extract the Slack platform error code (`data.error`) from a WebClient
  * error, or undefined for non-platform errors (network failures, timeouts).
@@ -564,9 +627,22 @@ export interface SlackOAuthCallbackOptions {
   redirectUri?: string;
 }
 
+/** What `stream()` does with a failure once the segments exist. */
+interface StreamCleanup {
+  close?: () => Promise<void>;
+  /** The stop to report when Slack rejected a call because the user pressed Stop. */
+  userStop?: (error: unknown) => unknown;
+}
+
 /** Slack-specific thread ID data */
 export interface SlackThreadId {
   channel: string;
+  /**
+   * Set for the installation-scoped ID of a Slack Code channel, which
+   * multi-workspace apps use. A single-workspace app addresses a code channel
+   * by its channel-root ID, and this stays unset.
+   */
+  code?: true;
   threadTs: string;
 }
 
@@ -912,8 +988,8 @@ interface SlackAssistantContextChangedEvent {
 interface SlackAgentSessionStoppedEvent {
   channel: string;
   event_ts: string;
-  streaming_message_ts: string[];
-  thread_ts: string;
+  streaming_message_ts?: string[];
+  thread_ts?: string;
   type: "agent_session_stopped";
   user: string;
 }
@@ -923,7 +999,7 @@ interface SlackAgentSessionTitleChangedEvent {
   event_ts: string;
   previous_title?: string;
   team_id: string;
-  thread_ts: string;
+  thread_ts?: string;
   title: string;
   type: "agent_session_title_changed";
   user: string;
@@ -1003,6 +1079,91 @@ interface SlackWebhookPayload {
   type: string;
 }
 
+const RESERVED_ACTION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+interface SlackBlockStateInput {
+  selected_date?: string | null;
+  selected_option?: { value?: string } | null;
+  selected_options?: { value: string }[] | null;
+  type?: string;
+  value?: string | null;
+}
+
+function readSlackStateInputValue(
+  input: SlackBlockStateInput
+): string | undefined {
+  if (typeof input.value === "string") {
+    return input.value;
+  }
+  if (typeof input.selected_date === "string") {
+    return input.selected_date;
+  }
+  if (typeof input.selected_option?.value === "string") {
+    return input.selected_option.value;
+  }
+  return undefined;
+}
+
+type SlackStateValues = Record<string, Record<string, SlackBlockStateInput>>;
+
+/** Flatten state by action ID without coercing multiple selections to strings. */
+function extractSlackStateValues(
+  stateValues: SlackStateValues | undefined,
+  mode: "action" | "submit"
+) {
+  const values: Record<string, string> = {};
+  const multiValues: Record<string, string[]> = {};
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+
+  if (
+    !stateValues ||
+    typeof stateValues !== "object" ||
+    Array.isArray(stateValues)
+  ) {
+    return { values, multiValues, ambiguous };
+  }
+  for (const blockValues of Object.values(stateValues)) {
+    if (
+      !blockValues ||
+      typeof blockValues !== "object" ||
+      Array.isArray(blockValues)
+    ) {
+      continue;
+    }
+    for (const [actionId, input] of Object.entries(blockValues)) {
+      // Modal submissions have always accepted constructor and prototype as field IDs.
+      const reserved =
+        mode === "action"
+          ? RESERVED_ACTION_KEYS.has(actionId)
+          : actionId === "__proto__";
+      if (reserved || !input || typeof input !== "object") {
+        continue;
+      }
+      const selected = selectedOptionValues(input.selected_options);
+      const value = readSlackStateInputValue(input);
+      if (mode === "action" && selected === undefined && value === undefined) {
+        continue;
+      }
+      // Action IDs are unique only within a block. Don't guess which block
+      // an action handler meant when the same ID appears in multiple blocks.
+      if (mode === "action" && seen.has(actionId)) {
+        ambiguous.add(actionId);
+        delete values[actionId];
+        delete multiValues[actionId];
+        continue;
+      }
+      seen.add(actionId);
+      if (selected !== undefined) {
+        multiValues[actionId] = selected;
+      } else {
+        values[actionId] = value ?? "";
+      }
+    }
+  }
+  return { values, multiValues, ambiguous };
+}
+
 /** Slack interactive payload (block_actions) for button clicks */
 interface SlackBlockActionsPayload {
   actions: Array<{
@@ -1012,6 +1173,7 @@ interface SlackBlockActionsPayload {
     value?: string;
     action_ts?: string;
     selected_option?: { value: string };
+    selected_options?: { value: string }[];
   }>;
   channel: {
     id: string;
@@ -1029,6 +1191,9 @@ interface SlackBlockActionsPayload {
     thread_ts?: string;
   };
   response_url?: string;
+  state?: {
+    values?: SlackStateValues;
+  };
   trigger_id: string;
   type: "block_actions";
   user: {
@@ -1036,6 +1201,7 @@ interface SlackBlockActionsPayload {
     username: string;
     name?: string;
   };
+  view?: { state?: { values?: SlackStateValues } };
 }
 
 interface SlackViewSubmissionPayload {
@@ -1051,17 +1217,7 @@ interface SlackViewSubmissionPayload {
     callback_id: string;
     private_metadata?: string;
     state: {
-      values: Record<
-        string,
-        Record<
-          string,
-          {
-            value?: string;
-            selected_date?: string;
-            selected_option?: { value: string };
-          }
-        >
-      >;
+      values: SlackStateValues;
     };
   };
 }
@@ -1101,6 +1257,17 @@ type SlackInteractivePayload =
   | SlackViewSubmissionPayload
   | SlackViewClosedPayload;
 
+/** The installation an interactive payload names. */
+interface SlackInteractiveInstallation {
+  enterpriseId?: string;
+  /** Second ID to look up when `installationId` has no installation. */
+  fallbackInstallationId?: string;
+  /** Workspace ID, or enterprise ID for an org-wide installation. */
+  installationId: string;
+  isEnterpriseInstall: boolean;
+  teamId?: string;
+}
+
 /** Cached user info */
 interface CachedUser {
   avatarUrl?: string;
@@ -1135,9 +1302,21 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   readonly name = "slack";
   readonly userName: string;
   readonly supportsTurnCancellation: boolean;
+  declare readonly runMessageTurn?: NonNullable<Adapter["runMessageTurn"]>;
+  private readonly codeChannels?: SlackCodeChannels;
+  private readonly codeRouting = new Map<string, Promise<void>>();
+
+  /** Access Slack Code inside a message handler when code: true is configured. */
+  get code(): SlackCode {
+    if (!this.codeChannels) {
+      throw new ValidationError("slack", "Enable Slack Code with code: true");
+    }
+    return this.codeChannels;
+  }
 
   protected readonly _client: WebClient;
   protected readonly tokenClientCache = new Map<string, WebClient>();
+  private readonly userFetches = new Map<string, Promise<CachedUser | null>>();
   /** In-flight `usergroups.list` calls, keyed like the cached directory. */
   protected readonly usergroupFetches = new Map<
     string,
@@ -1228,6 +1407,28 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return ctx.botUserId;
     }
     return this._botUserId || undefined;
+  }
+
+  /**
+   * The installation ID and bot token the adapter is using in the current
+   * handler or `withBotToken` call, without another lookup. In a Slack Connect
+   * channel, this can differ from the sender's workspace.
+   *
+   * Returns `undefined` when no installation ID or bot token is in scope:
+   * in webhook handlers of a single-workspace adapter, in `withBotToken`
+   * without `installationId` or with an empty token, and in `onUninstalled`
+   * handlers, where `event.conversationId` is the installation key.
+   *
+   * With the `queue`, `debounce`, or `burst` concurrency strategy, a queued
+   * message is handled with the token of the delivery that holds the thread
+   * lock.
+   */
+  get currentInstallation(): SlackInstallationContext | undefined {
+    const ctx = this.requestContext.getStore();
+    if (!(ctx?.installationId && ctx.token)) {
+      return undefined;
+    }
+    return { installationId: ctx.installationId, botToken: ctx.token };
   }
 
   get isSocketMode(): boolean {
@@ -1380,7 +1581,47 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
     this.appToken = config.appToken;
     this.agentView = config.agentView ?? false;
-    this.supportsTurnCancellation = this.agentView;
+    this.supportsTurnCancellation = this.agentView || config.code === true;
+    if (config.code) {
+      this.codeChannels = new SlackCodeChannels({
+        adapter: this,
+        chat: () => {
+          if (!this.chat) {
+            throw new ValidationError(
+              "slack",
+              "Initialize Chat before using Slack Code"
+            );
+          }
+          return this.chat;
+        },
+        logger: this.logger,
+        activate: async (channel, threadTs) => {
+          if (!threadTs || this.agentView) {
+            await this.sendSessionStatus(channel, threadTs, "active");
+          }
+        },
+        info: async (channel) => {
+          try {
+            const result = await this._client.conversations.info(
+              await this.withToken({ channel })
+            );
+            return result.channel;
+          } catch (error) {
+            this.handleSlackError(error);
+          }
+        },
+        call: async (method, args, signal) => {
+          const payload = await this.withWriteToken(args);
+          signal.throwIfAborted();
+          try {
+            return await this._client.apiCall(method, payload);
+          } catch (error) {
+            this.handleSlackError(error);
+          }
+        },
+      });
+      this.runMessageTurn = this.codeChannels.run.bind(this.codeChannels);
+    }
     this.sessionTitle = config.sessionTitle ?? this.agentView;
     this.suggestedPrompts = config.suggestedPrompts;
     this.loadingMessages = config.loadingMessages;
@@ -1463,8 +1704,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    * For Enterprise Grid org-wide installs the token spans every workspace in
    * the org, so workspace-scoped Web API methods (conversations.list,
    * users.list, usergroups.*, …) require an explicit `team_id`. Slack
-   * documents always passing it as safe — the field is ignored on
-   * workspace-level tokens and on methods that don't take it.
+   * documents always passing it to those methods as safe, because a
+   * workspace-level token ignores it. Slack doesn't document the field for
+   * other methods, which also receive it here.
    *
    * When the incoming event carried a `context_team_id` (shared channels
    * hosted on an "away" workspace), it is echoed back as
@@ -1493,6 +1735,30 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       extras.client_context_team_id = ctx.contextTeamId;
     }
     return { ...options, ...extras, token: await this.getToken() };
+  }
+
+  /**
+   * Handler output to a code channel ends once its turn is stopped. Adapter
+   * reads and cleanup such as removing a reaction stay available. Session
+   * calls all end with the turn, including `listViews()`.
+   */
+  private assertCodeTurnRunning(channel: string): void {
+    this.codeChannels?.assertRunning(channel);
+  }
+
+  /**
+   * `withToken` for a write. Stop can arrive while the token resolves, so the
+   * turn is checked again before the caller sends anything.
+   */
+  private async withWriteToken<T extends Record<string, unknown>>(
+    options: T
+  ): Promise<T & { token: string }> {
+    const payload = await this.withToken(options);
+    const channel = options.channel ?? options.channel_id;
+    if (typeof channel === "string") {
+      this.assertCodeTurnRunning(channel);
+    }
+    return payload;
   }
 
   async initialize(chat: ChatInstance): Promise<void> {
@@ -1743,11 +2009,16 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    * Resolve the bot token for an installation from the external provider or state adapter.
    * @param installationId - team_id or enterprise_id depending on install type
    * @param isEnterpriseInstall - true if this is an Enterprise Grid org-wide install
+   * @param options.logMiss - set to false when the caller has another ID to try
+   * @param options.throwOnError - rethrow a failed lookup instead of returning
+   *   `null`, so the caller can tell it apart from a missing installation
    */
   protected async resolveTokenForTeam(
     installationId: string,
-    isEnterpriseInstall = false
+    isEnterpriseInstall = false,
+    options?: { logMiss?: boolean; throwOnError?: boolean }
   ): Promise<{ token: string; botUserId?: string } | null> {
+    const logMiss = options?.logMiss ?? true;
     try {
       // Check external installation provider first (e.g., Vercel Connect)
       if (this.installationProvider) {
@@ -1761,10 +2032,12 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
             botUserId: installation.botUserId,
           };
         }
-        this.logger.warn("No installation found from provider", {
-          installationId,
-          isEnterpriseInstall,
-        });
+        if (logMiss) {
+          this.logger.warn("No installation found from provider", {
+            installationId,
+            isEnterpriseInstall,
+          });
+        }
         return null;
       }
       // Fall back to internal state adapter
@@ -1775,10 +2048,12 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           botUserId: installation.botUserId,
         };
       }
-      this.logger.warn("No installation found for team", {
-        installationId,
-        isEnterpriseInstall,
-      });
+      if (logMiss) {
+        this.logger.warn("No installation found for team", {
+          installationId,
+          isEnterpriseInstall,
+        });
+      }
       return null;
     } catch (error) {
       this.logger.error("Failed to resolve token for team", {
@@ -1786,20 +2061,22 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         isEnterpriseInstall,
         error,
       });
+      if (options?.throwOnError) {
+        throw error;
+      }
       return null;
     }
   }
 
   /**
    * Extract installation info from an interactive payload (form-urlencoded).
-   * For Enterprise Grid org-wide installs, returns enterprise_id; otherwise team_id.
+   * For Enterprise Grid org-wide installs, returns enterprise_id. Otherwise
+   * returns `view.app_installed_team_id` for modal submits and closes when it
+   * holds a workspace ID, and team_id for everything else.
    */
-  protected extractInstallationFromInteractive(body: string): {
-    installationId: string;
-    isEnterpriseInstall: boolean;
-    enterpriseId?: string;
-    teamId?: string;
-  } | null {
+  protected extractInstallationFromInteractive(
+    body: string
+  ): SlackInteractiveInstallation | null {
     try {
       const params = new URLSearchParams(body);
       const payloadStr = params.get("payload");
@@ -1820,12 +2097,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    */
   protected extractInstallationFromInteractivePayload(
     payload: Record<string, unknown>
-  ): {
-    installationId: string;
-    isEnterpriseInstall: boolean;
-    enterpriseId?: string;
-    teamId?: string;
-  } | null {
+  ): SlackInteractiveInstallation | null {
     const isEnterpriseInstall =
       payload.is_enterprise_install === true ||
       payload.is_enterprise_install === "true";
@@ -1837,12 +2109,115 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       undefined;
     const teamId: string | undefined =
       team?.id || (payload.team_id as string | null | undefined) || undefined;
-    const installationId = isEnterpriseInstall ? enterpriseId : teamId;
+    if (isEnterpriseInstall) {
+      return enterpriseId
+        ? {
+            installationId: enterpriseId,
+            isEnterpriseInstall,
+            enterpriseId,
+            teamId,
+          }
+        : null;
+    }
 
+    // A modal opened from a Slack Connect channel can be submitted from another
+    // workspace. `team` then names the submitter's workspace, and
+    // `view.app_installed_team_id` the workspace the app is installed on.
+    // Slack doesn't document that field, so only a workspace ID is taken from
+    // it, and `team` stays as the fallback.
+    const view = payload.view as
+      | { app_installed_team_id?: unknown }
+      | null
+      | undefined;
+    const viewInstalledTeamId =
+      VIEW_LIFECYCLE_PAYLOAD_TYPES.has(String(payload.type)) &&
+      typeof view?.app_installed_team_id === "string" &&
+      SLACK_WORKSPACE_ID_PATTERN.test(view.app_installed_team_id)
+        ? view.app_installed_team_id
+        : undefined;
+    const installationId = viewInstalledTeamId ?? teamId;
     if (!installationId) {
       return null;
     }
-    return { installationId, isEnterpriseInstall, enterpriseId, teamId };
+    return {
+      installationId,
+      isEnterpriseInstall,
+      enterpriseId,
+      teamId,
+      ...(teamId && teamId !== installationId
+        ? { fallbackInstallationId: teamId }
+        : {}),
+    };
+  }
+
+  /**
+   * Resolve the multi-workspace request context for an interactive payload.
+   * Shared by the HTTP webhook path and the socket-mode path. Returns `null`
+   * when no installation is found or a lookup fails.
+   */
+  protected async resolveInteractiveRequestContext(
+    installation: SlackInteractiveInstallation
+  ): Promise<{
+    token: string;
+    botUserId?: string;
+    enterpriseId?: string;
+    isEnterpriseInstall: boolean;
+    installationId: string;
+    teamId?: string;
+  } | null> {
+    const {
+      enterpriseId,
+      fallbackInstallationId,
+      isEnterpriseInstall,
+      teamId,
+    } = installation;
+    if (!fallbackInstallationId) {
+      const resolved = await this.resolveTokenForTeam(
+        installation.installationId,
+        isEnterpriseInstall
+      );
+      return (
+        resolved && {
+          ...resolved,
+          enterpriseId,
+          isEnterpriseInstall,
+          installationId: installation.installationId,
+          teamId,
+        }
+      );
+    }
+
+    // Only a missing installation moves on to the fallback. A failed lookup
+    // says nothing about which workspace the app is installed on.
+    try {
+      for (const installationId of [
+        installation.installationId,
+        fallbackInstallationId,
+      ]) {
+        const resolved = await this.resolveTokenForTeam(
+          installationId,
+          isEnterpriseInstall,
+          { logMiss: false, throwOnError: true }
+        );
+        if (resolved) {
+          return {
+            ...resolved,
+            enterpriseId,
+            isEnterpriseInstall,
+            installationId,
+            teamId,
+          };
+        }
+      }
+    } catch {
+      return null;
+    }
+    this.logger.warn("No installation found for interactive payload", {
+      installationId: installation.installationId,
+      fallbackInstallationId,
+      isEnterpriseInstall,
+    });
+    return null;
   }
 
   /**
@@ -1963,7 +2338,36 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    */
   protected async lookupUser(userId: string): Promise<CachedUser | null> {
     const cacheKey = `slack:user:${this.installationCacheScope()}${userId}`;
+    // An explicit token without an installation ID may belong to another workspace.
+    const context = this.requestContext.getStore();
+    if (context && !context.installationId) {
+      return this.loadUser(userId, cacheKey);
+    }
 
+    const pending = this.userFetches.get(cacheKey);
+    if (pending) {
+      return pending;
+    }
+
+    // A user_change can invalidate this lookup and start a replacement.
+    const isCurrent = (): boolean =>
+      this.userFetches.get(cacheKey) === fetching;
+    const fetching = this.loadUser(userId, cacheKey, isCurrent);
+    this.userFetches.set(cacheKey, fetching);
+    try {
+      return await fetching;
+    } finally {
+      if (isCurrent()) {
+        this.userFetches.delete(cacheKey);
+      }
+    }
+  }
+
+  private async loadUser(
+    userId: string,
+    cacheKey: string,
+    isCurrent?: () => boolean
+  ): Promise<CachedUser | null> {
     // Check cache first (via state adapter for serverless compatibility)
     if (this.chat) {
       const cached = await this.chat.getState().get<CachedUser>(cacheKey);
@@ -2006,8 +2410,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         realName,
       };
 
-      // Cache the result via state adapter
-      if (this.chat) {
+      if (this.chat && (!isCurrent || isCurrent())) {
         await this.chat
           .getState()
           .set<CachedUser>(cacheKey, cached, SlackAdapter.USER_CACHE_TTL_MS);
@@ -2307,24 +2710,14 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       }
       // In multi-workspace mode, resolve token before processing interactive payloads
       if (!this.defaultBotTokenProvider) {
-        const installationInfo = this.extractInstallationFromInteractive(body);
-        if (installationInfo) {
-          const ctx = await this.resolveTokenForTeam(
-            installationInfo.installationId,
-            installationInfo.isEnterpriseInstall
+        const installation = this.extractInstallationFromInteractive(body);
+        const context = installation
+          ? await this.resolveInteractiveRequestContext(installation)
+          : null;
+        if (context) {
+          return this.requestContext.run(context, () =>
+            this.handleInteractivePayload(body, options)
           );
-          if (ctx) {
-            return this.requestContext.run(
-              {
-                ...ctx,
-                enterpriseId: installationInfo.enterpriseId,
-                isEnterpriseInstall: installationInfo.isEnterpriseInstall,
-                installationId: installationInfo.installationId,
-                teamId: installationInfo.teamId,
-              },
-              () => this.handleInteractivePayload(body, options)
-            );
-          }
         }
         this.logger.warn("Could not resolve token for interactive payload");
         return new Response("", { status: 200 });
@@ -2491,7 +2884,28 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         if (!(slackEvent.team || slackEvent.team_id) && payload.team_id) {
           slackEvent.team_id = payload.team_id;
         }
-        this.handleMessageEvent(slackEvent, options);
+        if (
+          this.codeChannels &&
+          slackEvent.channel &&
+          !slackEvent.channel.startsWith("D")
+        ) {
+          const task = this.routeCodeMessage(
+            this.codeChannels,
+            slackEvent,
+            slackEvent.channel,
+            options
+          ).catch((error) => {
+            this.logger.error("Slack Code message processing failed", {
+              error,
+            });
+            if (options?.propagateHandlerErrors && options.waitUntil) {
+              throw error;
+            }
+          });
+          options?.waitUntil?.(task);
+        } else {
+          this.handleMessageEvent(slackEvent, options);
+        }
       } else if (
         event.type === "reaction_added" ||
         event.type === "reaction_removed"
@@ -2696,38 +3110,81 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         ? this.encodeEphemeralMessageId(messageTs, responseUrl, payload.user.id)
         : messageTs || "";
 
-    // Process each action (usually just one, but can be multiple)
-    for (const action of payload.actions) {
-      const actionValue = action.selected_option?.value ?? action.value;
-      const actionEvent: Omit<ActionEvent, "thread" | "openModal"> & {
-        adapter: SlackAdapter;
-      } = {
-        actionId: action.action_id,
-        value: actionValue,
-        user: {
-          userId: payload.user.id,
-          userName: payload.user.username || payload.user.name || "unknown",
-          fullName: payload.user.name || payload.user.username || "unknown",
-          isBot: false,
-          isMe: false,
-        },
-        messageId,
-        threadId,
-        adapter: this,
-        raw: payload,
-        triggerId: payload.trigger_id,
-      };
+    const state = extractSlackStateValues(
+      payload.state?.values ?? payload.view?.state?.values,
+      "action"
+    );
 
-      this.logger.debug("Processing Slack block action", {
-        actionId: action.action_id,
-        value: action.value,
-        messageId: messageTs,
-        threadId,
-        triggerId: payload.trigger_id,
-      });
+    const chat = this.chat;
+    const dispatch = (threadId: string, options?: WebhookOptions) => {
+      // Process each action (usually just one, but can be multiple)
+      for (const action of payload.actions) {
+        const actionValue = action.selected_option?.value ?? action.value;
+        const multiValues = { ...state.multiValues };
+        // Some payloads only carry the changed selection on the action itself.
+        const selected = selectedOptionValues(action.selected_options);
+        if (
+          selected !== undefined &&
+          !RESERVED_ACTION_KEYS.has(action.action_id) &&
+          !state.ambiguous.has(action.action_id)
+        ) {
+          multiValues[action.action_id] = selected;
+        }
+        const actionEvent: Omit<ActionEvent, "thread" | "openModal"> & {
+          adapter: SlackAdapter;
+        } = {
+          actionId: action.action_id,
+          value: actionValue,
+          ...(Object.keys(state.values).length > 0 && {
+            values: { ...state.values },
+          }),
+          ...(Object.keys(multiValues).length > 0 && { multiValues }),
+          user: {
+            userId: payload.user.id,
+            userName: payload.user.username || payload.user.name || "unknown",
+            fullName: payload.user.name || payload.user.username || "unknown",
+            isBot: false,
+            isMe: false,
+          },
+          messageId,
+          threadId,
+          adapter: this,
+          raw: payload,
+          triggerId: payload.trigger_id,
+        };
 
-      this.chat.processAction(actionEvent, options);
+        this.logger.debug("Processing Slack block action", {
+          actionId: action.action_id,
+          value: action.value,
+          messageId: messageTs,
+          threadId,
+          triggerId: payload.trigger_id,
+        });
+
+        chat.processAction(actionEvent, options);
+      }
+    };
+    if (!(this.codeChannels && channel) || channel.startsWith("D")) {
+      dispatch(threadId, options);
+      return;
     }
+    // A card in a code channel belongs to the channel's session.
+    const pending: Promise<unknown>[] = [];
+    const task = this.codeSessionThreadId(channel)
+      .then((sessionThreadId) => {
+        dispatch(sessionThreadId ?? threadId, {
+          ...options,
+          waitUntil: (nested) => pending.push(nested),
+        });
+        return Promise.all(pending);
+      })
+      .catch((error) => {
+        this.logger.error("Slack action processing failed", { error });
+        if (options?.propagateHandlerErrors && options.waitUntil) {
+          throw error;
+        }
+      });
+    options?.waitUntil?.(task);
   }
 
   protected async handleBlockSuggestion(
@@ -2837,17 +3294,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return new Response("", { status: 200 });
     }
 
-    // Flatten values from Slack's nested structure
-    const values: Record<string, string> = {};
-    for (const blockValues of Object.values(payload.view.state.values)) {
-      for (const [actionId, input] of Object.entries(blockValues)) {
-        values[actionId] =
-          input.value ??
-          input.selected_date ??
-          input.selected_option?.value ??
-          "";
-      }
-    }
+    const { values, multiValues } = extractSlackStateValues(
+      payload.view.state.values,
+      "submit"
+    );
 
     // Decode contextId and user privateMetadata from private_metadata
     const { contextId, privateMetadata } = decodeModalMetadata(
@@ -2858,6 +3308,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       callbackId: payload.view.callback_id,
       viewId: payload.view.id,
       values,
+      ...(Object.keys(multiValues).length > 0 && { multiValues }),
       privateMetadata,
       user: {
         userId: payload.user.id,
@@ -3159,24 +3610,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         if (this.defaultBotTokenProvider) {
           result = dispatch();
         } else {
-          const info = this.extractInstallationFromInteractivePayload(body);
-          const ctx = info
-            ? await this.resolveTokenForTeam(
-                info.installationId,
-                info.isEnterpriseInstall
-              )
+          const installation =
+            this.extractInstallationFromInteractivePayload(body);
+          const context = installation
+            ? await this.resolveInteractiveRequestContext(installation)
             : null;
-          if (info && ctx) {
-            result = this.requestContext.run(
-              {
-                ...ctx,
-                enterpriseId: info.enterpriseId,
-                isEnterpriseInstall: info.isEnterpriseInstall,
-                installationId: info.installationId,
-                teamId: info.teamId,
-              },
-              dispatch
-            );
+          if (context) {
+            result = this.requestContext.run(context, dispatch);
           } else {
             this.logger.warn(
               "Could not resolve token for socket interactive payload"
@@ -3445,13 +3885,161 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     }
   }
 
+  private async routeCodeMessage(
+    code: SlackCodeChannels,
+    event: SlackEvent,
+    channel: string,
+    options?: WebhookOptions
+  ): Promise<void> {
+    // Both message and app_mention can arrive first. Identify the channel before
+    // deduplication so the winner always uses the same conversation ID. Slack
+    // sends app_mention only for a message that references a user, so every
+    // such message looks the channel up, whichever delivery this is.
+    const discover =
+      event.type === "app_mention" ||
+      referencesAnyUser(
+        event,
+        event.text ?? "",
+        authorAttachments(event).map(attachmentContent)
+      );
+    // Keep nested work under the original webhook lifetime, including edits.
+    const pending: Promise<unknown>[] = [];
+    let taken: Promise<unknown> = Promise.resolve();
+    const route = async () => {
+      let codeThreadId: string | undefined;
+      try {
+        if (await code.identify(channel, discover)) {
+          codeThreadId = code.threadId(channel);
+        }
+      } catch (error) {
+        this.logger.warn("Could not identify Slack Code channel", {
+          channel,
+          error,
+        });
+      }
+      const alias = codeThreadId
+        ? await this.resolveAliasMention(event, codeThreadId)
+        : undefined;
+      if (alias === "skip") {
+        return;
+      }
+      const started =
+        codeThreadId && event.ts
+          ? code.arrival(codeThreadId, event.ts)
+          : undefined;
+      let markParsed!: () => void;
+      const parsed = new Promise<void>((resolve) => {
+        markParsed = resolve;
+      });
+      this.handleMessageEvent(
+        event,
+        {
+          ...options,
+          ...(alias === "redeliver" ? { deduplicate: false } : {}),
+          waitUntil: (task) => pending.push(task),
+        },
+        codeThreadId,
+        markParsed
+      );
+      if (started && codeThreadId && event.ts) {
+        const [threadId, messageId] = [codeThreadId, event.ts];
+        // Parsing is asynchronous too. The session has this message once its
+        // turn has subscribed and bound, or once processing ended without
+        // one. A debounced message holds the thread lock without starting a
+        // turn, so the wait after parsing is short.
+        const ended = Promise.allSettled([...pending]);
+        const bound = Promise.race([started, ended]);
+        taken = Promise.race([
+          ended,
+          parsed.then(() => settledWithin(bound, CODE_ROUTING_GRACE_MS)),
+        ]).finally(() => code.arrived(threadId, messageId));
+      }
+    };
+    // A lookup or a user lookup takes longer than a cache read. Route one
+    // message at a time per channel so a later message cannot reach Chat
+    // first. The wait is bounded because a rate-limited lookup retries for
+    // much longer.
+    const key = `${this.requestContext.getStore()?.installationId ?? ""}:${channel}`;
+    const previous = this.codeRouting.get(key);
+    const routed = (
+      previous
+        ? settledWithin(previous, CODE_ROUTING_WAIT_MS)
+        : Promise.resolve()
+    ).then(route);
+    const settled = routed
+      .then(() => taken)
+      .then(
+        () => undefined,
+        () => undefined
+      );
+    this.codeRouting.set(key, settled);
+    settled.then(() => {
+      if (this.codeRouting.get(key) === settled) {
+        this.codeRouting.delete(key);
+      }
+    });
+    await routed;
+    await Promise.all(pending);
+  }
+
+  /**
+   * Slack can deliver a mention under an ID the adapter does not know, such as
+   * the `W…` form an Enterprise Grid workspace emits for a `U…` bot. Only the
+   * `app_mention` delivery shows that the message is a mention, so in a
+   * session nobody has subscribed yet it must not lose to the `message`
+   * delivery of the same message, whichever arrives first.
+   *
+   * Returns `redeliver` for the `app_mention` that has to bypass message
+   * deduplication, and `skip` for a delivery that is already covered.
+   */
+  private async resolveAliasMention(
+    event: SlackEvent,
+    threadId: string
+  ): Promise<"redeliver" | "skip" | undefined> {
+    const botUserId = this.botUserId;
+    if (!(this.chat && botUserId && event.ts)) {
+      return;
+    }
+    const text = event.text ?? "";
+    const attachments = authorAttachments(event).map(attachmentContent);
+    const classify = (type: string) =>
+      classifySelfMention({ ...event, type }, text, attachments, botUserId);
+    if (classify("message") !== false || classify("app_mention") !== true) {
+      return;
+    }
+    try {
+      const state = this.chat.getState();
+      const key = `slack:alias-mention:${threadId}:${event.ts}`;
+      if (await state.get<boolean>(key)) {
+        return "skip";
+      }
+      // In a subscribed session both deliveries reach the same handler, so
+      // ordinary deduplication is enough.
+      if (
+        event.type !== "app_mention" ||
+        (await state.isSubscribed(threadId))
+      ) {
+        return;
+      }
+      const first = await state.setIfNotExists(key, true, ALIAS_MENTION_TTL_MS);
+      return first ? "redeliver" : "skip";
+    } catch (error) {
+      this.logger.warn("Could not read Slack mention delivery state", {
+        error,
+        threadId,
+      });
+    }
+  }
+
   /**
    * Handle message events from Slack.
    * Bot message filtering (isMe) is handled centrally by the Chat class.
    */
   protected handleMessageEvent(
     event: SlackEvent,
-    options?: WebhookOptions
+    options?: WebhookOptions,
+    codeThreadId?: string,
+    parsed?: () => void
   ): void {
     if (!this.chat) {
       this.logger.warn("Chat instance not initialized, ignoring event");
@@ -3482,12 +4070,12 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     ]);
 
     if (event.subtype === "message_changed") {
-      this.handleMessageChanged(event, options);
+      this.handleMessageChanged(event, options, codeThreadId);
       return;
     }
 
     if (event.subtype === "message_deleted") {
-      this.handleMessageDeleted(event, options);
+      this.handleMessageDeleted(event, options, codeThreadId);
       return;
     }
 
@@ -3509,7 +4097,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     // See threadIdForMessageEvent for the DM/channel rule. Under agent_view a
     // subscribed conversation-scoped openDM ID takes over; see the bridge below.
     const isDM = event.channel_type === "im";
-    const threadId = this.threadIdForMessageEvent(event);
+    const threadId = codeThreadId ?? this.threadIdForMessageEvent(event);
 
     // Let Chat class handle async processing, waitUntil, and isMe filtering
     // Use factory function since parseSlackMessage is async (user lookup)
@@ -3522,8 +4110,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     // run() so the async task and all its awaits inherit the context.
     // `app_mention` is not trusted on its own: Slack fires it for a bot id that
     // only appears inside code, so parseSlackMessage decides from the content.
-    const makeFactory = (id: string) => async (): Promise<Message<unknown>> =>
-      this.parseSlackMessage(event, id);
+    const makeFactory = (id: string) => async (): Promise<Message<unknown>> => {
+      try {
+        return await this.parseSlackMessage(event, id);
+      } finally {
+        parsed?.();
+      }
+    };
 
     // Under agent_view each top-level DM message is its own thread root, which
     // would silently bypass subscriptions created on the conversation-scoped
@@ -3604,7 +4197,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
   protected handleMessageChanged(
     event: SlackEvent,
-    options?: WebhookOptions
+    options?: WebhookOptions,
+    codeThreadId?: string
   ): void {
     const inner = event.message;
     if (!(inner && event.channel)) {
@@ -3703,7 +4297,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return;
     }
 
-    const threadId = this.threadIdForMessageEvent(normalized);
+    const threadId = codeThreadId ?? this.threadIdForMessageEvent(normalized);
 
     // Slack sends the pre-edit message alongside the new one. Forward it so
     // handlers can diff the change instead of only seeing the result. Parse
@@ -3748,7 +4342,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
   protected handleMessageDeleted(
     event: SlackEvent,
-    options?: WebhookOptions
+    options?: WebhookOptions,
+    codeThreadId?: string
   ): void {
     const deletedTs =
       event.deleted_ts ?? event.message?.ts ?? event.previous_message?.ts;
@@ -3767,12 +4362,14 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           type: event.previous_message.type ?? "message",
         }
       : undefined;
-    const threadId = this.threadIdForMessageEvent({
-      channel: event.channel,
-      channel_type: previous?.channel_type ?? event.channel_type,
-      thread_ts: previous?.thread_ts,
-      ts: previous?.ts ?? deletedTs,
-    });
+    const threadId =
+      codeThreadId ??
+      this.threadIdForMessageEvent({
+        channel: event.channel,
+        channel_type: previous?.channel_type ?? event.channel_type,
+        thread_ts: previous?.thread_ts,
+        ts: previous?.ts ?? deletedTs,
+      });
     const deletedAt = this.parseSlackTimestamp(event.event_ts ?? event.ts);
 
     this.chat.processMessageDeleted(
@@ -3811,37 +4408,39 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return;
     }
 
-    // Resolve the parent thread ts — when a reaction is on a reply,
-    // event.item.ts is the reply's ts, not the parent thread_ts.
-    let parentTs = event.item.ts;
-    try {
-      const result = await this._client.conversations.replies(
-        await this.withToken({
-          channel: event.item.channel,
-          ts: event.item.ts,
-          limit: 1,
-        })
-      );
-      const firstMessage = (result.messages as { thread_ts?: string }[])?.[0];
-      if (firstMessage?.thread_ts) {
-        parentTs = firstMessage.thread_ts;
-      }
-    } catch (error) {
-      this.logger.warn(
-        "Failed to resolve parent thread for reaction, using message ts",
-        {
-          error: String(error),
-          channel: event.item.channel,
-          ts: event.item.ts,
+    // A reaction in a code channel belongs to the channel's session. Elsewhere
+    // the thread ID comes from the parent thread: when a reaction is on a
+    // reply, event.item.ts is the reply's ts, not the parent thread_ts.
+    let threadId = await this.codeSessionThreadId(event.item.channel);
+    if (!threadId) {
+      let parentTs = event.item.ts;
+      try {
+        const result = await this._client.conversations.replies(
+          await this.withToken({
+            channel: event.item.channel,
+            ts: event.item.ts,
+            limit: 1,
+          })
+        );
+        const firstMessage = (result.messages as { thread_ts?: string }[])?.[0];
+        if (firstMessage?.thread_ts) {
+          parentTs = firstMessage.thread_ts;
         }
-      );
+      } catch (error) {
+        this.logger.warn(
+          "Failed to resolve parent thread for reaction, using message ts",
+          {
+            error: String(error),
+            channel: event.item.channel,
+            ts: event.item.ts,
+          }
+        );
+      }
+      threadId = this.encodeThreadId({
+        channel: event.item.channel,
+        threadTs: parentTs,
+      });
     }
-
-    // Build thread ID from the parent thread
-    const threadId = this.encodeThreadId({
-      channel: event.item.channel,
-      threadTs: parentTs,
-    });
 
     // Message ID is just the timestamp (Slack uses ts as message ID)
     const messageId = event.item.ts;
@@ -4000,42 +4599,70 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return;
     }
 
-    const threadId = this.encodeThreadId({
-      channel: event.channel,
-      threadTs: event.thread_ts,
-    });
+    const code = this.codeChannels;
+    if (!(event.thread_ts || code)) {
+      return;
+    }
+    const threadTs = event.thread_ts ?? "";
     const chat = this.chat;
     const task = (async () => {
-      try {
-        await chat.abortTurn(threadId);
-      } catch (error) {
-        this.logger.warn("Failed to abort stopped Slack agent session", {
-          error,
-          threadId,
+      const isCode =
+        code && (await this.isCodeSessionEvent(code, event.channel, threadTs));
+      if (!(threadTs || isCode)) {
+        this.logger.debug("Slack: ignoring a stop without a thread", {
+          channel: event.channel,
         });
+        return;
       }
-
-      try {
-        await this.setSessionStatus(event.channel, event.thread_ts, "active");
-      } catch (error) {
-        this.logger.warn("Failed to activate stopped Slack agent session", {
-          error,
-          threadId,
-        });
+      const threadId = isCode
+        ? code.threadId(event.channel)
+        : this.encodeThreadId({ channel: event.channel, threadTs });
+      if (isCode) {
+        // Slack owns status and stream cleanup for stopped code channels.
+        try {
+          await code.stop(event.channel, event.thread_ts, event.event_ts);
+        } catch (error) {
+          this.logger.warn("Failed to stop Slack Code session", {
+            error,
+            threadId,
+          });
+        }
+      } else {
+        try {
+          await chat.abortTurn(threadId);
+        } catch (error) {
+          this.logger.warn("Failed to abort stopped Slack agent session", {
+            error,
+            threadId,
+          });
+        }
+        try {
+          await this.setSessionStatus(event.channel, threadTs, "active");
+        } catch (error) {
+          this.logger.warn("Failed to activate stopped Slack agent session", {
+            error,
+            threadId,
+          });
+        }
       }
 
       chat.processAgentSessionStopped(
         {
           adapter: this,
           channelId: event.channel,
-          streamingMessageTs: event.streaming_message_ts,
+          streamingMessageTs: event.streaming_message_ts ?? [],
           threadId,
-          threadTs: event.thread_ts,
+          threadTs,
           userId: event.user,
         },
         options
       );
-    })();
+    })().catch((error) => {
+      this.logger.error("Failed to process Slack stop event", { error });
+      if (options?.propagateHandlerErrors && options.waitUntil) {
+        throw error;
+      }
+    });
     options?.waitUntil?.(task);
   }
 
@@ -4050,22 +4677,76 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return;
     }
 
-    const threadId = this.encodeThreadId({
-      channel: event.channel,
-      threadTs: event.thread_ts,
-    });
-    this.chat.processAgentSessionTitleChanged(
-      {
-        adapter: this,
-        channelId: event.channel,
-        previousTitle: event.previous_title,
-        threadId,
-        threadTs: event.thread_ts,
-        title: event.title,
-        userId: event.user,
-      },
-      options
-    );
+    const code = this.codeChannels;
+    const threadTs = event.thread_ts ?? "";
+    if (!(threadTs || code)) {
+      return;
+    }
+    const chat = this.chat;
+    const dispatch = (threadId: string, options?: WebhookOptions) => {
+      chat.processAgentSessionTitleChanged(
+        {
+          adapter: this,
+          channelId: event.channel,
+          previousTitle: event.previous_title,
+          threadId,
+          threadTs,
+          title: event.title,
+          userId: event.user,
+        },
+        options
+      );
+    };
+    if (threadTs || !code) {
+      dispatch(
+        this.encodeThreadId({ channel: event.channel, threadTs }),
+        options
+      );
+      return;
+    }
+    const pending: Promise<unknown>[] = [];
+    const task = this.isCodeSessionEvent(code, event.channel, threadTs)
+      .then((isCode) => {
+        if (!isCode) {
+          this.logger.debug("Slack: ignoring a title change without a thread", {
+            channel: event.channel,
+          });
+          return;
+        }
+        dispatch(code.threadId(event.channel), {
+          ...options,
+          waitUntil: (nested) => pending.push(nested),
+        });
+        return Promise.all(pending);
+      })
+      .catch((error) => {
+        this.logger.error("Failed to process Slack title change", { error });
+        if (options?.propagateHandlerErrors && options.waitUntil) {
+          throw error;
+        }
+      });
+    options?.waitUntil?.(task);
+  }
+
+  /**
+   * Whether a session event belongs to a code channel. Slack omits `thread_ts`
+   * only for a session channel, so a channel that cannot be looked up counts
+   * as one when the event has no thread.
+   */
+  private async isCodeSessionEvent(
+    code: SlackCodeChannels,
+    channel: string,
+    threadTs: string
+  ): Promise<boolean> {
+    try {
+      return await code.identify(channel, true, true);
+    } catch (error) {
+      this.logger.warn("Could not identify Slack session channel", {
+        channel,
+        error,
+      });
+      return !threadTs;
+    }
   }
 
   /**
@@ -4215,10 +4896,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return;
     }
 
+    const cacheKey = `slack:user:${this.installationCacheScope()}${event.user.id}`;
+    this.userFetches.delete(cacheKey);
     try {
-      await this.chat
-        .getState()
-        .delete(`slack:user:${this.installationCacheScope()}${event.user.id}`);
+      await this.chat.getState().delete(cacheKey);
     } catch (error) {
       this.logger.warn("Failed to invalidate user cache", {
         userId: event.user.id,
@@ -4398,6 +5079,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     status: string,
     loadingMessages?: string[]
   ): Promise<void> {
+    this.assertCodeTurnRunning(channelId);
     // An empty status clears the loading state; the Agent Sessions lifecycle
     // has no "clear", so it maps to `active`.
     if (this.agentView && !status.trim()) {
@@ -4409,7 +5091,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     // compatibility bridge renders the text in the agent-session loading UX,
     // while `agents.sessions.setStatus` only supports lifecycle states.
     await this._client.assistant.threads.setStatus(
-      await this.withToken({
+      await this.withWriteToken({
         channel_id: channelId,
         thread_ts: threadTs,
         status,
@@ -4419,6 +5101,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           (this.agentView ? [status] : undefined),
       })
     );
+    if (this.agentView) {
+      this.codeChannels?.trackProcessing(channelId, threadTs, true);
+    }
   }
 
   /**
@@ -4430,17 +5115,40 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     status: AgentSessionStatus,
     options?: { initiatorUserId?: string; title?: string }
   ): Promise<void> {
+    this.assertCodeTurnRunning(channelId);
+    await this.sendSessionStatus(channelId, threadTs, status, options, true);
+    if (threadTs) {
+      this.codeChannels?.trackProcessing(
+        channelId,
+        threadTs,
+        status === "processing"
+      );
+    }
+  }
+
+  private async sendSessionStatus(
+    channelId: string,
+    threadTs: string,
+    status: AgentSessionStatus,
+    options?: { initiatorUserId?: string; title?: string },
+    handlerOutput = false
+  ): Promise<void> {
+    const payload = {
+      channel_id: channelId,
+      ...(threadTs && !this.codeChannels?.isActive(channelId)
+        ? { thread_ts: threadTs }
+        : {}),
+      status,
+      ...(options?.initiatorUserId
+        ? { initiator_user_id: options.initiatorUserId }
+        : {}),
+      ...(options?.title ? { title: options.title } : {}),
+    };
     await this._client.apiCall(
       "agents.sessions.setStatus",
-      await this.withToken({
-        channel_id: channelId,
-        thread_ts: threadTs,
-        status,
-        ...(options?.initiatorUserId
-          ? { initiator_user_id: options.initiatorUserId }
-          : {}),
-        ...(options?.title ? { title: options.title } : {}),
-      })
+      handlerOutput
+        ? await this.withWriteToken(payload)
+        : await this.withToken(payload)
     );
   }
 
@@ -4449,11 +5157,14 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     threadTs: string,
     title: string
   ): Promise<void> {
+    this.assertCodeTurnRunning(channelId);
     await this._client.apiCall(
       "agents.sessions.rename",
-      await this.withToken({
+      await this.withWriteToken({
         channel_id: channelId,
-        thread_ts: threadTs,
+        ...(threadTs && !this.codeChannels?.isActive(channelId)
+          ? { thread_ts: threadTs }
+          : {}),
         title,
       })
     );
@@ -4472,8 +5183,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return;
     }
 
+    this.assertCodeTurnRunning(channelId);
     await this._client.assistant.threads.setTitle(
-      await this.withToken({
+      await this.withWriteToken({
         channel_id: channelId,
         thread_ts: threadTs,
         title,
@@ -5143,8 +5855,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   ): Promise<RawMessage<unknown>> {
     const message = await this.resolveMessageMentions(_message, threadId);
     const { channel, threadTs: rawThreadTs } = this.decodeThreadId(threadId);
-    // Normalize empty threadTs to undefined to avoid Slack API "invalid_thread_ts" errors
-    const threadTs = rawThreadTs || undefined;
+    this.assertCodeTurnRunning(channel);
+    const threadTs =
+      rawThreadTs || this.codeChannels?.replyThread(channel) || undefined;
 
     try {
       let uploadedFileIds: string[] | undefined;
@@ -5181,7 +5894,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       if (card) {
         // Render card as Block Kit
         const blocks = cardToBlockKit(card);
-        const fallbackText = cardToFallbackText(card);
+        const fallbackText = resolveCardFallbackText(message, card);
 
         this.logger.debug("Slack API: chat.postMessage (blocks)", {
           channel,
@@ -5192,7 +5905,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         let result: Awaited<ReturnType<typeof this._client.chat.postMessage>>;
         try {
           result = await this._client.chat.postMessage(
-            await this.withToken({
+            await this.withWriteToken({
               channel,
               thread_ts: threadTs,
               text: fallbackText, // Fallback for notifications
@@ -5229,7 +5942,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       });
 
       const result = await this._client.chat.postMessage(
-        await this.withToken({
+        await this.withWriteToken({
           channel,
           thread_ts: threadTs,
           ...payload,
@@ -5263,7 +5976,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   ): Promise<EphemeralMessage> {
     const message = await this.resolveMessageMentions(_message, threadId);
     const { channel, threadTs: rawThreadTs } = this.decodeThreadId(threadId);
-    const threadTs = rawThreadTs || undefined;
+    this.assertCodeTurnRunning(channel);
+    const threadTs =
+      rawThreadTs || this.codeChannels?.replyThread(channel) || undefined;
 
     try {
       // Check if message contains a card
@@ -5272,7 +5987,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       if (card) {
         // Render card as Block Kit
         const blocks = cardToBlockKit(card);
-        const fallbackText = cardToFallbackText(card);
+        const fallbackText = resolveCardFallbackText(message, card);
 
         this.logger.debug("Slack API: chat.postEphemeral (blocks)", {
           channel,
@@ -5282,7 +5997,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         });
 
         const result = await this._client.chat.postEphemeral(
-          await this.withToken({
+          await this.withWriteToken({
             channel,
             thread_ts: threadTs,
             user: userId,
@@ -5314,7 +6029,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       });
 
       const result = await this._client.chat.postEphemeral(
-        await this.withToken({
+        await this.withWriteToken({
           channel,
           thread_ts: threadTs,
           user: userId,
@@ -5345,7 +6060,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   ): Promise<ScheduledMessage> {
     const message = await this.resolveMessageMentions(_message, threadId);
     const { channel, threadTs: rawThreadTs } = this.decodeThreadId(threadId);
-    const threadTs = rawThreadTs || undefined;
+    this.assertCodeTurnRunning(channel);
+    const threadTs =
+      rawThreadTs || this.codeChannels?.replyThread(channel) || undefined;
     const postAtUnix = Math.floor(options.postAt.getTime() / 1000);
 
     if (postAtUnix <= Math.floor(Date.now() / 1000)) {
@@ -5370,13 +6087,25 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       ? () => Promise.resolve(ctxToken)
       : () => this.getToken();
     const token = ctxToken ?? (await this.getToken());
+    this.assertCodeTurnRunning(channel);
+    const cancel = async (scheduledMessageId: string) => {
+      try {
+        await this._client.chat.deleteScheduledMessage({
+          token: await resolveCancelToken(),
+          channel,
+          scheduled_message_id: scheduledMessageId,
+        });
+      } catch (error) {
+        this.handleSlackError(error);
+      }
+    };
 
     try {
       const card = extractCard(message);
 
       if (card) {
         const blocks = cardToBlockKit(card);
-        const fallbackText = cardToFallbackText(card);
+        const fallbackText = resolveCardFallbackText(message, card);
 
         this.logger.debug("Slack API: chat.scheduleMessage (blocks)", {
           channel,
@@ -5397,20 +6126,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         });
 
         const scheduledMessageId = result.scheduled_message_id as string;
-        const adapter = this;
 
         return {
           scheduledMessageId,
           channelId: channel,
           postAt: options.postAt,
           raw: result,
-          async cancel() {
-            await adapter._client.chat.deleteScheduledMessage({
-              token: await resolveCancelToken(),
-              channel,
-              scheduled_message_id: scheduledMessageId,
-            });
-          },
+          cancel: () => cancel(scheduledMessageId),
         };
       }
 
@@ -5434,20 +6156,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       });
 
       const scheduledMessageId = result.scheduled_message_id as string;
-      const adapter = this;
 
       return {
         scheduledMessageId,
         channelId: channel,
         postAt: options.postAt,
         raw: result,
-        async cancel() {
-          await adapter._client.chat.deleteScheduledMessage({
-            token: await resolveCancelToken(),
-            channel,
-            scheduled_message_id: scheduledMessageId,
-          });
-        },
+        cancel: () => cancel(scheduledMessageId),
       };
     } catch (error) {
       this.handleSlackError(error);
@@ -5562,6 +6277,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       uploadArgs.thread_ts = threadTs;
     }
     uploadArgs.token = await this.getToken();
+    this.assertCodeTurnRunning(channel);
     const result = (await this._client.files.uploadV2(uploadArgs)) as {
       ok: boolean;
       files?: Array<{ files?: Array<{ id?: string }> }>;
@@ -5585,6 +6301,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     _message: AdapterPostableMessage
   ): Promise<RawMessage<unknown>> {
     const message = await this.resolveMessageMentions(_message, threadId);
+    this.assertCodeTurnRunning(this.decodeThreadId(threadId).channel);
     const ephemeral = this.decodeEphemeralMessageId(messageId);
     if (ephemeral) {
       const { threadTs } = this.decodeThreadId(threadId);
@@ -5615,7 +6332,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       if (card) {
         // Render card as Block Kit
         const blocks = cardToBlockKit(card);
-        const fallbackText = cardToFallbackText(card);
+        const fallbackText = resolveCardFallbackText(message, card);
 
         this.logger.debug("Slack API: chat.update (blocks)", {
           channel,
@@ -5624,7 +6341,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         });
 
         const result = await this._client.chat.update(
-          await this.withToken({
+          await this.withWriteToken({
             channel,
             ts: messageId,
             text: fallbackText,
@@ -5653,7 +6370,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       });
 
       const result = await this._client.chat.update(
-        await this.withToken({
+        await this.withWriteToken({
           channel,
           ts: messageId,
           ...payload,
@@ -5690,7 +6407,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     }
 
     const plan = data as PlanModel;
-    const { channel, threadTs } = this.decodeThreadId(threadId);
+    const { channel, threadTs: rawThreadTs } = this.decodeThreadId(threadId);
+    this.assertCodeTurnRunning(channel);
+    const threadTs =
+      rawThreadTs || this.codeChannels?.replyThread(channel) || undefined;
     const text = this.renderPlanFallbackText(plan);
     const blocks = this.planToBlockKit(plan);
 
@@ -5701,7 +6421,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         blockCount: blocks.length,
       });
       const result = await this._client.chat.postMessage(
-        await this.withToken({
+        await this.withWriteToken({
           channel,
           thread_ts: threadTs,
           text,
@@ -5730,6 +6450,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
     const plan = data as PlanModel;
     const { channel } = this.decodeThreadId(threadId);
+    this.assertCodeTurnRunning(channel);
     const text = this.renderPlanFallbackText(plan);
     const blocks = this.planToBlockKit(plan);
 
@@ -5740,7 +6461,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         blockCount: blocks.length,
       });
       const result = await this._client.chat.update(
-        await this.withToken({
+        await this.withWriteToken({
           channel,
           ts: messageId,
           text,
@@ -5951,17 +6672,24 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     status?: string,
     options?: TypingOptions
   ): Promise<void> {
-    const { channel, threadTs } = this.decodeThreadId(threadId);
-    if (!threadTs) {
+    const decoded = this.decodeThreadId(threadId);
+    const { channel, threadTs } = decoded;
+    if (this.codeChannels?.isStopped(channel)) {
+      return;
+    }
+    const isCode = await this.isCodeSession(decoded);
+    if (!(threadTs || isCode)) {
       this.logger.debug("Slack: startTyping skipped - no thread context");
       return;
     }
-    if (this.agentView && !status) {
+    if (isCode || (this.agentView && !status)) {
       const sessionStatus = status === "" ? "active" : "processing";
       this.logger.debug("Slack API: agents.sessions.setStatus", {
         channel,
         threadTs,
         status: sessionStatus,
+        // Slack accepts only lifecycle states for a code channel.
+        ...(isCode && status ? { ignoredStatusText: status } : {}),
       });
       try {
         await this.setSessionStatus(channel, threadTs, sessionStatus, {
@@ -5990,13 +6718,16 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         ? [status]
         : (this.loadingMessages ?? ["Typing..."]);
       await this._client.assistant.threads.setStatus(
-        await this.withToken({
+        await this.withWriteToken({
           channel_id: channel,
           thread_ts: threadTs,
           status: status ?? this.loadingMessages?.[0] ?? "Typing...",
           loading_messages: loadingMessages,
         })
       );
+      if (this.agentView) {
+        this.codeChannels?.trackProcessing(channel, threadTs, true);
+      }
     } catch (error) {
       this.logger.warn("Slack API: assistant.threads.setStatus failed", {
         channel,
@@ -6010,11 +6741,17 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     threadId: string,
     status: AgentSessionStatus = "active"
   ): Promise<void> {
-    if (!this.agentView) {
+    if (!(this.agentView || this.codeChannels)) {
       return;
     }
-    const { channel, threadTs } = this.decodeThreadId(threadId);
-    if (!threadTs) {
+    const decoded = this.decodeThreadId(threadId);
+    const { channel, threadTs } = decoded;
+    if (this.codeChannels?.isStopped(channel)) {
+      return;
+    }
+    if (
+      !((await this.isCodeSession(decoded)) || (this.agentView && threadTs))
+    ) {
       return;
     }
     try {
@@ -6039,7 +6776,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    * streaming API as chunk payloads, enabling native task progress cards
    * and plan displays in the Slack AI Assistant UI.
    *
-   * Slack expires a native stream after roughly five minutes, so a reply
+   * Slack finalizes a native stream 10 minutes after it starts, so a reply
    * that streams longer than `streamSegmentMaxAgeMs` is finalized and
    * continued in a new message. The returned `id` is the last message of
    * the reply, and `messageIds` lists every message of the reply in order.
@@ -6051,9 +6788,38 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     textStream: AsyncIterable<string | StreamChunk>,
     options?: StreamOptions
   ): Promise<SlackStreamResult | null> {
-    const { channel, threadTs: rawThreadTs } = this.decodeThreadId(threadId);
-    const threadTs = rawThreadTs || undefined;
-    if (!threadTs) {
+    const open: StreamCleanup = {};
+    try {
+      return await this.streamSegments(threadId, textStream, options, open);
+    } catch (error) {
+      await open.close?.();
+      throw open.userStop?.(error) ?? error;
+    }
+  }
+
+  private async streamSegments(
+    threadId: string,
+    textStream: AsyncIterable<string | StreamChunk>,
+    options: StreamOptions | undefined,
+    open: StreamCleanup
+  ): Promise<SlackStreamResult | null> {
+    const decoded = this.decodeThreadId(threadId);
+    const { channel, threadTs: rawThreadTs } = decoded;
+    const threadTs =
+      rawThreadTs || this.codeChannels?.replyThread(channel) || undefined;
+    const isCodeChannel = await this.isCodeSession(decoded);
+    const managesSession = this.agentView || isCodeChannel;
+    const codeSignal = this.codeChannels?.signal(channel);
+    // Slack owns the final status after a Code session stops. Returning null
+    // would let the caller post a fallback, even if the source ended cleanly.
+    const checkCodeAbort = () => {
+      if (isCodeChannel) {
+        this.assertCodeTurnRunning(channel);
+        options?.signal?.throwIfAborted();
+      }
+    };
+    checkCodeAbort();
+    if (!(threadTs || isCodeChannel)) {
       this.logger.debug("Slack: using fallback stream - no thread context");
       return null;
     }
@@ -6079,10 +6845,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     this.logger.debug("Slack: starting stream", { channel, threadTs });
 
     const token = await this.getToken();
+    checkCodeAbort();
+    // @slack/web-api 7.18 still requires thread_ts in its types, but Slack
+    // Code supports top-level streams when the field is absent.
     const createStreamer = () =>
       this._client.chatStream({
         channel,
-        thread_ts: threadTs,
+        ...(threadTs && { thread_ts: threadTs }),
         ...(options?.recipientUserId && {
           recipient_user_id: options.recipientUserId,
         }),
@@ -6092,10 +6861,11 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         ...(options?.taskDisplayMode && {
           task_display_mode: options.taskDisplayMode,
         }),
-      });
-    // One native Slack stream (a "segment") is open at a time. Slack expires
-    // streams after roughly five minutes, so a long reply is finalized and
-    // continued in a fresh segment (see rotateSegment). `startedAt` is
+      } as Parameters<WebClient["chatStream"]>[0]);
+    // One native Slack stream (a "segment") is open at a time. Slack finalizes
+    // a stream 10 minutes after it starts, however often it is appended to,
+    // so a long reply is finalized earlier and continued in a fresh segment
+    // (see rotateSegment). `startedAt` is
     // stamped by the first API call that succeeds on the segment, which is
     // when Slack's expiry clock starts; until then the ChatStreamer only
     // buffers text locally.
@@ -6123,6 +6893,39 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       flushNextAppend: false,
       reopenFence: "",
       tableHeader: "",
+    };
+    // Slack rejects appends once the user presses Stop, which can reach this
+    // call before the stop event aborts the turn.
+    open.userStop = (error) =>
+      isCodeChannel && slackPlatformErrorCode(error) === STREAM_STOPPED_ERROR
+        ? this.codeChannels?.userStopped(channel)
+        : undefined;
+    // Slack finalizes the stream for a stop pressed in the code channel. Any
+    // other stop of the turn leaves the stream open until it expires.
+    open.close = async () => {
+      const turnStopped = [codeSignal, options?.signal].some(
+        (signal) => abortSource(signal)?.type === "turn"
+      );
+      if (!(isCodeChannel && turnStopped && segment.streamer.ts)) {
+        return;
+      }
+      try {
+        // The SDK's stop() would also send the text it still buffers.
+        await this._client.chat.stopStream({
+          token,
+          channel,
+          ts: segment.streamer.ts,
+          session_status: "active",
+        } as ChatStopStreamArguments & { session_status: AgentSessionStatus });
+      } catch (error) {
+        this.logger.warn(
+          "Slack: could not close the stream of a stopped turn",
+          {
+            channel,
+            error,
+          }
+        );
+      }
     };
     let rotations = 0;
     /** Message IDs of the segments finalized so far, in order. */
@@ -6218,6 +7021,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     let lastFallbackEditAt = 0;
 
     const flushFallback = async (force: boolean): Promise<void> => {
+      checkCodeAbort();
       const committable = renderer.getCommittableText();
       if (committable.length === 0 || committable === fallbackSent) {
         return;
@@ -6244,6 +7048,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     };
 
     const switchToFallback = (error: unknown): void => {
+      checkCodeAbort();
       fallback.mode = "fallback";
       const platformError = slackPlatformErrorCode(error);
       if (
@@ -6338,6 +7143,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
      * text (see `withSegmentPrefix`) rather than sent on its own.
      */
     const startNextSegment = async (sent: string): Promise<void> => {
+      checkCodeAbort();
       // A segment that expired before Slack accepted any call has no message.
       if (segment.streamer.ts) {
         finalizedMessageIds.push(segment.streamer.ts);
@@ -6423,10 +7229,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           : undefined;
       // Keep the agent session marked busy: the reply continues in the next
       // segment, and chat.stopStream defaults to "active".
-      const sessionArgs: { session_status?: AgentSessionStatus } = this
-        .agentView
-        ? { session_status: "processing" }
-        : {};
+      const sessionArgs: { session_status?: AgentSessionStatus } =
+        managesSession ? { session_status: "processing" } : {};
+      checkCodeAbort();
       try {
         let result: Awaited<ReturnType<typeof segment.streamer.stop>>;
         try {
@@ -6447,6 +7252,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           }
           // Slack rejected the call, so the streamer still holds finalText
           // in its buffer; the retry sends it without the task chunks.
+          checkCodeAbort();
           result = await segment.streamer.stop({
             token,
             ...sessionArgs,
@@ -6494,6 +7300,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         // actually calls the API — only a non-null response proves content
         // is rendering natively. An empty chunks array makes it flush right
         // away, so a segment opened by rotation is visible immediately.
+        checkCodeAbort();
         const response = await segment.streamer.append({
           markdown_text: withSegmentPrefix(text),
           token,
@@ -6558,6 +7365,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       // A structured chunk is a block boundary, so a segment past its max
       // age rotates here instead of waiting for a paragraph break.
       await sendDelta("", true);
+      checkCodeAbort();
 
       try {
         await segment.streamer.append({
@@ -6569,11 +7377,15 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         lastFlushed = lastAppended;
         rememberStructuredChunk(chunk);
       } catch (error) {
+        if (slackPlatformErrorCode(error) === STREAM_STOPPED_ERROR) {
+          throw error;
+        }
         disableStructuredChunks(chunk.type, error);
       }
     };
 
     for await (const chunk of textStream) {
+      checkCodeAbort();
       if (options?.signal?.aborted) {
         break;
       }
@@ -6594,8 +7406,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     }
 
     // Flush any remaining buffered content (e.g. held table rows at end of stream).
+    checkCodeAbort();
     renderer.finish();
     await flushCommitted(true);
+    checkCodeAbort();
 
     if (fallback.mode === "fallback") {
       if (options?.stopBlocks || this.feedbackButtons) {
@@ -6621,7 +7435,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     ];
     const stopArgs = {
       token,
-      ...(this.agentView
+      ...(managesSession
         ? { session_status: options?.sessionStatus ?? "active" }
         : {}),
       ...(stopBlocks.length > 0
@@ -6630,10 +7444,30 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     } as ChatStopStreamArguments & {
       session_status?: AgentSessionStatus;
     };
+    const finishStream = async (text?: string) => {
+      checkCodeAbort();
+      // On short streams the SDK's stop() calls startStream and stopStream
+      // back to back. Start explicitly so a stop event between them wins.
+      if (isCodeChannel && !segment.streamer.ts) {
+        await segment.streamer.append({
+          token,
+          chunks: [],
+          markdown_text: text,
+        });
+        markSegmentStarted();
+        lastFlushed = lastAppended;
+        checkCodeAbort();
+        return segment.streamer.stop(stopArgs);
+      }
+      return segment.streamer.stop(
+        text ? { ...stopArgs, markdown_text: text } : stopArgs
+      );
+    };
     let result: Awaited<ReturnType<typeof segment.streamer.stop>>;
     try {
-      result = await segment.streamer.stop(stopArgs);
+      result = await finishStream();
     } catch (error) {
+      checkCodeAbort();
       if (!fallback.nativeRendered) {
         // Short streams can buffer every delta in the streamer, making stop()
         // the FIRST real API call — on an unsupported workspace this is where
@@ -6641,6 +7475,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         // too. Stream-end blocks are skipped, as in any fallback.
         switchToFallback(error);
         await flushFallback(true);
+        checkCodeAbort();
         this.logger.debug("Slack: fallback stream complete", {
           messageId: fallback.message?.id,
         });
@@ -6683,10 +7518,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         }
       );
       await startNextSegment(lastFlushed);
-      result = await segment.streamer.stop({
-        ...stopArgs,
-        markdown_text: withSegmentPrefix(unconfirmed),
-      });
+      result = await finishStream(withSegmentPrefix(unconfirmed));
     }
     const messageTs = (result.message?.ts ??
       result.ts ??
@@ -6696,6 +7528,14 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       messageId: messageTs,
       segments: rotations + 1,
     });
+    if (threadTs && managesSession) {
+      // chat.stopStream moved the thread session out of processing.
+      this.codeChannels?.trackProcessing(
+        channel,
+        threadTs,
+        options?.sessionStatus === "processing"
+      );
+    }
 
     return toStreamResult({
       id: messageTs,
@@ -6744,7 +7584,17 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     threadId: string,
     options: FetchOptions = {}
   ): Promise<FetchResult<unknown>> {
-    const { channel, threadTs } = this.decodeThreadId(threadId);
+    const { channel, threadTs: rawThreadTs } = this.decodeThreadId(threadId);
+    // Channel history holds top-level messages only. A turn that answers a
+    // reply under a message reads that Slack thread instead.
+    const threadTs =
+      rawThreadTs || this.codeChannels?.replyThread(channel) || "";
+    if (!threadTs && this.codeChannels && !channel.startsWith("D")) {
+      return this.fetchChannelMessages(
+        this.channelIdFromThreadId(threadId),
+        options
+      );
+    }
     const direction = options.direction ?? "backward";
     const limit = options.limit || 100;
 
@@ -6767,7 +7617,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         threadTs,
         threadId,
         limit,
-        options.cursor
+        options.cursor,
+        options.singleNativePage
       );
     } catch (error) {
       this.handleSlackError(error);
@@ -6835,7 +7686,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     threadTs: string,
     threadId: string,
     limit: number,
-    cursor?: string
+    cursor?: string,
+    singleNativePage = false
   ): Promise<FetchResult<unknown>> {
     // Cursor is a timestamp - fetch messages before this time
     // For the initial call (no cursor), we want the most recent messages
@@ -6856,13 +7708,22 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         await this.withToken({
           channel,
           ts: threadTs,
-          // Every page is read, so use Slack's maximum page size to minimize calls.
-          limit: 1000,
+          // Full history walks every page. A bounded read only needs one
+          // page large enough to cover ordinary threads.
+          limit: singleNativePage ? Math.max(100, limit) : 1000,
           latest,
           cursor: slackCursor,
           inclusive: false, // Don't include the cursor message itself
         })
       );
+      // Slack returns the oldest replies first, even with `latest` set.
+      // Don't mistake a truncated first page for the end of the thread.
+      if (
+        singleNativePage &&
+        (result.has_more || result.response_metadata?.next_cursor)
+      ) {
+        return { messages: [] };
+      }
       const page = (result.messages || []) as SlackEvent[];
       // Keep the parent once, even if earlier pages were empty.
       const pageMessages = page.filter((message) => {
@@ -6977,7 +7838,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       const result = await this._client.conversations.replies(
         await this.withToken({
           channel,
-          ts: threadTs,
+          ts:
+            !threadTs && this.codeChannels && !channel.startsWith("D")
+              ? messageId
+              : threadTs,
           oldest: messageId,
           inclusive: true,
           limit: 1,
@@ -6997,6 +7861,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   }
 
   encodeThreadId(platformData: SlackThreadId): string {
+    if (platformData.code && this.codeChannels) {
+      return this.codeChannels.threadId(platformData.channel);
+    }
     return `slack:${platformData.channel}:${platformData.threadTs}`;
   }
 
@@ -7011,7 +7878,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    * Under agent_view the Messages-tab conversation is threaded per Slack's
    * model, each user message being a thread root, so reply in-thread using
    * `thread_ts ?? ts`.
-   * For channels: always use thread_ts or ts for per-thread IDs.
+   * Ordinary channels use thread_ts or ts. Confirmed code channels override
+   * this ID at dispatch so edits, deletes and messages share one session.
    */
   protected threadIdForMessageEvent(event: {
     channel?: string;
@@ -7067,6 +7935,17 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
   decodeThreadId(threadId: string): SlackThreadId {
     const parts = threadId.split(":");
+    // Decoded by shape, so a stored ID resolves without installation context.
+    if (
+      this.codeChannels &&
+      parts.length === 4 &&
+      parts[0] === "slack" &&
+      parts[1] &&
+      parts[2] === "" &&
+      CODE_THREAD_SUFFIX_PATTERN.test(parts[3] as string)
+    ) {
+      return { channel: parts[1], code: true, threadTs: "" };
+    }
     if (parts.length < 2 || parts.length > 3 || parts[0] !== "slack") {
       throw new ValidationError(
         "slack",
@@ -7402,17 +8281,20 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     const limit = options.limit || 100;
 
     try {
+      const sessionThreadId = await this.codeSessionThreadId(channel);
       if (direction === "forward") {
         return await this.fetchChannelMessagesForward(
           channel,
           limit,
-          options.cursor
+          options.cursor,
+          sessionThreadId
         );
       }
       return await this.fetchChannelMessagesBackward(
         channel,
         limit,
-        options.cursor
+        options.cursor,
+        sessionThreadId
       );
     } catch (error) {
       this.handleSlackError(error);
@@ -7422,7 +8304,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   protected async fetchChannelMessagesForward(
     channel: string,
     limit: number,
-    cursor?: string
+    cursor?: string,
+    sessionThreadId?: string
   ): Promise<FetchResult<unknown>> {
     this.logger.debug("Slack API: conversations.history (forward)", {
       channel,
@@ -7444,7 +8327,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     const messages = await Promise.all(
       slackMessages.map((msg) => {
         const threadTs = msg.thread_ts || msg.ts || "";
-        const threadId = `slack:${channel}:${threadTs}`;
+        const threadId = sessionThreadId ?? `slack:${channel}:${threadTs}`;
         return this.parseSlackMessage(msg, threadId);
       })
     );
@@ -7467,7 +8350,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   protected async fetchChannelMessagesBackward(
     channel: string,
     limit: number,
-    cursor?: string
+    cursor?: string,
+    sessionThreadId?: string
   ): Promise<FetchResult<unknown>> {
     this.logger.debug("Slack API: conversations.history (backward)", {
       channel,
@@ -7491,7 +8375,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     const messages = await Promise.all(
       chronological.map((msg) => {
         const threadTs = msg.thread_ts || msg.ts || "";
-        const threadId = `slack:${channel}:${threadTs}`;
+        const threadId = sessionThreadId ?? `slack:${channel}:${threadTs}`;
         return this.parseSlackMessage(msg, threadId);
       })
     );
@@ -7669,7 +8553,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     // Use the existing postMessage logic but with no threadTs
     // Build a synthetic thread ID with empty threadTs
     const syntheticThreadId = `slack:${channel}:`;
-    const result = await this.postMessage(syntheticThreadId, message);
+    const post = () => this.postMessage(syntheticThreadId, message);
+    const result = await (this.codeChannels
+      ? this.codeChannels.atRoot(post)
+      : post());
 
     if (
       typeof result.raw !== "object" ||
@@ -7682,8 +8569,46 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
     return {
       ...result,
-      threadId: this.encodeThreadId({ channel, threadTs: result.raw.ts }),
+      threadId:
+        (await this.codeSessionThreadId(channel)) ??
+        this.encodeThreadId({ channel, threadTs: result.raw.ts }),
     };
+  }
+
+  /**
+   * Whether a decoded thread ID addresses a code channel session. A failed
+   * cache read counts as no, so it cannot fail a post, a status update, or an
+   * incoming event.
+   */
+  private async isCodeSession({
+    channel,
+    code,
+    threadTs,
+  }: SlackThreadId): Promise<boolean> {
+    if (!this.codeChannels) {
+      return false;
+    }
+    if (code) {
+      return true;
+    }
+    try {
+      return await this.codeChannels.isSession(channel, threadTs);
+    } catch (error) {
+      this.logger.warn("Could not read Slack Code channel state", {
+        channel,
+        error,
+      });
+      return false;
+    }
+  }
+
+  /** The session thread ID when the channel is a known code channel. */
+  private async codeSessionThreadId(
+    channel: string
+  ): Promise<string | undefined> {
+    return (await this.isCodeSession({ channel, threadTs: "" }))
+      ? this.codeChannels?.threadId(channel)
+      : undefined;
   }
 
   renderFormatted(content: FormattedContent): string {
@@ -7724,13 +8649,35 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   }
 
   protected handleSlackError(error: unknown): never {
-    const slackError = error as { data?: { error?: string }; code?: string };
+    const slackError = error as
+      | {
+          code?: string;
+          data?: {
+            error?: string;
+            response_metadata?: { retryAfter?: unknown };
+          };
+          retryAfter?: unknown;
+        }
+      | null
+      | undefined;
+
+    // WebClient rejects a 429 with this code when `rejectRateLimitedCalls` is
+    // set. Its other 429 errors carry no code and pass through unchanged.
+    if (slackError?.code === "slack_webapi_rate_limited_error") {
+      throw new AdapterRateLimitError(
+        "slack",
+        retryAfterSeconds(slackError.retryAfter)
+      );
+    }
 
     if (
-      slackError.code === "slack_webapi_platform_error" &&
+      slackError?.code === "slack_webapi_platform_error" &&
       slackError.data?.error === "ratelimited"
     ) {
-      throw new AdapterRateLimitError("slack");
+      throw new AdapterRateLimitError(
+        "slack",
+        retryAfterSeconds(slackError.data.response_metadata?.retryAfter)
+      );
     }
 
     throw error;
@@ -7832,7 +8779,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       if (card) {
         payload = {
           replace_original: true,
-          text: cardToFallbackText(card),
+          text: resolveCardFallbackText(message, card),
           blocks: cardToBlockKit(card),
         };
       } else {
@@ -7927,6 +8874,7 @@ export function createSlackAdapter(config?: SlackAdapterConfig): SlackAdapter {
 
   const resolved: SlackAdapterConfig = {
     agentView: config?.agentView,
+    code: config?.code,
     apiUrl: config?.apiUrl,
     appToken,
     mode,

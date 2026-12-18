@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  Checkboxes,
   DateInput,
   ExternalSelect,
   filterModalChildren,
   fromReactModalElement,
   isModalElement,
   Modal,
+  MultiSelect,
   NumberInput,
   RadioSelect,
   Select,
@@ -14,7 +16,12 @@ import {
 } from "./modals";
 
 describe("Builder Functions", () => {
-  describe.each([Select, RadioSelect])("%s action dispatch", (component) => {
+  describe.each([
+    Select,
+    RadioSelect,
+    Checkboxes,
+    MultiSelect,
+  ])("%s action dispatch", (component) => {
     it.each([
       true,
       false,
@@ -240,6 +247,56 @@ describe("Builder Functions", () => {
       ).toThrow("RadioSelect requires at least one option");
     });
   });
+
+  describe("multi-value inputs", () => {
+    const props = {
+      id: "colors",
+      label: "Colors",
+      options: [
+        SelectOption({ label: "Red", value: "red" }),
+        SelectOption({ label: "Blue", value: "blue" }),
+      ],
+      initialOptions: ["red", "blue"],
+      optional: true,
+    };
+
+    it("preserves multiple initial values up to the selection limit", () => {
+      expect(Checkboxes(props)).toEqual({ ...props, type: "checkboxes" });
+      const select = {
+        ...props,
+        maxSelectedItems: 2,
+        placeholder: "Pick colors",
+      };
+      expect(MultiSelect(select)).toEqual({ ...select, type: "multi_select" });
+    });
+
+    it.each([
+      Checkboxes,
+      MultiSelect,
+    ])("%s rejects empty options", (component) => {
+      expect(() => component({ ...props, options: [] })).toThrow(
+        "requires at least one option"
+      );
+    });
+
+    it.each([
+      0,
+      -1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ])("rejects maxSelectedItems=%s", (maxSelectedItems) => {
+      expect(() => MultiSelect({ ...props, maxSelectedItems })).toThrow(
+        "maxSelectedItems must be a positive integer"
+      );
+    });
+
+    it("rejects more initial values than maxSelectedItems", () => {
+      expect(() => MultiSelect({ ...props, maxSelectedItems: 1 })).toThrow(
+        "initialOptions cannot exceed maxSelectedItems"
+      );
+    });
+  });
 });
 
 describe("Type Guards", () => {
@@ -305,7 +362,12 @@ describe("JSX Support", () => {
   }
 
   describe("fromReactModalElement", () => {
-    describe.each([Select, RadioSelect])("%s action dispatch", (component) => {
+    describe.each([
+      Select,
+      RadioSelect,
+      Checkboxes,
+      MultiSelect,
+    ])("%s action dispatch", (component) => {
       it.each([
         true,
         false,
@@ -393,10 +455,49 @@ describe("JSX Support", () => {
         children: [optEl],
       });
       const result = fromReactModalElement(selEl);
-      expect(result).not.toBeNull();
-      if (result && "type" in result && result.type === "select") {
-        expect(result.options).toHaveLength(1);
-      }
+      expect(result).toMatchObject({
+        type: "select",
+        id: "s1",
+        label: "Pick",
+        options: [{ label: "A", value: "a" }],
+      });
+    });
+
+    it("converts multi-value modal inputs with React option children", () => {
+      const options = [
+        { label: "Red", value: "red", description: "Warm" },
+        { label: "Blue", value: "blue" },
+      ];
+      const children = options.map((option) =>
+        makeReactElement(SelectOption, option)
+      );
+      const checks = {
+        id: "colors",
+        label: "Colors",
+        initialOptions: ["red", "blue"],
+        optional: true,
+      };
+      const select = {
+        id: "favorites",
+        label: "Favorites",
+        initialOptions: ["blue"],
+        maxSelectedItems: 1,
+        placeholder: "Pick a color",
+      };
+      const modal = makeReactElement(Modal, {
+        callbackId: "colors",
+        title: "Colors",
+        children: [
+          makeReactElement(Checkboxes, { ...checks, children }),
+          makeReactElement(MultiSelect, { ...select, children }),
+        ],
+      });
+      expect(fromReactModalElement(modal)).toMatchObject({
+        children: [
+          { ...checks, type: "checkboxes", options },
+          { ...select, type: "multi_select", options },
+        ],
+      });
     });
 
     it("should convert an ExternalSelect react element", () => {

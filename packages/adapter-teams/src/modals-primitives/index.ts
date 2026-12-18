@@ -1,3 +1,4 @@
+import { textBlockStyle } from "../cards-primitives/text-color";
 import { convertTeamsEmojiPlaceholders } from "../format";
 import type {
   TeamsDialogSubmitValues,
@@ -132,8 +133,7 @@ function modalChildToAdaptiveElements(child: TeamsModalChild): unknown[] {
 
 function textBlock(element: TeamsModalTextElement): unknown {
   return {
-    ...(element.style === "bold" ? { weight: "Bolder" } : {}),
-    ...(element.style === "muted" ? { isSubtle: true } : {}),
+    ...textBlockStyle(element),
     text: convertTeamsEmojiPlaceholders(element.content),
     type: "TextBlock",
     wrap: true,

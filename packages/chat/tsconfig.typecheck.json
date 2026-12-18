@@ -1,5 +1,10 @@
 {
   "extends": "./tsconfig.json",
-  "include": ["src/**/*.test-d.ts", "src/ai/tanstack/*.test.ts"],
+  "include": [
+    "src/**/*.test-d.ts",
+    "src/ai/tanstack/*.test.ts",
+    "src/ai/decide.test.ts",
+    "src/message-filter.test.ts"
+  ],
   "exclude": ["node_modules", "dist"]
 }

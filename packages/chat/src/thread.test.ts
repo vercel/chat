@@ -102,6 +102,58 @@ describe("ThreadImpl", () => {
     });
   });
 
+  it.each([
+    "thread",
+    "channel",
+    "existing message",
+  ] as const)("preserves the send time across edits (%s)", async (source) => {
+    const adapter = createMockAdapter();
+    vi.mocked(adapter.editMessage).mockImplementation(async (threadId, id) => {
+      vi.advanceTimersByTime(1000);
+      return { id, threadId, raw: {} };
+    });
+    const thread = new ThreadImpl({
+      id: "slack:C123:1234.5678",
+      adapter,
+      channelId: "slack:C123",
+      stateAdapter: createMockState(),
+    });
+    const start = Date.UTC(2026, 0, 1);
+    vi.useFakeTimers({ now: start });
+    try {
+      const sent =
+        source === "existing message"
+          ? thread.createSentMessageFromMessage(
+              createTestMessage("msg-1", "one")
+            )
+          : await (source === "channel" ? thread.channel : thread).post("one");
+      const dateSent = new Date(sent.metadata.dateSent);
+      const firstEdit = new Date(start + 1000);
+      const lastEdit = new Date(start + 2000);
+      const edited = await sent.edit("two");
+      const final = await edited.edit("three");
+
+      expect(sent.metadata).toEqual({ dateSent, edited: false });
+      expect(edited.metadata).toEqual({
+        dateSent,
+        edited: true,
+        editedAt: firstEdit,
+      });
+      expect(final.metadata).toEqual({
+        dateSent,
+        edited: true,
+        editedAt: lastEdit,
+      });
+      expect(final.toJSON().metadata).toEqual({
+        dateSent: dateSent.toISOString(),
+        edited: true,
+        editedAt: lastEdit.toISOString(),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe("post with different message formats", () => {
     let thread: ThreadImpl;
     let mockAdapter: Adapter;
@@ -281,45 +333,40 @@ describe("ThreadImpl", () => {
       expect(result.text).toBe("This is a test message.");
     });
 
-    it("should throttle edits to avoid rate limits", async () => {
-      vi.useFakeTimers();
+    it("keeps the placeholder until the first chunk, throttles edits, and closes incomplete markdown", async () => {
       mockAdapter.stream = undefined;
+      vi.useFakeTimers();
+      try {
+        // The first 500 ms tick precedes any text. The next one falls
+        // between the two chunks, before the closing marker arrives.
+        const stream = createTextStream(["Hello **wor", "ld** done"], 700);
+        const pending = thread.post(stream);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(mockAdapter.postMessage).toHaveBeenCalledExactlyOnceWith(
+          thread.id,
+          "..."
+        );
+        expect(mockAdapter.editMessage).not.toHaveBeenCalled();
 
-      // Create a stream that yields chunks over time
-      const chunks = ["A", "B", "C", "D", "E"];
-      let chunkIndex = 0;
-      const textStream: AsyncIterable<string> = {
-        [Symbol.asyncIterator]() {
-          return {
-            async next() {
-              if (chunkIndex < chunks.length) {
-                const value = chunks[chunkIndex++];
-                return { value, done: false };
-              }
-              return { value: undefined, done: true };
-            },
-          };
-        },
-      };
+        await vi.advanceTimersByTimeAsync(1);
+        expect(mockAdapter.editMessage).toHaveBeenCalledExactlyOnceWith(
+          thread.id,
+          "msg-1",
+          { markdown: "Hello **wor**" }
+        );
 
-      const postPromise = thread.post(textStream);
-
-      // Initially should just post
-      await vi.advanceTimersByTimeAsync(0);
-      expect(mockAdapter.postMessage).toHaveBeenCalledTimes(1);
-
-      // Advance time and let stream complete
-      await vi.advanceTimersByTimeAsync(2000);
-      await postPromise;
-
-      // Should have final edit wrapped as markdown
-      expect(mockAdapter.editMessage).toHaveBeenLastCalledWith(
-        "slack:C123:1234.5678",
-        "msg-1",
-        { markdown: "ABCDE" }
-      );
-
-      vi.useRealTimers();
+        await vi.advanceTimersByTimeAsync(400);
+        const result = await pending;
+        expect(mockAdapter.editMessage).toHaveBeenCalledTimes(2);
+        expect(mockAdapter.editMessage).toHaveBeenLastCalledWith(
+          thread.id,
+          "msg-1",
+          { markdown: "Hello **world** done" }
+        );
+        expect(result.text).toBe("Hello world done");
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("should return SentMessage with edit and delete capabilities", async () => {
@@ -375,93 +422,54 @@ describe("ThreadImpl", () => {
       );
     });
 
-    it("should handle empty stream with disabled placeholder", async () => {
+    it.each([
+      { name: "empty", chunks: [] },
+      { name: "whitespace-only", chunks: ["  ", "\n", "  \n"] },
+    ])("posts one non-empty fallback for a $name stream with no placeholder", async ({
+      chunks,
+    }) => {
       mockAdapter.stream = undefined;
-
       const threadNoPlaceholder = new ThreadImpl({
-        id: "slack:C123:1234.5678",
+        id: thread.id,
         adapter: mockAdapter,
         channelId: "C123",
         stateAdapter: mockState,
         fallbackStreamingPlaceholderText: null,
       });
 
-      const textStream = createTextStream([]);
-      await threadNoPlaceholder.post(textStream);
+      await threadNoPlaceholder.post(createTextStream(chunks));
 
-      // Should post a non-empty fallback since stream must return a SentMessage
-      expect(mockAdapter.postMessage).toHaveBeenCalledWith(
-        "slack:C123:1234.5678",
+      expect(mockAdapter.postMessage).toHaveBeenCalledExactlyOnceWith(
+        thread.id,
         { markdown: " " }
       );
       expect(mockAdapter.editMessage).not.toHaveBeenCalled();
     });
 
-    it("should not post empty content when table is buffered with null placeholder", async () => {
+    it("waits for the separator before posting a buffered table with no placeholder", async () => {
       mockAdapter.stream = undefined;
-
       const threadNoPlaceholder = new ThreadImpl({
-        id: "slack:C123:1234.5678",
+        id: thread.id,
         adapter: mockAdapter,
         channelId: "C123",
         stateAdapter: mockState,
         fallbackStreamingPlaceholderText: null,
       });
+      const header = "| A | B |\n|---|---|\n";
+      const row = "| 1 | 2 |\n";
+      await threadNoPlaceholder.post(
+        createTextStream(["| A | B |\n", "|---|---|\n", row])
+      );
 
-      const textStream = createTextStream([
-        "| A | B |\n",
-        "|---|---|\n",
-        "| 1 | 2 |\n",
-      ]);
-      await threadNoPlaceholder.post(textStream);
-
-      const postCalls = (mockAdapter.postMessage as ReturnType<typeof vi.fn>)
-        .mock.calls;
-      for (const call of postCalls) {
-        const content = call[1];
-        if (typeof content === "object" && "markdown" in content) {
-          expect(content.markdown.trim().length).toBeGreaterThan(0);
-        }
-      }
-    });
-
-    it("should not edit placeholder to empty during LLM warm-up", async () => {
-      mockAdapter.stream = undefined;
-      const editFn = mockAdapter.editMessage as ReturnType<typeof vi.fn>;
-
-      const textStream = createTextStream(["Hello world"]);
-      await thread.post(textStream);
-
-      for (const call of editFn.mock.calls) {
-        const content = call[2];
-        if (typeof content === "object" && "markdown" in content) {
-          expect(content.markdown.trim().length).toBeGreaterThan(0);
-        }
-      }
-    });
-
-    it("should not post empty content during streaming with whitespace chunks", async () => {
-      mockAdapter.stream = undefined;
-
-      const threadNoPlaceholder = new ThreadImpl({
-        id: "slack:C123:1234.5678",
-        adapter: mockAdapter,
-        channelId: "C123",
-        stateAdapter: mockState,
-        fallbackStreamingPlaceholderText: null,
-      });
-
-      const textStream = createTextStream(["  ", "\n", "  \n"]);
-      await threadNoPlaceholder.post(textStream);
-
-      const postCalls = (mockAdapter.postMessage as ReturnType<typeof vi.fn>)
-        .mock.calls;
-      for (const call of postCalls) {
-        const content = call[1];
-        if (typeof content === "object" && "markdown" in content) {
-          expect(content.markdown.length).toBeGreaterThan(0);
-        }
-      }
+      expect(mockAdapter.postMessage).toHaveBeenCalledExactlyOnceWith(
+        thread.id,
+        { markdown: header }
+      );
+      expect(mockAdapter.editMessage).toHaveBeenLastCalledWith(
+        thread.id,
+        "msg-1",
+        { markdown: header + row }
+      );
     });
 
     it("should preserve newlines in streamed text (native path)", async () => {
@@ -583,40 +591,6 @@ describe("ThreadImpl", () => {
         { markdown: "hello.\nhow are you?" }
       );
       expect(result.text).toBe("hello.\nhow are you?");
-    });
-
-    it("should close incomplete markdown in intermediate fallback edits", async () => {
-      mockAdapter.stream = undefined;
-
-      // Simulate streaming where intermediate state has unclosed bold marker
-      const textStream = createTextStream(["Hello **wor", "ld** done"], 50);
-
-      // Use short interval so intermediate edit fires between chunks
-      const threadWithInterval = new ThreadImpl({
-        id: "slack:C123:1234.5678",
-        adapter: mockAdapter,
-        channelId: "C123",
-        stateAdapter: mockState,
-        streamingUpdateIntervalMs: 10,
-      });
-
-      const result = await threadWithInterval.post(textStream);
-
-      // Final result text is plain text (markdown formatting stripped)
-      expect(result.text).toBe("Hello world done");
-
-      // Check that intermediate edits used remend to close the bold marker
-      const editCalls = vi.mocked(mockAdapter.editMessage).mock.calls;
-      for (const [, , content] of editCalls) {
-        // Content should be wrapped as { markdown: string }
-        const markdownContent =
-          typeof content === "string"
-            ? content
-            : (content as { markdown: string }).markdown;
-        // Every intermediate edit should have balanced markdown (no dangling **)
-        const openCount = (markdownContent.match(/\*\*/g) || []).length;
-        expect(openCount % 2).toBe(0);
-      }
     });
 
     it.each([

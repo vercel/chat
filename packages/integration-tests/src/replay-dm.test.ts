@@ -450,10 +450,16 @@ describe("DM Replay Tests", () => {
       });
     });
 
-    it("should detect DM space type from webhook", () => {
-      const dmPayload = gchatFixtures.dmMessage.chat.messagePayload;
-      expect(dmPayload.space.type).toBe("DM");
-      expect(dmPayload.space.spaceType).toBe("DIRECT_MESSAGE");
+    it("finds state saved by onDirectMessage using the parsed thread ID", async () => {
+      chat.onDirectMessage(async (thread) => {
+        await thread.setState({ ticket: 42 });
+      });
+      await sendWebhook(gchatFixtures.dmMessage);
+
+      const { threadId } = gchatAdapter.parseMessage(gchatFixtures.dmMessage);
+      expect(threadId).toBe(`gchat:${gchatFixtures.dmSpaceName}:dm`);
+      expect(gchatAdapter.isDM(threadId)).toBe(true);
+      expect(await chat.thread(threadId).state).toEqual({ ticket: 42 });
     });
 
     it("should correctly identify sender in DM space", () => {

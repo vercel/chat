@@ -84,6 +84,42 @@ describe("Instagram cards", () => {
     }
   });
 
+  it("keeps the first three usable template buttons in a mixed action row", () => {
+    const result = cardToInstagram({
+      type: "card",
+      children: [
+        { type: "text", content: "Choose" },
+        {
+          type: "actions",
+          children: [
+            { type: "button", id: "", label: "Missing ID" },
+            { type: "button", id: "pick", label: "First", value: "one" },
+            { type: "select", id: "size", label: "Size", options: [] },
+            { type: "link-button", label: "Open", url: "https://x.dev" },
+            { type: "button", id: "skip", label: "Skip" },
+            { type: "button", id: "more", label: "More" },
+          ],
+        },
+      ],
+    });
+    expect(result).toEqual({
+      type: "template",
+      payload: {
+        template_type: "button",
+        text: "Choose",
+        buttons: [
+          {
+            type: "postback",
+            title: "First",
+            payload: 'chat:{"a":"pick","v":"one"}',
+          },
+          { type: "web_url", title: "Open", url: "https://x.dev" },
+          { type: "postback", title: "Skip", payload: 'chat:{"a":"skip"}' },
+        ],
+      },
+    });
+  });
+
   it("falls back to readable text without actions", () => {
     const card: CardElement = {
       type: "card",

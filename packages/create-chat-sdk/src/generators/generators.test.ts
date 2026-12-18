@@ -34,6 +34,7 @@ const makeConfig = (
   stateSlug = "memory"
 ): ProjectConfig => ({
   description: "A generated bot",
+  framework: "nextjs",
   name: "test-bot",
   packageManager: "pnpm",
   platformAdapters: platformSlugs.map(adapter),
@@ -88,7 +89,8 @@ describe("generateBotTs", () => {
           ? makeConfig(["slack"], slug)
           : makeConfig([slug]);
       const result = generateBotTs(config);
-      expect(result).toContain(catalogAdapter.factoryExport);
+      const slot = catalogAdapter.type === "state" ? "state" : slug;
+      expect(result).toContain(`${slot}: ${catalogAdapter.factoryExport}(`);
     }
   });
 });

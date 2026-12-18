@@ -1,0 +1,120 @@
+---
+title: Reference
+description: Look up Chat SDK spans, metric units, attributes, outcomes, and the public logger and telemetry interfaces.
+type: reference
+related:
+  - /docs/observability/opentelemetry
+  - /docs/observability/logging
+  - /docs/observability/debugging
+---
+
+Import `OpenTelemetry` from `chat/otel`. The tracer and meter both use the instrumentation scope `chat`. Import the provider-neutral types from `chat`. [Configure your providers](/docs/observability/opentelemetry) in the application.
+
+## Spans
+
+`chat.webhook` measures the adapter's webhook call. Initialization happens first. If initialization fails, the SDK still emits an error span and counts the call, without an HTTP status. A response ends the webhook span even when background work or a response stream continues.
+
+`OpenTelemetry` starts initialization in the root context, without the active request's span or baggage. Long-running listeners started by adapters, such as polling loops, don't inherit the first request's trace. Instrumentation for the state connection can start a separate trace or skip the span if it requires a parent. The webhook itself still runs in the caller's context.
+
+### Event processing and handlers
+
+Each processing span describes one delivery. Each matching handler invocation gets its own span. An event can match no handlers, one handler, or several. The SDK only starts installation processing when the bot has a corresponding handler.
+
+| `chat.event` | Processing span | Handler spans |
+|---|---|---|
+| `message` | `chat.processMessage` | `chat.onDirectMessage`, `chat.onSubscribedMessage`, `chat.onNewMention`, `chat.onNewMessage` |
+| `message_updated` | `chat.processMessageUpdated` | `chat.onMessageUpdated` |
+| `message_deleted` | `chat.processMessageDeleted` | `chat.onMessageDeleted` |
+| `reaction` | `chat.processReaction` | `chat.onReaction` |
+| `action` | `chat.processAction` | `chat.onAction` |
+| `slash_command` | `chat.processSlashCommand` | `chat.onSlashCommand` |
+| `options_load` | `chat.processOptionsLoad` | `chat.onOptionsLoad` |
+| `modal_submit` | `chat.processModalSubmit` | `chat.onModalSubmit` |
+| `modal_close` | `chat.processModalClose` | `chat.onModalClose` |
+| `assistant_thread_started` | `chat.processAssistantThreadStarted` | `chat.onAssistantThreadStarted` |
+| `assistant_context_changed` | `chat.processAssistantContextChanged` | `chat.onAssistantContextChanged` |
+| `agent_session_stopped` | `chat.processAgentSessionStopped` | `chat.onAgentSessionStopped` |
+| `agent_session_title_changed` | `chat.processAgentSessionTitleChanged` | `chat.onAgentSessionTitleChanged` |
+| `app_home_opened` | `chat.processAppHomeOpened` | `chat.onAppHomeOpened` |
+| `app_context_changed` | `chat.processAppContextChanged` | `chat.onAppContextChanged` |
+| `member_joined_channel` | `chat.processMemberJoinedChannel` | `chat.onMemberJoinedChannel` |
+| `installed` | `chat.processInstalled` | `chat.onInstalled` |
+| `uninstalled` | `chat.processUninstalled` | `chat.onUninstalled` |
+
+### State and outbound operations
+
+| Span | Operation |
+|---|---|
+| `chat.deduplicate` | Check and claim the delivery in the state backend when deduplication is enabled. |
+| `chat.acquireLock` | Attempt to acquire a lock. A busy lock isn't itself an error. |
+| `chat.releaseLock` | Release a held lock. |
+| `chat.thread.post`, `chat.channel.post` | Send a post, including consumption of a stream. |
+| `chat.thread.reply` | Reply to a particular message. |
+| `chat.thread.postEphemeral`, `chat.channel.postEphemeral` | Attempt an ephemeral post, including any configured fallback. |
+
+### Attributes and outcomes
+
+| Attribute | Values and scope |
+|---|---|
+| `chat.platform` | Adapter name on spans and metrics. A reaction without an adapter uses `unknown`. |
+| `chat.outcome` | `success`, `rejected`, `error`, or `dropped` on spans. Selected metrics also carry an outcome. |
+| `http.response.status_code` | Numeric status on webhook spans and metrics when the adapter returns a response. |
+| `chat.event` | Event type on processing spans, listed above. |
+| `chat.concurrency` | `drop`, `queue`, `debounce`, `burst`, or `concurrent` on message processing spans and selected message and queue metrics. |
+| `chat.duplicate` | Boolean on `chat.deduplicate`. `true` means the SDK skipped the delivery. |
+| `chat.lock.acquired` | Boolean on `chat.acquireLock` when the attempt completes. |
+| `chat.handler` | Registration method, such as `onNewMention`, on handler metrics. |
+| `chat.reason` | `lock_conflict` or `queue_full` on the dropped-message counter. |
+
+`success` means the operation completed, not necessarily that the bot replied. A 4xx webhook response sets `rejected`. A 5xx response or an unexpected rejection sets `error` and span status `ERROR`. The other outcomes leave the span status unset.
+
+The `chat.processMessage` outcome applies to one delivery:
+
+- `dropped`: The [concurrency strategy](/docs/concurrency) rejected the message on arrival. A lock conflict under `drop` still rejects with `LockError`. A full queue with `drop-newest` skips the message without throwing. Both increment `chat.message.dropped`.
+- `success`: The SDK accepted the message into the queue or finished processing it normally. Later eviction, expiration, or replacement by a newer message doesn't change an enqueue's outcome.
+- `error`: Processing failed. If a handler propagates a nested delivery's `LockError`, only the nested delivery is `dropped`. The outer delivery and its handler both report `error`.
+
+Chat SDK uses the active trace context. It doesn't extract trace headers from webhooks or store trace context in a queue. A queued message runs in the context of the worker that drains it. Chat SDK doesn't add message bodies, credentials, user or conversation IDs, exception text, or model data to its spans. Review any other instrumentation and logs separately.
+
+## Metrics
+
+Each instrument includes `chat.platform`. The table lists additional labels. Duration histograms use seconds (`s`). The SDK records metrics independently of trace sampling.
+
+| Instrument | Kind and unit | Additional labels | Measurement |
+|---|---|---|---|
+| `chat.webhook.count` | Counter, `{request}` | `chat.outcome`, `http.response.status_code` when available | Completed webhook calls, including failures. |
+| `chat.webhook.duration` | Histogram, `s` | `chat.outcome`, `http.response.status_code` when available | Time to return a response or throw. Excludes initialization and subsequent background work. |
+| `chat.message.processed` | Counter, `{message}` | `chat.concurrency`, `chat.outcome` | Dispatches that matched at least one handler, plus failed dispatches. Multiple handlers count once. |
+| `chat.message.duplicate` | Counter, `{message}` | None | Deliveries skipped by deduplication. |
+| `chat.message.dropped` | Counter, `{message}` | `chat.concurrency`, `chat.reason` | Lock-conflict drops and full queues that reject the newest message. |
+| `chat.handler.duration` | Histogram, `s` | `chat.handler`, `chat.outcome` | Duration of each handler invocation. |
+| `chat.handler.errors` | Counter, `{error}` | `chat.handler` | Handler invocations that threw or rejected. |
+| `chat.thread.post.duration` | Histogram, `s` | `chat.outcome` | Duration of `thread.post()`, including streaming. |
+| `chat.channel.post.duration` | Histogram, `s` | `chat.outcome` | Duration of `channel.post()`, including stream consumption. |
+| `chat.lock.contention` | Counter, `{attempt}` | None | Busy lock attempts, even if a retry or enqueue succeeds. |
+| `chat.queue.depth` | Histogram, `{message}` | `chat.concurrency` | Depth returned by the state adapter immediately after each enqueue. |
+
+To calculate a handler's error rate, divide the increase in `chat.handler.errors` by the observation count of `chat.handler.duration` over the same window for the same platform and handler. Include all outcomes in the denominator.
+
+`chat.queue.depth` measures what arriving messages encounter, not the current backlog. Draining a queue adds no observations. The `queue` strategy handles the lock holder immediately. `debounce` and `burst` enqueue it, so the first message also records a depth. A coalesced group counts as one processed dispatch if it matches a handler or fails. The drop counter excludes coalesced, evicted, and expired entries.
+
+## Provider interfaces
+
+`ChatConfig.telemetry` accepts a `ChatTelemetry` implementation. Omit it to disable both signals. The hooks are synchronous. Let your provider handle batching and export.
+
+| Type or hook | Contract |
+|---|---|
+| `ChatSpanAttributes` | Read-only record of string keys and string, number, or boolean values. |
+| `ChatTelemetry.startSpan(name, attributes)` | Return a `ChatSpan` or `undefined` to skip this operation. |
+| `ChatTelemetry.runDetached(callback)` | Optional. Invoke `callback()` synchronously outside any active span. Chat SDK starts initialization here so long-running listeners don't inherit the request trace. |
+| `ChatSpan.run(callback)` | Optional. Invoke `callback()` synchronously inside the span's active context. |
+| `ChatSpan.end(result)` | Receives `error: boolean` and optional `attributes` when the operation settles. Check the HTTP status separately for returned error responses. |
+| `ChatTelemetry.record(event)` | Optional. Receives `ChatTelemetryEvent` observations independent of span creation. |
+
+Each `ChatTelemetryEvent` includes `platform` and `strategy`. Narrow on `type` to read the remaining field:
+
+- `message.processed`: `outcome` is `success` or `error`.
+- `message.dropped`: `reason` is `lock_conflict` or `queue_full`.
+- `message.enqueued`: `depth` is the queue length after the enqueue.
+
+Both lock-conflict and queue-full drops end the processing span with `error: false` and `chat.outcome: "dropped"` in `attributes`, even when the caller receives a `LockError`. See [error handling](/docs/error-handling#propagating-webhook-handler-errors) for `waitUntil` behavior.

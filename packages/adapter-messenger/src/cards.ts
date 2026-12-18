@@ -16,25 +16,18 @@
 import {
   decodeCallbackData,
   encodeCallbackData,
+  extractMetaTemplateButtons,
   findCardActions,
   truncateWithEllipsis,
 } from "@chat-adapter/shared";
 import type {
   ActionsElement,
-  ButtonElement,
   CardChild,
   CardElement,
   FieldsElement,
-  LinkButtonElement,
   TextElement,
 } from "chat";
 import type { MessengerButton, MessengerTemplatePayload } from "./types";
-
-/** Maximum number of buttons Messenger allows per template */
-const MAX_BUTTONS = 3;
-
-/** Maximum character length for a button title */
-const MAX_BUTTON_TITLE_LENGTH = 20;
 
 /** Maximum character length for subtitle in Generic Template */
 const MAX_SUBTITLE_LENGTH = 80;
@@ -89,32 +82,21 @@ export function cardToMessenger(card: CardElement): MessengerCardResult {
   }
 
   const actions = findCardActions(card.children);
-  const buttons = actions ? extractButtons(actions) : null;
+  const buttons = actions ? extractMetaTemplateButtons(actions) : [];
+  if (buttons.length > 0) {
+    if (card.title || card.imageUrl) {
+      return {
+        type: "template",
+        payload: buildGenericTemplate(card, buttons),
+      };
+    }
 
-  // If we have valid buttons within constraints
-  if (buttons && buttons.length > 0 && buttons.length <= MAX_BUTTONS) {
-    // Check if any button title exceeds the limit
-    const allButtonsFit = buttons.every(
-      (btn) => btn.title.length <= MAX_BUTTON_TITLE_LENGTH
-    );
-
-    if (allButtonsFit) {
-      // Use Generic Template if card has title or image
-      if (card.title || card.imageUrl) {
-        return {
-          type: "template",
-          payload: buildGenericTemplate(card, buttons),
-        };
-      }
-
-      // Use Button Template for text-only cards with buttons
-      const bodyText = buildBodyText(card);
-      if (bodyText) {
-        return {
-          type: "template",
-          payload: buildButtonTemplate(bodyText, buttons),
-        };
-      }
+    const bodyText = buildBodyText(card);
+    if (bodyText) {
+      return {
+        type: "template",
+        payload: buildButtonTemplate(bodyText, buttons),
+      };
     }
   }
 
@@ -225,51 +207,6 @@ function hasUnsupportedElements(children: CardChild[]): boolean {
     }
   }
   return false;
-}
-
-/**
- * Extract Messenger buttons from an ActionsElement.
- * Converts SDK Button to postback and LinkButton to web_url.
- */
-function extractButtons(actions: ActionsElement): MessengerButton[] | null {
-  const buttons: MessengerButton[] = [];
-
-  for (const child of actions.children) {
-    if (child.type === "button" && child.id) {
-      buttons.push(convertButton(child));
-    } else if (child.type === "link-button") {
-      buttons.push(convertLinkButton(child));
-    }
-  }
-
-  if (buttons.length === 0) {
-    return null;
-  }
-
-  // Messenger allows max 3 buttons — take the first 3
-  return buttons.slice(0, MAX_BUTTONS);
-}
-
-/**
- * Convert an SDK Button to a Messenger postback button.
- */
-function convertButton(button: ButtonElement): MessengerButton {
-  return {
-    type: "postback",
-    title: truncateWithEllipsis(button.label, MAX_BUTTON_TITLE_LENGTH),
-    payload: encodeMessengerCallbackData(button.id, button.value),
-  };
-}
-
-/**
- * Convert an SDK LinkButton to a Messenger web_url button.
- */
-function convertLinkButton(button: LinkButtonElement): MessengerButton {
-  return {
-    type: "web_url",
-    title: truncateWithEllipsis(button.label, MAX_BUTTON_TITLE_LENGTH),
-    url: button.url,
-  };
 }
 
 /**

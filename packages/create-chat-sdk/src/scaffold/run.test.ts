@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
 import { getAdapter } from "@chat-adapter/catalog";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectConfig } from "../types.js";
 
@@ -24,6 +26,7 @@ import { scaffold } from "./run.js";
 
 const makeConfig = (overrides: Partial<ProjectConfig> = {}): ProjectConfig => ({
   description: "",
+  framework: "nextjs",
   name: "test-project",
   packageManager: "npm",
   platformAdapters: [],
@@ -73,6 +76,156 @@ describe("scaffold", () => {
       fs.readFileSync(path.join(projectDir, "tsconfig.json"), "utf-8")
     );
     expect(tsconfig.include).toContain(".next/dev/types/**/*.ts");
+  });
+
+  it("removes only owned Nuxt routes and resets Discord configuration on reruns", async () => {
+    const options = { force: true, quiet: true, yes: true };
+    const config = makeConfig({
+      framework: "nuxt",
+      packageManager: "pnpm",
+      platformAdapters: [getAdapter("web"), getAdapter("discord")],
+    });
+    const dir = path.join(tmpDir, config.name);
+    const read = (file: string) =>
+      fs.readFileSync(path.join(dir, file), "utf8");
+    const nuxtConfig = () => {
+      const { outputText } = ts.transpileModule(read("nuxt.config.ts"), {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+        },
+      });
+      const exports = {} as {
+        default: {
+          hooks: { "nitro:config": (config: { renderer?: string }) => void };
+          nitro?: { vercel: { functions: { maxDuration: number } } };
+        };
+      };
+      runInNewContext(outputText, {
+        exports,
+        defineNuxtConfig: (config: unknown) => config,
+      });
+      return exports.default;
+    };
+    const routes = [
+      "server/api/chat.post.ts",
+      "server/lib/auth-stub.ts",
+      "server/api/discord/gateway.get.ts",
+      "vercel.json",
+    ];
+    await scaffold(config, options);
+    for (const route of routes) {
+      expect(fs.existsSync(path.join(dir, route))).toBe(true);
+    }
+    expect(JSON.parse(read("vercel.json")).crons).toEqual([
+      { path: "/api/discord/gateway", schedule: "*/9 * * * *" },
+    ]);
+    const generated = nuxtConfig();
+    expect(generated.nitro?.vercel.functions.maxDuration).toBe(800);
+    const nitro = { renderer: "nuxt-renderer" };
+    generated.hooks["nitro:config"](nitro);
+    expect(nitro.renderer).toBeUndefined();
+    expect(read("pnpm-workspace.yaml")).toContain("esbuild: false");
+    fs.writeFileSync(path.join(dir, "pnpm-workspace.yaml"), "packages: []\n");
+    fs.writeFileSync(path.join(dir, "server/api/custom.ts"), "custom");
+    await scaffold(
+      { ...config, platformAdapters: [getAdapter("web")] },
+      options
+    );
+    expect(read("server/api/chat.post.ts")).toContain("bot.webhooks.web");
+    expect(read("server/lib/auth-stub.ts")).toContain("getUser");
+    expect(
+      fs.existsSync(path.join(dir, "server/api/discord/gateway.get.ts"))
+    ).toBe(false);
+    expect(fs.existsSync(path.join(dir, "vercel.json"))).toBe(false);
+    await scaffold(
+      { ...config, platformAdapters: [getAdapter("slack")] },
+      options
+    );
+    for (const route of routes) {
+      expect(fs.existsSync(path.join(dir, route))).toBe(false);
+    }
+    expect(nuxtConfig().nitro?.vercel.functions.maxDuration).toBeUndefined();
+    expect(read("server/api/custom.ts")).toBe("custom");
+    expect(read("pnpm-workspace.yaml")).toBe("packages: []\n");
+    expect(JSON.parse(read(".chat-sdk.json")).files).toEqual([]);
+  });
+
+  it("removes the TanStack Start gateway, cron, and duration together on rerun", async () => {
+    const options = { force: true, quiet: true, yes: true };
+    const config = makeConfig({
+      framework: "tanstack-start",
+      platformAdapters: [getAdapter("discord"), getAdapter("web")],
+    });
+    const dir = path.join(tmpDir, config.name);
+    const vitePlugins = () => {
+      const { outputText } = ts.transpileModule(
+        fs.readFileSync(path.join(dir, "vite.config.ts"), "utf8"),
+        {
+          compilerOptions: {
+            module: ts.ModuleKind.CommonJS,
+            target: ts.ScriptTarget.ES2022,
+          },
+        }
+      );
+      const modules = new Map<string, unknown>([
+        ["vite", { defineConfig: (value: unknown) => value }],
+        ["@tanstack/react-start/plugin/vite", { tanstackStart: () => "start" }],
+        ["nitro/vite", { nitro: (options: unknown) => ({ options }) }],
+        ["@vitejs/plugin-react", () => "react"],
+      ]);
+      const exports = {} as { default: { plugins: unknown[] } };
+      runInNewContext(outputText, {
+        exports,
+        require: (id: string) => modules.get(id),
+      });
+      return exports.default.plugins;
+    };
+    await scaffold(config, options);
+    expect(vitePlugins()).toEqual([
+      "start",
+      {
+        options: {
+          vercel: {
+            functionRules: { "/api/discord/gateway": { maxDuration: 800 } },
+          },
+        },
+      },
+      "react",
+    ]);
+    const gateway = path.join(dir, "src/routes/api/discord/gateway.ts");
+    const cron = path.join(dir, "vercel.json");
+    expect(fs.existsSync(gateway)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(cron, "utf8")).crons).toEqual([
+      { path: "/api/discord/gateway", schedule: "*/9 * * * *" },
+    ]);
+    await scaffold(
+      { ...config, platformAdapters: [getAdapter("web")] },
+      options
+    );
+    expect(fs.existsSync(gateway)).toBe(false);
+    expect(fs.existsSync(cron)).toBe(false);
+    expect(fs.existsSync(path.join(dir, "src/routes/api/chat.ts"))).toBe(true);
+    expect(vitePlugins()).toEqual(["start", { options: undefined }, "react"]);
+  });
+
+  it.each([
+    "nextjs",
+    "nuxt",
+    "tanstack-start",
+  ] as const)("refuses to overwrite a %s project with a different framework", async (framework) => {
+    const options = { force: true, quiet: true, yes: true };
+    const config = makeConfig({ framework });
+    await scaffold(config, options);
+    const manifest = path.join(tmpDir, config.name, "package.json");
+    const original = fs.readFileSync(manifest, "utf8");
+    await expect(
+      scaffold(
+        { ...config, framework: framework === "nextjs" ? "nuxt" : "nextjs" },
+        options
+      )
+    ).rejects.toThrow("Choose a new directory");
+    expect(fs.readFileSync(manifest, "utf8")).toBe(original);
   });
 
   it("renames the template gitignore to .gitignore", async () => {

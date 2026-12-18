@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   AdapterRateLimitError,
   AuthenticationError,
+  collectStreamText,
   decodeKey,
   decryptToken,
   type EncryptedTokenData,
@@ -10,9 +11,12 @@ import {
   extractFiles,
   extractPostableAttachments,
   isEncryptedTokenData,
+  MessageStore,
   NetworkError,
   PermissionError,
+  paginateMessages,
   ResourceNotFoundError,
+  toBuffer,
   ValidationError,
 } from "@chat-adapter/shared";
 import type {
@@ -65,6 +69,7 @@ const DEFAULT_API_BASE_URL = "https://api.x.com";
 const SIGNATURE_HEADER = "x-twitter-webhooks-signature";
 const SIGNATURE_PREFIX = "sha256=";
 const SENT_ID_LIMIT = 1000;
+const REPLY_TARGET_LIMIT = 1000;
 const DM_EVENT_FIELDS = "id,text,sender_id,created_at,dm_conversation_id";
 const LIKE_EMOJI = new Set(["❤️", "♥️", "❤"]);
 const LIKE_NAMES = new Set(["heart", "like", "red_heart"]);
@@ -106,9 +111,11 @@ export class XAdapter implements Adapter<XThreadId, XRawMessage> {
 
   /** IDs of posts and DM events created by this adapter, for isMe echo detection. */
   private readonly sentIds = new Set<string>();
-  /** Latest inbound post ID per conversation, used as the reply target. */
+  /** Last mention or sent reply per conversation, in order of last update. */
   private readonly replyTargets = new Map<string, string>();
-  private readonly messageCache = new Map<string, Message<XRawMessage>[]>();
+  private readonly messageCache = new MessageStore<XRawMessage>({
+    compare: compareByDate,
+  });
 
   private managedToken: ManagedToken | null = null;
   private refreshPromise: Promise<string> | null = null;
@@ -319,7 +326,7 @@ export class XAdapter implements Adapter<XThreadId, XRawMessage> {
       conversationId: post.conversation_id ?? post.id,
       kind: "post",
     });
-    this.replyTargets.set(threadId, post.id);
+    this.trackReplyTarget(threadId, post.id);
 
     const message = this.buildPostMessage(
       { author, kind: "post", post },
@@ -445,7 +452,7 @@ export class XAdapter implements Adapter<XThreadId, XRawMessage> {
     const post = this.requireData(result, "create reply");
     this.trackSentId(post.id);
     // Keep threading under our own reply so consecutive posts chain naturally.
-    this.replyTargets.set(threadId, post.id);
+    this.trackReplyTarget(threadId, post.id);
     return this.finishSentPost(threadId, post.id, text);
   }
 
@@ -678,19 +685,18 @@ export class XAdapter implements Adapter<XThreadId, XRawMessage> {
    * authenticated user only, not for the other participant.
    */
   async deleteMessage(threadId: string, messageId: string): Promise<void> {
-    const decoded = this.decodeThreadId(threadId);
-    if (decoded.kind !== "post") {
-      // Deletes the event for the authenticated user only, not other participants.
-      await this.xApiFetch(
-        `/2/dm_events/${encodeURIComponent(messageId)}`,
-        "DELETE"
-      );
-      return;
-    }
-    await this.xApiFetch(
-      `/2/tweets/${encodeURIComponent(messageId)}`,
+    const { kind } = this.decodeThreadId(threadId);
+    const resource = kind === "post" ? "tweets" : "dm_events";
+    const result = await this.xApiFetch<{ deleted: boolean }>(
+      `/2/${resource}/${encodeURIComponent(messageId)}`,
       "DELETE"
     );
+    if (result.data?.deleted) {
+      this.messageCache.delete(messageId);
+      if (this.replyTargets.get(threadId) === messageId) {
+        this.replyTargets.delete(threadId);
+      }
+    }
   }
 
   /**
@@ -758,15 +764,8 @@ export class XAdapter implements Adapter<XThreadId, XRawMessage> {
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<XRawMessage>> {
-    let accumulated = "";
-    for await (const chunk of textStream) {
-      if (typeof chunk === "string") {
-        accumulated += chunk;
-      } else if (chunk.type === "markdown_text") {
-        accumulated += chunk.text;
-      }
-    }
-    return this.postMessage(threadId, { markdown: accumulated });
+    const text = await collectStreamText(textStream);
+    return this.postMessage(threadId, { markdown: text });
   }
 
   /**
@@ -782,10 +781,7 @@ export class XAdapter implements Adapter<XThreadId, XRawMessage> {
     const decoded = this.decodeThreadId(threadId);
 
     if (decoded.kind === "post") {
-      const messages = [...(this.messageCache.get(threadId) ?? [])].sort(
-        compareByDate
-      );
-      return paginateMessages(messages, options);
+      return paginateMessages(this.messageCache.messages(threadId), options);
     }
 
     return this.fetchDmMessages(threadId, decoded, options);
@@ -1089,28 +1085,26 @@ export class XAdapter implements Adapter<XThreadId, XRawMessage> {
     }
   }
 
-  protected cacheMessage(message: Message<XRawMessage>): void {
-    const existing = this.messageCache.get(message.threadId) ?? [];
-    const index = existing.findIndex((item) => item.id === message.id);
-    if (index >= 0) {
-      existing[index] = message;
-    } else {
-      existing.push(message);
+  private trackReplyTarget(threadId: string, postId: string): void {
+    // Reinsert active conversations so the oldest entry is the least recently updated.
+    this.replyTargets.delete(threadId);
+    this.replyTargets.set(threadId, postId);
+    if (this.replyTargets.size > REPLY_TARGET_LIMIT) {
+      const oldest = this.replyTargets.keys().next().value;
+      if (oldest !== undefined) {
+        this.replyTargets.delete(oldest);
+      }
     }
-    existing.sort(compareByDate);
-    this.messageCache.set(message.threadId, existing);
+  }
+
+  protected cacheMessage(message: Message<XRawMessage>): void {
+    this.messageCache.upsert(message);
   }
 
   protected findCachedMessage(
     messageId: string
   ): Message<XRawMessage> | undefined {
-    for (const messages of this.messageCache.values()) {
-      const found = messages.find((message) => message.id === messageId);
-      if (found) {
-        return found;
-      }
-    }
-    return undefined;
+    return this.messageCache.find(messageId);
   }
 
   protected async resolveAccessToken(): Promise<string> {
@@ -1405,16 +1399,14 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 };
 
 async function toBytes(data: Buffer | Blob | ArrayBuffer): Promise<Buffer> {
-  if (Buffer.isBuffer(data)) {
-    return data;
+  const buffer = await toBuffer(data, {
+    platform: "x",
+    throwOnUnsupported: false,
+  });
+  if (!buffer) {
+    throw new ValidationError("x", "Unsupported attachment data type");
   }
-  if (data instanceof ArrayBuffer) {
-    return Buffer.from(data);
-  }
-  if (data instanceof Blob) {
-    return Buffer.from(await data.arrayBuffer());
-  }
-  throw new ValidationError("x", "Unsupported attachment data type");
+  return buffer;
 }
 
 function mediaCategory(mimeType: string, surface: "dm" | "post"): string {
@@ -1485,43 +1477,6 @@ function compareByDate(
   b: Message<XRawMessage>
 ): number {
   return a.metadata.dateSent.getTime() - b.metadata.dateSent.getTime();
-}
-
-function paginateMessages(
-  messages: Message<XRawMessage>[],
-  options: FetchOptions
-): FetchResult<XRawMessage> {
-  const limit = Math.max(1, Math.min(options.limit ?? 50, 100));
-  const direction = options.direction ?? "backward";
-
-  if (messages.length === 0) {
-    return { messages: [] };
-  }
-
-  const indexById = new Map(
-    messages.map((message, index) => [message.id, index])
-  );
-
-  if (direction === "backward") {
-    const end =
-      options.cursor && indexById.has(options.cursor)
-        ? (indexById.get(options.cursor) ?? messages.length)
-        : messages.length;
-    const start = Math.max(0, end - limit);
-    const page = messages.slice(start, end);
-    return { messages: page, nextCursor: start > 0 ? page[0]?.id : undefined };
-  }
-
-  const start =
-    options.cursor && indexById.has(options.cursor)
-      ? (indexById.get(options.cursor) ?? -1) + 1
-      : 0;
-  const end = Math.min(messages.length, start + limit);
-  const page = messages.slice(start, end);
-  return {
-    messages: page,
-    nextCursor: end < messages.length ? page.at(-1)?.id : undefined,
-  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -6,7 +6,9 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  markdownFallbackCases,
   threadIdContract,
+  unsupportedMessageContract,
 } from "@chat-adapter/tests";
 import type { CardElement, Logger, Message } from "chat";
 import {
@@ -20,6 +22,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import events from "../fixtures/events.json";
 import {
   createWhatsAppAdapter,
   getWhatsAppMediaType,
@@ -52,7 +55,6 @@ function mediaResponse(
   }) as IncomingMessage;
 }
 
-const NOT_SUPPORTED_PATTERN = /not support/i;
 const ACCESS_TOKEN_PATTERN = /accessToken/i;
 const APP_SECRET_PATTERN = /appSecret/i;
 const WHATSAPP_IMAGE_SIZE_LIMIT_PATTERN = /exceeds WhatsApp image limit/;
@@ -99,56 +101,20 @@ threadIdContract<WhatsAppThreadId>({
       encoded: "whatsapp:999888777:919876543210",
     },
   ],
-});
-
-describe("decodeThreadId", () => {
-  // Valid decode + round-trip coverage lives in the shared `threadIdContract`
-  // above; only the malformed-id and invalid-prefix errors it does not cover
-  // are kept here.
-  it("should throw on invalid prefix", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("slack:C123:ts123")).toThrow(
-      "Invalid WhatsApp thread ID"
-    );
-  });
-
-  it("should throw on empty after prefix", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("whatsapp:")).toThrow(
-      "Invalid WhatsApp thread ID format"
-    );
-  });
-
-  it("should throw on missing userWaId", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("whatsapp:123456789:")).toThrow(
-      "Invalid WhatsApp thread ID format"
-    );
-  });
-
-  it("should throw on completely wrong format", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("nonsense")).toThrow(
-      "Invalid WhatsApp thread ID"
-    );
-  });
-
-  it("should throw on extra segments", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("whatsapp:123:456:extra")).toThrow(
-      "Invalid WhatsApp thread ID format"
-    );
-  });
-});
-
-describe("channelIdFromThreadId", () => {
-  it("should return the full thread ID (channel === thread on WhatsApp)", () => {
-    const adapter = createTestAdapter();
-    const result = adapter.channelIdFromThreadId(
-      "whatsapp:123456789:15551234567"
-    );
-    expect(result).toBe("whatsapp:123456789:15551234567");
-  });
+  invalidIds: [
+    ["slack:C123:ts123", "Invalid WhatsApp thread ID"],
+    ["whatsapp:", "Invalid WhatsApp thread ID format"],
+    ["whatsapp:123456789:", "Invalid WhatsApp thread ID format"],
+    ["nonsense", "Invalid WhatsApp thread ID"],
+    ["whatsapp:123:456:extra", "Invalid WhatsApp thread ID format"],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      ["whatsapp:123456789:15551234567", "whatsapp:123456789:15551234567"],
+      ["whatsapp:987654321:44771234567", "whatsapp:987654321:44771234567"],
+    ],
+  },
 });
 
 describe("isDM", () => {
@@ -814,7 +780,9 @@ function makeSignature(body: string, secret = "test-secret"): string {
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 }
 
-function webhook(payload: WhatsAppWebhookPayload): Request {
+function webhook(
+  payload: WhatsAppWebhookPayload | (typeof events)[keyof typeof events]
+): Request {
   const body = JSON.stringify(payload);
   return new Request("https://example.com/webhook", {
     method: "POST",
@@ -1103,20 +1071,11 @@ describe("handleWebhook - POST signature verification", () => {
 
   it("status update without messages array returns 200 without processing", async () => {
     const adapter = createTestAdapter();
-    const payload = makeWebhookPayload({ hasMessages: false });
-    const body = JSON.stringify(payload);
-    const sig = makeSignature(body);
-    const request = new Request("https://example.com/webhook", {
-      method: "POST",
-      headers: {
-        "x-hub-signature-256": sig,
-        "content-type": "application/json",
-      },
-      body,
-    });
-
-    const response = await adapter.handleWebhook(request);
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+    const response = await adapter.handleWebhook(webhook(events.delivered));
     expect(response.status).toBe(200);
+    expect(chat.processMessage).not.toHaveBeenCalled();
   });
 });
 
@@ -1151,6 +1110,33 @@ describe("handleWebhook - POST message processing", () => {
     const [, threadId, message] = mockChat.processMessage.mock.calls[0];
     expect(threadId).toBe("whatsapp:123456789:15551234567");
     expect(message.text).toBe("Hello");
+  });
+
+  it("routes reactions to the original message", async () => {
+    const adapter = createTestAdapter();
+    await adapter.initialize(mockChat);
+    await adapter.handleWebhook(webhook(events.reaction));
+    expect(mockChat.processReaction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        added: true,
+        rawEmoji: "👍",
+        messageId: "wamid.original",
+      }),
+      undefined
+    );
+  });
+
+  it("uses a plain button ID as the action and value", async () => {
+    const adapter = createTestAdapter();
+    await adapter.initialize(mockChat);
+    await adapter.handleWebhook(webhook(events.buttonReply));
+    expect(mockChat.processAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actionId: "btn_approve",
+        value: "btn_approve",
+      }),
+      undefined
+    );
   });
 
   it("non-messages field change is skipped", async () => {
@@ -1995,24 +1981,7 @@ describe("handleWebhook - business-scoped user IDs", () => {
     );
     // Meta's system payload carries only the NEW identifiers; the old
     // number rides in the message-level `from`.
-    await adapter.handleWebhook(
-      webhook(
-        notification([
-          {
-            from: "15551234567",
-            id: "wamid.system",
-            timestamp: "1700000001",
-            type: "system",
-            system: {
-              body: "User A changed from 15551234567 to 15557654321",
-              wa_id: "15557654321",
-              user_id: "US.NEW",
-              type: "user_changed_number",
-            },
-          },
-        ])
-      )
-    );
+    await adapter.handleWebhook(webhook(events.numberChanged));
     await adapter.handleWebhook(
       webhook(
         notification(
@@ -2060,24 +2029,7 @@ describe("handleWebhook - business-scoped user IDs", () => {
         notification([inbound({ from: "15551234567", from_user_id: "US.OLD" })])
       )
     );
-    await adapter.handleWebhook(
-      webhook(
-        notification([
-          {
-            from: "15551234567",
-            id: "wamid.system",
-            timestamp: "1700000001",
-            type: "system",
-            system: {
-              body: "User changed from 15551234567 to 15557654321",
-              type: "user_changed_number",
-              user_id: "US.NEW",
-              wa_id: "15557654321",
-            },
-          },
-        ])
-      )
-    );
+    await adapter.handleWebhook(webhook(events.numberChanged));
     await adapter.handleWebhook(
       webhook(
         notification([inbound({ from: "15557654321", from_user_id: "US.NEW" })])
@@ -2087,6 +2039,26 @@ describe("handleWebhook - business-scoped user IDs", () => {
     expect(chat.processMessage).toHaveBeenCalledTimes(2);
     const [, threadId] = vi.mocked(chat.processMessage).mock.calls[1];
     expect(threadId).toBe("whatsapp:123456789:15551234567");
+  });
+
+  it("links the new phone number to a BSUID thread after a user_id_update", async () => {
+    const adapter = createTestAdapter();
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+
+    await adapter.handleWebhook(
+      webhook(notification([inbound({ from_user_id: "US.OLD" })]))
+    );
+    await adapter.handleWebhook(webhook(events.userIdChanged));
+    await adapter.handleWebhook(webhook(events.userIdUpdate));
+    await adapter.handleWebhook(
+      webhook(notification([inbound({ from: "15557654321" })]))
+    );
+
+    expect(chat.processMessage).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(chat.processMessage).mock.calls[1][1]).toBe(
+      "whatsapp:123456789:US.OLD"
+    );
   });
 
   it("clears a stale phone route after a user_id_update rotation", async () => {
@@ -2208,24 +2180,7 @@ describe("handleWebhook - business-scoped user IDs", () => {
 
     // System message first — e.g. a fresh deploy over an existing
     // conversation. The old number in `from` must stay canonical.
-    await adapter.handleWebhook(
-      webhook(
-        notification([
-          {
-            from: "15551234567",
-            id: "wamid.system",
-            timestamp: "1700000001",
-            type: "system",
-            system: {
-              body: "User A changed from 15551234567 to 15557654321",
-              wa_id: "15557654321",
-              user_id: "US.NEW",
-              type: "user_changed_number",
-            },
-          },
-        ])
-      )
-    );
+    await adapter.handleWebhook(webhook(events.numberChanged));
     await adapter.handleWebhook(
       webhook(
         notification([inbound({ from: "15557654321", from_user_id: "US.NEW" })])
@@ -3722,32 +3677,16 @@ describe("getWhatsAppMediaType", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// editMessage
-// ---------------------------------------------------------------------------
-
-describe("editMessage", () => {
-  it("throws 'not supported' error", async () => {
-    const adapter = createTestAdapter();
-    await expect(
-      adapter.editMessage("whatsapp:123456789:15551234567", "wamid.xxx", {
-        text: "Updated",
-      })
-    ).rejects.toThrow(NOT_SUPPORTED_PATTERN);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// deleteMessage
-// ---------------------------------------------------------------------------
-
-describe("deleteMessage", () => {
-  it("throws 'not supported' error", async () => {
-    const adapter = createTestAdapter();
-    await expect(
-      adapter.deleteMessage("whatsapp:123456789:15551234567", "wamid.xxx")
-    ).rejects.toThrow(NOT_SUPPORTED_PATTERN);
-  });
+unsupportedMessageContract({
+  name: "whatsapp",
+  createAdapter: createTestAdapter,
+  threadId: "whatsapp:123456789:15551234567",
+  messageId: "wamid.xxx",
+  error: Error,
+  reasons: {
+    editMessage: "does not support editing messages",
+    deleteMessage: "does not support deleting messages",
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -4302,25 +4241,9 @@ describe("createWhatsAppAdapter", () => {
 });
 
 describe("inbound markdown parsing", () => {
-  const pathologicalBodies = [
-    ["unmatched emphasis markers", "*a".repeat(8192)],
-    ["deeply nested blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ] as const;
-
   // WhatsApp's single-asterisk bold becomes standard markdown before parsing.
   const markdownBody = "*Ship it* after [review](https://example.com/review)";
   const expectedMarkdownAst = new WhatsAppFormatConverter().toAst(markdownBody);
-
-  function fallbackAst(body: string) {
-    return {
-      type: "root",
-      children: [
-        { type: "paragraph", children: [{ type: "text", value: body }] },
-      ],
-    };
-  }
 
   async function dispatchText(
     body: string
@@ -4355,14 +4278,12 @@ describe("inbound markdown parsing", () => {
   });
 
   it.each(
-    pathologicalBodies
+    Object.values(markdownFallbackCases)
   )("keeps a webhook message with %s as one text node", async (_name, body) => {
     const { status, message } = await dispatchText(body);
 
     expect(status).toBe(200);
-    expect(message?.text).toBe(body);
-    expect(message?.formatted).toStrictEqual(fallbackAst(body));
-    expect(() => JSON.stringify(message?.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(body);
   });
 
   it("parses WhatsApp formatting when reparsing raw messages", () => {
@@ -4373,12 +4294,10 @@ describe("inbound markdown parsing", () => {
   });
 
   it.each(
-    pathologicalBodies
+    Object.values(markdownFallbackCases)
   )("keeps a reparsed raw message with %s as one text node", (_name, body) => {
     const message = parseText(body);
 
-    expect(message.text).toBe(body);
-    expect(message.formatted).toStrictEqual(fallbackAst(body));
-    expect(() => JSON.stringify(message.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(body);
   });
 });

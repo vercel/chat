@@ -1,0 +1,76 @@
+---
+title: Axiom
+description: Send Chat SDK traces and metrics to separate Axiom datasets and optionally forward webhook logs with evlog.
+type: guide
+prerequisites:
+  - /docs/observability/opentelemetry
+related:
+  - /docs/observability/evlog
+  - /docs/observability/reference
+---
+
+Use Axiom to compare handler duration across requests, then inspect a single trace to see how much of the handler ran while the bot was posting a reply.
+
+## Create the datasets
+
+Start with `observe.mjs` from the [local OpenTelemetry example](/docs/observability/opentelemetry#try-it-locally). [Axiom requires a separate dataset for each signal](https://axiom.co/docs/send-data/opentelemetry). Create an **Events** dataset named `chat-traces` and a **Metrics** dataset named `chat-metrics` on the same edge deployment.
+
+Create a token with permission to ingest into both datasets. In the example directory, save the token and your edge deployment's base URL in `.env`. Replace both placeholders and keep the file out of version control.
+
+```bash title=".env"
+AXIOM_API_KEY=your_ingest_token
+AXIOM_EDGE_URL=https://your_edge_domain
+```
+
+## Export traces and metrics
+
+Install the HTTP/protobuf exporters and metric reader:
+
+```bash
+pnpm add @opentelemetry/exporter-trace-otlp-proto@0.223.0 @opentelemetry/exporter-metrics-otlp-proto@0.223.0 @opentelemetry/sdk-metrics@2.12.1
+```
+
+Replace the beginning of `observe.mjs` through `sdk.start()` with this code. Keep the bot, request, and shutdown logic. If your server already runs OpenTelemetry, add the exporters to that setup instead of starting another SDK.
+
+```javascript title="observe.mjs" lineNumbers
+import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
+import { PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { NodeSDK } from "@opentelemetry/sdk-node";
+
+const { AXIOM_API_KEY, AXIOM_EDGE_URL } = process.env;
+if (!AXIOM_API_KEY || !AXIOM_EDGE_URL) {
+  throw new Error("Set AXIOM_API_KEY and AXIOM_EDGE_URL");
+}
+
+const authorization = `Bearer ${AXIOM_API_KEY}`;
+const sdk = new NodeSDK({
+  serviceName: "chat-demo",
+  traceExporter: new OTLPTraceExporter({
+    url: new URL("/v1/traces", AXIOM_EDGE_URL).href,
+    headers: { authorization, "x-axiom-dataset": "chat-traces" },
+  }),
+  metricReaders: [
+    new PeriodicExportingMetricReader({
+      exporter: new OTLPMetricExporter({
+        url: new URL("/v1/metrics", AXIOM_EDGE_URL).href,
+        headers: { authorization, "x-axiom-metrics-dataset": "chat-metrics" },
+      }),
+    }),
+  ],
+  logRecordProcessors: [],
+});
+sdk.start();
+```
+
+```bash
+node --env-file=.env observe.mjs
+```
+
+Find `chat.webhook` in `chat-traces` and open its trace. Look for `chat.thread.post` under `chat.onDirectMessage`. In `chat-metrics`, check `chat.webhook.count` and `chat.handler.duration`. If only traces arrive, check the dataset type and the `x-axiom-metrics-dataset` header. The script flushes metrics at shutdown. A running server waits for the periodic reader.
+
+## Forward webhook logs (optional)
+
+For a Next.js bot using the [evlog webhook wrapper](/docs/observability/evlog), create a third **Events** dataset, `chat-logs`. Grant the token access and set `AXIOM_DATASET=chat-logs` alongside the other two environment variables on the server.
+
+Import `createAxiomDrain` from `evlog/axiom` in `src/lib/evlog.ts` and add `drain: createAxiomDrain()` to the existing `createEvlog` options. Keep the redaction settings. Send a test webhook and look for its platform and status in `chat-logs`. The [Axiom drain](https://www.evlog.dev/integrate/adapters/cloud/axiom) sends log events independently of the trace and metric exporters.

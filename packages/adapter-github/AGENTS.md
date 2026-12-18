@@ -34,17 +34,12 @@ packages/adapter-github/
 │   ├── markdown.ts          # GitHubFormatConverter (mdast ↔ GFM)
 │   ├── markdown.test.ts
 │   └── types.ts             # GitHub webhook event typings
-├── sample-messages.md       # captured GitHub webhook deliveries
 ├── package.json
 ├── tsconfig.json
 ├── tsup.config.ts
 ├── vitest.config.ts
 └── README.md
 ```
-
-`sample-messages.md` holds full webhook deliveries for the supported
-event types — extend it when adding handler coverage so the parser
-tests stay grounded in real payloads.
 
 ## Build, test, typecheck
 
@@ -60,9 +55,6 @@ pnpm clean
 pnpm --filter @chat-adapter/github build
 pnpm --filter @chat-adapter/github test
 ```
-
-Replay tests live in
-`packages/integration-tests/src/replay-github-*.test.ts`.
 
 ## Public surface
 
@@ -214,15 +206,9 @@ content URLs. `postMessage` handles binary uploads transparently:
 - **Unit tests** colocated with each module (`*.test.ts`). The card →
   markdown round-trip suite is the most comprehensive because GitHub
   is forgiving and easy to fool with malformed markdown.
-- **Replay tests** in
-  `packages/integration-tests/src/replay-github-*.test.ts` consume
-  full webhook deliveries.
-- **JWT signing** uses the same private key in tests and production;
-  test fixtures use a throwaway PEM checked into
-  `sample-messages.md`.
+- Use a test key for JWT signing. Never commit a GitHub App private key.
 
-When you add support for a new event type, capture a fresh delivery
-in `sample-messages.md`.
+When you add a new event type, use a sanitized fixture in a regression test.
 
 ## Coding conventions
 
@@ -254,4 +240,3 @@ See all guides and templates at [chat-sdk.dev/resources](https://chat-sdk.dev/re
 - README: [`packages/adapter-github/README.md`](README.md)
 - Shared error/utility helpers: [`packages/adapter-shared/src/index.ts`](../adapter-shared/src/index.ts)
 - Core Adapter contract: [`packages/chat/src/types.ts`](../chat/src/types.ts)
-- Sample webhook payloads: [`packages/adapter-github/sample-messages.md`](sample-messages.md)

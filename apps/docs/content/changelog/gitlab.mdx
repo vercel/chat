@@ -1,0 +1,32 @@
+---
+title: Reply to GitLab issues and merge requests
+description: "Keep follow-up questions in the same GitLab discussion, even when a review has several active threads."
+date: "2026-10-19"
+version: "4.43.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/gitlab%404.43.0
+---
+
+Mention your bot in a GitLab issue or merge request and it can reply in the same discussion. Each discussion maps to its own thread, even when it starts with a top-level comment.
+
+Suppose two reviewers are working through the same merge request. One asks the bot how to test the change. The other is discussing a flaky build on a different line of code.
+
+This GitLab-only bot calls `thread.subscribe()` before posting the test command so the first reviewer can reply without mentioning the bot again:
+
+```ts
+bot.onNewMention(async (thread, message) => {
+  if (!/\btest\b/i.test(message.text)) return;
+  await thread.subscribe();
+  await thread.post("Run `pnpm test` and reply with the result.");
+});
+
+bot.onSubscribedMessage(async (thread, message) => {
+  if (!/^failed$/i.test(message.text.trim())) return;
+  await thread.post("Which test failed?");
+});
+```
+
+When anyone in that thread replies with `failed`, Chat SDK calls `onSubscribedMessage`. The same word in another discussion won't trigger this handler.
+
+If a reviewer edits an earlier comment to say `failed`, the bot stays silent. The adapter skips comment edits, so post the result as a new reply.
+
+On GitLab.com, GitLab Self-Managed, or GitLab Dedicated, [enable comment webhooks](/adapters/official/gitlab#webhooks) for the project or group your bot follows.

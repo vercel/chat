@@ -119,9 +119,10 @@ describe("fromReactElement - React JSX mode", () => {
       });
 
       const result = fromReactElement(reactCard);
-      if (result?.type === "card") {
-        expect(result.imageUrl).toBe("https://example.com/image.png");
-      }
+      expect(result).toMatchObject({
+        type: "card",
+        imageUrl: "https://example.com/image.png",
+      });
     });
 
     it("converts Card with width", () => {
@@ -153,10 +154,24 @@ describe("fromReactElement - React JSX mode", () => {
       });
       const result = fromReactElement(reactText);
 
-      if (result?.type === "text") {
-        expect(result.content).toBe("Bold text");
-        expect(result.style).toBe("bold");
-      }
+      expect(result).toMatchObject({
+        type: "text",
+        content: "Bold text",
+        style: "bold",
+      });
+    });
+
+    it("converts Text with color", () => {
+      const reactText = createReactElement(Text, {
+        children: "On track",
+        color: "good",
+      });
+
+      expect(fromReactElement(reactText)).toEqual({
+        type: "text",
+        content: "On track",
+        color: "good",
+      });
     });
   });
 
@@ -205,12 +220,15 @@ describe("fromReactElement - React JSX mode", () => {
       });
 
       const result = fromReactElement(reactCard);
-      if (result?.type === "card" && result.children[0]?.type === "actions") {
-        const btn = result.children[0].children[0];
-        if (btn.type === "button") {
-          expect(btn.value).toBe("item-123");
-        }
-      }
+      expect(result).toMatchObject({
+        type: "card",
+        children: [
+          {
+            type: "actions",
+            children: [{ type: "button", value: "item-123" }],
+          },
+        ],
+      });
     });
 
     it("converts Button with tooltip", () => {

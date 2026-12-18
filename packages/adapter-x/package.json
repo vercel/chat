@@ -1,6 +1,6 @@
 {
   "name": "@chat-adapter/x",
-  "version": "4.47.0",
+  "version": "4.49.0",
   "description": "X (Twitter) adapter for Chat SDK: reply to mentions, send direct messages, and post from your bot account with the X API v2, plus encrypted XChat conversations from the @chat-adapter/x/chat subpath",
   "type": "module",
   "engines": {
@@ -35,6 +35,7 @@
     "chat": "workspace:*"
   },
   "devDependencies": {
+    "@chat-adapter/tests": "workspace:*",
     "@types/node": "^25.3.2",
     "@xdevplatform/chat-xdk": "^0.4.3",
     "@xdevplatform/xdk": "^0.6.6",

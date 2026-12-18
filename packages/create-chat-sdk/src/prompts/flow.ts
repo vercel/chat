@@ -7,13 +7,18 @@ import {
   text,
 } from "@clack/prompts";
 import {
-  getAdapterConnectSpec,
+  connectAdapterNames,
   getCliScaffoldSpec,
   listCliPlatformAdapters,
   listCliStateAdapters,
 } from "../catalog/index.js";
 import { resolveAdapterSelection } from "../catalog/selection.js";
-import type { PackageManager, ProjectConfig } from "../types.js";
+import {
+  type Framework,
+  frameworkOptions,
+  type PackageManager,
+  type ProjectConfig,
+} from "../types.js";
 import { detectPackageManager, validatePackageName } from "./validate.js";
 
 /**
@@ -26,6 +31,7 @@ import { detectPackageManager, validatePackageName } from "./validate.js";
 interface PromptInputs {
   connect?: boolean;
   description?: string;
+  framework?: Framework;
   initializeGit?: boolean;
   install?: boolean;
   name?: string;
@@ -86,6 +92,20 @@ export async function runPrompts(
     ? resolveAdapterSelection(inputs.selectedAdapters)
     : undefined;
 
+  const skipsAdapterPrompt = inputs.yes || Boolean(flaggedSelection);
+  const framework =
+    inputs.framework ??
+    (skipsAdapterPrompt
+      ? "nextjs"
+      : await select<Framework>({
+          initialValue: "nextjs",
+          message: "Select a framework:",
+          options: [...frameworkOptions],
+        }));
+  if (isCancel(framework)) {
+    return null;
+  }
+
   let platformValues: readonly string[];
   if (flaggedSelection) {
     platformValues = flaggedSelection.platformAdapters.map(
@@ -131,25 +151,24 @@ export async function runPrompts(
   // Any non-interactive path (yes mode or an explicit --adapter selection that
   // skips the platform prompt) must include a platform adapter; otherwise the
   // CLI would report success for a bot that cannot receive any event.
-  const skipsAdapterPrompt = inputs.yes || Boolean(flaggedSelection);
   if (skipsAdapterPrompt && selection.platformAdapters.length === 0) {
     throw new Error(
       "Select at least one platform adapter. Pass --adapter with a platform (for example: --adapter slack)."
     );
   }
 
-  const connectCapable = selection.platformAdapters.some((adapter) =>
-    Boolean(getAdapterConnectSpec(adapter.slug))
+  const connectCapable = selection.platformAdapters.some(
+    (adapter) => adapter.vercelConnect
   );
   let useConnect = false;
   if (inputs.connect) {
     useConnect = connectCapable;
     if (!(connectCapable || inputs.quiet)) {
       log.warning(
-        "Ignoring --connect: Vercel Connect supports only the Slack, Discord, GitHub, Linear, Notion, Teams, and Telegram adapters."
+        `Ignoring --connect: supported adapters are ${connectAdapterNames}.`
       );
     }
-  } else if (!(inputs.yes || flaggedSelection) && connectCapable) {
+  } else if (!skipsAdapterPrompt && connectCapable) {
     const authMode = await select({
       message: "How should adapters authenticate?",
       options: [
@@ -159,7 +178,7 @@ export async function runPrompts(
           value: "secrets",
         },
         {
-          hint: "short-lived tokens from a Vercel Connect connector",
+          hint: "credentials from a Vercel Connect connector",
           label: "Vercel Connect",
           value: "connect",
         },
@@ -185,6 +204,7 @@ export async function runPrompts(
 
   const config: ProjectConfig = {
     description: String(rawDescription || ""),
+    framework,
     name,
     packageManager:
       inputs.packageManager ??

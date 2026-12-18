@@ -168,7 +168,7 @@ export type GitHubAdapterConfig =
  * Thread types:
  * - PR-level: Comments in the "Conversation" tab (issue_comment API)
  * - Review comment: Line-specific comments in "Files changed" tab (pull request review comment API)
- * - Issue-level: Comments on GitHub issues (issue_comment API)
+ * - Issue-level: GitHub issues and their comments
  */
 export interface GitHubThreadId {
   /** Repository owner (user or organization) */
@@ -190,7 +190,7 @@ export interface GitHubThreadId {
   /**
    * Thread context type.
    * - "pr": PR conversation tab or review comment thread (default)
-   * - "issue": GitHub issue comment thread
+   * - "issue": GitHub issue thread
    *
    * Omitting this field is equivalent to "pr" for backward compatibility.
    */
@@ -305,6 +305,27 @@ export interface GitHubInstallation {
   node_id?: string;
 }
 
+/** Fields used for the opening message of an issue thread. */
+export interface GitHubIssue {
+  body: string | null;
+  created_at: string;
+  html_url: string;
+  id: number;
+  number: number;
+  state: string;
+  title: string;
+  updated_at: string;
+  user: GitHubUser;
+}
+
+export interface IssueOpenedWebhookPayload {
+  action: "opened";
+  installation?: GitHubInstallation;
+  issue: GitHubIssue;
+  repository: GitHubRepository;
+  sender: GitHubUser;
+}
+
 /**
  * Webhook payload for issue_comment events.
  */
@@ -343,11 +364,12 @@ export interface PullRequestReviewCommentWebhookPayload {
 
 /**
  * Platform-specific raw message type for GitHub.
- * Can be either an issue comment or a review comment.
  */
 export type GitHubRawMessage =
   | {
       type: "issue_comment";
+      /** Present only for the issue itself. Its comment is a compatibility projection. */
+      issue?: GitHubIssue;
       comment: GitHubIssueComment;
       repository: GitHubRepository;
       prNumber: number;

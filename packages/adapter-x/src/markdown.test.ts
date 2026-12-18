@@ -1,22 +1,17 @@
 import {
-  blockquote,
-  type Content,
-  emphasis,
-  inlineCode,
-  link,
-  paragraph,
-  parseMarkdown,
-  root,
-  strikethrough,
-  strong,
-  text,
-} from "chat";
+  plainTextRenderingContract,
+  renderPostableContract,
+} from "@chat-adapter/tests";
+import { link, paragraph, parseMarkdown, root, text } from "chat";
 import { describe, expect, it } from "vitest";
 import { XFormatConverter } from "./markdown";
 
 const converter = new XFormatConverter();
 
 describe("XFormatConverter", () => {
+  plainTextRenderingContract({ name: "x", converter });
+  renderPostableContract({ name: "x", converter, expectedBold: "bold" });
+
   describe("toAst", () => {
     it("parses plain text into paragraphs", () => {
       const ast = converter.toAst("first block\n\nsecond block");
@@ -35,22 +30,14 @@ describe("XFormatConverter", () => {
       expect(converter.extractPlainText("2 * 3 * 4")).toBe("2 * 3 * 4");
     });
 
-    it("promotes URLs to link nodes", () => {
-      const ast = converter.toAst("see https://chat-sdk.dev for docs");
-      const paragraph = ast.children[0];
-      expect(paragraph.type).toBe("paragraph");
-      if (paragraph.type !== "paragraph") {
-        return;
-      }
-      expect(paragraph.children.map((child) => child.type)).toEqual([
-        "text",
-        "link",
-        "text",
-      ]);
-      const link = paragraph.children[1];
-      if (link.type === "link") {
-        expect(link.url).toBe("https://chat-sdk.dev");
-      }
+    it("promotes URLs in separate paragraphs without linking delimiters", () => {
+      const url = "https://chat-sdk.dev";
+      expect(converter.toAst(`see (${url})\n\n<${url}>`)).toEqual(
+        root([
+          paragraph([text("see ("), link(url, [text(url)]), text(")")]),
+          paragraph([text("<"), link(url, [text(url)]), text(">")]),
+        ])
+      );
     });
 
     it("preserves single newlines inside a block", () => {
@@ -66,14 +53,10 @@ describe("XFormatConverter", () => {
       expect(converter.fromAst(ast)).toBe("bold and italic");
     });
 
-    it("renders links as label (url)", () => {
-      const ast = parseMarkdown("[docs](https://chat-sdk.dev)");
-      expect(converter.fromAst(ast)).toBe("docs (https://chat-sdk.dev)");
-    });
-
-    it("renders bare links as the url only", () => {
-      const ast = parseMarkdown("<https://chat-sdk.dev>");
-      expect(converter.fromAst(ast)).toBe("https://chat-sdk.dev");
+    it("keeps thematic breaks between quoted paragraphs", () => {
+      expect(converter.fromMarkdown("> a\n>\n> ---\n>\n> b")).toBe(
+        "a\n\n---\n\nb"
+      );
     });
 
     it("renders unordered lists with bullets", () => {
@@ -105,55 +88,6 @@ describe("XFormatConverter", () => {
       expect(converter.fromAst(parseMarkdown("a\n\n```\n  \n\n```\n\nb"))).toBe(
         "a\n\nb"
       );
-    });
-
-    it("renders images as alt (url)", () => {
-      const ast = parseMarkdown(
-        "See ![chart](https://chat-sdk.dev/a.png) here"
-      );
-      expect(converter.fromAst(ast)).toBe(
-        "See chart (https://chat-sdk.dev/a.png) here"
-      );
-    });
-
-    it("renders images without alt text as the url only", () => {
-      const ast = parseMarkdown("![](https://chat-sdk.dev/a.png)");
-      expect(converter.fromAst(ast)).toBe("https://chat-sdk.dev/a.png");
-    });
-
-    it("renders a linked image as its alt text and the link url", () => {
-      const ast = parseMarkdown(
-        "[![chart](https://chat-sdk.dev/a.png)](https://chat-sdk.dev)"
-      );
-      expect(converter.fromAst(ast)).toBe("chart (https://chat-sdk.dev)");
-      const noAlt = parseMarkdown(
-        "[![](https://chat-sdk.dev/a.png)](https://chat-sdk.dev)"
-      );
-      expect(converter.fromAst(noAlt)).toBe("https://chat-sdk.dev");
-      const nested = parseMarkdown(
-        "[**![chart](https://chat-sdk.dev/a.png)**](https://chat-sdk.dev)"
-      );
-      expect(converter.fromAst(nested)).toBe("chart (https://chat-sdk.dev)");
-    });
-
-    it("renders reference images as their alt text", () => {
-      const withAlt = paragraph([
-        text("See "),
-        {
-          type: "imageReference",
-          identifier: "a",
-          referenceType: "full",
-          alt: "chart",
-        },
-        text(" here"),
-      ]);
-      expect(converter.fromAst(root([withAlt]))).toBe("See chart here");
-      const withoutAlt = paragraph([
-        text("a"),
-        { type: "imageReference", identifier: "a", referenceType: "full" },
-        text("b"),
-      ]);
-      expect(converter.fromAst(root([withoutAlt]))).toBe("ab");
     });
 
     it("skips top-level blocks that render to nothing", () => {
@@ -219,66 +153,7 @@ describe("XFormatConverter", () => {
     });
 
     it("keeps single paragraph quotes and their line breaks", () => {
-      expect(converter.fromAst(parseMarkdown("> Just one."))).toBe("Just one.");
       expect(converter.fromAst(parseMarkdown("> one\n> two"))).toBe("one\ntwo");
-    });
-
-    it("drops empty quotes and quote children that render to nothing", () => {
-      expect(converter.fromAst(parseMarkdown(">"))).toBe("");
-      const ast = parseMarkdown("> [a]: https://chat-sdk.dev\n>\n> Text.");
-      expect(converter.fromAst(ast)).toBe("Text.");
-      expect(
-        converter.fromAst(parseMarkdown("> [a]: https://chat-sdk.dev"))
-      ).toBe("");
-    });
-
-    it("keeps inline children of a quote on one line", () => {
-      const ast = root([
-        blockquote([text("Hello "), strong([text("world")]), text("!")]),
-      ]);
-      expect(converter.fromAst(ast)).toBe("Hello world!");
-    });
-
-    it.each<[string, Content, string]>([
-      ["text", text("a"), "aa"],
-      ["emphasis", emphasis([text("a")]), "aa"],
-      ["strong", strong([text("a")]), "aa"],
-      ["delete", strikethrough([text("a")]), "aa"],
-      ["inlineCode", inlineCode("a"), "aa"],
-      [
-        "link",
-        link("https://chat-sdk.dev", [text("docs")]),
-        "docs (https://chat-sdk.dev)docs (https://chat-sdk.dev)",
-      ],
-      [
-        "linkReference",
-        {
-          type: "linkReference",
-          identifier: "a",
-          referenceType: "full",
-          children: [{ type: "text", value: "a" }],
-        },
-        "aa",
-      ],
-      [
-        "image",
-        { type: "image", url: "https://chat-sdk.dev/a.png", alt: "a" },
-        "a (https://chat-sdk.dev/a.png)a (https://chat-sdk.dev/a.png)",
-      ],
-      [
-        "imageReference",
-        {
-          type: "imageReference",
-          identifier: "a",
-          referenceType: "full",
-          alt: "a",
-        },
-        "aa",
-      ],
-    ])("joins %s children of a quote with nothing between them", (_type, node, expected) => {
-      expect(converter.fromAst(root([blockquote([node, node])]))).toBe(
-        expected
-      );
     });
 
     it("keeps a quoted image", () => {
@@ -357,10 +232,6 @@ describe("XFormatConverter", () => {
   });
 
   describe("renderPostable", () => {
-    it("passes strings through untouched", () => {
-      expect(converter.renderPostable("raw *text*")).toBe("raw *text*");
-    });
-
     it("flattens markdown input", () => {
       expect(converter.renderPostable({ markdown: "**hi** there" })).toBe(
         "hi there"

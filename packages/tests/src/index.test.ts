@@ -1,4 +1,4 @@
-import { Card, type QueueEntry } from "chat";
+import { Card } from "chat";
 import { describe, expect, it, vi } from "vitest";
 import {
   createMockAdapter,
@@ -6,6 +6,7 @@ import {
   createMockLogger,
   createMockState,
   createTestMessage,
+  createTestQueueEntry,
 } from "./factories";
 import { type ChatHandler, matchers } from "./matchers";
 
@@ -13,14 +14,8 @@ expect.extend(matchers);
 
 const HELLO_WORLD = /world/;
 const CHANNEL = /channel/;
-
-function queueEntry(id: string): QueueEntry {
-  return {
-    message: createTestMessage(id, "queued"),
-    enqueuedAt: 0,
-    expiresAt: Number.MAX_SAFE_INTEGER,
-  };
-}
+const STICKY_HELLO = /hello/y;
+const GLOBAL_HELLO = /hello/g;
 
 describe("createMockState", () => {
   it("supports get/set/delete round-trip via the cache", async () => {
@@ -71,8 +66,8 @@ describe("createMockState", () => {
 
   it("enqueue/dequeue is FIFO", async () => {
     const state = createMockState();
-    await state.enqueue("t1", queueEntry("1"), 10);
-    await state.enqueue("t1", queueEntry("2"), 10);
+    await state.enqueue("t1", createTestQueueEntry("1", "t1"), 10);
+    await state.enqueue("t1", createTestQueueEntry("2", "t1"), 10);
     expect(await state.queueDepth("t1")).toBe(2);
     expect((await state.dequeue("t1"))?.message.id).toBe("1");
     expect((await state.dequeue("t1"))?.message.id).toBe("2");
@@ -81,9 +76,11 @@ describe("createMockState", () => {
 
   it("enqueue drops the oldest entries past maxSize", async () => {
     const state = createMockState();
-    await state.enqueue("t1", queueEntry("1"), 2);
-    await state.enqueue("t1", queueEntry("2"), 2);
-    expect(await state.enqueue("t1", queueEntry("3"), 2)).toBe(2);
+    await state.enqueue("t1", createTestQueueEntry("1", "t1"), 2);
+    await state.enqueue("t1", createTestQueueEntry("2", "t1"), 2);
+    expect(await state.enqueue("t1", createTestQueueEntry("3", "t1"), 2)).toBe(
+      2
+    );
     expect((await state.dequeue("t1"))?.message.id).toBe("2");
   });
 });
@@ -219,14 +216,19 @@ describe("matcher: toHaveDispatched", () => {
   });
 
   it("recognizes every process* handler on the mock chat instance", () => {
-    const chat = createMockChatInstance();
-    const handlers = Object.keys(chat).filter((key) =>
-      key.startsWith("process")
+    const handlers = Object.keys(createMockChatInstance()).filter(
+      (key): key is ChatHandler => key.startsWith("process")
     );
-    expect(handlers.length).toBeGreaterThan(0);
+    expect(handlers).toContain("processMessage");
+    expect(handlers).toContain("processReaction");
     for (const handler of handlers) {
-      (chat as unknown as Record<string, () => unknown>)[handler]();
-      expect(chat).toHaveDispatched(handler as ChatHandler);
+      const chat = createMockChatInstance();
+      const other =
+        handler === "processMessage" ? "processReaction" : "processMessage";
+      const dispatch = chat[handler] as () => void;
+      dispatch();
+      expect(chat).toHaveDispatched(handler);
+      expect(chat).not.toHaveDispatched(other);
     }
   });
 });
@@ -247,6 +249,7 @@ describe("matcher: toHaveEdited", () => {
     await adapter.editMessage("slack:C1:t1", "msg-1", "updated");
     expect(adapter).toHaveEdited("slack:C1:t1", "msg-1");
     expect(adapter).toHaveEdited("slack:C1:t1", "msg-1", "updated");
+    expect(adapter).not.toHaveEdited("slack:C1:other", "msg-1");
     expect(adapter).not.toHaveEdited("slack:C1:t1", "msg-2");
     expect(adapter).not.toHaveEdited("slack:C1:t1", "msg-1", "different");
   });
@@ -291,8 +294,14 @@ describe("matcher: toHaveReactedWith", () => {
 
   it("scopes to the named thread + message", async () => {
     const adapter = createMockAdapter("slack");
-    await adapter.addReaction("slack:C1:other", "msg-1", "thumbsup");
-    expect(adapter).not.toHaveReactedWith("slack:C1:t1", "msg-1", "thumbsup");
+    await adapter.addReaction("slack:C1:t1", "msg-1", "thumbsup");
+    expect(adapter).toHaveReactedWith("slack:C1:t1", "msg-1", "thumbsup");
+    expect(adapter).not.toHaveReactedWith(
+      "slack:C1:other",
+      "msg-1",
+      "thumbsup"
+    );
+    expect(adapter).not.toHaveReactedWith("slack:C1:t1", "msg-2", "thumbsup");
   });
 });
 
@@ -315,5 +324,65 @@ describe("matcher: toHavePostedToChannel", () => {
     expect(adapter).toHavePostedToChannel("slack:C1");
     expect(adapter).toHavePostedToChannel("slack:C1", CHANNEL);
     expect(adapter).not.toHavePostedToChannel("slack:C2");
+  });
+});
+
+describe("message text matchers", () => {
+  it.each(["g", "y"])("preserves lastIndex for /hello/%s", async (flags) => {
+    const adapter = createMockAdapter();
+    const pattern = new RegExp("hello", flags);
+    await adapter.postMessage("t1", "hello");
+    await adapter.postMessage("t2", "goodbye");
+    await adapter.editMessage("t1", "m1", { markdown: "hello again" });
+    await adapter.postChannelMessage?.("c1", { raw: "hello channel" });
+
+    expect(adapter).toHavePosted("t1", pattern);
+    expect(adapter).toHavePosted("t1", pattern);
+    pattern.lastIndex = 2;
+    expect(adapter).toHaveEdited("t1", "m1", pattern);
+    expect(adapter).toHavePostedToChannel("c1", pattern);
+    expect(adapter).not.toHavePosted("t2", pattern);
+    expect(pattern.lastIndex).toBe(2);
+  });
+
+  it("keeps sticky matches anchored to the start of each message", async () => {
+    const adapter = createMockAdapter();
+    await adapter.postMessage("t1", "say hello");
+    expect(adapter).not.toHavePosted("t1", STICKY_HELLO);
+    expect(adapter).toHavePosted("t1", GLOBAL_HELLO);
+  });
+
+  it("reports the text of posts to the requested thread only", async () => {
+    const adapter = createMockAdapter();
+    await adapter.postMessage("t1", "first reply");
+    await adapter.postMessage("t2", "unrelated reply");
+    await adapter.postMessage("t1", { markdown: "second **reply**" });
+
+    const check = () => expect(adapter).toHavePosted("t1", "missing");
+    expect(check).toThrow("first reply");
+    expect(check).toThrow("second **reply**");
+    expect(check).not.toThrow("unrelated reply");
+  });
+
+  it("reports only edits to the requested message", async () => {
+    const adapter = createMockAdapter();
+    await adapter.editMessage("t1", "m1", { raw: "corrected text" });
+    await adapter.editMessage("t1", "m2", "other edit");
+
+    const check = () => expect(adapter).toHaveEdited("t1", "m1", "missing");
+    expect(check).toThrow("corrected text");
+    expect(check).not.toThrow("other edit");
+  });
+
+  it("reports channel fallback text without dumping card contents", async () => {
+    const adapter = createMockAdapter();
+    await adapter.postChannelMessage?.("c1", {
+      card: Card({ title: "unrelated title" }),
+      fallbackText: "card preview",
+    });
+
+    const check = () => expect(adapter).toHavePostedToChannel("c1", "missing");
+    expect(check).toThrow("card preview");
+    expect(check).not.toThrow("unrelated title");
   });
 });

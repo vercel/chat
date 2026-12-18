@@ -9,6 +9,7 @@ import {
   createEmojiConverter,
   mapButtonStyle,
   cardToFallbackText as sharedCardToFallbackText,
+  ValidationError,
 } from "@chat-adapter/shared";
 import type {
   ActionsElement,
@@ -283,6 +284,24 @@ function convertActionsToBlock(element: ActionsElement): SlackBlock {
   };
 }
 
+const MAX_VISIBLE_TO_USER_IDS = 10;
+
+function resolveVisibleToUserIds(
+  visibleTo: string[] | undefined
+): string[] | undefined {
+  if (!visibleTo?.length) {
+    return undefined;
+  }
+  const unique = [...new Set(visibleTo)];
+  if (unique.length > MAX_VISIBLE_TO_USER_IDS) {
+    throw new ValidationError(
+      "slack",
+      `Slack supports at most ${MAX_VISIBLE_TO_USER_IDS} unique user IDs in button visibleTo (got ${unique.length})`
+    );
+  }
+  return unique;
+}
+
 function convertButtonToElement(button: ButtonElement): SlackButtonElement {
   const element: SlackButtonElement = {
     type: "button",
@@ -306,8 +325,9 @@ function convertButtonToElement(button: ButtonElement): SlackButtonElement {
     element.style = style as "primary" | "danger";
   }
 
-  if (button.visibleTo?.length) {
-    element.visible_to_user_ids = button.visibleTo;
+  const visibleTo = resolveVisibleToUserIds(button.visibleTo);
+  if (visibleTo) {
+    element.visible_to_user_ids = visibleTo;
   }
 
   return element;
@@ -335,8 +355,9 @@ function convertLinkButtonToElement(
     element.style = style as "primary" | "danger";
   }
 
-  if (button.visibleTo?.length) {
-    element.visible_to_user_ids = button.visibleTo;
+  const visibleTo = resolveVisibleToUserIds(button.visibleTo);
+  if (visibleTo) {
+    element.visible_to_user_ids = visibleTo;
   }
 
   return element;

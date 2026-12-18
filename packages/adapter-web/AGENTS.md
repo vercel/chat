@@ -44,15 +44,18 @@ packages/adapter-web/
 │   ├── index.ts             # createWebAdapter factory + public types
 │   ├── adapter.ts           # WebAdapter class implementation
 │   ├── als.ts               # AsyncLocalStorage scope for the active request
+│   ├── client-action.ts     # sendWebAction helper for framework entries
 │   ├── protocol.ts          # ai-sdk and ag-ui wire protocols + SSE response
 │   ├── format-converter.ts  # WebFormatConverter (mdast ↔ markdown)
+│   ├── ui-message.ts        # WebUIMessage type for framework entries
 │   ├── index.test.ts
-│   ├── types.ts             # WebUser, request shape, postable types
-│   └── react/
-│       └── index.ts         # useChat wrapper for the React entry point
+│   ├── types.ts             # WebUser, request shape, data-part & action types
+│   ├── react/index.ts       # useChat + sendAction + sendWebAction for React
+│   ├── vue/index.ts         # useChat + sendAction + sendWebAction for Vue
+│   └── svelte/index.ts      # useChat + sendAction + sendWebAction for Svelte
 ├── package.json
 ├── tsconfig.json
-├── tsup.config.ts           # builds two entry points (server + react)
+├── tsup.config.ts           # builds four entry points (server + react/vue/svelte)
 ├── vitest.config.ts
 └── README.md
 ```
@@ -94,19 +97,25 @@ Server entry (`@chat-adapter/web` → `src/index.ts`):
   `removeReaction`, `startTyping`, `fetchThread`, `fetchMessages`,
   `fetchSingleMessage`, `openDM`, `encodeThreadId`, `decodeThreadId`,
   `isDM`.
-- Configuration: `WebAdapterConfig` (alias `WebAdapterOptions`),
-  `WebUser`, `WebThreadIdData`, `WebProtocolName`.
+- Configuration and data/action types: `WebAdapterConfig` (alias
+  `WebAdapterOptions`), `WebUser`, `WebThreadIdData`, `WebProtocolName`,
+  `WebDataParts`, `WebCardData`, `WebTaskData`, `WebPlanData`,
+  `WebActionInput`, `WebActionRequest`.
 - Raw message type: `WebMessage` / `WebMessagePart` (`message.raw`).
   Part fields other than `type` are `unknown`. With `"ai-sdk"` the
   shape matches the AI SDK `UIMessage`, so handlers can cast with
   `message.raw as UIMessage`.
 - `WebFormatConverter`.
 
-React entry (`@chat-adapter/web/react` → `src/react/index.ts`):
+Framework entries (`@chat-adapter/web/react`, `/vue`, `/svelte`):
 
-- `useChat(options)` — wraps `@ai-sdk/react`'s `useChat` with a
-  `DefaultChatTransport` preconfigured to talk to the Web adapter
-  endpoint.
+- `useChat(options)` — wraps the framework's AI SDK `useChat` / `Chat`
+  with a `DefaultChatTransport` pointed at `/api/chat` and adds
+  `sendAction` and reactive `isActionPending` (returning
+  `WebUseChatHelpers` in React and `WebChat` in Vue/Svelte). Serializes
+  `sendAction` against `sendMessage` and `regenerate`.
+- `sendWebAction`, `SendWebActionParams`, `WebSendActionOptions`,
+  `WebActionInput`, `WebUIMessage`.
 
 ## Thread ID format
 
@@ -220,11 +229,33 @@ returns a `raw` message listing the parts it wrote. Core doesn't
 persist `raw` for sent messages, so `thread.messages` holds only their
 text.
 
+`postMessage` and `editMessage` emit `data-card` events
+(`WebCardData = CardElement`) when passed a `CardElement` or
+`{ card, fallbackText }`, keyed by the posted `messageId` so in-request
+`editMessage` replaces the card in place (`editMessage` rejects non-card
+edits with `NotImplementedError`). Before emitting, `sanitizeCardForUser`
+filters `visibleTo` buttons for the resolved `user.id`, drops empty
+`Actions` rows left behind, and strips `visibleTo` and raw `callbackUrl`
+fields. `persistCardControls` stores the card's enabled button actions,
+select options, and input IDs in the state adapter under
+`web:card-actions:{threadId}:{userId}:{messageId}` (7-day TTL, cleared
+when an edited card has no controls).
+
+`handleWebhook` also accepts `{ type: "action", conversationId,
+messageId, actionId, value?, values?, runId? }` requests with
+`Content-Type: application/json`, authenticated by `getUser` and verified
+against the stored card controls before routing to `chat.processAction`
+inside an SSE response. `als.ts` tracks `threadId`, `closed`, and
+`closeOpenPart` so writes to mismatched threads or after request closure
+throw, and cards posted mid-stream close any open text/reasoning part.
+
 `"ai-sdk"` sends these events unchanged as UI message stream chunks.
 `"ag-ui"` sends reasoning as `REASONING_*` events and data events as
-`CUSTOM` events named `task` and `plan`. `WebUIMessage` needs the `ai`
-types, so it lives in `ui-message.ts` and is exported only from the
-framework entries.
+`CUSTOM` events named `task`, `plan`, and `card` (with `{ id, card }` as
+`value` for cards). `WebUIMessage` (`ui-message.ts`) and `sendWebAction`
+(`client-action.ts`) need the `ai` types, so they live outside the server
+entry and are exported only from the framework entries (`react`, `vue`,
+`svelte`).
 
 ## Format conversion
 
@@ -278,10 +309,10 @@ there's nothing magical in the wrapper.
 
 ## Web quirks worth remembering
 
-- **No platform side.** Many adapter behaviours (reactions, edit /
-  delete, file uploads, modals) are no-ops because the browser
-  renderer doesn't need them. The contract methods exist but throw
-  `NotImplementedError` for the unsupported ones.
+- **No platform side.** Several adapter behaviors (reactions, delete,
+  file uploads, modals) throw `NotImplementedError`, and `postMessage` /
+  `editMessage` work only while an HTTP request to `handleWebhook` is
+  active.
 - **Aborts on unmount.** When the user navigates away, the browser
   closes the SSE connection. The adapter forwards that as
   `request.signal.abort()`; handlers must stop work promptly.
@@ -290,9 +321,11 @@ there's nothing magical in the wrapper.
   scoped.
 - **No webhook signature**, no platform secret. `getUser` is
   everything.
-- **Text-only formatting.** Cards, modals, and reactions are not
-  exposed in the v1 protocol — the browser handles all rich UI
-  itself via `ai-elements` or custom React.
+- **Cards as `data-card`.** Cards stream as `data-card` parts carrying
+  the `CardElement` (`CUSTOM` `"card"` events on `"ag-ui"`), and
+  framework helpers expose `sendAction` to route button clicks and
+  input values back to `bot.onAction`. Modals and reactions remain
+  unsupported.
 
 ## Testing approach
 

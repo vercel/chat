@@ -217,6 +217,8 @@ Column-level grants are supported for `SELECT`, `INSERT`, and `UPDATE`: the prob
 
 ## Locking considerations
 
+`acquireLock()` and `extendLock()` use the PostgreSQL clock to set the expiration stored in the database. The returned lock's `expiresAt` uses the application clock so the SDK can check its renewal deadline locally.
+
 The Redis state adapters use atomic `SET NX PX` for lock acquisition, which is a single atomic operation. The PostgreSQL adapter uses `INSERT ... ON CONFLICT DO UPDATE WHERE expires_at <= now()`, which relies on Postgres row-level locking. This is safe for most workloads but under extreme contention (many processes competing for the same lock simultaneously) may behave slightly differently than Redis. For high-contention distributed locking, prefer the Redis adapter.
 
 ## Expired row cleanup

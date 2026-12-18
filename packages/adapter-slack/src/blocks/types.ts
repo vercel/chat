@@ -55,6 +55,7 @@ export interface SlackButtonElement {
   style?: SlackButtonStyle;
   type: "button";
   value?: string;
+  visibleTo?: string[];
 }
 
 export interface SlackLinkButtonElement {
@@ -63,6 +64,7 @@ export interface SlackLinkButtonElement {
   style?: SlackButtonStyle;
   type: "link-button";
   url: string;
+  visibleTo?: string[];
 }
 
 export interface SlackSelectOptionElement {

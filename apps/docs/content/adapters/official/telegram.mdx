@@ -285,6 +285,8 @@ Plain strings, raw messages, cards, and media captions retain their existing lig
 
 MarkdownV2 fallback messages and captions that fit the length limit ship exactly as rendered, including backticks and other special characters inside link destinations. When a length limit cuts through a link, code span, or underline, the incomplete entity is removed before the ellipsis.
 
+If Telegram can't parse MarkdownV2, the adapter retries in plain text. For `{ markdown }` and `{ ast }` messages, the retry keeps link and image URLs. For example, `See [the docs](https://example.com/docs)` becomes `See the docs (https://example.com/docs)`. Bare URLs appear only once.
+
 Pass `{ raw: "..." }` only if you need to ship a fully pre-escaped MarkdownV2 string.
 
 ## Long messages

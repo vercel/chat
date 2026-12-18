@@ -7,6 +7,7 @@
 ```txt
 packages/create-chat-sdk/
 ├── src/
+│   ├── frameworks.ts
 │   ├── index.ts
 │   ├── cli/
 │   │   ├── program.ts
@@ -19,9 +20,11 @@ packages/create-chat-sdk/
 │   │   ├── bot.ts
 │   │   ├── env-example.ts
 │   │   ├── next-config.ts
+│   │   ├── nuxt.ts
 │   │   ├── package-json.ts
 │   │   ├── readme.ts
-│   │   └── routes.ts
+│   │   ├── routes.ts
+│   │   └── tanstack-start.ts
 │   ├── prompts/
 │   │   ├── flow.ts
 │   │   └── validate.ts
@@ -34,16 +37,19 @@ packages/create-chat-sdk/
 ├── docs/
 │   └── create-chat-sdk.mdx
 ├── _template/
-│   ├── src/app/api/webhooks/[platform]/route.ts
 │   ├── .agents/skills/chat-sdk/SKILL.md
 │   ├── AGENTS.md
 │   ├── README.md
-│   ├── .env.example
-│   ├── .gitignore
-│   ├── next-env.d.ts
-│   ├── next.config.ts
-│   ├── package.json
-│   └── tsconfig.json
+│   └── .env.example
+├── _frameworks/
+│   ├── nextjs/
+│   │   └── src/app/api/webhooks/[platform]/route.ts
+│   ├── nuxt/
+│   │   └── server/api/webhooks/[platform].ts
+│   └── tanstack-start/
+│       ├── src/router.ts
+│       ├── src/routes/__root.ts
+│       └── src/routes/api/webhooks/$platform.ts
 ├── README.md
 ├── ARCHITECTURE.md
 ├── tsup.config.ts
@@ -69,13 +75,13 @@ index.ts ──► cli/program.ts
                 ▼
            scaffold/run.ts
                 │
-                ├── copy _template/
+                ├── copy _template/ and _frameworks/<framework>/
                 ├── generators/bot.ts
                 ├── generators/env-example.ts
                 ├── generators/package-json.ts
-                ├── generators/next-config.ts
+                ├── frameworks.ts → framework config and optional routes
                 ├── generators/readme.ts
-                └── generators/routes.ts
+                └── generators/routes.ts → auth stub and cron schedule
 ```
 
 ## Catalog boundary
@@ -86,12 +92,13 @@ index.ts ──► cli/program.ts
 - package name
 - display metadata
 - env specs
+- `vercelConnect` metadata, including the helper, connector UID variable, and webhook delivery mode
 - peer dependencies
 - `factoryExport`
 
 `create-chat-sdk` owns scaffold policy in `CLI_SCAFFOLD_SPEC`:
 
-- factory invocation shape
+- factory invocation shape and extra options to emit after the Connect helper, such as Resend's `fromAddress`
 - extra dependencies
 - Next.js `serverExternalPackages`
 - state adapter prompt hints
@@ -100,7 +107,15 @@ The scaffold spec is declared with `satisfies Record<AdapterSlug, CliScaffoldSpe
 
 ## Template model
 
-The generated app is a webhook-only Next.js API app. The template intentionally does not include pages, layouts, or client UI. `src/lib/bot.ts`, `.env.example`, `next.config.ts`, `README.md`, and optional Web adapter route files are generated from the selected adapters.
+`frameworkOptions` in `src/types.ts` supplies both the `--framework` choices and the interactive prompt. `prompts/flow.ts` defaults to Next.js. Each framework template includes a webhook handler, a package manifest, TypeScript configuration, and a `gitignore` file that the CLI renames to `.gitignore`.
+
+`src/frameworks.ts` maps each framework to its file paths, local environment filename, and generators for the framework configuration and optional routes. All frameworks share the same logic for selecting adapters, dependencies, environment variables, and cron jobs.
+
+The TanStack Start template uses `@tanstack/react-start` with Vite and Nitro. It includes the required router (`src/router.ts`) and root route (`src/routes/__root.ts`) without a client UI. `src/routes/api/webhooks/$platform.ts` registers the same handler for `GET` and `POST`. The `typecheck` script generates the route tree before running TypeScript, so it works before the first build. The bot calls `shutdown()` when Nitro closes to release persistent state connections.
+
+Nuxt and TanStack Start pass the original Web `Request` to the adapter without reading the body first. Nuxt reads it from `event.req`, and TanStack Start receives it as `request` in the server route handler. Both pass Vercel's `waitUntil` to the SDK so the function can finish background work after acknowledging a webhook.
+
+On `--force` reruns, the CLI removes optional files only if it recorded them in `.chat-sdk.json` and the new selection no longer needs them. Choose a new directory to switch frameworks.
 
 ## Testing
 
@@ -108,5 +123,6 @@ Tests use Vitest with v8 coverage and enforce 100% line, branch, function, and s
 
 - `catalog/selection.test.ts` verifies slug resolution and scaffold-spec coverage.
 - `generators/generators.test.ts` verifies code generation for every catalog adapter.
-- `cli/e2e.test.ts` scaffolds every catalog adapter through the real CLI path.
+- `cli/e2e.test.ts` scaffolds every supported catalog adapter across all three frameworks.
+- `cli/server-routes.test.ts` executes the generated Nuxt and TanStack Start route handlers with test adapters.
 - `scaffold/run.test.ts` uses real temp directories and verifies spinner cleanup on failures.

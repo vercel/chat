@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working in this repository. For PR workflow, signed commits, and changeset rules, see [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md).
+Guidance for coding agents working in this repository. All contributions must follow [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md), which defines the requirements for issues, pull requests, signed commits, DCO sign-off, and changesets.
 
 ## Commands
 
@@ -76,7 +76,7 @@ When editing a specific package, read its **AGENTS.md** if present (most adapter
 ## Working on adapters and state packages
 
 - Run `pnpm konsistent` after changing public exports; conventions are documented in [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md#package-conventions).
-- `sample-messages.md` in adapter packages holds real webhook payloads — extend it when fixing parsers or adding event support.
+- When fixing a parser or adding an event, cover it with a regression test that reads a representative payload directly. Reuse an existing fixture or save sanitized JSON or a raw request body in the adapter's `fixtures/` directory. Remove credentials and replace identifying data before committing. Don't duplicate fixtures in Markdown.
 - Adapter factory/config naming: `create${Name}Adapter`, `${Name}Adapter`, `${Name}AdapterConfig` (see konsistent config for `gchat` → `GoogleChat` etc.).
 
 ## Testing
@@ -85,7 +85,7 @@ When editing a specific package, read its **AGENTS.md** if present (most adapter
 
 - `createMockAdapter(name)`, `createMockState()`, `createTestMessage()`, `mockLogger`
 
-For production-traffic replay tests, see [packages/integration-tests/fixtures/replay/README.md](packages/integration-tests/fixtures/replay/README.md). Recordings export via `pnpm recording:list` / `pnpm recording:export <session-id>` from `examples/nextjs-chat`.
+For production-traffic replay tests, see [packages/integration-tests/fixtures/replay/README.md](packages/integration-tests/fixtures/replay/README.md).
 
 ## Docs and releases
 

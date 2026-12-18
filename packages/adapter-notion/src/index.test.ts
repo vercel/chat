@@ -3,15 +3,18 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  markdownFallbackCases,
   threadIdContract,
+  unsupportedMessageContract,
 } from "@chat-adapter/tests";
-import { Chat, type Message, parseMarkdown } from "chat";
+import { Chat, type Message, NotImplementedError, parseMarkdown } from "chat";
 import { createChatTools } from "chat/ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createNotionAdapter,
   type NotionAdapter,
   type NotionComment,
+  type NotionThreadId,
   type NotionWebhookEvent,
 } from "./index";
 import {
@@ -29,7 +32,6 @@ const BOT_USER_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 const PERSON_USER_ID = "cccccccc-cccc-cccc-cccc-cccccccccccc";
 const VERIFICATION_TOKEN = "secret_test_verification_token";
 const TOKEN = "ntn_test_token";
-const REACTIONS_ERROR = /reactions/;
 const EDIT_PERMISSION_ERROR = /edit this comment/;
 const DELETE_PERMISSION_ERROR = /delete this comment/;
 const FILE_UPLOAD_SEND_ID_RE = /file_uploads\/([^/]+)\/send/;
@@ -251,7 +253,7 @@ describe("token resolver initialization", () => {
   });
 });
 
-threadIdContract({
+threadIdContract<NotionThreadId>({
   name: "notion",
   encode: (d) => createTestAdapter().encodeThreadId(d),
   decode: (id) => createTestAdapter().decodeThreadId(id),
@@ -272,6 +274,20 @@ threadIdContract({
       encoded: `notion:${PAGE_ID}:block:dddddddd-dddd-dddd-dddd-dddddddddddd`,
     },
   ],
+  invalidIds: [
+    ["notion:not-a-uuid", ValidationError],
+    ["slack:C123", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => createTestAdapter().channelIdFromThreadId(id),
+    cases: [
+      [
+        `notion:${PAGE_ID}:block:dddddddd-dddd-dddd-dddd-dddddddddddd`,
+        `notion:${PAGE_ID}`,
+      ],
+      [`notion:${PAGE_ID}:${DISCUSSION_ID}`, `notion:${PAGE_ID}`],
+    ],
+  },
 });
 
 describe("UUID normalization", () => {
@@ -281,14 +297,6 @@ describe("UUID normalization", () => {
     expect(adapter.decodeThreadId(`notion:${compact}`)).toEqual({
       pageId: PAGE_ID,
     });
-  });
-
-  it("rejects malformed thread IDs", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("notion:not-a-uuid")).toThrow(
-      ValidationError
-    );
-    expect(() => adapter.decodeThreadId("slack:C123")).toThrow(ValidationError);
   });
 
   it("prefers discussionId over blockId when encoding", () => {
@@ -301,14 +309,6 @@ describe("UUID normalization", () => {
         blockId,
       })
     ).toBe(`notion:${PAGE_ID}:${DISCUSSION_ID}`);
-  });
-
-  it("channelIdFromThreadId ignores block segment", () => {
-    const adapter = createTestAdapter();
-    const blockId = "dddddddd-dddd-dddd-dddd-dddddddddddd";
-    expect(
-      adapter.channelIdFromThreadId(`notion:${PAGE_ID}:block:${blockId}`)
-    ).toBe(`notion:${PAGE_ID}`);
   });
 });
 
@@ -835,23 +835,23 @@ describe("mentionMode", () => {
   });
 });
 
-describe("unsupported operations", () => {
-  it("addReaction / removeReaction throw NotImplementedError", async () => {
-    const adapter = createTestAdapter();
-    await expect(
-      adapter.addReaction(`notion:${PAGE_ID}`, COMMENT_ID, "👍")
-    ).rejects.toThrow(REACTIONS_ERROR);
-    await expect(
-      adapter.removeReaction(`notion:${PAGE_ID}`, COMMENT_ID, "👍")
-    ).rejects.toThrow(REACTIONS_ERROR);
-  });
+unsupportedMessageContract({
+  name: "notion",
+  createAdapter: createTestAdapter,
+  threadId: `notion:${PAGE_ID}`,
+  messageId: COMMENT_ID,
+  error: NotImplementedError,
+  reasons: {
+    addReaction: "does not support reactions on comments",
+    removeReaction: "does not support reactions on comments",
+  },
+});
 
-  it("startTyping is a no-op", async () => {
-    const adapter = createTestAdapter();
-    await expect(
-      adapter.startTyping(`notion:${PAGE_ID}`)
-    ).resolves.toBeUndefined();
-  });
+it("startTyping is a no-op", async () => {
+  const adapter = createTestAdapter();
+  await expect(
+    adapter.startTyping(`notion:${PAGE_ID}`)
+  ).resolves.toBeUndefined();
 });
 
 describe.each([
@@ -2694,6 +2694,23 @@ describe("fetchMessages", () => {
     expect(result.nextCursor).toBe("cursor-2");
   });
 
+  it("omits a partial oldest-first page for a single native page read", async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        object: "list",
+        results: [fixtureComment({ id: "old", discussion_id: DISCUSSION_ID })],
+        next_cursor: "cursor-2",
+        has_more: true,
+      })
+    );
+    const result = await createTestAdapter().fetchMessages(
+      `notion:${PAGE_ID}:${DISCUSSION_ID}`,
+      { limit: 8, singleNativePage: true }
+    );
+    expect(result.messages).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("backward direction returns newest comments when multiple on one page", async () => {
     fetchMock.mockResolvedValue(
       Response.json({
@@ -3027,22 +3044,12 @@ describe("inbound markdown parsing", () => {
     );
   });
 
-  it.each([
-    ["unmatched emphasis markers", "*a".repeat(8192)],
-    ["deeply nested blockquotes", ">".repeat(6000)],
-    ["a footnote opening 40 nested lists", `[^a]: ${"- ".repeat(40)}a`],
-    ["65 www. autolinks in one word", "www.example.com/".repeat(65)],
-  ])("keeps a comment with %s as one text node", async (_name, body) => {
+  it.each(
+    Object.values(markdownFallbackCases)
+  )("keeps a comment with %s as one text node", async (_name, body) => {
     const { status, message } = await dispatchComment([span(body)]);
 
     expect(status).toBe(200);
-    expect(message?.text).toBe(body);
-    expect(message?.formatted).toStrictEqual({
-      type: "root",
-      children: [
-        { type: "paragraph", children: [{ type: "text", value: body }] },
-      ],
-    });
-    expect(() => JSON.stringify(message?.formatted)).not.toThrow();
+    expect(message).toBeMarkdownFallback(body);
   });
 });

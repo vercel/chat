@@ -64,6 +64,17 @@ describe("truncateWithEllipsis", () => {
   it("cuts long text and ends with an ellipsis", () => {
     expect(truncateWithEllipsis("hello world", 6)).toBe("hello\u2026");
   });
+
+  it("keeps a surrogate pair only when both halves fit before the ellipsis", () => {
+    expect(truncateWithEllipsis("A🚀BC", 3)).toBe("A…");
+    expect(truncateWithEllipsis("A🚀BC", 4)).toBe("A🚀…");
+  });
+
+  it("reserves space for the ellipsis only when it fits", () => {
+    expect(truncateWithEllipsis("abc", -1)).toBe("");
+    expect(truncateWithEllipsis("abc", 0)).toBe("");
+    expect(truncateWithEllipsis("abc", 1)).toBe("…");
+  });
 });
 
 describe("createEmojiConverter", () => {
@@ -76,18 +87,12 @@ describe("createEmojiConverter", () => {
 
   it("creates a Teams emoji converter", () => {
     const convert = createEmojiConverter("teams");
-    // Teams uses Unicode emoji
-    const result = convert("{{emoji:wave}} Hello");
-    expect(result).toContain("Hello");
-    expect(result).not.toContain("{{emoji:");
+    expect(convert("{{emoji:wave}} Hello")).toBe("👋 Hello");
   });
 
   it("creates a GChat emoji converter", () => {
     const convert = createEmojiConverter("gchat");
-    // GChat uses Unicode emoji
-    const result = convert("{{emoji:wave}} Hello");
-    expect(result).toContain("Hello");
-    expect(result).not.toContain("{{emoji:");
+    expect(convert("{{emoji:wave}} Hello")).toBe("👋 Hello");
   });
 
   it("returns text unchanged when no emoji placeholders", () => {
@@ -329,6 +334,18 @@ describe("renderGfmTable", () => {
       "| --- | --- |",
       "| Alice | 30 |",
       "| Bob | 25 |",
+    ]);
+  });
+
+  it("replaces each line break in headers and cells with one space", () => {
+    const table = Table({
+      headers: ["First\r\nname", "Notes"],
+      rows: [["Ada\rLovelace", "a|b\nc\r\nd"]],
+    });
+    expect(renderGfmTable(table)).toEqual([
+      "| First name | Notes |",
+      "| --- | --- |",
+      "| Ada Lovelace | a\\|b c d |",
     ]);
   });
 

@@ -1,0 +1,52 @@
+{
+  "stopped": {
+    "team_id": "T00FAKE00AA",
+    "api_app_id": "A00FAKEAPP01",
+    "event": {
+      "type": "agent_session_stopped",
+      "channel": "C00FAKECODE1",
+      "user": "U00FAKEUSER1",
+      "streaming_message_ts": [],
+      "event_ts": "1766458027.100000"
+    },
+    "type": "event_callback",
+    "event_id": "Ev00FAKESTOP1",
+    "event_time": 1766458027,
+    "authorizations": [
+      {
+        "enterprise_id": null,
+        "team_id": "T00FAKE00AA",
+        "user_id": "U00FAKEBOT01",
+        "is_bot": true,
+        "is_enterprise_install": false
+      }
+    ],
+    "is_ext_shared_channel": false
+  },
+  "titleChanged": {
+    "team_id": "T00FAKE00AA",
+    "api_app_id": "A00FAKEAPP01",
+    "event": {
+      "type": "agent_session_title_changed",
+      "channel": "C00FAKECODE1",
+      "team_id": "T00FAKE00AA",
+      "user": "U00FAKEUSER1",
+      "title": "Fix the failing tests",
+      "previous_title": "New session",
+      "event_ts": "1766458029.300000"
+    },
+    "type": "event_callback",
+    "event_id": "Ev00FAKETITLE",
+    "event_time": 1766458029,
+    "authorizations": [
+      {
+        "enterprise_id": null,
+        "team_id": "T00FAKE00AA",
+        "user_id": "U00FAKEBOT01",
+        "is_bot": true,
+        "is_enterprise_install": false
+      }
+    ],
+    "is_ext_shared_channel": false
+  }
+}

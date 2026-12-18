@@ -1,0 +1,31 @@
+---
+title: Control what happens when messages overlap
+description: "Queue follow-ups or wait for a pause before replying."
+date: "2026-03-24"
+version: "4.22.0"
+release: https://github.com/vercel/chat/releases/tag/chat%404.22.0
+---
+
+Someone asks about trains to Paris, then adds "From London" and "Next Friday". The default `"drop"` strategy discards both updates while the first handler holds the thread lock.
+
+With a state adapter that supports queues, set `concurrency` to `"queue"`. When the search ends, Chat SDK calls your handler once for both updates.
+
+The latest message, "Next Friday", arrives in `message.text`. The `context.skipped` array holds earlier messages, including "From London".
+
+This example uses your existing `config` and assumes the bot already subscribes to the thread. Your app's `searchTrains` function uses the thread ID to look up the destination from the first search:
+
+```ts
+import { Chat } from "chat";
+
+const bot = new Chat({ ...config, concurrency: "queue" });
+bot.onSubscribedMessage(async (thread, message, context) => {
+  const updates = [...(context?.skipped ?? []), message];
+  const query = updates.map((update) => update.text).join(" ");
+  const results = await searchTrains(thread.id, query);
+  await thread.post(results);
+});
+```
+
+The second search gets "From London Next Friday" in one request. If you read only `message.text`, you lose the departure city.
+
+Choose `"concurrent"` for independent requests. For corrections, [use debounce](/docs/concurrency#debounce). If the rider changes Friday to Saturday during the pause, the bot searches only for Saturday.

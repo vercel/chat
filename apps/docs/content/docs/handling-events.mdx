@@ -20,7 +20,9 @@ When a message arrives, the SDK evaluates handlers in this order:
 1. Direct messages: if the thread is a DM and any `onDirectMessage` handlers are registered, they fire before `onSubscribedMessage`, `onNewMention`, and pattern handlers.
 2. Subscribed threads: if the thread is subscribed, `onSubscribedMessage` fires and no other message handler runs. DMs reach this step only when no `onDirectMessage` handlers are registered.
 3. Mentions: if the bot is @-mentioned in an unsubscribed thread, `onNewMention` fires. For backward compatibility, unsubscribed DMs are treated as mentions when no `onDirectMessage` handler is registered.
-4. Pattern routing: `onNewMessage` handlers run one after another in registration order. Regex handlers fire when their pattern matches the message text. Handlers registered without a pattern fire for every message that reaches this step, including messages with empty text.
+4. Pattern routing: `onNewMessage` handlers run one after another in registration order. Regex handlers fire when their pattern matches the message text. A handler registered on its own receives every message that reaches this step, including messages with empty text.
+
+After routing, Chat SDK checks each handler's optional [`filter`](/docs/api/chat#message-filters). Returning `false` skips only that handler. For example, a [decision filter](/docs/ai/decision-filters) can skip replies to conversations between other people without unsubscribing your bot.
 
 Reactions, slash commands, actions, and modals have their own dedicated routing and are not affected by subscription state.
 
@@ -85,13 +87,20 @@ Messages sent by the bot itself do not trigger this handler. You don't need to f
 
 ### Example: Conversational AI with history
 
+Convert the thread history before passing it to your own `generateAIResponse` function:
+
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
 ```typescript title="lib/bot.ts" lineNumbers
 import { toAiMessages } from "chat/ai";
 
-bot.onSubscribedMessage(async (thread, message) => {
+bot.onSubscribedMessage(async (thread) => {
   await thread.startTyping();
 
-  // Build conversation history from thread messages
   const messages = [];
   for await (const msg of thread.allMessages) {
     messages.push(msg);
@@ -102,8 +111,28 @@ bot.onSubscribedMessage(async (thread, message) => {
   await thread.post(response);
 });
 ```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript title="lib/bot.ts" lineNumbers
+import { toTanStackMessages } from "chat/ai/tanstack";
 
-See [`toAiMessages`](/docs/ai/to-ai-messages) for all options including multi-user name prefixing, message transforms, and attachment handling.
+bot.onSubscribedMessage(async (thread) => {
+  await thread.startTyping();
+
+  const messages = [];
+  for await (const msg of thread.allMessages) {
+    messages.push(msg);
+  }
+
+  const history = await toTanStackMessages(messages);
+  const response = await generateAIResponse(history);
+  await thread.post(response);
+});
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+See [`toAiMessages`](/docs/ai/to-ai-messages) and [`toTanStackMessages`](/docs/ai/tanstack-ai#converting-history) for options including username prefixes, message transforms, and attachment handling.
 
 ### Example: Unsubscribe on keyword
 
@@ -292,7 +321,7 @@ bot.onMessageDeleted(async (event) => {
 });
 ```
 
-`previousMessage` is the message as it read before the edit, supplied when the platform sends it. Slack does, so you can diff the change rather than only seeing the result. Treat it as optional: a platform that reports edits without the prior text leaves it `undefined`.
+`previousMessage` is the message as it read before the edit, supplied when the platform sends it. Slack and Linear issue comments include the previous text, so you can compare the two versions. Treat it as optional: a platform that reports edits without the prior text leaves it `undefined`.
 
 The bot's own edits are filtered out, so a streamed reply that renders through post-and-edit does not call `onMessageUpdated` back once per delta.
 
@@ -326,7 +355,7 @@ bot.onMessageDeleted(async (event) => {
 | `raw` | `unknown` | Platform-specific delete event |
 
 <Callout type="warn">
-Not every adapter emits these events. Among official adapters, Slack emits both, while Teams and Telegram emit only `onMessageUpdated`. Registering the handlers on a platform that doesn't emit them is harmless, but nothing will call them. Check the **Message edit events** and **Message delete events** rows on each [adapter page](/adapters) before relying on them.
+Support varies by adapter. For example, [Linear](/adapters/official/linear) emits both events in `comments` mode, but not in `agent-sessions` mode. Check the **Message edit events** and **Message delete events** rows on each [adapter page](/adapters) before relying on them.
 </Callout>
 
 ## Handling interactions

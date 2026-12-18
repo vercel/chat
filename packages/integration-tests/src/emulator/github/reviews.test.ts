@@ -11,6 +11,7 @@
 
 import { createGitHubAdapter, type GitHubAdapter } from "@chat-adapter/github";
 import { createMemoryState } from "@chat-adapter/state-memory";
+import { messageLifecycleContract } from "@chat-adapter/tests";
 import { Chat } from "chat";
 import {
   afterAll,
@@ -85,21 +86,36 @@ describe("GitHub emulator: review comment round-trip", () => {
     expect(replies[0].pull_number).toBe(emulator.prNumber);
   });
 
-  it("editMessage updates a review comment via pulls.updateReviewComment", async () => {
-    const thread = chat.thread(reviewCommentThreadId());
-    const message = await thread.post("first take");
-    await message.edit("updated take");
-
-    const replies = reviewCommentsByBot();
-    expect(replies).toHaveLength(1);
-    expect(replies[0].body).toBe("updated take");
+  it("fetches the root and reply in the same review thread", async () => {
+    const threadId = reviewCommentThreadId();
+    const reply = await chat.thread(threadId).post("Fixed");
+    const rootId = String(emulator.reviewCommentId);
+    expect(await adapter.fetchMessage(threadId, rootId)).toMatchObject({
+      id: rootId,
+      threadId,
+    });
+    expect(await adapter.fetchMessage(threadId, reply.id)).toMatchObject({
+      id: reply.id,
+      threadId,
+      text: "Fixed",
+      raw: {
+        type: "review_comment",
+        comment: { in_reply_to_id: emulator.reviewCommentId },
+      },
+    });
   });
 
-  it("deleteMessage removes a review comment via pulls.deleteReviewComment", async () => {
-    const thread = chat.thread(reviewCommentThreadId());
-    const message = await thread.post("temporary");
-    await message.delete();
-
-    expect(reviewCommentsByBot()).toHaveLength(0);
+  messageLifecycleContract({
+    name: "GitHub review comment",
+    thread: () => chat.thread(reviewCommentThreadId()),
+    read: () =>
+      reviewCommentsByBot()
+        .filter(
+          (comment) => comment.in_reply_to_id === emulator.reviewCommentId
+        )
+        .map((comment) => ({
+          id: String(comment.id),
+          text: comment.body,
+        })),
   });
 });

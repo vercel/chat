@@ -294,6 +294,8 @@ The adapter sets `isBot` for the adapter's own bot, senders with `from.role: "bo
 
 `onMessageUpdated` fires when Teams sends the bot an edited message. Teams sends only the new version, so `previousMessage` is `undefined`, and `isMention` comes from the edited message's mentions. `metadata.dateSent` and `metadata.editedAt` are both the edit time, because Teams doesn't send the original send time. Undeleted messages are ignored.
 
+When you read message history through `fetchMessages`, `fetchChannelMessages`, or `listThreads`, Microsoft Graph supplies the original send time separately. For edited messages, `metadata.dateSent` is the original send time and `metadata.editedAt` is the last edit time. Reactions don't count as edits.
+
 The adapter assumes that a channel edit's `conversation.id` carries `;messageid=<root>`, the same as a new channel message, so the thread ID points at the reply chain. This hasn't been checked against a captured channel edit yet.
 
 In a DM, a stream that an `onMessageUpdated` handler posts goes out as its own message, the same as in group chats and channels. It doesn't use native DM streaming, because that stream belongs to the reply to the original message, which may still be in progress.
@@ -657,6 +659,10 @@ This requires the [message history](#message-history) permissions for the conver
 
 `fetchData()` downloads the file with the app's tenant-wide `Files.ReadWrite.All` permission. It doesn't check whether the person who posted the message, or the person your bot replies to, can open the file, so only share file contents with people who should have access to them.
 
+### Pasted images in message history
+
+Messages read through Graph (`fetchMessages`, `fetchChannelMessages`, and `listThreads`) include each image pasted into that message as an `image` attachment. Its `fetchData()` downloads the image with the app's Graph token, which the adapter sends only to the message's `hostedContents` URLs on Microsoft Graph hosts, without following redirects. This uses the [message history](#message-history) permissions. Because those permissions can be tenant-wide, only share image contents with people who should have access to them.
+
 ## Low-level APIs
 
 Use the low-level Teams subpaths when your app already owns routing, state, sessions, or workflow execution and only needs Teams-specific primitives.
@@ -710,9 +716,9 @@ export async function POST(request: Request) {
 
 | Kind | Teams surface |
 |------|---------------|
-| `message` | Message activities |
+| `message` | Message activities. `isMention` compares the mentioned account ID with `botAppId` without regard to case. |
 | `message_reaction` | Reaction activities |
-| `card_action` | Adaptive Card actions and `Action.Submit` message activities |
+| `card_action` | For `adaptiveCard/action` invokes, the parser reads `actionId` from `value.action.data.actionId` and falls back to `value.actionId`. For `Action.Submit` messages, it reads `value.actionId`. |
 | `card_search` | Adaptive Card dynamic typeahead search requests (`application/search` invokes), with `dataset`, `queryText`, `top`, and `skip` |
 | `dialog_open` | Task Module `task/fetch` invokes |
 | `dialog_submit` | Task Module `task/submit` invokes |
@@ -807,6 +813,8 @@ const messages = await listTeamsChannelMessages({
 const latestText = messages.items[0]?.text;
 ```
 
+For `contentType: "text"`, the `text` field preserves the message exactly, including whitespace, angle brackets, and literal HTML entities. For `contentType: "html"`, the helpers convert the HTML to plain text.
+
 Graph reads require the same Microsoft Graph permissions as the full adapter. Channel and group-chat reads can use RSC permissions; DM reads require Azure AD application permissions such as `Chat.Read.All`.
 
 ### Formatting
@@ -865,6 +873,8 @@ await postTeamsMessage({
 
 Use the full Chat SDK card JSX when you want cross-platform rendering. Use `@chat-adapter/teams/cards` when you are building a Teams-only runtime and want Adaptive Card output directly.
 
+Teams maps a text child's `color` to the Adaptive Card `TextBlock` color (`Default`, `Accent`, `Good`, `Warning`, or `Attention`) and preserves the `weight` or `isSubtle` set by `style`. For dialogs, use `CardText()` in the `Modal()` builder, `<CardText>` with the Chat SDK JSX runtime, or a text child on `@chat-adapter/teams/modals`.
+
 Table children render as the Adaptive Card `Table` element with grid lines on by default. The optional `align`, `widths`, `verticalAlign`, `gridLines` and `gridStyle` fields tune the grid, a table with empty `headers` renders without a header row, and a table with no columns emits no element.
 
 A `TextInput` child renders as an Adaptive Card `Input.Text` with the same mapping the modal converter uses. Teams merges the card's input values into the `Action.Submit` payload, and the adapter reports them as `event.values` on the action. An input is required unless `optional` is set, and Teams blocks the card's buttons until a required input is filled. Teams enforces that in its own client, so validate `event.values` in the handler too.
@@ -872,6 +882,10 @@ A `TextInput` child renders as an Adaptive Card `Input.Text` with the same mappi
 A button with `actionType="modal"` is the exception. It renders with `associatedInputs: "none"`, so it opens its dialog without waiting for the card's inputs, and its action arrives without `event.values`.
 
 Teams flattens the inputs into the same payload that carries the button's own `actionId`, `value`, and `msteams` keys, so an input with one of those IDs would overwrite the button's data. Posting a card with a `TextInput` that uses one of those IDs throws a `ValidationError`. Modal inputs can use `actionId` and `value`, because a dialog's submit data doesn't carry a button's keys.
+
+If body content follows any group of buttons, Teams renders each group's buttons in an `ActionSet` where the group appears. Otherwise, Teams puts the buttons in the action bar at the bottom of the card. Selects and radio groups stay in the body before their group's buttons. Placement doesn't change what a button does: a regular `Button` sends its `actionId`, any `value`, and the card's submitted input values in `event.values`. A `LinkButton` opens its URL, and a dialog button opens its dialog without submitting the card's inputs.
+
+If any `Actions` group contains a `Select` or `RadioSelect` but no `Button`, Teams adds one **Submit** button to the action bar for the whole card. Clicking it calls `onAction` once per submitted input, with the input's ID as the `actionId`. An unanswered optional input may be absent from the payload. Required inputs block regular submit buttons anywhere on the card, so mark per-item inputs `optional` if users should be able to act on one item without filling in the others.
 
 ### Modals
 

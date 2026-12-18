@@ -18,10 +18,15 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "node",
-    // Check public JSX and TanStack compatibility assertions excluded by tsc.
+    // Check public API assertions and typed test fixtures excluded by tsc.
     typecheck: {
       enabled: true,
-      include: ["src/**/*.test-d.ts", "src/ai/tanstack/*.test.ts"],
+      include: [
+        "src/**/*.test-d.ts",
+        "src/ai/tanstack/*.test.ts",
+        "src/ai/decide.test.ts",
+        "src/message-filter.test.ts",
+      ],
       tsconfig: "./tsconfig.typecheck.json",
     },
     coverage: {

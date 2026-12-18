@@ -36,7 +36,7 @@ packages/adapter-telegram/
 │   ├── split.ts             # Split long messages into parts that fit
 │   ├── split.test.ts
 │   └── types.ts             # Bot API typings
-├── sample-messages.md       # captured Telegram updates
+├── fixtures/               # webhook payloads for regression tests
 ├── package.json
 ├── tsconfig.json
 ├── tsup.config.ts
@@ -60,7 +60,7 @@ pnpm --filter @chat-adapter/telegram test
 ```
 
 Replay tests live in
-`packages/integration-tests/src/replay-telegram-*.test.ts`.
+`packages/integration-tests/src/replay-telegram.test.ts`.
 
 ## Public surface
 
@@ -274,13 +274,12 @@ A single message can carry one attachment plus a caption. Multiple
   MarkdownV2 escape tests are extensive — extend them whenever you
   touch the converter.
 - **Replay tests** in
-  `packages/integration-tests/src/replay-telegram-*.test.ts` consume
+  `packages/integration-tests/src/replay-telegram.test.ts` consume
   recorded `Update` payloads.
 - **Bot API client** is mocked at the `fetch` boundary. Never hit
   `api.telegram.org` from unit tests.
 
-When you add support for a new update type, capture a fresh fixture
-in `sample-messages.md`.
+When you add a new update type, use a sanitized fixture in a regression test.
 
 ## Coding conventions
 
@@ -306,4 +305,4 @@ fixtures and AGENTS.md edits don't.
 - README: [`packages/adapter-telegram/README.md`](README.md)
 - Shared error/utility helpers: [`packages/adapter-shared/src/index.ts`](../adapter-shared/src/index.ts)
 - Core Adapter contract: [`packages/chat/src/types.ts`](../chat/src/types.ts)
-- Sample webhook payloads: [`packages/adapter-telegram/sample-messages.md`](sample-messages.md)
+- Webhook fixtures: [`fixtures/`](fixtures/)

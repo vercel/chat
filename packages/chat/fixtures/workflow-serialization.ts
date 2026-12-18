@@ -1,4 +1,5 @@
-import { Message } from "chat";
+import { Card, type CardElement, CardText, Message } from "chat";
+import { buildApprovalCard } from "chat/workflow";
 
 async function createMessageStep(value: string): Promise<Message> {
   "use step";
@@ -32,9 +33,20 @@ async function createMessageStep(value: string): Promise<Message> {
   });
 }
 
+async function createApprovalCardStep(title: string): Promise<CardElement> {
+  "use step";
+
+  return Card({
+    title,
+    children: [CardText("Approve this workflow step?")],
+  });
+}
+
 export async function testWorkflow(value: string): Promise<string> {
   "use workflow";
 
   const message = await createMessageStep(value);
-  return message.text;
+  const card = await createApprovalCardStep(message.text);
+  const wired = buildApprovalCard({ card }, "https://example.com/webhook");
+  return wired.title ?? message.text;
 }

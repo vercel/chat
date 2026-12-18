@@ -1,11 +1,11 @@
 ---
 title: GitHub
-description: Respond to @mentions in PR and issue comment threads.
+description: Respond to new GitHub issues and comments on issues and pull requests.
 packageName: "@chat-adapter/github"
 slug: github
 type: platform
 logo: github
-tagline: Build bots that respond to pull request and issue comment threads. Treats issues and PRs as threads, comments as messages.
+tagline: Build bots that respond to @mentions in issue titles, issue bodies, and comments on issues and pull requests.
 ---
 
 ## Create a new bot
@@ -113,7 +113,7 @@ We recommend a GitHub App. It has better rate limits and security than a persona
 2. Set **Webhook URL** to `https://your-domain.com/api/webhooks/github`.
 3. Set a **Webhook secret**.
 4. Under permissions, set Issues and Pull requests to Read & write, and Metadata to Read-only.
-5. Subscribe to events: Issue comment, Pull request review comment.
+5. Under **Subscribe to events**, select **Issues**, **Issue comment**, and **Pull request review comment**.
 6. Click **Create GitHub App** and generate a private key.
 
 #### Install the app
@@ -123,7 +123,7 @@ We recommend a GitHub App. It has better rate limits and security than a persona
 
 #### Single-tenant configuration
 
-Set `installationId` to accept comments only from that GitHub App installation. After verification, a new comment (`issue_comment` or `pull_request_review_comment` with action `created`) from a different installation gets a `404`, handlers don't run, and the adapter logs a warning with both IDs. The check runs whether you verify with `webhookSecret` or a custom `webhookVerifier`, and other event types and actions aren't checked.
+Set `installationId` to accept new issues and comments only from that GitHub App installation. After verification with `webhookSecret` or a custom `webhookVerifier`, the adapter checks `issues.opened`, `issue_comment.created`, and `pull_request_review_comment.created` deliveries. If the installation ID differs, the adapter returns `404`, logs a warning with both IDs, and skips your handlers.
 
 <Callout type="info">
 Deliveries without an `installation` object still reach handlers. GitHub omits it from repository and organization webhooks, so those keep working in this mode. Vercel Connect mode (`installationToken`) has no configured installation ID and skips this check.
@@ -211,7 +211,7 @@ createGitHubAdapter({
     botUserId: {
       type: "number",
       description:
-        "Numeric ID of the bot user, used to ignore the bot's own comments. Auto-detected from `GITHUB_BOT_USER_ID`. Set it in Vercel Connect mode, where the adapter can't look it up. See [Vercel Connect](#vercel-connect).",
+        "Numeric ID of the bot user, used to ignore the bot's own issues and comments. Auto-detected from `GITHUB_BOT_USER_ID`. Set it in Vercel Connect mode, where the adapter can't look it up. See [Vercel Connect](#vercel-connect).",
     },
     apiUrl: {
       type: "string",
@@ -234,7 +234,7 @@ required, plus either `webhookSecret` or a `webhookVerifier`.
 | `GITHUB_INSTALLATION_ID` | No | Installation ID for a single-tenant GitHub App. Omit for multi-tenant setups. |
 | `GITHUB_WEBHOOK_SECRET` | Yes, unless using a `webhookVerifier` | Webhook secret. |
 | `GITHUB_BOT_USERNAME` | No | Bot username for @mention detection. Defaults to `github-bot`. |
-| `GITHUB_BOT_USER_ID` | Recommended with Vercel Connect | Numeric ID of the bot user, so the adapter can recognize its own comments. |
+| `GITHUB_BOT_USER_ID` | Recommended with Vercel Connect | Numeric ID of the bot user, so the adapter can recognize its own issues and comments. |
 
 ## Webhooks
 
@@ -244,22 +244,28 @@ For repository or organization webhooks:
 2. Set the payload URL to `https://your-domain.com/api/webhooks/github`.
 3. Set **Content type** to `application/json`. The default `application/x-www-form-urlencoded` does not work.
 4. Set **Secret** to match `webhookSecret`.
-5. Select events: Issue comments, Pull request review comments.
+5. Select **Issues**, **Issue comments**, and **Pull request review comments**.
 
-You configure GitHub App webhooks when you create the app. Make sure to select `application/json` there too.
+For a GitHub App, [configure the webhook in the app settings](#create-the-app) instead. Select `application/json` there too.
+
+The adapter processes only the `opened` action for `issues` and the `created` action for `issue_comment` and `pull_request_review_comment`. It uses `botUserId` to ignore issues and comments from the bot itself.
+
+In an unsubscribed thread, use `onNewMention` for issues that mention your bot in the title or body and `onNewMessage` for issues without a mention. In issues and comments, including pull request review comments, mention detection ignores inline code, code blocks, block quotes, and HTML comments.
 
 ## Reactions
 
-| SDK emoji | GitHub reaction |
-|-----------|----------------|
-| `thumbs_up` | +1 |
-| `thumbs_down` | -1 |
-| `laugh` | laugh |
-| `confused` | confused |
-| `heart` | heart |
-| `hooray` | hooray |
-| `rocket` | rocket |
-| `eyes` | eyes |
+Pass an SDK emoji name or a Unicode emoji to `addReaction` and `removeReaction`. To remove a reaction, the adapter checks each page until it finds the matching emoji from the bot or runs out of pages.
+
+| SDK emoji | Unicode | GitHub reaction |
+|-----------|---------|-----------------|
+| `thumbs_up` | 👍 | +1 |
+| `thumbs_down` | 👎 | -1 |
+| `laugh` | 😄, 😆, 😂 | laugh |
+| `confused` | 😕 | confused |
+| `heart` | ❤️, ❤ | heart |
+| `hooray` | 🎉 | hooray |
+| `rocket` | 🚀 | rocket |
+| `eyes` | 👀 | eyes |
 
 ## Installation lookup
 
@@ -280,6 +286,8 @@ The result depends on the auth mode:
 - With a single-tenant GitHub App, it returns the configured installation ID.
 - With a multi-tenant GitHub App, it succeeds only after the adapter has received a webhook for that repository and cached the mapping. Use a persistent state adapter so the mapping survives restarts.
 
+In multi-tenant mode, call `github.getUser(userId)` inside a webhook handler. It uses the installation ID from that delivery. Outside the handler, `github.fetchSubject(message.raw)` uses the repository's saved installation ID. On a new worker, call `await bot.initialize()` first and use the same persistent state store.
+
 ## Direct API client
 
 Access the underlying [Octokit](https://github.com/octokit/octokit.js) instance through `.octokit`:
@@ -299,13 +307,23 @@ The previous `.client` getter still works as a deprecated alias for `.octokit`.
 
 ## Thread IDs
 
-Issues and pull requests map to threads, and comments map to messages:
+A new issue and its comments share a thread. Pull request review comments have separate threads from the main conversation:
 
 | Type | Context | Thread ID format |
 |------|---------|-----------------|
 | PR-level | PR Conversation tab | `github:{owner}/{repo}:{prNumber}` |
 | Review comments | PR Files Changed tab | `github:{owner}/{repo}:{prNumber}:rc:{commentId}` |
-| Issue comments | Issue thread | `github:{owner}/{repo}:issue:{issueNumber}` |
+| Issue and comments | Issue thread | `github:{owner}/{repo}:issue:{issueNumber}` |
+
+`fetchThread(threadId)` returns a channel ID in the format `github:{owner}/{repo}`. Pass it to `fetchChannelInfo` to look up the repository.
+
+When someone opens an issue, the adapter sends it as the first message in the thread. Its `message.id` equals `thread.id`. The adapter builds `message.text` from the title followed by a blank line and the Markdown body. If the issue has no body, it uses the title alone.
+
+The opening message keeps the `"issue_comment"` raw type for compatibility. Check `message.raw.type === "issue_comment" && message.raw.issue` to access the original issue. Use `message.id` for adapter operations, not the numeric issue ID in `message.raw.comment.id`.
+
+Use `fetchMessage(thread.id, thread.id)` to read the opening message. `fetchMessages` returns only comments. You can add and remove reactions to the issue, but you can't edit or delete it through the adapter.
+
+To read a single comment with `fetchMessage(threadId, messageId)`, pass the GitHub comment ID as a string. For a review reply, use the root comment ID in the thread ID and the reply ID as `messageId`. The method returns `null` if GitHub returns 404, the ID is invalid, or the comment belongs to another thread.
 
 ## Feature support
 

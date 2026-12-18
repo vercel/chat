@@ -7,6 +7,7 @@
 
 // Adapter utilities
 export {
+  collectStreamText,
   extractCard,
   extractFiles,
   extractPostableAttachments,
@@ -74,6 +75,9 @@ export {
   ValidationError,
 } from "./errors";
 
+export { cardToMarkdown } from "./markdown-card";
+export { markdownMentionsUser } from "./markdown-mentions";
+
 // Bare @mention resolution (skips code, URLs, hosts, and existing tokens)
 export {
   type MentionReplacer,
@@ -103,5 +107,21 @@ export {
   verifyMetaWebhookChallenge,
 } from "./meta";
 
+export {
+  extractMetaTemplateButtons,
+  type MetaButtonTemplatePayload,
+  type MetaGenericTemplatePayload,
+  type MetaTemplateButton,
+  type MetaTemplateElement,
+  type MetaTemplatePayload,
+} from "./meta-template";
+// Outbound plain text for platforms without inline links
+export { formatPlainTextLink, toPlainTextWithLinks } from "./plain-text";
+export { PlainTextFormatConverter } from "./plain-text-converter";
+
 // Retry-After header parsing (delay in seconds or an HTTP date)
 export { parseRetryAfter } from "./retry-after";
+export {
+  truncateText as truncateTextWithLinks,
+  truncateUtf8 as truncateUtf8WithLinks,
+} from "./truncate";

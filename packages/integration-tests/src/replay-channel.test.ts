@@ -228,11 +228,11 @@ describe("Replay Tests - Channel", () => {
     let ctx: GchatTestContext;
     let capturedAction: ActionEvent | null = null;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.clearAllMocks();
       capturedAction = null;
 
-      ctx = createGchatTestContext(
+      ctx = await createGchatTestContext(
         {
           botName: gchatFixtures.botName,
           botUserId: gchatFixtures.botUserId,
@@ -454,11 +454,11 @@ describe("Replay Tests - Channel", () => {
     let ctx: TeamsTestContext;
     let capturedAction: ActionEvent | null = null;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.clearAllMocks();
       capturedAction = null;
 
-      ctx = createTeamsTestContext(
+      ctx = await createTeamsTestContext(
         {
           botName: teamsFixtures.botName,
           appId: teamsFixtures.appId,

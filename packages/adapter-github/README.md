@@ -7,9 +7,9 @@
 [![Agent Stack](https://img.shields.io/badge/Agent%20Stack-000?style=flat-square&logo=vercel&logoColor=FFF&labelColor=000&color=000)](https://vercel.com/kb/agent-stack)
 [![MIT License](https://img.shields.io/badge/License-MIT-000?style=flat-square&logo=opensourceinitiative&logoColor=white&labelColor=000&color=000)](../../LICENSE)
 
-GitHub adapter for [Chat SDK](https://chat-sdk.dev). Respond to @mentions in PR and issue comment threads.
+GitHub adapter for [Chat SDK](https://chat-sdk.dev). Respond to new GitHub issues and comments on issues and pull requests.
 
-The GitHub adapter treats issue and pull request comments as messages, and issues/PRs as threads.
+The adapter treats a new issue as the first message in its thread. Your bot can respond before anyone comments.
 
 Documentation: [chat-sdk.dev/adapters/official/github](https://chat-sdk.dev/adapters/official/github) · Guides: [vercel.com/kb/chat-sdk](https://vercel.com/kb/chat-sdk)
 
@@ -146,7 +146,7 @@ Better rate limits, security, and supports multiple installations.
    - Repository > Issues: Read & write
    - Repository > Pull requests: Read & write
    - Repository > Metadata: Read-only
-5. Subscribe to events: Issue comment, Pull request review comment
+5. Under **Subscribe to events**, select **Issues**, **Issue comment**, and **Pull request review comment**
 6. Click **Create GitHub App**
 7. Note the **App ID** and click **Generate a private key**
 
@@ -162,7 +162,7 @@ Better rate limits, security, and supports multiple installations.
 
 **Single-tenant:**
 
-Set `installationId` to accept comments only from that GitHub App installation. After verification, a new comment (`issue_comment` or `pull_request_review_comment` with action `created`) from a different installation gets a `404`, handlers don't run, and the adapter logs a warning with both IDs. The check runs whether you verify with `webhookSecret` or a custom `webhookVerifier`, and other event types and actions aren't checked.
+Set `installationId` to accept new issues and comments only from that GitHub App installation. After verification with `webhookSecret` or a custom `webhookVerifier`, the adapter checks `issues.opened`, `issue_comment.created`, and `pull_request_review_comment.created` deliveries. If the installation ID differs, the adapter returns `404`, logs a warning with both IDs, and skips your handlers.
 
 Deliveries without an `installation` object still reach handlers. GitHub omits it from repository and organization webhooks, so those keep working in this mode. Vercel Connect mode (`installationToken`) has no configured installation ID and skips this check.
 
@@ -243,34 +243,48 @@ For repository or organization webhooks:
 2. Set **Payload URL** to `https://your-domain.com/api/webhooks/github`
 3. Set **Content type** to `application/json` (required — the default `application/x-www-form-urlencoded` does not work)
 4. Set **Secret** to match your `webhookSecret`
-5. Select events: Issue comments, Pull request review comments
+5. Select **Issues**, **Issue comments**, and **Pull request review comments**
 
-> **Warning:** GitHub App webhooks are configured during app creation. Make sure to select `application/json` as the content type.
+For a GitHub App, [configure the webhook in the app settings](#option-c--github-app-recommended) instead. Select `application/json` there too.
+
+The adapter processes only the `opened` action for `issues` and the `created` action for `issue_comment` and `pull_request_review_comment`. It uses `botUserId` to ignore issues and comments from the bot itself.
+
+In an unsubscribed thread, use `onNewMention` for issues that mention your bot in the title or body and `onNewMessage` for issues without a mention. In issues and comments, including pull request review comments, mention detection ignores inline code, code blocks, block quotes, and HTML comments.
 
 ## Thread model
 
-GitHub has three types of comment threads:
+A new issue and its comments share a thread. Pull request review comments have separate threads from the main conversation:
 
 | Type | Context | Thread ID format |
 |------|---------|-----------------|
 | PR-level | PR Conversation tab | `github:{owner}/{repo}:{prNumber}` |
 | Review comments | PR Files Changed tab | `github:{owner}/{repo}:{prNumber}:rc:{commentId}` |
-| Issue comments | Issue thread | `github:{owner}/{repo}:issue:{issueNumber}` |
+| Issue and comments | Issue thread | `github:{owner}/{repo}:issue:{issueNumber}` |
+
+`fetchThread(threadId)` returns a channel ID in the format `github:{owner}/{repo}`. Pass it to `fetchChannelInfo` to look up the repository.
+
+When someone opens an issue, the adapter sends it as the first message in the thread. Its `message.id` equals `thread.id`. The adapter builds `message.text` from the title followed by a blank line and the Markdown body. If the issue has no body, it uses the title alone.
+
+The opening message keeps the `"issue_comment"` raw type for compatibility. Check `message.raw.type === "issue_comment" && message.raw.issue` to access the original issue. Use `message.id` for adapter operations, not the numeric issue ID in `message.raw.comment.id`.
+
+Use `fetchMessage(thread.id, thread.id)` to read the opening message. `fetchMessages` returns only comments. You can add and remove reactions to the issue, but you can't edit or delete it through the adapter.
+
+To read a single comment with `fetchMessage(threadId, messageId)`, pass the GitHub comment ID as a string. For a review reply, use the root comment ID in the thread ID and the reply ID as `messageId`. The method returns `null` if GitHub returns 404, the ID is invalid, or the comment belongs to another thread.
 
 ## Reactions
 
-Supports GitHub's reaction emoji:
+Pass an SDK emoji name or a Unicode emoji to `addReaction` and `removeReaction`.
 
-| SDK emoji | GitHub reaction |
-|-----------|----------------|
-| `thumbs_up` | +1 |
-| `thumbs_down` | -1 |
-| `laugh` | laugh |
-| `confused` | confused |
-| `heart` | heart |
-| `hooray` | hooray |
-| `rocket` | rocket |
-| `eyes` | eyes |
+| SDK emoji | Unicode | GitHub reaction |
+|-----------|---------|-----------------|
+| `thumbs_up` | 👍 | +1 |
+| `thumbs_down` | 👎 | -1 |
+| `laugh` | 😄, 😆, 😂 | laugh |
+| `confused` | 😕 | confused |
+| `heart` | ❤️, ❤ | heart |
+| `hooray` | 🎉 | hooray |
+| `rocket` | 🚀 | rocket |
+| `eyes` | 👀 | eyes |
 
 ## Environment variables
 
@@ -332,7 +346,7 @@ GITHUB_API_URL=https://github.example.com/api/v3
 | Feature | Supported |
 |---------|-----------|
 | Fetch messages | Yes |
-| Fetch single message | No |
+| Fetch single message | Yes |
 | Fetch thread info | Yes |
 | Fetch channel messages | Yes |
 | List threads | Yes |
@@ -366,7 +380,7 @@ GITHUB_API_URL=https://github.example.com/api/v3
 
 ### Bot not responding to mentions
 
-- Verify webhook events are configured (issue_comment, pull_request_review_comment)
+- Verify that your webhook subscribes to `issues` for new issues, `issue_comment` for issue and pull request comments, and `pull_request_review_comment` for review comments
 - Check the webhook URL is correct and accessible
 - Ensure the `userName` config matches your bot's GitHub username
 

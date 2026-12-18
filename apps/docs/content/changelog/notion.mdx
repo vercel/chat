@@ -1,0 +1,25 @@
+---
+title: Join comment threads in Notion
+description: "Reply directly to comments on a Notion page or block."
+date: "2026-08-14"
+version: "4.38.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/notion%404.38.0
+---
+
+Mention your bot in a comment on a Notion page or block and it can reply in the same discussion. The Notion adapter maps each discussion to its own Chat SDK thread.
+
+On a launch checklist, a reviewer types "@docs-bot Where's the rollback plan?" under the deployment step. The adapter fetches the comment and checks the text for the bot's name.
+
+This example assumes the Notion adapter's `userName` is `docs-bot` and the connection can read and post comments on the page. Set `runbookUrl` to the link you want the bot to share:
+
+```ts
+bot.onNewMention(async (thread, message) => {
+  if (message.text.toLowerCase().includes("rollback")) {
+    await thread.post(`Rollback instructions: ${runbookUrl}`);
+  }
+});
+```
+
+The thread ID includes the page and discussion IDs. `thread.post()` uses the discussion ID to reply under the question, even if someone has since commented on another step.
+
+To answer rollback questions without requiring `@docs-bot`, [configure keyword detection](/adapters/official/notion#mention-detection) and add `rollback` to the list of keywords.

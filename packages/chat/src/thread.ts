@@ -5,6 +5,7 @@ import { cardToFallbackText } from "./cards";
 import { ChannelImpl, deriveChannelId } from "./channel";
 import { ChatBinding, type ChatSingleton } from "./chat-singleton";
 import { fromFullStream } from "./from-full-stream";
+import { hasNextPage } from "./history/pagination";
 import { type ChatElement, isJSX, toCardElement } from "./jsx-runtime";
 import type { Logger } from "./logger";
 import {
@@ -14,9 +15,15 @@ import {
   text as textNode,
   toPlainText,
 } from "./markdown";
-import { Message, type SerializedMessage, setMessageAdapter } from "./message";
+import {
+  Message,
+  type SerializedMessage,
+  sentMessageMetadata,
+  setMessageAdapter,
+} from "./message";
 import { isPostableObject, postPostableObject } from "./postable-object";
 import { StreamingMarkdownRenderer } from "./streaming-markdown";
+import { type ChatTelemetry, traceOperation } from "./telemetry";
 import type { ThreadHistoryCache } from "./thread-history";
 import type {
   Adapter,
@@ -26,6 +33,7 @@ import type {
   Channel,
   ChannelVisibility,
   EphemeralMessage,
+  MessageMetadata,
   PostableMarkdown,
   PostableMessage,
   PostableObject,
@@ -72,6 +80,7 @@ interface ThreadImplConfigWithAdapter {
   signal?: AbortSignal;
   stateAdapter: StateAdapter;
   streamingUpdateIntervalMs?: number;
+  telemetry?: ChatTelemetry | undefined;
   threadHistory?: ThreadHistoryCache;
 }
 
@@ -277,6 +286,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
   private _channel?: Channel<TState>;
   /** Thread history cache (set only for adapters with persistThreadHistory) */
   private readonly _threadHistory?: ThreadHistoryCache;
+  private readonly _telemetry?: ChatTelemetry;
   private readonly _logger?: Logger;
   private _typingStarted = false;
 
@@ -302,6 +312,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
       this._adapter = config.adapter;
       this._stateAdapterInstance = config.stateAdapter;
       this._threadHistory = config.threadHistory;
+      this._telemetry = config.telemetry;
     }
 
     if (config.initialMessage) {
@@ -396,6 +407,12 @@ export class ThreadImpl<TState = Record<string, unknown>>
     }
   }
 
+  private resolveTelemetry(): ChatTelemetry | undefined {
+    return (
+      this._telemetry ?? this._binding?.resolveOwner(this.adapter)?.telemetry
+    );
+  }
+
   /**
    * Get the Channel containing this thread.
    * Lazy-created and cached.
@@ -404,6 +421,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
     if (!this._channel) {
       const channelId = deriveChannelId(this.adapter, this.id);
       this._channel = new ChannelImpl<TState>({
+        telemetry: this.resolveTelemetry(),
         id: channelId,
         adapter: this.adapter,
         stateAdapter: this._stateAdapter,
@@ -420,6 +438,14 @@ export class ThreadImpl<TState = Record<string, unknown>>
    * Auto-paginates lazily.
    */
   get messages(): AsyncIterable<Message> {
+    return this.iterateMessages();
+  }
+
+  /** @internal Bound SDK history reads without bypassing the state cache. */
+  iterateMessages(budget?: {
+    maxPages: number;
+    pageSize: number;
+  }): AsyncIterable<Message> {
     const adapter = this.adapter;
     const threadId = this.id;
     const threadHistory = this._threadHistory;
@@ -428,12 +454,15 @@ export class ThreadImpl<TState = Record<string, unknown>>
       async *[Symbol.asyncIterator]() {
         let cursor: string | undefined;
         let yieldedAny = false;
+        let pages = 0;
 
-        while (true) {
+        while (!budget || pages < budget.maxPages) {
           const result = await adapter.fetchMessages(threadId, {
             cursor,
             direction: "backward",
+            ...(budget && { limit: budget.pageSize, singleNativePage: true }),
           });
+          pages++;
 
           // Messages within a page are chronological (oldest first),
           // but we want newest first, so reverse the page
@@ -443,7 +472,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
             yield message;
           }
 
-          if (!result.nextCursor || result.messages.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.messages)) {
             break;
           }
 
@@ -452,7 +481,10 @@ export class ThreadImpl<TState = Record<string, unknown>>
 
         // Fall back to cached history if adapter returned nothing
         if (!yieldedAny && threadHistory) {
-          const cached = await threadHistory.getMessages(threadId);
+          const cached = await threadHistory.getMessages(
+            threadId,
+            budget && budget.pageSize * budget.maxPages
+          );
           // Yield newest first
           for (let i = cached.length - 1; i >= 0; i--) {
             yield cached[i];
@@ -485,8 +517,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
             yield message;
           }
 
-          // No more pages if no nextCursor or no messages returned
-          if (!result.nextCursor || result.messages.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.messages)) {
             break;
           }
 
@@ -560,6 +591,21 @@ export class ThreadImpl<TState = Record<string, unknown>>
       | ChatElement
   ): Promise<SentMessage>;
   async post(
+    message: string | PostableMessage | ChatElement
+  ): Promise<SentMessage | PostableObject> {
+    const telemetry = this.resolveTelemetry();
+    if (!telemetry) {
+      return await this.postMessage(message);
+    }
+    return await traceOperation(
+      telemetry,
+      "chat.thread.post",
+      { "chat.platform": this.adapter.name },
+      () => this.postMessage(message)
+    );
+  }
+
+  private async postMessage(
     message: string | PostableMessage | ChatElement
   ): Promise<SentMessage | PostableObject> {
     if (isPostableObject(message)) {
@@ -658,6 +704,23 @@ export class ThreadImpl<TState = Record<string, unknown>>
     message: AdapterPostableMessage | ChatElement,
     options: PostEphemeralOptions
   ): Promise<EphemeralMessage | null> {
+    const telemetry = this.resolveTelemetry();
+    if (!telemetry) {
+      return await this.postEphemeralMessage(user, message, options);
+    }
+    return await traceOperation(
+      telemetry,
+      "chat.thread.postEphemeral",
+      { "chat.platform": this.adapter.name },
+      () => this.postEphemeralMessage(user, message, options)
+    );
+  }
+
+  private async postEphemeralMessage(
+    user: string | Author,
+    message: AdapterPostableMessage | ChatElement,
+    options: PostEphemeralOptions
+  ): Promise<EphemeralMessage | null> {
     const { fallbackToDM } = options;
     const userId = typeof user === "string" ? user : user.userId;
 
@@ -706,6 +769,25 @@ export class ThreadImpl<TState = Record<string, unknown>>
   }
 
   async reply(
+    target: string | Message,
+    message:
+      | AdapterPostableMessage
+      | AsyncIterable<string | StreamChunk | StreamEvent>
+      | ChatElement
+  ): Promise<SentMessage> {
+    const telemetry = this.resolveTelemetry();
+    if (!telemetry) {
+      return await this.replyToMessage(target, message);
+    }
+    return await traceOperation(
+      telemetry,
+      "chat.thread.reply",
+      { "chat.platform": this.adapter.name },
+      () => this.replyToMessage(target, message)
+    );
+  }
+
+  private async replyToMessage(
     target: string | Message,
     message:
       | AdapterPostableMessage
@@ -1294,7 +1376,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
     messageId: string,
     postable: AdapterPostableMessage,
     threadIdOverride?: string,
-    replyTo?: Message
+    replyTo?: Message,
+    previousMetadata?: MessageMetadata
   ): SentMessage {
     const adapter = this.adapter;
     // Use the threadId returned by postMessage if available (may differ after thread creation)
@@ -1319,10 +1402,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
         isBot: true,
         isMe: true,
       },
-      metadata: {
-        dateSent: new Date(),
-        edited: false,
-      },
+      metadata: sentMessageMetadata(previousMetadata),
       attachments,
       replyTo,
 
@@ -1345,7 +1425,13 @@ export class ThreadImpl<TState = Record<string, unknown>>
         }
         postable = await self.processCallbackUrls(postable);
         await adapter.editMessage(threadId, messageId, postable);
-        return self.createSentMessage(messageId, postable, threadId, replyTo);
+        return self.createSentMessage(
+          messageId,
+          postable,
+          threadId,
+          replyTo,
+          sentMessage.metadata
+        );
       },
 
       async delete(): Promise<void> {
@@ -1406,7 +1492,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
           messageId,
           postable,
           threadId,
-          message.replyTo
+          message.replyTo,
+          message.metadata
         );
       },
 

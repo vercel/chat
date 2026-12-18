@@ -80,8 +80,13 @@ export function parseTeamsWebhookBody(
       };
     }
     if (activity.name === "adaptiveCard/action") {
+      const action = activity.value?.action;
+      const data =
+        action && typeof action === "object" && "data" in action
+          ? action.data
+          : undefined;
       return {
-        actionId: readActionId(activity.value),
+        actionId: readActionId(data) ?? readActionId(activity.value),
         continuation,
         kind: "card_action",
         raw: activity,

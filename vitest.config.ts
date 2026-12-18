@@ -36,6 +36,7 @@ export default defineConfig({
       },
       "packages/state-redis",
       "packages/tests",
+      "examples/eve-with-chat-sdk",
       "examples/nextjs-chat",
     ],
   },

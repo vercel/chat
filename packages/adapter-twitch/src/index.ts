@@ -7,6 +7,7 @@ import {
 import {
   AdapterRateLimitError,
   AuthenticationError,
+  collectStreamText,
   decodeKey,
   decryptToken,
   type EncryptedTokenData,
@@ -17,6 +18,7 @@ import {
   isEncryptedTokenData,
   NetworkError,
   PermissionError,
+  parseRetryAfter,
   ResourceNotFoundError,
   ValidationError,
 } from "@chat-adapter/shared";
@@ -90,6 +92,7 @@ const WEBHOOK_SECRET_MAX_LENGTH = 100;
 const TOKEN_REFRESH_MARGIN_MS = 60_000;
 const DEFAULT_USER_TOKEN_LIFETIME_S = 14_400;
 const WHISPER_SEGMENT = "whisper";
+const RESET_EPOCH = /^\d+$/;
 const FRACTIONAL_SECONDS = /\.(\d{3})\d+/;
 
 interface CachedToken {
@@ -771,15 +774,8 @@ export class TwitchAdapter
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<TwitchRawMessage>> {
-    let accumulated = "";
-    for await (const chunk of textStream) {
-      if (typeof chunk === "string") {
-        accumulated += chunk;
-      } else if (chunk.type === "markdown_text") {
-        accumulated += chunk.text;
-      }
-    }
-    return await this.postMessage(threadId, { markdown: accumulated });
+    const text = await collectStreamText(textStream);
+    return await this.postMessage(threadId, { markdown: text });
   }
 
   /**
@@ -819,7 +815,7 @@ export class TwitchAdapter
     return {
       avatarUrl: user.profile_image_url || undefined,
       fullName: user.display_name || user.login,
-      isBot: false,
+      isBot: this.isBotUser(user.id),
       userId: user.id,
       userName: user.login,
     };
@@ -1651,22 +1647,19 @@ function truncate(value: string, limit: number): string {
   if (chars.length <= limit) {
     return value;
   }
-  const kept = chars.slice(0, limit - 1);
-  const lastSpace = kept.lastIndexOf(" ");
-  const cut = lastSpace >= limit / 2 ? kept.slice(0, lastSpace) : kept;
-  return `${cut.join("").trimEnd()}…`;
+  // A space just beyond the prefix means the last word fits exactly.
+  const lastSpace = chars.lastIndexOf(" ", limit - 1);
+  const end = lastSpace >= limit / 2 ? lastSpace : limit - 1;
+  return `${chars.slice(0, end).join("").trimEnd()}…`;
 }
 
 function retryAfterSeconds(response: Response): number | undefined {
   const reset = response.headers.get("ratelimit-reset");
-  if (!reset) {
-    return undefined;
+  const resetEpoch = Number(reset);
+  if (reset && RESET_EPOCH.test(reset) && Number.isSafeInteger(resetEpoch)) {
+    return Math.max(0, resetEpoch - Math.floor(Date.now() / 1000));
   }
-  const resetEpoch = Number.parseInt(reset, 10);
-  if (Number.isNaN(resetEpoch)) {
-    return undefined;
-  }
-  return Math.max(0, resetEpoch - Math.floor(Date.now() / 1000));
+  return parseRetryAfter(response.headers.get("retry-after"));
 }
 
 /** Whether `message` is the whitespace-only text core posts for empty output. */

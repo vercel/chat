@@ -6,6 +6,8 @@ import {
   createMockChatInstance,
   createMockLogger,
   createMockState,
+  inboundMarkdownContract,
+  markdownFallbackCases,
   threadIdContract,
 } from "@chat-adapter/tests";
 import type { IStreamer } from "@microsoft/teams.apps";
@@ -53,9 +55,6 @@ import { appId, sampleSearchInvoke, TestTeamsAdapter } from "./test-utils";
 
 const WHITESPACE_START_PATTERN = /^\s/;
 const WHITESPACE_END_PATTERN = /\s$/;
-const MARKDOWN_BODY = "**bold** with [a link](https://example.com) and `code`";
-const MARKDOWN_PLAIN_TEXT = "bold with a link and code";
-const OVER_LIMIT_BODY = `**bold** ${"a".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH)}`;
 
 class MockTeamsError extends Error {
   statusCode?: number;
@@ -161,6 +160,11 @@ threadIdContract<TeamsThreadId>({
       encoded:
         "teams:MTk6bWVldGluZ19NREU0T1dJNE4yVXROekV6TkMwMFpHRTJMVGt4TUdFdE5ETTNAdGhyZWFkLnYy:aHR0cHM6Ly9zbWJhLnRyYWZmaWNtYW5hZ2VyLm5ldC9hbWVyLz9zcGVjaWFsPWNoYXJzJmZvbz1iYXI",
     },
+  ],
+  invalidIds: [
+    ["invalid", ValidationError],
+    ["slack:abc:def", ValidationError],
+    ["teams", ValidationError],
   ],
   isDM: {
     fn: (id) => contractAdapter.isDM(id),
@@ -375,25 +379,6 @@ describe("TeamsAdapter", () => {
     expect(adapter.name).toBe("teams");
   });
 
-  // Round-trip, prefix, pinned-encoding, and DM detection coverage lives in the
-  // top-level threadIdContract. These remain because the contract does not
-  // exercise malformed-id / wrong-prefix decode errors.
-  describe("thread ID decode errors", () => {
-    it("should throw ValidationError for invalid thread IDs", () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-
-      expect(() => adapter.decodeThreadId("invalid")).toThrow(ValidationError);
-      expect(() => adapter.decodeThreadId("slack:abc:def")).toThrow(
-        ValidationError
-      );
-      expect(() => adapter.decodeThreadId("teams")).toThrow(ValidationError);
-    });
-  });
-
   // ==========================================================================
   // Constructor / Initialization Tests
   // ==========================================================================
@@ -428,15 +413,6 @@ describe("TeamsAdapter", () => {
             appTenantId: "some-tenant-id",
           })
       ).not.toThrow();
-    });
-
-    it("should have name 'teams'", () => {
-      const adapter = new TeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-      expect(adapter.name).toBe("teams");
     });
   });
 
@@ -602,21 +578,13 @@ describe("TeamsAdapter", () => {
       expect(adapter).toBeInstanceOf(TeamsAdapter);
     });
 
-    it("should default logger when not provided", () => {
-      process.env.TEAMS_APP_ID = "env-app-id";
-      process.env.TEAMS_APP_PASSWORD = "env-password";
-      const adapter = new TeamsAdapter();
-      expect(adapter).toBeInstanceOf(TeamsAdapter);
-    });
-
     it("should prefer config values over env vars", () => {
       process.env.TEAMS_APP_ID = "env-app-id";
       const adapter = new TeamsAdapter({
         appId: "config-app-id",
         appPassword: "test",
       });
-      expect(adapter).toBeInstanceOf(TeamsAdapter);
-      expect(adapter.name).toBe("teams");
+      expect(adapter.botUserId).toBe("28:config-app-id");
     });
 
     it("should resolve apiUrl from TEAMS_API_URL env var", () => {
@@ -643,15 +611,6 @@ describe("TeamsAdapter", () => {
   // ==========================================================================
 
   describe("createTeamsAdapter factory", () => {
-    it("should delegate to constructor", () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-      expect(adapter).toBeInstanceOf(TeamsAdapter);
-    });
-
     it("should create adapter with federated auth", () => {
       const adapter = createTeamsAdapter({
         appId: "test",
@@ -1115,16 +1074,6 @@ describe("TeamsAdapter", () => {
   // ==========================================================================
 
   describe("inbound markdown parsing (via parseMessage)", () => {
-    let toAstSpy: MockInstance<TeamsFormatConverter["toAst"]>;
-
-    beforeEach(() => {
-      toAstSpy = vi.spyOn(TeamsFormatConverter.prototype, "toAst");
-    });
-
-    afterEach(() => {
-      toAstSpy.mockRestore();
-    });
-
     function parse(body: string) {
       const adapter = createTeamsAdapter({
         appId: "test-app",
@@ -1141,42 +1090,20 @@ describe("TeamsAdapter", () => {
       });
     }
 
-    it("should parse markdown once into text and formatted", () => {
-      const message = parse(MARKDOWN_BODY);
-
-      expect(message.text).toBe(MARKDOWN_PLAIN_TEXT);
-      expect(message.formatted).toMatchObject({
-        children: [
-          {
-            type: "paragraph",
-            children: expect.arrayContaining([
-              expect.objectContaining({ type: "strong" }),
-            ]),
-          },
-        ],
-      });
-      expect(toAstSpy).toHaveBeenCalledOnce();
-    });
-
-    it("should keep an over-limit message verbatim without parsing", () => {
-      const message = parse(OVER_LIMIT_BODY);
-
-      expect(message.text).toBe(OVER_LIMIT_BODY);
-      expect(message.formatted).toEqual(
-        root([paragraph([text(OVER_LIMIT_BODY)])])
-      );
-      expect(toAstSpy).not.toHaveBeenCalled();
+    inboundMarkdownContract({
+      name: "teams",
+      converter: TeamsFormatConverter.prototype,
+      maxLength: DEFAULT_MAX_INCOMING_PARSE_LENGTH,
+      receive: parse,
     });
 
     it.each([
-      ["too many emphasis markers", "*a".repeat(8192)],
-      ["a line opening too many blockquotes", ">".repeat(6000)],
+      markdownFallbackCases.emphasis,
+      markdownFallbackCases.blockquotes,
     ])("should keep a message with %s verbatim", (_case, value) => {
       const message = parse(value);
 
-      expect(message.text).toBe(value);
-      expect(message.formatted).toEqual(root([paragraph([text(value)])]));
-      expect(() => JSON.stringify(message.formatted)).not.toThrow();
+      expect(message).toBeMarkdownFallback(value);
     });
   });
 
@@ -1355,18 +1282,12 @@ describe("TeamsAdapter", () => {
   // where a ;messageid= suffix must not flip a channel thread to a DM.
   describe("isDM", () => {
     it("should return false for channel threads with messageid", () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-
-      const threadId = adapter.encodeThreadId({
+      const threadId = contractAdapter.encodeThreadId({
         conversationId: "19:abc@thread.tacv2;messageid=1767297849909",
         serviceUrl: "https://smba.trafficmanager.net/teams/",
       });
 
-      expect(adapter.isDM(threadId)).toBe(false);
+      expect(contractAdapter.isDM(threadId)).toBe(false);
     });
   });
 
@@ -1376,38 +1297,26 @@ describe("TeamsAdapter", () => {
 
   describe("channelIdFromThreadId", () => {
     it("should strip messageid from thread ID", () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-
-      const threadId = adapter.encodeThreadId({
+      const threadId = contractAdapter.encodeThreadId({
         conversationId: "19:abc@thread.tacv2;messageid=1767297849909",
         serviceUrl: "https://smba.trafficmanager.net/teams/",
       });
 
-      const channelId = adapter.channelIdFromThreadId(threadId);
-      const decoded = adapter.decodeThreadId(channelId);
+      const channelId = contractAdapter.channelIdFromThreadId(threadId);
+      const decoded = contractAdapter.decodeThreadId(channelId);
 
       expect(decoded.conversationId).toBe("19:abc@thread.tacv2");
       expect(decoded.conversationId).not.toContain(";messageid=");
     });
 
     it("should return same ID when no messageid present", () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-
-      const threadId = adapter.encodeThreadId({
+      const threadId = contractAdapter.encodeThreadId({
         conversationId: "19:abc@thread.tacv2",
         serviceUrl: "https://smba.trafficmanager.net/teams/",
       });
 
-      const channelId = adapter.channelIdFromThreadId(threadId);
-      const decoded = adapter.decodeThreadId(channelId);
+      const channelId = contractAdapter.channelIdFromThreadId(threadId);
+      const decoded = contractAdapter.decodeThreadId(channelId);
 
       expect(decoded.conversationId).toBe("19:abc@thread.tacv2");
     });
@@ -1459,25 +1368,6 @@ describe("TeamsAdapter", () => {
       expect(response.status).toBe(400);
       const text = await response.text();
       expect(text).toBe("Invalid JSON");
-    });
-  });
-
-  // ==========================================================================
-  // initialize Tests
-  // ==========================================================================
-
-  describe("initialize", () => {
-    it("should store chat instance and initialize app", async () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-
-      // initialize() calls app.initialize() which registers the bridge route handler
-      await adapter.initialize(createMockChatInstance());
-
-      expect(adapter.name).toBe("teams");
     });
   });
 
