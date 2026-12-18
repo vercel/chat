@@ -270,6 +270,7 @@ Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter tre
 - `onNewMention` fires from session-created events.
 - `thread.startTyping()` sends an ephemeral Linear `thought`.
 - `thread.post(stream)` uses agent activities and session plan updates.
+- For both text and streamed replies, `sent.id` is the source comment ID if Linear links the response to a comment. Otherwise, it's the response activity ID.
 - Session threads are append-only; `sent.edit()` / `sent.delete()` are not supported there.
 
 See the [Linear Agents docs](https://linear.app/developers/agents) for full details.

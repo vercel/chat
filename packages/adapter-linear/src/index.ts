@@ -98,6 +98,24 @@ function renderActivity(activity: AgentActivity): string {
   return result ? `${text}\n${result}` : text;
 }
 
+function activityToCommentData(
+  activity: AgentActivity,
+  issueId: string,
+  user: LinearActorData,
+  url?: string
+): LinearCommentData {
+  return {
+    id: activity.sourceCommentId ?? activity.id,
+    body: renderActivity(activity),
+    issueId,
+    user,
+    parentId: undefined,
+    createdAt: activity.createdAt.toISOString(),
+    updatedAt: activity.updatedAt.toISOString(),
+    url,
+  };
+}
+
 function parseEnvClientCredentialScopes(value?: string): string[] | undefined {
   if (!value) {
     return undefined;
@@ -1254,14 +1272,14 @@ export class LinearAdapter
   }
 
   /**
-   * Create a a chat raw message for a Linear agent activity.
+   * Build a sent message from a Linear agent response.
    */
   protected async parseMessageFromAgentActivity(
     threadId: LinearAgentSessionThreadId,
     result: AgentActivityPayload
   ): Promise<RawMessage<LinearRawMessage>> {
-    const activity = await result.agentActivity;
-    if (!(result.success && activity)) {
+    const activity = result.success && (await result.agentActivity);
+    if (!activity) {
       throw new AdapterError(
         `Failed to create Linear agent activity for session ${threadId.agentSessionId}`,
         "linear"
@@ -1269,25 +1287,28 @@ export class LinearAdapter
     }
 
     const sourceComment = await activity.sourceComment;
-    if (!sourceComment) {
-      throw new AdapterError(
-        `Failed to resolve source comment for Linear agent activity ${activity.id}`,
-        "linear"
+    if (sourceComment) {
+      return this.parseMessageFromComment(
+        sourceComment,
+        threadId.issueId,
+        activity.agentSessionId ?? threadId.agentSessionId
       );
     }
 
-    if (!activity.agentSessionId) {
-      throw new AdapterError(
-        `Missing agentSessionId for Linear agent activity ${activity.id}`,
-        "linear"
-      );
-    }
-
-    return this.parseMessageFromComment(
-      sourceComment,
-      threadId.issueId,
-      activity.agentSessionId
-    );
+    // Responses in Linear agent chat can exist without a backing comment.
+    return this.parseMessage({
+      kind: "agent_session_comment",
+      organizationId: this.organizationId,
+      agentSessionId: threadId.agentSessionId,
+      comment: activityToCommentData(activity, threadId.issueId, {
+        type: "bot",
+        id: this.botUserId,
+        displayName: this.userName,
+        fullName: this.userName,
+        email: undefined,
+        avatarUrl: undefined,
+      }),
+    });
   }
 
   /**
@@ -2232,16 +2253,12 @@ export class LinearAdapter
           kind: "agent_session_comment",
           organizationId: this.organizationId,
           agentSessionId: agentSession.id,
-          comment: {
-            id: activity.sourceCommentId ?? activity.id,
-            body: renderActivity(activity),
+          comment: activityToCommentData(
+            activity,
             issueId,
-            user: actor,
-            parentId: undefined,
-            createdAt: activity.createdAt.toISOString(),
-            updatedAt: activity.updatedAt.toISOString(),
-            url: agentSession.url ?? undefined,
-          },
+            actor,
+            agentSession.url ?? undefined
+          ),
         });
       })
     );
