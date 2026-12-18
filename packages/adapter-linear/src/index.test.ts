@@ -17,6 +17,7 @@ import {
 import { Chat, type Message, parseMarkdown } from "chat";
 import { createChatTools } from "chat/ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import responseWithoutComment from "../fixtures/response-without-comment.json";
 import type {
   LinearAgentSessionCommentRawMessage,
   LinearCommentRawMessage,
@@ -4216,14 +4217,17 @@ describe("runtime operations", () => {
     expect(mockClient.issue).toHaveBeenCalledWith("issue-uuid-123");
   });
 
-  it("postMessage uses agentActivityCreate for agent-session threads", async () => {
+  it.each([
+    "session-789",
+    undefined,
+  ])("postMessage keeps the source comment ID with activity session ID %s", async (agentSessionId) => {
     const adapter = createWebhookAdapter();
     setDefaultOrganizationId(adapter, "org-123");
     const mockCreateAgentActivity = vi.fn().mockResolvedValue({
       success: true,
       agentActivity: Promise.resolve({
         id: "activity-123",
-        agentSessionId: "session-789",
+        agentSessionId,
         createdAt: "2025-06-01T12:00:00.000Z",
         updatedAt: "2025-06-01T12:00:00.000Z",
         content: {
@@ -4263,6 +4267,7 @@ describe("runtime operations", () => {
       },
     });
     expect(result.id).toBe("comment-activity-123");
+    expect(result.threadId).toBe("linear:issue-123:s:session-789");
     expect(result.raw.kind).toBe("agent_session_comment");
     expect(result.raw.organizationId).toBe("org-123");
     expect(result.author.isBot).toBe(true);
@@ -4270,6 +4275,97 @@ describe("runtime operations", () => {
     expect(expectAgentSessionCommentRawMessage(result.raw).agentSessionId).toBe(
       "session-789"
     );
+  });
+
+  it.each([
+    "postMessage",
+    "stream",
+  ] as const)("%s returns the response activity when Linear has no source comment", async (method) => {
+    const adapter = createWebhookAdapter(undefined, "agent-sessions");
+    setDefaultOrganizationId(adapter, "org-123");
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          data: {
+            agentActivityCreate: {
+              success: true,
+              agentActivity: { id: "activity-123" },
+            },
+          },
+        })
+      )
+      .mockResolvedValueOnce(Response.json(responseWithoutComment));
+    vi.stubGlobal("fetch", fetch);
+
+    const threadId = "linear:issue-123:s:session-789";
+    async function* chunks() {
+      yield "Agent ";
+      yield "**response**";
+    }
+    const sent =
+      method === "stream"
+        ? await adapter.stream(threadId, chunks())
+        : await adapter.postMessage(threadId, {
+            markdown: "Agent **response**",
+          });
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(
+      JSON.parse(String(fetch.mock.calls[0][1]?.body)).variables.input
+    ).toEqual({
+      agentSessionId: "session-789",
+      content: { type: "response", body: "Agent **response**" },
+    });
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body)).variables).toEqual({
+      id: "activity-123",
+    });
+    expect(sent).toMatchObject({
+      id: "activity-123",
+      threadId,
+      text: "Agent **response**.",
+      author: {
+        userId: "bot-user-id",
+        userName: "test-bot",
+        isBot: true,
+        isMe: true,
+      },
+      metadata: {
+        dateSent: new Date("2025-06-01T12:00:00.000Z"),
+        edited: false,
+      },
+      raw: {
+        kind: "agent_session_comment",
+        organizationId: "org-123",
+        agentSessionId: "session-789",
+        comment: {
+          id: "activity-123",
+          body: "Agent **response**.",
+          issueId: "issue-123",
+          createdAt: "2025-06-01T12:00:00.000Z",
+          updatedAt: "2025-06-01T12:00:00.000Z",
+        },
+      },
+    });
+  });
+
+  it("rejects a failed activity creation without fetching an activity", async () => {
+    const adapter = createWebhookAdapter();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(
+      Response.json({
+        data: {
+          agentActivityCreate: { success: false, agentActivity: null },
+        },
+      })
+    );
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(
+      adapter.postMessage("linear:issue-123:s:session-789", "Reply")
+    ).rejects.toThrow(
+      "Failed to create Linear agent activity for session session-789"
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("startTyping uses ephemeral thought activities for agent-session threads", async () => {
