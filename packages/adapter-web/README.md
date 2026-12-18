@@ -158,7 +158,7 @@ export default function ChatPage() {
 }
 ```
 
-`threadId` becomes the conversation id in the chat-sdk thread id. Each `thread.post` call arrives as its own assistant message, and handler errors end the run with a `RUN_ERROR` event.
+`threadId` becomes the conversation ID in the Chat SDK thread ID. If you post text with `thread.post()` while streaming a reply, AG-UI sends the text before the post, the post itself, and the resumed text as separate assistant messages. Handler errors end the run with a `RUN_ERROR` event.
 
 ## Authentication
 
@@ -211,7 +211,7 @@ By default, each `useChat` conversation maps to one chat-sdk thread:
 web:{user.id}:{conversationId}
 ```
 
-`conversationId` is the `id` field AI SDK's useChat sends in its request body, or the `threadId` field with `protocol: "ag-ui"`. If your client supplies one (`useChat({ id: "support-chat" })`), it's reused across reloads; otherwise a fresh id is generated per request. A conversation id that isn't a string, or that contains `:`, is rejected with HTTP 400.
+`conversationId` is the `id` field AI SDK's useChat sends in its request body, or the `threadId` field with `protocol: "ag-ui"`. If your client supplies one (`useChat({ id: "support-chat" })`), it's reused across reloads; otherwise the client or adapter generates one. If you supply a conversation ID, it must be a non-empty string without `:`. The adapter returns HTTP 400 for invalid IDs.
 
 `channel.messages` and `thread.messages` are equivalent on web — the channel id is the thread id. This avoids cross-conversation bleed when `persistMessageHistory` is enabled and the same user has multiple useChat conversations open.
 
@@ -416,7 +416,7 @@ Unlike the React helper, Vue and Svelte return the `Chat` instance directly. Acc
 
 ### `useChat` recreates state on every render
 
-- Don't pass `id: undefined` to `useChat`. The wrapper guards against this internally — but if you're calling `@ai-sdk/react`'s `useChat` directly, omit `id` rather than passing `undefined`.
+- If you call `useChat` from `@ai-sdk/react` v3 directly, omit `id` instead of passing `id: undefined`. The Web adapter's React wrapper omits undefined IDs for you.
 
 ### `thread.messages` is empty
 

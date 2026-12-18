@@ -501,7 +501,7 @@ export default function ChatPage() {
 }
 ```
 
-`threadId` becomes the conversation ID in the Chat SDK thread ID. Each `thread.post` call in a handler arrives as its own assistant message. Handler errors end the run with a `RUN_ERROR` event.
+`threadId` becomes the conversation ID in the Chat SDK thread ID. If you post text with `thread.post()` while streaming a reply, AG-UI sends the text before the post, the post itself, and the resumed text as separate assistant messages. Handler errors end the run with a `RUN_ERROR` event.
 
 `reasoning` chunks stream as AG-UI `REASONING_*` events, which TanStack AI shows as thinking parts. `task_update` and `plan_update` chunks arrive as `CUSTOM` events named `task` and `plan`, whose `value` is the chunk without its `type` field. Posted and edited cards arrive as `CUSTOM` events named `card` with `value: { id, card }`. Handle them with TanStack AI's `onCustomEvent` callback. The first chunk for a task, or the first plan chunk, ends the current text message, so text yielded after it starts a new `TEXT_MESSAGE_START`. Later updates to the same task or plan leave the text message open.
 
@@ -523,7 +523,7 @@ By default, each client conversation maps to one Chat SDK thread:
 web:{user.id}:{conversationId}
 ```
 
-`conversationId` is the `id` field AI SDK's `useChat` sends in its request body, or the `threadId` field with `"ag-ui"`. If your client supplies one (`useChat({ id: "support-chat" })` or TanStack AI's `useChat({ threadId: "support-chat" })`), it's reused across reloads; otherwise the client or adapter generates one. A conversation ID that isn't a string, or that contains `:`, gets HTTP 400.
+`conversationId` is the `id` field AI SDK's `useChat` sends in its request body, or the `threadId` field with `"ag-ui"`. If your client supplies one (`useChat({ id: "support-chat" })` or TanStack AI's `useChat({ threadId: "support-chat" })`), it's reused across reloads; otherwise the client or adapter generates one. If you supply a conversation ID, it must be a non-empty string without `:`. The adapter returns HTTP 400 for invalid IDs.
 
 Override `threadIdFor` to use a single thread per user:
 

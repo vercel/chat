@@ -12,7 +12,7 @@ import type { WebStreamEvent } from "./protocol";
 export interface WebRequestContext {
   /** Set to true once the handler finishes and the SSE response begins closing. */
   closed: boolean;
-  /** Closes an active `stream()` text/reasoning part before a card is written. */
+  /** Closes the current text or reasoning part before another part starts. */
   closeOpenPart?: () => void;
   /** The client's conversation id (`id` or `threadId` in the request body). */
   conversationId: string;
