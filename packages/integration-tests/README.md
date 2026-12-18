@@ -41,3 +41,23 @@ REDIS_TEST_URL=redis://127.0.0.1:6379 \
 POSTGRES_TEST_URL=postgres://localhost/chat_test \
   pnpm test:e2e
 ```
+
+## Teams emulator
+
+The [Teams tests](./teams) send signed activities through `chat.webhooks.teams` and read the resulting messages through the adapter's Graph helpers. They cover channel replies, subscriptions, edits, deletion, pagination, direct messages, card actions, reactions, and authorization failures. You don't need a Microsoft tenant or Docker.
+
+The `e2e` CI job builds [Emulate's Microsoft service](https://emulate.dev/docs/microsoft) separately because `@emulators/microsoft@0.15.0` doesn't include the Teams routes. The default integration suite doesn't require that checkout. To reproduce CI, use Node.js 24 and run these commands from the repository root after `pnpm install`:
+
+```bash
+git clone https://github.com/vercel-labs/emulate.git .emulate
+git -C .emulate checkout --detach 0484e25c906014a9976aa9857d45be0c818fa110
+(
+  cd .emulate
+  pnpm --filter . --filter '@emulators/microsoft...' install --frozen-lockfile
+  pnpm -r --filter '@emulators/microsoft...' build
+)
+pnpm turbo build --filter=@chat-adapter/teams --filter=@chat-adapter/state-memory
+pnpm --filter @chat-adapter/integration-tests test:teams
+```
+
+The [fixture](./teams/fixture.ts) verifies webhook signatures with the emulator's local keys through `webhookVerifier`. It wraps opaque Connector tokens for the Microsoft SDK and unwraps them on loopback. These tests don't exercise Microsoft's hosted key discovery or a live tenant.

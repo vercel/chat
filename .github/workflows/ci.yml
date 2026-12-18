@@ -324,6 +324,35 @@ jobs:
           assert.equal(report.numPassedTests, report.numTotalTests, 'Skipped end-to-end tests');
           NODE
 
+      # npm 0.15.0 predates Teams. Switch to the scoped packages once published.
+      - name: Check out the Teams emulator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        with:
+          repository: vercel-labs/emulate
+          ref: 0484e25c906014a9976aa9857d45be0c818fa110
+          path: .emulate
+          persist-credentials: false
+
+      - name: Build the Microsoft emulator
+        working-directory: .emulate
+        run: |
+          pnpm --filter . --filter '@emulators/microsoft...' install --frozen-lockfile
+          pnpm -r --filter '@emulators/microsoft...' build
+
+      - name: Test Teams webhooks, Connector, and Graph
+        run: |
+          pnpm turbo build --filter=@chat-adapter/teams --filter=@chat-adapter/state-memory
+          pnpm --filter @chat-adapter/integration-tests test:teams --reporter=default --reporter=json --outputFile.json=teams-results.json
+          node --input-type=commonjs <<'NODE'
+          const assert = require('node:assert/strict');
+          const report = require('./packages/integration-tests/teams/teams-results.json');
+          for (const suite of ['auth', 'channel', 'interactions']) {
+            const file = report.testResults.find(result => result.name.endsWith(`/teams/${suite}.test.ts`));
+            assert(file?.assertionResults.length, `Missing Teams ${suite} tests`);
+          }
+          assert.equal(report.numPassedTests, report.numTotalTests, 'Skipped Teams tests');
+          NODE
+
   # Stable required check across Node versions, package shards, state backends, and end-to-end tests.
   build-and-test:
     runs-on: ubuntu-latest

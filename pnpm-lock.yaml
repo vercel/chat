@@ -1159,6 +1159,9 @@ importers:
       ai:
         specifier: ^7.1.4
         version: 7.1.4(zod@4.6.5)
+      jose:
+        specifier: 6.2.3
+        version: 6.2.3
       next:
         specifier: 16.5.3
         version: 16.5.3(@opentelemetry/api@1.9.0)(@types/node@25.3.2)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
