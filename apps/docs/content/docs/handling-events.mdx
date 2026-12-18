@@ -321,7 +321,7 @@ bot.onMessageDeleted(async (event) => {
 });
 ```
 
-`previousMessage` is the message as it read before the edit, supplied when the platform sends it. Slack does, so you can diff the change rather than only seeing the result. Treat it as optional: a platform that reports edits without the prior text leaves it `undefined`.
+`previousMessage` is the message as it read before the edit, supplied when the platform sends it. Slack and Linear issue comments include the previous text, so you can compare the two versions. Treat it as optional: a platform that reports edits without the prior text leaves it `undefined`.
 
 The bot's own edits are filtered out, so a streamed reply that renders through post-and-edit does not call `onMessageUpdated` back once per delta.
 
@@ -355,7 +355,7 @@ bot.onMessageDeleted(async (event) => {
 | `raw` | `unknown` | Platform-specific delete event |
 
 <Callout type="warn">
-Only the Slack adapter emits these events today. Registering the handlers on another platform is harmless but nothing will call them. Check the **Message edit events** and **Message delete events** rows on each [adapter page](/adapters) before relying on them.
+Support varies by adapter. For example, [Linear](/adapters/official/linear) emits both events in `comments` mode, but not in `agent-sessions` mode. Check the **Message edit events** and **Message delete events** rows on each [adapter page](/adapters) before relying on them.
 </Callout>
 
 ## Handling interactions
