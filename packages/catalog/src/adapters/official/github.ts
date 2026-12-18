@@ -8,7 +8,7 @@ const botUserId = env(
 
 export const github = {
   description:
-    "Build bots that respond to pull request and issue comment threads.",
+    "Build bots that respond to new issues and comments on issues and pull requests.",
   env: {
     credentialModes: [
       {

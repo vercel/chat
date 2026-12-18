@@ -1,0 +1,21 @@
+{
+  "action": "opened",
+  "issue": {
+    "id": 100,
+    "number": 42,
+    "html_url": "https://github.com/acme/app/issues/42",
+    "title": "Alert: API unavailable",
+    "body": "The **health check** failed.\n\n<!-- @test-bot -->",
+    "state": "open",
+    "created_at": "2026-01-15T08:30:00Z",
+    "updated_at": "2026-01-15T08:30:00Z",
+    "user": { "id": 123, "login": "monitor[bot]", "type": "Bot" }
+  },
+  "repository": {
+    "id": 1,
+    "name": "app",
+    "full_name": "acme/app",
+    "owner": { "id": 10, "login": "acme", "type": "Organization" }
+  },
+  "sender": { "id": 123, "login": "monitor[bot]", "type": "Bot" }
+}

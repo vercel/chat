@@ -1,5 +1,5 @@
 import { describe, expectTypeOf, it } from "vitest";
-import { GitHubAdapter } from "./index";
+import { GitHubAdapter, type GitHubRawMessage } from "./index";
 
 describe("subclass extensibility", () => {
   it("exposes protected members and methods to subclasses", () => {
@@ -15,4 +15,11 @@ describe("subclass extensibility", () => {
     }
     expectTypeOf(TestSubclass.prototype.checkAccess).toBeFunction();
   });
+});
+
+it("keeps comment access compatible when issue roots are enabled", () => {
+  expectTypeOf<GitHubRawMessage["comment"]["body"]>().toEqualTypeOf<string>();
+  expectTypeOf<GitHubRawMessage["type"]>().toEqualTypeOf<
+    "issue_comment" | "review_comment"
+  >();
 });
