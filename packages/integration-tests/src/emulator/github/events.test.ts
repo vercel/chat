@@ -1,10 +1,8 @@
 /**
- * Inbound `event_callback` flow: the human user posts a comment to the
- * emulator, which dispatches an `issue_comment` (or `pull_request_review_comment`)
- * webhook with a real `X-Hub-Signature-256` to our local forwarder, which
- * hands the request to `chat.webhooks.github(...)`. The SDK's `onNewMention`
- * / `onNewMessage` handlers then run with a live Thread and the bot's reply
- * lands back in the emulator.
+ * When a user opens an issue or posts a comment, the emulator sends a signed
+ * webhook to our local forwarder. The forwarder passes the request to
+ * `chat.webhooks.github(...)`. Handlers can then reply through the live Thread
+ * and the reply lands back in the emulator.
  *
  * Unlike the Slack flow there is no re-signing bridge — `@emulators/core`'s
  * dispatcher already signs deliveries with `sha256=<hex>` exactly as the
@@ -13,7 +11,7 @@
 
 import { createGitHubAdapter, type GitHubAdapter } from "@chat-adapter/github";
 import { createMemoryState } from "@chat-adapter/state-memory";
-import { Chat, type Message, type Thread } from "chat";
+import { Chat, type Message, type MessageHandler, type Thread } from "chat";
 import {
   afterAll,
   afterEach,
@@ -84,6 +82,118 @@ describe("GitHub emulator: inbound webhook flow", () => {
     await forwarder.close();
     await chat.shutdown();
     emulator.reset();
+  });
+
+  async function openIssue(
+    token: string,
+    issue: { title: string; body?: string }
+  ) {
+    const response = await fetch(
+      `${emulator.apiUrl}/repos/${emulator.owner}/${emulator.repo}/issues`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(issue),
+      }
+    );
+    if (!response.ok) {
+      throw new Error(
+        `emulator POST /issues failed: ${response.status} ${await response.text()}`
+      );
+    }
+    const { number } = (await response.json()) as { number: number };
+    await waitForGitHubDelivery(
+      emulator,
+      (d) =>
+        d.event === "issues" &&
+        d.action === "opened" &&
+        d.success &&
+        (d.payload as { issue: { number: number } }).issue.number === number
+    );
+    await tracker.waitForAll();
+    return number;
+  }
+
+  it("replies to an opened issue and receives follow-up comments in the same subscription", async () => {
+    const opened = vi.fn<MessageHandler>(async (thread) => {
+      await thread.subscribe();
+      await thread.post("Thanks for the report");
+    });
+    const subscribed = vi.fn<MessageHandler>();
+    chat.onNewMessage(opened);
+    chat.onSubscribedMessage(subscribed);
+
+    const issueNumber = await openIssue(emulator.humanUserToken, {
+      title: "Export fails",
+      body: "The download never starts.",
+    });
+    const threadId = `github:${emulator.owner}/${emulator.repo}:issue:${issueNumber}`;
+    expect(opened).toHaveBeenCalledTimes(1);
+    const [thread, message] = opened.mock.calls[0];
+    expect(thread.id).toBe(threadId);
+    expect(message).toMatchObject({
+      id: threadId,
+      threadId,
+      text: "Export fails\n\nThe download never starts.",
+      author: { userName: emulator.humanLogin },
+      raw: {
+        type: "issue_comment",
+        threadType: "issue",
+        issue: { number: issueNumber },
+      },
+    });
+    expect(await adapter.fetchMessage(threadId, message.id)).toMatchObject({
+      id: threadId,
+      text: message.text,
+      author: { userName: emulator.humanLogin },
+    });
+    expect(emulator.ghStore.comments.all()).toContainEqual(
+      expect.objectContaining({
+        user_id: emulator.botUserId,
+        issue_number: issueNumber,
+        body: "Thanks for the report",
+      })
+    );
+
+    const comment = await postIssueCommentAsHuman(emulator, {
+      issueNumber,
+      body: "Only CSV exports fail.",
+    });
+    await waitForGitHubDelivery(
+      emulator,
+      (d) =>
+        d.event === "issue_comment" &&
+        d.success &&
+        (d.payload as { comment: { id: number } }).comment.id === comment.id
+    );
+    await tracker.waitForAll();
+
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(subscribed).toHaveBeenCalledTimes(1);
+    const [followUpThread, followUp] = subscribed.mock.calls[0];
+    expect(followUpThread.id).toBe(threadId);
+    expect(followUp).toMatchObject({
+      id: String(comment.id),
+      threadId,
+      text: comment.body,
+      raw: { type: "issue_comment", threadType: "issue" },
+    });
+  });
+
+  it("ignores issues opened by the bot itself", async () => {
+    const handler = vi.fn<MessageHandler>();
+    chat.onNewMessage(handler);
+    const issue = { title: "Release checklist" };
+    await openIssue(emulator.humanUserToken, issue);
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][1].text).toBe(issue.title);
+    handler.mockClear();
+
+    await openIssue(emulator.botToken, issue);
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it("delivers a human-authored issue comment to onNewMessage and posts a reply", async () => {
