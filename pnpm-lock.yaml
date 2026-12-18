@@ -1126,15 +1126,6 @@ importers:
       '@changesets/config':
         specifier: ^3.1.2
         version: 3.1.2
-      '@chat-adapter/state-ioredis':
-        specifier: workspace:*
-        version: link:../state-ioredis
-      '@chat-adapter/state-pg':
-        specifier: workspace:*
-        version: link:../state-pg
-      '@chat-adapter/state-redis':
-        specifier: workspace:*
-        version: link:../state-redis
       '@emulators/core':
         specifier: ^0.6.0
         version: 0.6.0
@@ -1156,15 +1147,6 @@ importers:
       ai:
         specifier: ^7.1.4
         version: 7.1.4(zod@4.6.5)
-      next:
-        specifier: 16.5.3
-        version: 16.5.3(@opentelemetry/api@1.9.0)(@types/node@25.3.2)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
-      react:
-        specifier: 19.2.3
-        version: 19.2.3
-      react-dom:
-        specifier: 19.2.3
-        version: 19.2.3(react@19.2.3)
       typescript:
         specifier: ^5.7.2
         version: 5.9.3
