@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   changeset:
+    name: Release / Changeset
     runs-on: ubuntu-latest
     # Skipped on the release PR: it consumes every changeset and bumps the
     # versions, which is exactly the state `changeset status` reports as an
@@ -58,6 +59,7 @@ jobs:
         run: pnpm changeset status --since="origin/$BASE_REF"
 
   lint:
+    name: Quality / Lint
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -82,7 +84,7 @@ jobs:
         run: pnpm knip
 
   konsistent:
-    name: 'Code Consistency'
+    name: Quality / Consistency
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -104,6 +106,7 @@ jobs:
         run: pnpm konsistent
 
   typecheck:
+    name: Quality / Types
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -131,7 +134,14 @@ jobs:
       matrix:
         node-version: [24, 26]
         shard: [core, adapters-a, adapters-b, integration]
-    name: build-and-test (Node ${{ matrix.node-version }}, ${{ matrix.shard }})
+    name: >-
+      Tests / ${{
+        matrix.shard == 'core' && 'Core' ||
+        matrix.shard == 'adapters-a' && 'Adapters 1 of 2' ||
+        matrix.shard == 'adapters-b' && 'Adapters 2 of 2' ||
+        matrix.shard == 'integration' && 'Integration' ||
+        matrix.shard
+      }} / Node ${{ matrix.node-version }}
     env:
       SLACK_BOT_TOKEN: xoxb-mock
       SLACK_SIGNING_SECRET: mock
@@ -214,6 +224,7 @@ jobs:
           fi
 
   state-adapters:
+    name: Tests / State Adapters
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -279,6 +290,7 @@ jobs:
           NODE
 
   e2e:
+    name: Tests / End-to-End
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -317,7 +329,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-and-test-matrix, state-adapters, e2e]
     if: ${{ !cancelled() }}
-    name: build-and-test (Summary)
+    name: Tests / Summary
     steps:
       - name: Check all build and test jobs passed
         run: |
@@ -329,7 +341,7 @@ jobs:
   # docs-a11y can skip PRs that cannot change it. Pushes to main always run.
   docs-changes:
     runs-on: ubuntu-latest
-    name: docs-a11y (Changes)
+    name: Docs / Detect Changes
     outputs:
       changed: ${{ steps.changes.outputs.changed }}
     steps:
@@ -370,7 +382,7 @@ jobs:
   # page in light and dark mode. See apps/docs/scripts/a11y.mts.
   docs-a11y:
     runs-on: ubuntu-latest
-    name: docs-a11y
+    name: Docs / Accessibility
     needs: docs-changes
     if: needs.docs-changes.outputs.changed == 'true'
     timeout-minutes: 30
@@ -418,7 +430,7 @@ jobs:
   # without editing this file.
   examples-discover:
     runs-on: ubuntu-latest
-    name: examples (Discover)
+    name: Examples / Discover
     outputs:
       examples: ${{ steps.discover.outputs.examples }}
     steps:
@@ -433,7 +445,7 @@ jobs:
           echo "examples=$examples" >> "$GITHUB_OUTPUT"
 
   # Builds, typechecks, and tests each example against the workspace packages,
-  # so a PR that breaks an example fails its own "examples / <name>" check.
+  # so a PR that breaks an example fails its own "Examples / <name>" check.
   # Scripts an example does not define are skipped.
   examples:
     runs-on: ubuntu-latest
@@ -442,7 +454,14 @@ jobs:
       fail-fast: false
       matrix:
         example: ${{ fromJSON(needs.examples-discover.outputs.examples) }}
-    name: examples / ${{ matrix.example }}
+    name: >-
+      Examples / ${{
+        matrix.example == 'eve-with-chat-sdk' && 'Eve with Chat SDK' ||
+        matrix.example == 'nextjs-chat' && 'Next.js' ||
+        matrix.example == 'nuxt-chat' && 'Nuxt' ||
+        matrix.example == 'tanstack-start-chat' && 'TanStack Start' ||
+        matrix.example
+      }}
     env:
       SLACK_BOT_TOKEN: xoxb-mock
       SLACK_SIGNING_SECRET: mock
@@ -478,7 +497,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [examples]
     if: ${{ !cancelled() }}
-    name: examples (Summary)
+    name: Examples / Summary
     steps:
       - name: All examples passed
         if: ${{ needs.examples.result == 'success' }}
