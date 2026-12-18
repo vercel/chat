@@ -9,7 +9,9 @@ import {
   createMockChatInstance,
   createMockLogger,
   markdownFallbackCases,
+  messageHistoryContract,
   threadIdContract,
+  unsupportedMessageContract,
 } from "@chat-adapter/tests";
 import { type ChatInstance, type Message, parseMarkdown } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -152,22 +154,6 @@ describe("InstagramAdapter", () => {
   });
 
   describe("thread IDs", () => {
-    it("rejects malformed and cross-platform IDs", () => {
-      const adapter = createAdapter();
-      expect(() => adapter.decodeThreadId("instagram:only-two")).toThrow(
-        ValidationError
-      );
-      expect(() => adapter.decodeThreadId("instagram::user")).toThrow(
-        ValidationError
-      );
-      expect(() => adapter.decodeThreadId("messenger:page:user")).toThrow(
-        ValidationError
-      );
-      expect(() => adapter.decodeThreadId("instagram:a:b:extra")).toThrow(
-        ValidationError
-      );
-    });
-
     it("opens an account-scoped DM", async () => {
       await expect(createAdapter().openDM("IGSID_456")).resolves.toBe(
         THREAD_ID
@@ -392,215 +378,63 @@ describe("InstagramAdapter", () => {
     });
   });
 
-  describe("message history", () => {
-    function parseAt(
-      adapter: InstagramAdapter,
-      mid: string,
-      text: string,
-      timestamp = 1_735_689_600_000
-    ): void {
-      adapter.parseMessage(event({ timestamp, message: { mid, text } }));
+  messageHistoryContract<InstagramMessagingEvent>({
+    name: "instagram",
+    threadId: THREAD_ID,
+    controlThreadId: `instagram:${ACCOUNT_ID}:IGSID_789`,
+    setup: async () => {
+      const adapter = createAdapter();
+      await initialize(adapter);
+      return adapter;
+    },
+    makeEvent: ({ id, text, threadId, timestamp }) =>
+      event({
+        sender: { id: threadId.split(":")[2] },
+        timestamp,
+        message: { mid: id, text },
+      }),
+    makeWebhookRequest: (messages) => signedRequest(webhook(messages)),
+  });
+
+  it("orders messages with a subclass messageSequence override", async () => {
+    class UnsequencedAdapter extends InstagramAdapter {
+      protected override messageSequence(): number {
+        return 0;
+      }
     }
-
-    async function historyTexts(adapter: InstagramAdapter): Promise<string[]> {
-      const result = await adapter.fetchMessages(THREAD_ID);
-      return result.messages.map((message) => message.text);
-    }
-
-    it("orders cached messages by time, then by message ID sequence", async () => {
-      const adapter = createAdapter();
-      parseAt(adapter, "mid.later", "third", 1_735_689_601_000);
-      parseAt(adapter, "mid.same:2", "second");
-      parseAt(adapter, "mid.same:1", "first");
-
-      await expect(historyTexts(adapter)).resolves.toEqual([
-        "first",
-        "second",
-        "third",
-      ]);
+    const adapter = new UnsequencedAdapter({
+      accessToken: ACCESS_TOKEN,
+      accountId: ACCOUNT_ID,
+      appSecret: APP_SECRET,
+      verifyToken: VERIFY_TOKEN,
+      logger: mockLogger,
     });
+    adapter.parseMessage(
+      event({ message: { mid: "mid.same:2", text: "arrived first" } })
+    );
+    adapter.parseMessage(
+      event({ message: { mid: "mid.same:1", text: "arrived second" } })
+    );
 
-    it("orders messages with a subclass messageSequence override", async () => {
-      class UnsequencedAdapter extends InstagramAdapter {
-        protected override messageSequence(): number {
-          return 0;
-        }
-      }
-      const adapter = new UnsequencedAdapter({
-        accessToken: ACCESS_TOKEN,
-        accountId: ACCOUNT_ID,
-        appSecret: APP_SECRET,
-        verifyToken: VERIFY_TOKEN,
-        logger: mockLogger,
-      });
-      parseAt(adapter, "mid.same:2", "arrived first");
-      parseAt(adapter, "mid.same:1", "arrived second");
+    const { messages } = await adapter.fetchMessages(THREAD_ID);
+    expect(messages.map((message) => message.text)).toEqual([
+      "arrived first",
+      "arrived second",
+    ]);
+  });
 
-      await expect(historyTexts(adapter)).resolves.toEqual([
-        "arrived first",
-        "arrived second",
-      ]);
-    });
-
-    it("replaces a cached message that is parsed again", async () => {
-      const adapter = createAdapter();
-      parseAt(adapter, "mid.dup", "original");
-      parseAt(adapter, "mid.dup", "updated");
-
-      await expect(historyTexts(adapter)).resolves.toEqual(["updated"]);
-      await expect(
-        adapter.fetchMessage(THREAD_ID, "mid.dup")
-      ).resolves.toMatchObject({ text: "updated" });
-    });
-
-    it("pages through cached messages with a message ID cursor", async () => {
-      const adapter = createAdapter();
-      for (let index = 1; index <= 5; index++) {
-        parseAt(
-          adapter,
-          `mid.${index}`,
-          `message ${index}`,
-          1_735_689_600_000 + index * 1000
-        );
-      }
-
-      const latest = await adapter.fetchMessages(THREAD_ID, { limit: 2 });
-      expect(latest.messages.map((message) => message.id)).toEqual([
-        "mid.4",
-        "mid.5",
-      ]);
-      expect(latest.nextCursor).toBe("mid.4");
-
-      const older = await adapter.fetchMessages(THREAD_ID, {
-        cursor: latest.nextCursor,
-        limit: 2,
-      });
-      expect(older.messages.map((message) => message.id)).toEqual([
-        "mid.2",
-        "mid.3",
-      ]);
-
-      const forward = await adapter.fetchMessages(THREAD_ID, {
-        cursor: "mid.3",
-        direction: "forward",
-        limit: 10,
-      });
-      expect(forward.messages.map((message) => message.id)).toEqual([
-        "mid.4",
-        "mid.5",
-      ]);
-      expect(forward.nextCursor).toBeUndefined();
-    });
-
-    it("returns an empty page for a thread with no cached messages", async () => {
-      await expect(
-        createAdapter().fetchMessages("instagram:IG_ACCOUNT_123:UNKNOWN")
-      ).resolves.toEqual({ messages: [] });
-    });
-
-    describe("history bound", () => {
-      const CONTROL_THREAD_ID = `instagram:${ACCOUNT_ID}:IGSID_789`;
-      const BASE_TIME = 1_735_689_600_000;
-
-      function inbound(
-        senderId: string,
-        mid: string,
-        offset: number
-      ): InstagramMessagingEvent {
-        return event({
-          sender: { id: senderId },
-          timestamp: BASE_TIME + offset * 1000,
-          message: { mid, text: `text of ${mid}` },
-        });
-      }
-
-      async function deliver(
-        adapter: InstagramAdapter,
-        events: InstagramMessagingEvent[]
-      ): Promise<number> {
-        const response = await adapter.handleWebhook(
-          signedRequest(webhook(events))
-        );
-        return response.status;
-      }
-
-      async function walkBackward(
-        adapter: InstagramAdapter,
-        threadId: string
-      ): Promise<string[]> {
-        const ids: string[] = [];
-        let cursor: string | undefined;
-        do {
-          const page = await adapter.fetchMessages(threadId, {
-            cursor,
-            limit: 30,
-          });
-          ids.unshift(...page.messages.map((message) => message.id));
-          cursor = page.nextCursor;
-        } while (cursor);
-        return ids;
-      }
-
-      it("keeps the newest 100 messages of a thread and leaves other threads alone", async () => {
-        const adapter = createAdapter();
-        await initialize(adapter);
-
-        // The control thread's messages are older than every flood message.
-        const controlStatus = await deliver(adapter, [
-          inbound("IGSID_789", "mid.control.1", -3),
-          inbound("IGSID_789", "mid.control.2", -2),
-          inbound("IGSID_789", "mid.control.3", -1),
-        ]);
-        expect(controlStatus).toBe(200);
-
-        // mid.flood.1 is the oldest by send time but arrives last, so the
-        // survivors differ between dropping by send time and by arrival.
-        const flood: InstagramMessagingEvent[] = [];
-        for (let index = 2; index <= 105; index++) {
-          flood.push(inbound("IGSID_456", `mid.flood.${index}`, index));
-        }
-        flood.push(inbound("IGSID_456", "mid.flood.1", 1));
-        await expect(deliver(adapter, flood)).resolves.toBe(200);
-
-        for (const index of [1, 2, 3, 4, 5]) {
-          await expect(
-            adapter.fetchMessage(THREAD_ID, `mid.flood.${index}`)
-          ).resolves.toBeNull();
-        }
-        for (const index of [6, 7, 104, 105]) {
-          await expect(
-            adapter.fetchMessage(THREAD_ID, `mid.flood.${index}`)
-          ).resolves.toMatchObject({
-            id: `mid.flood.${index}`,
-            text: `text of mid.flood.${index}`,
-            threadId: THREAD_ID,
-          });
-        }
-
-        const survivors = Array.from(
-          { length: 100 },
-          (_, index) => `mid.flood.${index + 6}`
-        );
-        await expect(walkBackward(adapter, THREAD_ID)).resolves.toEqual(
-          survivors
-        );
-        const fullPage = await adapter.fetchMessages(THREAD_ID, { limit: 100 });
-        expect(fullPage.messages.map((message) => message.id)).toEqual(
-          survivors
-        );
-        expect(fullPage.nextCursor).toBeUndefined();
-
-        const controlIds = ["mid.control.1", "mid.control.2", "mid.control.3"];
-        await expect(walkBackward(adapter, CONTROL_THREAD_ID)).resolves.toEqual(
-          controlIds
-        );
-        for (const id of controlIds) {
-          await expect(
-            adapter.fetchMessage(CONTROL_THREAD_ID, id)
-          ).resolves.toMatchObject({ id, threadId: CONTROL_THREAD_ID });
-        }
-      });
-    });
+  unsupportedMessageContract({
+    name: "instagram",
+    createAdapter,
+    threadId: THREAD_ID,
+    messageId: "mid.1",
+    error: ValidationError,
+    reasons: {
+      editMessage: "does not support editing messages",
+      deleteMessage: "does not support deleting messages",
+      addReaction: "outbound reactions are not supported",
+      removeReaction: "outbound reactions are not supported",
+    },
   });
 
   describe("sending", () => {
@@ -980,6 +814,16 @@ threadIdContract<InstagramThreadId>({
       encoded: "instagram:IG_ACCOUNT_789:IGSID_999",
     },
   ],
+  invalidIds: [
+    ["instagram:only-two", ValidationError],
+    ["instagram::user", ValidationError],
+    ["messenger:page:user", ValidationError],
+    ["instagram:a:b:extra", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [[THREAD_ID, THREAD_ID]],
+  },
 });
 
 describe("inbound markdown parsing", () => {

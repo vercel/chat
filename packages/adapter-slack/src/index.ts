@@ -24,6 +24,7 @@ import type {
   AdapterPostableMessage,
   AgentSessionStatus,
   Attachment,
+  CardElement,
   ChannelInfo,
   ChannelVisibility,
   ChatInstance,
@@ -158,6 +159,20 @@ function isTrustedSlackResponseUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function resolveCardFallbackText(
+  message: AdapterPostableMessage,
+  card: CardElement
+): string {
+  if (
+    typeof message !== "string" &&
+    "card" in message &&
+    message.fallbackText
+  ) {
+    return message.fallbackText;
+  }
+  return cardToFallbackText(card);
 }
 
 /**
@@ -5879,7 +5894,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       if (card) {
         // Render card as Block Kit
         const blocks = cardToBlockKit(card);
-        const fallbackText = cardToFallbackText(card);
+        const fallbackText = resolveCardFallbackText(message, card);
 
         this.logger.debug("Slack API: chat.postMessage (blocks)", {
           channel,
@@ -5972,7 +5987,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       if (card) {
         // Render card as Block Kit
         const blocks = cardToBlockKit(card);
-        const fallbackText = cardToFallbackText(card);
+        const fallbackText = resolveCardFallbackText(message, card);
 
         this.logger.debug("Slack API: chat.postEphemeral (blocks)", {
           channel,
@@ -6090,7 +6105,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
       if (card) {
         const blocks = cardToBlockKit(card);
-        const fallbackText = cardToFallbackText(card);
+        const fallbackText = resolveCardFallbackText(message, card);
 
         this.logger.debug("Slack API: chat.scheduleMessage (blocks)", {
           channel,
@@ -6317,7 +6332,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       if (card) {
         // Render card as Block Kit
         const blocks = cardToBlockKit(card);
-        const fallbackText = cardToFallbackText(card);
+        const fallbackText = resolveCardFallbackText(message, card);
 
         this.logger.debug("Slack API: chat.update (blocks)", {
           channel,
@@ -8764,7 +8779,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       if (card) {
         payload = {
           replace_original: true,
-          text: cardToFallbackText(card),
+          text: resolveCardFallbackText(message, card),
           blocks: cardToBlockKit(card),
         };
       } else {

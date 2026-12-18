@@ -30,6 +30,7 @@ import {
 import type {
   Adapter,
   AdapterPostableMessage,
+  ChannelInfo,
   ChatInstance,
   EmojiValue,
   FetchOptions,
@@ -97,6 +98,24 @@ function renderActivity(activity: AgentActivity): string {
   const result = content.result?.trim();
   const text = parameter ? `${action}: ${parameter}` : action;
   return result ? `${text}\n${result}` : text;
+}
+
+function activityToCommentData(
+  activity: AgentActivity,
+  issueId: string,
+  user: LinearActorData,
+  url?: string
+): LinearCommentData {
+  return {
+    id: activity.sourceCommentId ?? activity.id,
+    body: renderActivity(activity),
+    issueId,
+    user,
+    parentId: undefined,
+    createdAt: activity.createdAt.toISOString(),
+    updatedAt: activity.updatedAt.toISOString(),
+    url,
+  };
 }
 
 function parseEnvClientCredentialScopes(value?: string): string[] | undefined {
@@ -1119,7 +1138,7 @@ export class LinearAdapter
       user,
       parentId: comment.parentId ?? undefined,
       createdAt: comment.createdAt.toISOString(),
-      updatedAt: comment.updatedAt.toISOString(),
+      updatedAt: (comment.editedAt ?? comment.updatedAt).toISOString(),
       url: comment.url ?? undefined,
     };
 
@@ -1258,14 +1277,14 @@ export class LinearAdapter
   }
 
   /**
-   * Create a a chat raw message for a Linear agent activity.
+   * Build a sent message from a Linear agent response.
    */
   protected async parseMessageFromAgentActivity(
     threadId: LinearAgentSessionThreadId,
     result: AgentActivityPayload
   ): Promise<RawMessage<LinearRawMessage>> {
-    const activity = await result.agentActivity;
-    if (!(result.success && activity)) {
+    const activity = result.success && (await result.agentActivity);
+    if (!activity) {
       throw new AdapterError(
         `Failed to create Linear agent activity for session ${threadId.agentSessionId}`,
         "linear"
@@ -1273,25 +1292,28 @@ export class LinearAdapter
     }
 
     const sourceComment = await activity.sourceComment;
-    if (!sourceComment) {
-      throw new AdapterError(
-        `Failed to resolve source comment for Linear agent activity ${activity.id}`,
-        "linear"
+    if (sourceComment) {
+      return this.parseMessageFromComment(
+        sourceComment,
+        threadId.issueId,
+        activity.agentSessionId ?? threadId.agentSessionId
       );
     }
 
-    if (!activity.agentSessionId) {
-      throw new AdapterError(
-        `Missing agentSessionId for Linear agent activity ${activity.id}`,
-        "linear"
-      );
-    }
-
-    return this.parseMessageFromComment(
-      sourceComment,
-      threadId.issueId,
-      activity.agentSessionId
-    );
+    // Responses in Linear agent chat can exist without a backing comment.
+    return this.parseMessage({
+      kind: "agent_session_comment",
+      organizationId: this.organizationId,
+      agentSessionId: threadId.agentSessionId,
+      comment: activityToCommentData(activity, threadId.issueId, {
+        type: "bot",
+        id: this.botUserId,
+        displayName: this.userName,
+        fullName: this.userName,
+        email: undefined,
+        avatarUrl: undefined,
+      }),
+    });
   }
 
   /**
@@ -1443,11 +1465,14 @@ export class LinearAdapter
     options?: WebhookOptions
   ): Promise<void> {
     await this.withWebhookInstallation(payload.organizationId, () => {
-      if (this.mode !== "comments" || payload.action !== "create") {
+      if (this.mode !== "comments") {
         return;
       }
-
-      this.handleCommentCreated(payload, options);
+      if (payload.action === "create") {
+        this.handleCommentCreated(payload, options);
+      } else if (payload.action === "update" || payload.action === "remove") {
+        this.handleCommentChange(payload, options);
+      }
     });
   }
 
@@ -1517,48 +1542,111 @@ export class LinearAdapter
       return;
     }
 
-    const { data } = payload;
-
-    // Skip if the comment has no issueId (e.g., project update comment)
-    if (!data.issueId) {
-      this.logger.debug("Ignoring non-issue comment", {
-        commentId: data.id,
-      });
-      return;
-    }
-    if (!data.user) {
+    if (!payload.data.user) {
       this.logger.debug("Ignoring comment with no user", {
-        commentId: data.id,
+        commentId: payload.data.id,
       });
       return;
     }
+    const message = this.parseCommentWebhook(payload);
+    if (message) {
+      this.chat.processMessage(this, message.threadId, message, options);
+    }
+  }
 
-    const comment: LinearCommentData = {
-      body: data.body,
-      createdAt: data.createdAt,
-      id: data.id,
-      issueId: data.issueId,
-      parentId: data.parentId ?? undefined,
-      updatedAt: data.updatedAt,
-      url: payload.url ?? undefined,
-      user: {
-        type: "user",
-        id: data.user.id,
-        displayName: getUserNameFromProfileUrl(data.user.url),
-        fullName: data.user.name,
-        email: data.user.email,
-        avatarUrl: data.user.avatarUrl ?? undefined,
+  private handleCommentChange(
+    payload: CommentWebhookPayload,
+    options?: WebhookOptions
+  ): void {
+    const { data, updatedFrom } = payload;
+    if (!(this.chat && data.issueId && data.id)) {
+      return;
+    }
+    if (payload.action === "remove") {
+      const threadId = this.encodeThreadId({
+        issueId: data.issueId,
+        commentId: data.parentId ?? data.id,
+      });
+      const deletedAt = new Date(payload.createdAt);
+      this.chat.processMessageDeleted(
+        {
+          adapter: this,
+          channelId: this.channelIdFromThreadId(threadId),
+          threadId,
+          messageId: data.id,
+          deletedAt: Number.isNaN(deletedAt.getTime()) ? undefined : deletedAt,
+          previousMessage: this.parseCommentWebhook(payload),
+          raw: payload,
+        },
+        options
+      );
+      return;
+    }
+
+    // Resolving a comment or reacting to it can also trigger an update.
+    if (
+      typeof updatedFrom?.body !== "string" ||
+      updatedFrom.body === data.body
+    ) {
+      return;
+    }
+    const message = this.parseCommentWebhook(payload);
+    if (!message) {
+      return;
+    }
+    const previousMessage = this.parseMessage({
+      ...message.raw,
+      comment: {
+        ...message.raw.comment,
+        body: updatedFrom.body,
+        // Explicit null means the previous text had never been edited.
+        updatedAt:
+          updatedFrom.editedAt === null
+            ? data.createdAt
+            : (updatedFrom.editedAt ?? updatedFrom.updatedAt ?? data.createdAt),
       },
-    };
-
-    // Build message
-    const message = this.parseMessage({
-      kind: "comment",
-      comment,
-      organizationId: payload.organizationId,
     });
+    this.chat.processMessageUpdated(
+      { adapter: this, threadId: message.threadId, message, previousMessage },
+      options
+    );
+  }
 
-    this.chat.processMessage(this, message.threadId, message, options);
+  private parseCommentWebhook(
+    payload: CommentWebhookPayload
+  ): Message<LinearRawMessage> | undefined {
+    const { data } = payload;
+    if (!data.issueId) {
+      this.logger.debug("Ignoring non-issue comment", { commentId: data.id });
+      return;
+    }
+    const userId = data.user?.id ?? data.userId;
+    if (!userId || typeof data.body !== "string") {
+      return;
+    }
+    return this.parseMessage({
+      kind: "comment",
+      organizationId: payload.organizationId,
+      comment: {
+        body: data.body,
+        createdAt: data.createdAt,
+        id: data.id,
+        issueId: data.issueId,
+        parentId: data.parentId ?? undefined,
+        updatedAt: data.editedAt ?? data.updatedAt,
+        url: payload.url ?? undefined,
+        user: {
+          type: "user",
+          id: userId,
+          displayName: data.user?.url
+            ? getUserNameFromProfileUrl(data.user.url)
+            : userId,
+          fullName: data.user?.name ?? userId,
+          email: data.user?.email,
+          avatarUrl: data.user?.avatarUrl ?? undefined,
+        },
+      },
+    });
   }
 
   /**
@@ -1863,7 +1951,7 @@ export class LinearAdapter
   private async validateComment(
     thread: LinearThreadId,
     messageId: string
-  ): Promise<void> {
+  ): Promise<Comment> {
     const error = new ValidationError(
       "linear",
       "Comment does not belong to this thread"
@@ -1878,6 +1966,7 @@ export class LinearAdapter
     ) {
       throw error;
     }
+    return comment;
   }
 
   private async findComment(
@@ -2195,6 +2284,31 @@ export class LinearAdapter
     return rawMessage;
   }
 
+  /** Fetch a single issue comment. Session activity IDs aren't comment IDs. */
+  async fetchMessage(
+    threadId: string,
+    messageId: string
+  ): Promise<Message<LinearRawMessage> | null> {
+    const thread = this.decodeThreadId(threadId);
+    if (thread.agentSessionId) {
+      return null;
+    }
+    await this.ensureValidToken();
+    let comment: Comment;
+    try {
+      comment = await this.validateComment(thread, messageId);
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        return null;
+      }
+      throw error;
+    }
+    return await this.parseMessageFromComment(
+      comment,
+      comment.issueId ?? thread.issueId
+    );
+  }
+
   /**
    * Fetch messages from a thread.
    *
@@ -2331,16 +2445,12 @@ export class LinearAdapter
           organizationId: this.organizationId,
           agentSessionId: agentSession.id,
           agentActivitySignal: activity.signal ?? undefined,
-          comment: {
-            id: activity.sourceCommentId ?? activity.id,
-            body: renderActivity(activity),
+          comment: activityToCommentData(
+            activity,
             issueId,
-            user: actor,
-            parentId: undefined,
-            createdAt: activity.createdAt.toISOString(),
-            updatedAt: activity.updatedAt.toISOString(),
-            url: agentSession.url ?? undefined,
-          },
+            actor,
+            agentSession.url ?? undefined
+          ),
         });
       })
     );
@@ -2444,6 +2554,22 @@ export class LinearAdapter
     }
 
     return messages;
+  }
+
+  /** Linear uses the issue as the channel for all its comment threads. */
+  async fetchChannelInfo(channelId: string): Promise<ChannelInfo> {
+    // fetchThread exposes the bare issue ID, while Channel.id is prefixed.
+    const thread = await this.fetchThread(
+      channelId.includes(":")
+        ? channelId
+        : this.encodeThreadId({ issueId: channelId })
+    );
+    return {
+      id: channelId,
+      name: thread.channelName,
+      isDM: false,
+      metadata: thread.metadata,
+    };
   }
 
   /**

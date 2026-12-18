@@ -369,6 +369,19 @@ threadIdContract<SlackThreadId>({
     // Top-level (non-threaded) messages encode with an empty threadTs.
     { decoded: { channel: "C12345", threadTs: "" }, encoded: "slack:C12345:" },
   ],
+  invalidIds: [
+    ["invalid", ValidationError],
+    ["slack", ValidationError],
+    ["teams:C12345:123", ValidationError],
+    ["slack:A:B:C:D", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      ["slack:C123:1234567890.000000", "slack:C123"],
+      ["slack:C456:", "slack:C456"],
+    ],
+  },
   isDM: {
     fn: (id) => threadIdAdapter.isDM(id),
     dmThreadId: "slack:D12345:1234567890.123456",
@@ -377,41 +390,18 @@ threadIdContract<SlackThreadId>({
 });
 
 describe("decodeThreadId edge cases", () => {
-  const adapter = createSlackAdapter({
-    botToken: "xoxb-test-token",
-    signingSecret: "test-secret",
-    logger: mockLogger,
-  });
-
   it("decodes channel-only ID (no threadTs)", () => {
-    const result = adapter.decodeThreadId("slack:C12345");
+    const result = threadIdAdapter.decodeThreadId("slack:C12345");
     expect(result).toEqual({
       channel: "C12345",
       threadTs: "",
     });
   });
-
-  it("throws on invalid thread ID format", () => {
-    expect(() => adapter.decodeThreadId("invalid")).toThrow(ValidationError);
-    expect(() => adapter.decodeThreadId("slack")).toThrow(ValidationError);
-    expect(() => adapter.decodeThreadId("teams:C12345:123")).toThrow(
-      ValidationError
-    );
-    expect(() => adapter.decodeThreadId("slack:A:B:C:D")).toThrow(
-      ValidationError
-    );
-  });
 });
 
 describe("isDM edge cases", () => {
-  const adapter = createSlackAdapter({
-    botToken: "xoxb-test-token",
-    signingSecret: "test-secret",
-    logger: mockLogger,
-  });
-
   it("returns false for private channels (G prefix)", () => {
-    expect(adapter.isDM("slack:G12345:1234567890.123456")).toBe(false);
+    expect(threadIdAdapter.isDM("slack:G12345:1234567890.123456")).toBe(false);
   });
 });
 
@@ -7387,6 +7377,67 @@ describe("Attachment.fetchData token resolution", () => {
 // postMessage Tests
 // ============================================================================
 
+describe("card fallback text", () => {
+  const card = Card({ title: "Deployment" });
+  const threadId = "slack:C123:1.1";
+  const blocks = [
+    {
+      type: "header",
+      text: { type: "plain_text", text: "Deployment", emoji: true },
+    },
+  ];
+
+  it.each([
+    ["custom", { card, fallbackText: "Preview ready" }, "Preview ready"],
+    ["empty", { card, fallbackText: "" }, "*Deployment*"],
+    ["omitted", { card }, "*Deployment*"],
+    ["direct card", card, "*Deployment*"],
+  ] as const)("sends the correct text alongside blocks (%s)", async (_, message, text) => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response("ok"));
+    const adapter = createSlackAdapter({
+      botToken: "xoxb-test",
+      signingSecret: "s",
+      fetch,
+      logger: mockLogger,
+    });
+    const post = vi.fn().mockResolvedValue({ ts: "1.2" });
+    const edit = vi.fn().mockResolvedValue({ ts: "1.2" });
+    const ephemeral = vi.fn().mockResolvedValue({ message_ts: "1.3" });
+    const schedule = vi.fn().mockResolvedValue({ scheduled_message_id: "Q1" });
+    mockClientMethod(adapter, "chat.postMessage", post);
+    mockClientMethod(adapter, "chat.update", edit);
+    mockClientMethod(adapter, "chat.postEphemeral", ephemeral);
+    mockClientMethod(adapter, "chat.scheduleMessage", schedule);
+
+    await adapter.postMessage(threadId, message);
+    await adapter.editMessage(threadId, "1.2", message);
+    await adapter.postEphemeral(threadId, "U123", message);
+    await adapter.scheduleMessage(threadId, message, {
+      postAt: new Date(Date.now() + 60_000),
+    });
+    for (const send of [post, edit, ephemeral, schedule]) {
+      expect
+        .soft(send)
+        .toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ text, blocks })
+        );
+    }
+
+    const data = JSON.stringify({
+      responseUrl: "https://hooks.slack.com/respond",
+      userId: "U123",
+    });
+    await adapter.editMessage(threadId, `ephemeral:1.3:${btoa(data)}`, message);
+    expect(JSON.parse(fetch.mock.calls[0][1]?.body as string)).toMatchObject({
+      replace_original: true,
+      text,
+      blocks,
+    });
+  });
+});
+
 describe("postMessage", () => {
   const secret = "test-signing-secret";
 
@@ -9405,30 +9456,6 @@ describe("listThreads", () => {
     await expect(adapter.listThreads("invalid")).rejects.toThrow(
       ValidationError
     );
-  });
-});
-
-// ============================================================================
-// channelIdFromThreadId Tests
-// ============================================================================
-
-describe("channelIdFromThreadId", () => {
-  const adapter = createSlackAdapter({
-    botToken: "xoxb-test-token",
-    signingSecret: "test-secret",
-    logger: mockLogger,
-  });
-
-  it("extracts channel ID from thread ID", () => {
-    const channelId = adapter.channelIdFromThreadId(
-      "slack:C123:1234567890.000000"
-    );
-    expect(channelId).toBe("slack:C123");
-  });
-
-  it("works with empty threadTs", () => {
-    const channelId = adapter.channelIdFromThreadId("slack:C456:");
-    expect(channelId).toBe("slack:C456");
   });
 });
 

@@ -2,6 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
   AdapterRateLimitError,
   AuthenticationError,
+  collectStreamText,
   extractCard,
   extractFiles,
   markdownMentionsUser,
@@ -976,14 +977,7 @@ export class GitLabAdapter
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<GitLabRawMessage>> {
-    let text = "";
-    for await (const chunk of textStream) {
-      if (typeof chunk === "string") {
-        text += chunk;
-      } else if (chunk.type === "markdown_text") {
-        text += chunk.text;
-      }
-    }
+    const text = await collectStreamText(textStream);
     if (!text.trim()) {
       throw new ValidationError(
         "gitlab",

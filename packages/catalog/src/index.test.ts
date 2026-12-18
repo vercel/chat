@@ -649,6 +649,12 @@ describe("listAdapters", () => {
     expect(slugs).not.toContain("mattermost");
   });
 
+  test("includes Teams when filtering for select menus", () => {
+    expect(listAdapters({ features: ["selectMenus"] })).toContain(
+      ADAPTERS.teams
+    );
+  });
+
   test("requires every feature, accepting partial support only on request", () => {
     const options = {
       type: "platform",

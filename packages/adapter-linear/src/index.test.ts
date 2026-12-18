@@ -16,7 +16,17 @@ import {
 } from "@linear/sdk";
 import { Chat, type Message, parseMarkdown } from "chat";
 import { createChatTools } from "chat/ai";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import commentUpdate from "../fixtures/comment-update.json";
+import responseWithoutComment from "../fixtures/response-without-comment.json";
 import type {
   LinearAgentSessionCommentRawMessage,
   LinearCommentRawMessage,
@@ -552,29 +562,18 @@ threadIdContract<LinearThreadId>({
       encoded: "linear:issue-123:c:comment-456:s:session-789",
     },
   ],
-});
-
-describe("decodeThreadId errors", () => {
-  it("should throw on invalid prefix", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("slack:C123:ts123")).toThrow(
-      "Invalid Linear thread ID"
-    );
-  });
-
-  it("should throw on empty issue ID", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("linear:")).toThrow(
-      "Invalid Linear thread ID format"
-    );
-  });
-
-  it("should throw on completely wrong format", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("nonsense")).toThrow(
-      "Invalid Linear thread ID"
-    );
-  });
+  invalidIds: [
+    ["slack:C123:ts123", "Invalid Linear thread ID"],
+    ["linear:", "Invalid Linear thread ID format"],
+    ["nonsense", "Invalid Linear thread ID"],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      ["linear:issue-123", "linear:issue-123"],
+      ["linear:issue-123:c:comment-456", "linear:issue-123"],
+    ],
+  },
 });
 
 describe("renderFormatted", () => {
@@ -877,20 +876,6 @@ describe("linearClient getter", () => {
 // =============================================================================
 
 describe("channelIdFromThreadId", () => {
-  it("should return issue-level channel for issue-level thread", () => {
-    const adapter = createTestAdapter();
-    const result = adapter.channelIdFromThreadId("linear:issue-123");
-    expect(result).toBe("linear:issue-123");
-  });
-
-  it("should strip comment part for comment-level thread", () => {
-    const adapter = createTestAdapter();
-    const result = adapter.channelIdFromThreadId(
-      "linear:issue-123:c:comment-456"
-    );
-    expect(result).toBe("linear:issue-123");
-  });
-
   it("should throw for invalid thread ID", () => {
     const adapter = createTestAdapter();
     expect(() => adapter.channelIdFromThreadId("slack:C123:ts")).toThrow(
@@ -1348,28 +1333,6 @@ describe("handleWebhook - comment created", () => {
     );
   });
 
-  it("should skip non-create comment actions", async () => {
-    const logger = createMockLogger();
-    const adapter = createWebhookAdapter(logger);
-    const mockChat = {
-      getLogger: () => logger,
-      getState: vi.fn(),
-      getUserName: () => "test-bot",
-      handleIncomingMessage: vi.fn(),
-      processMessage: vi.fn(),
-    };
-    (adapter as unknown as { chat: typeof mockChat }).chat = mockChat;
-
-    const payload = createCommentPayload({ action: "update" });
-    const body = JSON.stringify(payload);
-    const sig = signPayload(body);
-    const request = buildWebhookRequest(body, sig);
-    const response = await adapter.handleWebhook(request);
-
-    expect(response.status).toBe(200);
-    expect(mockChat).not.toHaveDispatched("processMessage");
-  });
-
   it("should skip comments without issueId", async () => {
     const logger = createMockLogger();
     const adapter = createWebhookAdapter(logger);
@@ -1436,6 +1399,162 @@ describe("handleWebhook - comment created", () => {
     expect(logger.warn).toHaveBeenCalledWith(
       "Chat instance not initialized, ignoring comment"
     );
+  });
+});
+
+describe("comment lifecycle", () => {
+  async function setup(mode: "comments" | "agent-sessions" = "comments") {
+    const adapter = createMultiTenantAdapter(createMockLogger(), mode);
+    const chat = new Chat({
+      userName: "test-bot",
+      adapters: { linear: adapter },
+      state: createMockState(),
+      logger: createMockLogger(),
+    });
+    await chat.initialize();
+    onTestFinished(() => chat.shutdown());
+    await adapter.setInstallation("org-123", createInstallation());
+    const updated = vi.fn();
+    const deleted = vi.fn();
+    const created = vi.spyOn(chat, "processMessage");
+    chat.onMessageUpdated(updated);
+    chat.onMessageDeleted(deleted);
+    async function send(payload: object) {
+      const body = JSON.stringify({ ...payload, webhookTimestamp: Date.now() });
+      const tasks: Promise<unknown>[] = [];
+      const response = await chat.webhooks.linear(
+        buildWebhookRequest(body, signPayload(body)),
+        { waitUntil: (task) => tasks.push(task) }
+      );
+      await Promise.all(tasks);
+      return { status: response.status, tasks: tasks.length };
+    }
+    return { updated, deleted, send, created };
+  }
+
+  it("routes a signed reply edit with the original author and pre-edit text", async () => {
+    const { updated, deleted, send, created } = await setup();
+    expect(await send(commentUpdate)).toEqual({ status: 200, tasks: 1 });
+    expect(updated).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: "linear:issue-123:c:root" }),
+      expect.objectContaining({
+        id: "reply",
+        text: "The **new** text",
+        author: expect.objectContaining({ userId: "author" }),
+        metadata: expect.objectContaining({
+          editedAt: new Date(commentUpdate.data.editedAt),
+        }),
+      }),
+      expect.objectContaining({
+        id: "reply",
+        text: "Original text",
+        metadata: expect.objectContaining({ edited: false }),
+      })
+    );
+    expect(created).not.toHaveBeenCalled();
+    expect(deleted).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ editedAt: null }, undefined],
+    [
+      { editedAt: "2026-04-01T12:01:00.000Z" },
+      new Date("2026-04-01T12:01:00.000Z"),
+    ],
+    [{}, new Date("2026-04-01T12:02:00.000Z")],
+  ] as const)("preserves the previous edit state for %j after a metadata update", async (prior, expected) => {
+    const { updated, send } = await setup();
+    await send({
+      ...commentUpdate,
+      updatedFrom: {
+        ...commentUpdate.updatedFrom,
+        updatedAt: "2026-04-01T12:02:00.000Z",
+        ...prior,
+      },
+    });
+    expect(updated).toHaveBeenCalledTimes(1);
+    const [, current, previous] = updated.mock.calls[0];
+    expect(current.metadata.editedAt).toEqual(
+      new Date(commentUpdate.data.editedAt)
+    );
+    expect(previous.metadata.edited).toBe(expected !== undefined);
+    expect(previous.metadata.editedAt).toEqual(expected);
+  });
+
+  it("routes a reply removal with a snapshot and a root removal without one", async () => {
+    const { updated, deleted, send, created } = await setup();
+    const removal = {
+      ...commentUpdate,
+      action: "remove",
+      updatedFrom: undefined,
+    };
+    expect(await send(removal)).toEqual({ status: 200, tasks: 1 });
+    await send({ ...removal, data: { issueId: "issue-123", id: "root" } });
+    expect(created).not.toHaveBeenCalled();
+    expect(deleted.mock.calls.map(([event]) => event)).toMatchObject([
+      {
+        platform: "linear",
+        channelId: "linear:issue-123",
+        threadId: "linear:issue-123:c:root",
+        messageId: "reply",
+        deletedAt: new Date(removal.createdAt),
+        previousMessage: { text: "The **new** text" },
+        raw: { action: "remove" },
+      },
+      {
+        threadId: "linear:issue-123:c:root",
+        messageId: "root",
+        previousMessage: undefined,
+      },
+    ]);
+    expect(updated).not.toHaveBeenCalled();
+  });
+
+  it("ignores non-text changes, self edits, and non-issue deletes", async () => {
+    const { updated, deleted, send, created } = await setup();
+    expect(
+      await send({ ...commentUpdate, updatedFrom: { resolvedAt: null } })
+    ).toEqual({ status: 200, tasks: 0 });
+    expect(
+      await send({
+        ...commentUpdate,
+        updatedFrom: { body: commentUpdate.data.body },
+      })
+    ).toEqual({ status: 200, tasks: 0 });
+    await send({
+      ...commentUpdate,
+      data: { ...commentUpdate.data, user: null, userId: "bot-user-id" },
+    });
+    await send({
+      ...commentUpdate,
+      action: "remove",
+      data: { ...commentUpdate.data, issueId: null },
+    });
+    expect(updated).not.toHaveBeenCalled();
+    expect(created).not.toHaveBeenCalled();
+    expect(deleted).not.toHaveBeenCalled();
+    await send({
+      ...commentUpdate,
+      updatedFrom: { body: "" },
+      data: { ...commentUpdate.data, user: null, parentId: null },
+    });
+    expect(updated).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: "linear:issue-123:c:reply" }),
+      expect.objectContaining({ text: commentUpdate.data.body }),
+      expect.objectContaining({ text: "" })
+    );
+  });
+
+  it("keeps ordinary comment edits and deletes out of agent sessions", async () => {
+    const { updated, deleted, send, created } = await setup("agent-sessions");
+    expect(await send(commentUpdate)).toEqual({ status: 200, tasks: 0 });
+    expect(await send({ ...commentUpdate, action: "remove" })).toEqual({
+      status: 200,
+      tasks: 0,
+    });
+    expect(updated).not.toHaveBeenCalled();
+    expect(created).not.toHaveBeenCalled();
+    expect(deleted).not.toHaveBeenCalled();
   });
 });
 
@@ -2545,6 +2664,43 @@ describe.each([
   });
 });
 
+describe("fetchMessage", () => {
+  it("resolves an issue identifier and returns a reply in its canonical thread", async () => {
+    const adapter = createWebhookAdapter();
+    setDefaultOrganizationId(adapter, "org-123");
+    const comment = vi.fn().mockResolvedValue({
+      ...commentUpdate.data,
+      issueId: ISSUE_UUID,
+      user: { ...commentUpdate.data.user, displayName: "author" },
+      editedAt: new Date(commentUpdate.data.editedAt),
+      createdAt: new Date(commentUpdate.data.createdAt),
+      updatedAt: new Date(commentUpdate.data.updatedAt),
+    });
+    const issue = vi.fn().mockResolvedValue({ id: ISSUE_UUID });
+    setDefaultClient(adapter, { comment, issue });
+    expect(
+      await adapter.fetchMessage("linear:ENG-123:c:root", "reply")
+    ).toMatchObject({
+      id: "reply",
+      threadId: `linear:${ISSUE_UUID}:c:root`,
+      text: commentUpdate.data.body,
+      author: { userId: "author", userName: "author" },
+      metadata: { editedAt: new Date(commentUpdate.data.editedAt) },
+      raw: { kind: "comment", organizationId: "org-123" },
+    });
+    expect(comment).toHaveBeenCalledExactlyOnceWith({ id: "reply" });
+    expect(issue).toHaveBeenCalledExactlyOnceWith("ENG-123");
+    for (const threadId of ["linear:other", "linear:ENG-123:c:sibling"]) {
+      expect(await adapter.fetchMessage(threadId, "reply")).toBeNull();
+    }
+    comment.mockClear();
+    expect(
+      await adapter.fetchMessage(`linear:${ISSUE_UUID}:s:session`, "reply")
+    ).toBeNull();
+    expect(comment).not.toHaveBeenCalled();
+  });
+});
+
 describe("SDK comment lookup errors", () => {
   const stubLinearError = (type: string, message: string, status = 200) => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
@@ -2573,6 +2729,18 @@ describe("SDK comment lookup errors", () => {
       apiUrl: "https://api.linear.test/graphql",
       logger: createMockLogger(),
     });
+
+  it("returns null only for missing comments, not API failures", async () => {
+    const adapter = createSdkAdapter();
+    stubLinearError("invalid input", "Entity not found: Comment");
+    expect(
+      await adapter.fetchMessage("linear:issue-123", "missing")
+    ).toBeNull();
+    stubLinearError("ratelimited", "Rate limit exceeded", 400);
+    await expect(
+      adapter.fetchMessage("linear:issue-123", "limited")
+    ).rejects.toBeInstanceOf(RatelimitedLinearError);
+  });
 
   it("maps a missing comment to a ValidationError before mutating", async () => {
     const fetch = stubLinearError("invalid input", "Entity not found: Comment");
@@ -2769,6 +2937,20 @@ describe("fetchMessages with issue identifiers", () => {
     setDefaultClient(adapter, client);
     return { adapter, client };
   };
+
+  it("reads a top-level comment by ID without paging through history", async () => {
+    const { adapter, client } = setup(ISSUE_UUID);
+    expect(
+      await adapter.fetchMessage(`linear:${ISSUE_UUID}`, "root-comment")
+    ).toMatchObject({
+      id: "root-comment",
+      text: "Root comment",
+      threadId: `linear:${ISSUE_UUID}:c:root-comment`,
+      author: { isBot: true, isMe: true },
+    });
+    expect(client.comments).not.toHaveBeenCalled();
+    expect(client.issue).not.toHaveBeenCalled();
+  });
 
   it("fetches a comment thread addressed by issue identifier", async () => {
     const { adapter, client } = setup(ISSUE_UUID);
@@ -3997,6 +4179,37 @@ describe("fetchMessages", () => {
 // =============================================================================
 
 describe("fetchThread", () => {
+  it("returns issue metadata under the channel ID derived from a session", async () => {
+    const adapter = createWebhookAdapter();
+    const issue = vi.fn().mockResolvedValue({
+      identifier: "ENG-1",
+      title: "Fix export",
+      url: "https://linear.app/example/issue/ENG-1",
+    });
+    setDefaultClient(adapter, { issue });
+    const channelId = adapter.channelIdFromThreadId(
+      "linear:issue-123:c:root:s:session"
+    );
+    expect(await adapter.fetchChannelInfo(channelId)).toEqual({
+      id: "linear:issue-123",
+      isDM: false,
+      name: "ENG-1: Fix export",
+      metadata: {
+        issueId: "issue-123",
+        identifier: "ENG-1",
+        title: "Fix export",
+        url: "https://linear.app/example/issue/ENG-1",
+      },
+    });
+    expect(issue).toHaveBeenCalledExactlyOnceWith("issue-123");
+    const thread = await adapter.fetchThread("linear:issue-123:c:root");
+    expect(await adapter.fetchChannelInfo(thread.channelId)).toMatchObject({
+      id: thread.channelId,
+      name: thread.channelName,
+      metadata: { issueId: "issue-123" },
+    });
+  });
+
   it("should return thread info for an issue", async () => {
     const adapter = createWebhookAdapter();
     const mockIssue = {
@@ -4486,14 +4699,17 @@ describe("runtime operations", () => {
     expect(mockClient.issue).toHaveBeenCalledWith("issue-uuid-123");
   });
 
-  it("postMessage uses agentActivityCreate for agent-session threads", async () => {
+  it.each([
+    "session-789",
+    undefined,
+  ])("postMessage keeps the source comment ID with activity session ID %s", async (agentSessionId) => {
     const adapter = createWebhookAdapter();
     setDefaultOrganizationId(adapter, "org-123");
     const mockCreateAgentActivity = vi.fn().mockResolvedValue({
       success: true,
       agentActivity: Promise.resolve({
         id: "activity-123",
-        agentSessionId: "session-789",
+        agentSessionId,
         createdAt: "2025-06-01T12:00:00.000Z",
         updatedAt: "2025-06-01T12:00:00.000Z",
         content: {
@@ -4533,6 +4749,7 @@ describe("runtime operations", () => {
       },
     });
     expect(result.id).toBe("comment-activity-123");
+    expect(result.threadId).toBe("linear:issue-123:s:session-789");
     expect(result.raw.kind).toBe("agent_session_comment");
     expect(result.raw.organizationId).toBe("org-123");
     expect(result.author.isBot).toBe(true);
@@ -4540,6 +4757,97 @@ describe("runtime operations", () => {
     expect(expectAgentSessionCommentRawMessage(result.raw).agentSessionId).toBe(
       "session-789"
     );
+  });
+
+  it.each([
+    "postMessage",
+    "stream",
+  ] as const)("%s returns the response activity when Linear has no source comment", async (method) => {
+    const adapter = createWebhookAdapter(undefined, "agent-sessions");
+    setDefaultOrganizationId(adapter, "org-123");
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          data: {
+            agentActivityCreate: {
+              success: true,
+              agentActivity: { id: "activity-123" },
+            },
+          },
+        })
+      )
+      .mockResolvedValueOnce(Response.json(responseWithoutComment));
+    vi.stubGlobal("fetch", fetch);
+
+    const threadId = "linear:issue-123:s:session-789";
+    async function* chunks() {
+      yield "Agent ";
+      yield "**response**";
+    }
+    const sent =
+      method === "stream"
+        ? await adapter.stream(threadId, chunks())
+        : await adapter.postMessage(threadId, {
+            markdown: "Agent **response**",
+          });
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(
+      JSON.parse(String(fetch.mock.calls[0][1]?.body)).variables.input
+    ).toEqual({
+      agentSessionId: "session-789",
+      content: { type: "response", body: "Agent **response**" },
+    });
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body)).variables).toEqual({
+      id: "activity-123",
+    });
+    expect(sent).toMatchObject({
+      id: "activity-123",
+      threadId,
+      text: "Agent **response**.",
+      author: {
+        userId: "bot-user-id",
+        userName: "test-bot",
+        isBot: true,
+        isMe: true,
+      },
+      metadata: {
+        dateSent: new Date("2025-06-01T12:00:00.000Z"),
+        edited: false,
+      },
+      raw: {
+        kind: "agent_session_comment",
+        organizationId: "org-123",
+        agentSessionId: "session-789",
+        comment: {
+          id: "activity-123",
+          body: "Agent **response**.",
+          issueId: "issue-123",
+          createdAt: "2025-06-01T12:00:00.000Z",
+          updatedAt: "2025-06-01T12:00:00.000Z",
+        },
+      },
+    });
+  });
+
+  it("rejects a failed activity creation without fetching an activity", async () => {
+    const adapter = createWebhookAdapter();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(
+      Response.json({
+        data: {
+          agentActivityCreate: { success: false, agentActivity: null },
+        },
+      })
+    );
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(
+      adapter.postMessage("linear:issue-123:s:session-789", "Reply")
+    ).rejects.toThrow(
+      "Failed to create Linear agent activity for session session-789"
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("startTyping uses ephemeral thought activities for agent-session threads", async () => {

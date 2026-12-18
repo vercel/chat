@@ -1098,6 +1098,9 @@ importers:
       '@chat-adapter/instagram':
         specifier: workspace:*
         version: link:../adapter-instagram
+      '@chat-adapter/linear':
+        specifier: workspace:*
+        version: link:../adapter-linear
       '@chat-adapter/messenger':
         specifier: workspace:*
         version: link:../adapter-messenger
@@ -1126,18 +1129,42 @@ importers:
       '@changesets/config':
         specifier: ^3.1.2
         version: 3.1.2
+      '@chat-adapter/state-ioredis':
+        specifier: workspace:*
+        version: link:../state-ioredis
+      '@chat-adapter/state-pg':
+        specifier: workspace:*
+        version: link:../state-pg
+      '@chat-adapter/state-redis':
+        specifier: workspace:*
+        version: link:../state-redis
+      '@chat-adapter/tests':
+        specifier: workspace:*
+        version: link:../tests
+      '@emulators/ai':
+        specifier: 0.15.0
+        version: 0.15.0
       '@emulators/core':
-        specifier: ^0.6.0
-        version: 0.6.0
+        specifier: ^0.15.0
+        version: 0.15.0
       '@emulators/github':
-        specifier: ^0.6.0
-        version: 0.6.0
+        specifier: ^0.15.0
+        version: 0.15.0
+      '@emulators/linear':
+        specifier: ^0.15.0
+        version: 0.15.0
+      '@emulators/microsoft':
+        specifier: 0.15.0
+        version: 0.15.0
       '@emulators/slack':
-        specifier: ^0.6.0
-        version: 0.6.0
+        specifier: ^0.15.0
+        version: 0.15.0
       '@hono/node-server':
         specifier: ^2.1.8
         version: 2.1.8(hono@4.12.18)
+      '@linear/sdk':
+        specifier: ^76.0.0
+        version: 76.0.0(graphql@15.10.1)
       '@manypkg/get-packages':
         specifier: ^1.1.3
         version: 1.1.3
@@ -1147,6 +1174,15 @@ importers:
       ai:
         specifier: ^7.1.4
         version: 7.1.4(zod@4.6.5)
+      next:
+        specifier: 16.5.3
+        version: 16.5.3(@opentelemetry/api@1.9.0)(@types/node@25.3.2)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
+      react:
+        specifier: 19.2.3
+        version: 19.2.3
+      react-dom:
+        specifier: 19.2.3
+        version: 19.2.3(react@19.2.3)
       typescript:
         specifier: ^5.7.2
         version: 5.9.3
@@ -1951,14 +1987,23 @@ packages:
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
 
-  '@emulators/core@0.6.0':
-    resolution: {integrity: sha512-HFGyF4yA3NoUCYq/5lg7YNXx5Cfaz8oMUz5gfJ/8X+tFdZbi2oKAmQoAzfXV9kiAUWvXlkiahZ1EZDpxeC36gA==}
+  '@emulators/ai@0.15.0':
+    resolution: {integrity: sha512-lpLQdu/4b0WNTxTRA/dDVzFkgy4okXI6O6nC3JoIWK6AMdIEbNMKqnQOjrWxIeJnGCWx7CkTvwboQSHJQh4FmQ==}
 
-  '@emulators/github@0.6.0':
-    resolution: {integrity: sha512-12mpVv8gUrYcAAfohFDLlPWA4y2OoZVWgPbLCabULL9P6D6dzRi4Ik/JyZ1Kc3ryLwUSWmCm6VqVjY1YvVnOvQ==}
+  '@emulators/core@0.15.0':
+    resolution: {integrity: sha512-mfAbjjwUBdi7KC7+YO5epdJtPP865A8wJjp3sk6Y31wlJjPe6jL2YeQNeT/m3vAGz9NBkjOnkqbQLElSFn/Ccw==}
 
-  '@emulators/slack@0.6.0':
-    resolution: {integrity: sha512-zXrrYFdwFczRO4+BdZmmuWWtwJkI62B7BEy0+E7ddpXOTditaGKzM3Aso8xm/YbRsypkdLfZ/q48RjIfSkxf5Q==}
+  '@emulators/github@0.15.0':
+    resolution: {integrity: sha512-lFG1hYdK6GrZrJSXSfnUFKkMCAR/FaupODT9tYLGrRvBsc8dIO4QwVxHVQSngSIuFqMCMQiCkpm1kikr2inevg==}
+
+  '@emulators/linear@0.15.0':
+    resolution: {integrity: sha512-znX6hF1Q9ij+wcTID8Z0pdNyKn3L5M6Io7DvytBKQYnqmSdEFQH8bee0z/F3gavmxpXRYrj/edMSYrG30p0y2A==}
+
+  '@emulators/microsoft@0.15.0':
+    resolution: {integrity: sha512-5akG8TBY4bd56hgLnnaZIbCNzPzYO+HiRXIZfFmLMrEHSHjnGB0Did6d9tzlymVH1vnZkCddMsDIdLx3ryOAZA==}
+
+  '@emulators/slack@0.15.0':
+    resolution: {integrity: sha512-I+ZELx8Ij+xJiUH392YqmCS/2N7E/i1Ro68om+/IGvYQ1FMDxsp/PQ3Ra1DLWyuo8go2v3U7aZH0NzRQrdNgjQ==}
 
   '@esbuild/aix-ppc64@0.27.2':
     resolution: {integrity: sha512-GZMB+a0mOMZs4MpDbj8RJp4cw+w1WV5NYD6xzgvzUJ5Ek2jerwfO2eADyI6ExDSUED+1X8aMbegahsJi+8mgpw==}
@@ -10129,6 +10174,10 @@ packages:
     resolution: {integrity: sha512-BL/Xd/T9baO6NFzoMpiMD7YUZ62R6viR5tp/MULVEnbYJXZA//kRNW7J0j1w/wXArgL0sCxhDfK5dczSKn3+cg==}
     engines: {node: '>= 10.x'}
 
+  graphql@17.1.0:
+    resolution: {integrity: sha512-JKCOa7rSQNrket/JFhuua86hljUO+IIpyUHfKxlKD6FEfbrLX8jc1FDrA0KPKI+s8OspBCF/5npYccAICHXPpQ==}
+    engines: {node: ^22.0.0 || ^24.0.0 || >=26.0.0}
+
   gzip-size@7.0.0:
     resolution: {integrity: sha512-O1Ld7Dr+nqPnmGpdhzLmMTQ4vAsD+rHwMm1NLUmoUFFymBOMKxCCrtDxqdBRYXdeEPEi3SyoR4TizJLQrnKBNA==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
@@ -15135,17 +15184,31 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
-  '@emulators/core@0.6.0':
+  '@emulators/ai@0.15.0':
+    dependencies:
+      '@emulators/core': 0.15.0
+
+  '@emulators/core@0.15.0':
     dependencies:
       jose: 6.2.3
 
-  '@emulators/github@0.6.0':
+  '@emulators/github@0.15.0':
     dependencies:
-      '@emulators/core': 0.6.0
+      '@emulators/core': 0.15.0
 
-  '@emulators/slack@0.6.0':
+  '@emulators/linear@0.15.0':
     dependencies:
-      '@emulators/core': 0.6.0
+      '@emulators/core': 0.15.0
+      graphql: 17.1.0
+
+  '@emulators/microsoft@0.15.0':
+    dependencies:
+      '@emulators/core': 0.15.0
+      jose: 6.2.3
+
+  '@emulators/slack@0.15.0':
+    dependencies:
+      '@emulators/core': 0.15.0
 
   '@esbuild/aix-ppc64@0.27.2':
     optional: true
@@ -23801,6 +23864,8 @@ snapshots:
   graceful-fs@4.2.12: {}
 
   graphql@15.10.1: {}
+
+  graphql@17.1.0: {}
 
   gzip-size@7.0.0:
     dependencies:

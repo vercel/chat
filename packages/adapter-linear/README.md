@@ -237,6 +237,7 @@ Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter tre
 - `onNewMention` fires from the session-created event
 - `thread.startTyping()` sends an ephemeral Linear `thought`
 - `thread.post(stream)` uses agent activities and session plan updates
+- For both text and streamed replies, `sent.id` is the source comment ID if Linear links the response to a comment. Otherwise, it's the response activity ID
 - Session threads are append-only, so `sent.edit()` / `sent.delete()` are not supported there
 
 When a user asks the agent to stop from Linear, Chat SDK aborts the active `thread.signal`, including a turn running on another instance that shares the state adapter, and calls `onAgentSessionStopped` instead of dispatching a message. A `thread.post(stream)` that is cut short sends no further task or plan updates and posts the text generated so far as its response, or rejects without posting if nothing was generated yet. Linear expects a final `response` or `error` activity after a stop: `thread.post()` emits a `response` activity, while an `error` activity needs `linearClient.createAgentActivity`.
@@ -383,7 +384,17 @@ LINEAR_API_URL=...
 | DMs | No |
 | Ephemeral messages | No |
 
+### Comment edits and deletions
+
+In `comments` mode, `onMessageUpdated` fires when Linear sends the previous comment body in `updatedFrom.body` and the text changed. The handler receives both versions. Changes to reactions or resolution alone don't trigger it.
+
+`onMessageDeleted` receives the deleted comment's ID and its thread ID, even when Linear omits the comment body. For replies, the thread ID refers to the root comment. Neither event triggers a new message handler.
+
 ### Message history
+
+Use `adapter.fetchMessage(threadId, messageId)` to read one issue comment. It returns `null` if the comment doesn't exist, falls outside the requested issue or comment thread, or the thread is an agent session. Use `fetchMessages()` for session history.
+
+`thread.channel.fetchMetadata()` returns the issue identifier and title as the channel name, such as `ENG-123: Fix export`. The metadata includes `issueId`, `identifier`, `title`, and `url`.
 
 `fetchMessages()` returns the most recent messages by default. Set `direction: "forward"` to start with the oldest messages. Pass `nextCursor` as `cursor` on the next call and keep the same direction. Each page lists messages from oldest to newest. In a comment thread, the root counts toward `limit` and appears only once.
 
@@ -392,11 +403,11 @@ For agent-session threads, `fetchMessages()` throws a `ValidationError` if the s
 | Feature | Supported |
 |---------|-----------|
 | Fetch messages | Yes |
-| Fetch single message | No |
+| Fetch single message | Issue comments |
 | Fetch thread info | Yes |
 | Fetch channel messages | No |
 | List threads | No |
-| Fetch channel info | No |
+| Fetch channel info | Yes |
 | Post channel message | No |
 
 ## Limitations

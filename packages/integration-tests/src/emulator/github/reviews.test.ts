@@ -11,6 +11,7 @@
 
 import { createGitHubAdapter, type GitHubAdapter } from "@chat-adapter/github";
 import { createMemoryState } from "@chat-adapter/state-memory";
+import { messageLifecycleContract } from "@chat-adapter/tests";
 import { Chat } from "chat";
 import {
   afterAll,
@@ -104,21 +105,17 @@ describe("GitHub emulator: review comment round-trip", () => {
     });
   });
 
-  it("editMessage updates a review comment via pulls.updateReviewComment", async () => {
-    const thread = chat.thread(reviewCommentThreadId());
-    const message = await thread.post("first take");
-    await message.edit("updated take");
-
-    const replies = reviewCommentsByBot();
-    expect(replies).toHaveLength(1);
-    expect(replies[0].body).toBe("updated take");
-  });
-
-  it("deleteMessage removes a review comment via pulls.deleteReviewComment", async () => {
-    const thread = chat.thread(reviewCommentThreadId());
-    const message = await thread.post("temporary");
-    await message.delete();
-
-    expect(reviewCommentsByBot()).toHaveLength(0);
+  messageLifecycleContract({
+    name: "GitHub review comment",
+    thread: () => chat.thread(reviewCommentThreadId()),
+    read: () =>
+      reviewCommentsByBot()
+        .filter(
+          (comment) => comment.in_reply_to_id === emulator.reviewCommentId
+        )
+        .map((comment) => ({
+          id: String(comment.id),
+          text: comment.body,
+        })),
   });
 });

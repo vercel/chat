@@ -11,8 +11,10 @@ import {
   createMockChatInstance,
   createMockLogger,
   markdownFallbackCases,
+  messageHistoryContract,
   selfMessageContract,
   threadIdContract,
+  unsupportedMessageContract,
 } from "@chat-adapter/tests";
 import { type ChatInstance, type Message, parseMarkdown } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -139,33 +141,6 @@ describe("MessengerAdapter", () => {
   });
 
   describe("thread ID encoding", () => {
-    // encode/decode round-trip + pinned-string coverage lives in the shared
-    // `threadIdContract` at the bottom of this file; only the malformed-id and
-    // raw-resolution edge cases the contract does not cover are kept here.
-    it("throws on invalid thread IDs", () => {
-      const adapter = createAdapter();
-
-      expect(() => adapter.decodeThreadId("invalid")).toThrow(ValidationError);
-      expect(() => adapter.decodeThreadId("messenger:")).toThrow(
-        ValidationError
-      );
-      expect(() => adapter.decodeThreadId("slack:C123:ts")).toThrow(
-        ValidationError
-      );
-    });
-
-    it("rejects thread ID with extra colons", () => {
-      const adapter = createAdapter();
-      expect(() => adapter.decodeThreadId("messenger:foo:bar")).toThrow(
-        ValidationError
-      );
-    });
-
-    it("rejects empty thread ID", () => {
-      const adapter = createAdapter();
-      expect(() => adapter.decodeThreadId("")).toThrow(ValidationError);
-    });
-
     it("resolves raw thread ID without messenger: prefix", async () => {
       const adapter = createAdapter();
       const chat = createMockChat();
@@ -1343,34 +1318,18 @@ describe("MessengerAdapter", () => {
       });
     });
 
-    describe("unsupported operations", () => {
-      it("throws on editMessage", async () => {
-        const adapter = createAdapter();
-        await expect(
-          adapter.editMessage("messenger:USER_123", "mid.1", "new text")
-        ).rejects.toThrow(ValidationError);
-      });
-
-      it("throws on deleteMessage", async () => {
-        const adapter = createAdapter();
-        await expect(
-          adapter.deleteMessage("messenger:USER_123", "mid.1")
-        ).rejects.toThrow(ValidationError);
-      });
-
-      it("throws on addReaction", async () => {
-        const adapter = createAdapter();
-        await expect(
-          adapter.addReaction("messenger:USER_123", "mid.1", "thumbsup")
-        ).rejects.toThrow(ValidationError);
-      });
-
-      it("throws on removeReaction", async () => {
-        const adapter = createAdapter();
-        await expect(
-          adapter.removeReaction("messenger:USER_123", "mid.1", "thumbsup")
-        ).rejects.toThrow(ValidationError);
-      });
+    unsupportedMessageContract({
+      name: "messenger",
+      createAdapter,
+      threadId: "messenger:USER_123",
+      messageId: "mid.1",
+      error: ValidationError,
+      reasons: {
+        editMessage: "does not support editing messages",
+        deleteMessage: "does not support deleting messages",
+        addReaction: "does not support reactions via API",
+        removeReaction: "does not support reactions via API",
+      },
     });
   });
 
@@ -1463,24 +1422,6 @@ describe("MessengerAdapter", () => {
       expect(parsed.text).toBe("Get Started");
     });
 
-    it("updates cached message when same ID is parsed again", async () => {
-      const adapter = createAdapter();
-      const event1 = sampleMessagingEvent({
-        message: { mid: "mid.dup", text: "first" },
-      });
-      const event2 = sampleMessagingEvent({
-        message: { mid: "mid.dup", text: "updated" },
-      });
-
-      adapter.parseMessage(event1);
-      adapter.parseMessage(event2);
-
-      const result = await adapter.fetchMessages("messenger:USER_123");
-      expect(result.messages.map((message) => message.text)).toEqual([
-        "updated",
-      ]);
-    });
-
     it("orders messages with a subclass messageSequence override", async () => {
       class UnsequencedAdapter extends MessengerAdapter {
         protected override messageSequence(): number {
@@ -1511,28 +1452,6 @@ describe("MessengerAdapter", () => {
         "arrived first",
         "arrived second",
       ]);
-    });
-
-    it("sorts messages by timestamp then by sequence number", () => {
-      const adapter = createAdapter();
-
-      adapter.parseMessage({
-        sender: { id: "USER_123" },
-        recipient: { id: "PAGE_456" },
-        timestamp: 1735689600000,
-        message: { mid: "mid.abc:2", text: "second" },
-      });
-      adapter.parseMessage({
-        sender: { id: "USER_123" },
-        recipient: { id: "PAGE_456" },
-        timestamp: 1735689600000,
-        message: { mid: "mid.abc:1", text: "first" },
-      });
-
-      return adapter.fetchMessages("messenger:USER_123").then((result) => {
-        expect(result.messages[0].text).toBe("first");
-        expect(result.messages[1].text).toBe("second");
-      });
     });
   });
 
@@ -1683,300 +1602,35 @@ describe("MessengerAdapter", () => {
     });
   });
 
-  describe("message fetching", () => {
-    async function initAdapterWithMessages() {
+  messageHistoryContract<MessengerMessagingEvent>({
+    name: "messenger",
+    threadId: "messenger:USER_123",
+    controlThreadId: "messenger:USER_789",
+    setup: async () => {
       const adapter = createAdapter();
-      const chat = createMockChat();
       mockFetch.mockResolvedValueOnce(
         graphApiOk({ id: "PAGE_456", name: "Test Page" })
       );
-      await adapter.initialize(chat);
-
-      for (let i = 1; i <= 5; i++) {
-        adapter.parseMessage({
-          sender: { id: "USER_123" },
-          recipient: { id: "PAGE_456" },
-          timestamp: 1735689600000 + i * 1000,
-          message: { mid: `mid.${i}`, text: `message ${i}` },
-        });
-      }
-
+      await adapter.initialize(createMockChat());
       return adapter;
-    }
-
-    it("returns empty result for unknown thread", async () => {
-      const adapter = createAdapter();
-      const result = await adapter.fetchMessages("messenger:UNKNOWN");
-      expect(result.messages).toEqual([]);
-    });
-
-    it("fetches messages backward (default)", async () => {
-      const adapter = await initAdapterWithMessages();
-      const result = await adapter.fetchMessages("messenger:USER_123", {
-        limit: 3,
+    },
+    makeEvent: ({ id, text, threadId, timestamp }) =>
+      sampleMessagingEvent({
+        sender: { id: threadId.split(":")[1] },
+        timestamp,
+        message: { mid: id, text },
+      }),
+    makeWebhookRequest: (events) => {
+      const body = JSON.stringify(createWebhookPayload(events));
+      return new Request("https://example.com/webhook", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-hub-signature-256": signPayload(body),
+        },
+        body,
       });
-      expect(result.messages).toHaveLength(3);
-      expect(result.messages[0].id).toBe("mid.3");
-      expect(result.messages[2].id).toBe("mid.5");
-      expect(result.nextCursor).toBe("mid.3");
-    });
-
-    it("fetches messages backward with cursor", async () => {
-      const adapter = await initAdapterWithMessages();
-      const result = await adapter.fetchMessages("messenger:USER_123", {
-        limit: 2,
-        cursor: "mid.3",
-        direction: "backward",
-      });
-      expect(result.messages).toHaveLength(2);
-      expect(result.messages[0].id).toBe("mid.1");
-      expect(result.messages[1].id).toBe("mid.2");
-    });
-
-    it("fetches messages forward", async () => {
-      const adapter = await initAdapterWithMessages();
-      const result = await adapter.fetchMessages("messenger:USER_123", {
-        limit: 2,
-        direction: "forward",
-      });
-      expect(result.messages).toHaveLength(2);
-      expect(result.messages[0].id).toBe("mid.1");
-      expect(result.messages[1].id).toBe("mid.2");
-      expect(result.nextCursor).toBe("mid.2");
-    });
-
-    it("fetches messages forward with cursor", async () => {
-      const adapter = await initAdapterWithMessages();
-      const result = await adapter.fetchMessages("messenger:USER_123", {
-        limit: 2,
-        cursor: "mid.2",
-        direction: "forward",
-      });
-      expect(result.messages).toHaveLength(2);
-      expect(result.messages[0].id).toBe("mid.3");
-      expect(result.messages[1].id).toBe("mid.4");
-      expect(result.nextCursor).toBe("mid.4");
-    });
-
-    it("returns no nextCursor when all messages are returned", async () => {
-      const adapter = await initAdapterWithMessages();
-      const result = await adapter.fetchMessages("messenger:USER_123", {
-        limit: 100,
-      });
-      expect(result.messages).toHaveLength(5);
-      expect(result.nextCursor).toBeUndefined();
-    });
-
-    it("returns null for non-existent message", async () => {
-      const adapter = createAdapter();
-      const result = await adapter.fetchMessage(
-        "messenger:USER_123",
-        "mid.nonexistent"
-      );
-      expect(result).toBeNull();
-    });
-
-    describe("pagination edge cases", () => {
-      async function initAdapterWithNumberedMessages(count: number) {
-        const adapter = createAdapter();
-        const chat = createMockChat();
-        mockFetch.mockResolvedValueOnce(
-          graphApiOk({ id: "PAGE_456", name: "Test Page" })
-        );
-        await adapter.initialize(chat);
-
-        for (let i = 1; i <= count; i++) {
-          adapter.parseMessage({
-            sender: { id: "USER_123" },
-            recipient: { id: "PAGE_456" },
-            timestamp: 1735689600000 + i * 1000,
-            message: { mid: `mid.${i}`, text: `message ${i}` },
-          });
-        }
-
-        return adapter;
-      }
-
-      it("clamps negative limit to 1", async () => {
-        const adapter = await initAdapterWithNumberedMessages(5);
-        const result = await adapter.fetchMessages("messenger:USER_123", {
-          limit: -10,
-        });
-        expect(result.messages).toHaveLength(1);
-      });
-
-      it("returns no nextCursor for forward from last message", async () => {
-        const adapter = await initAdapterWithNumberedMessages(3);
-        const result = await adapter.fetchMessages("messenger:USER_123", {
-          cursor: "mid.3",
-          direction: "forward",
-          limit: 10,
-        });
-        expect(result.messages).toHaveLength(0);
-        expect(result.nextCursor).toBeUndefined();
-      });
-
-      it("returns no nextCursor for backward from first message", async () => {
-        const adapter = await initAdapterWithNumberedMessages(3);
-        const result = await adapter.fetchMessages("messenger:USER_123", {
-          cursor: "mid.1",
-          direction: "backward",
-          limit: 10,
-        });
-        expect(result.messages).toHaveLength(0);
-        expect(result.nextCursor).toBeUndefined();
-      });
-
-      it("ignores unknown cursor for backward and returns from end", async () => {
-        const adapter = await initAdapterWithNumberedMessages(3);
-        const result = await adapter.fetchMessages("messenger:USER_123", {
-          cursor: "mid.nonexistent",
-          direction: "backward",
-          limit: 2,
-        });
-        expect(result.messages).toHaveLength(2);
-        expect(result.messages[1].id).toBe("mid.3");
-      });
-
-      it("ignores unknown cursor for forward and returns from start", async () => {
-        const adapter = await initAdapterWithNumberedMessages(3);
-        const result = await adapter.fetchMessages("messenger:USER_123", {
-          cursor: "mid.nonexistent",
-          direction: "forward",
-          limit: 2,
-        });
-        expect(result.messages).toHaveLength(2);
-        expect(result.messages[0].id).toBe("mid.1");
-      });
-
-      it("uses default limit of 50 when not specified", async () => {
-        const adapter = await initAdapterWithNumberedMessages(60);
-        const result = await adapter.fetchMessages("messenger:USER_123");
-        expect(result.messages).toHaveLength(50);
-        expect(result.messages[0].id).toBe("mid.11");
-        expect(result.messages[49].id).toBe("mid.60");
-        expect(result.nextCursor).toBe("mid.11");
-      });
-    });
-
-    describe("history bound", () => {
-      const FLOOD_THREAD = "messenger:USER_123";
-      const CONTROL_THREAD = "messenger:USER_789";
-      const BASE_TIME = 1735689600000;
-
-      async function deliver(
-        adapter: MessengerAdapter,
-        events: MessengerMessagingEvent[]
-      ): Promise<number> {
-        const body = JSON.stringify(createWebhookPayload(events));
-        const response = await adapter.handleWebhook(
-          new Request("https://example.com/webhook", {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "x-hub-signature-256": signPayload(body),
-            },
-            body,
-          })
-        );
-        return response.status;
-      }
-
-      function inbound(
-        senderId: string,
-        mid: string,
-        offset: number
-      ): MessengerMessagingEvent {
-        return {
-          sender: { id: senderId },
-          recipient: { id: "PAGE_456" },
-          timestamp: BASE_TIME + offset * 1000,
-          message: { mid, text: `text of ${mid}` },
-        };
-      }
-
-      async function walkBackward(
-        adapter: MessengerAdapter,
-        threadId: string
-      ): Promise<string[]> {
-        const ids: string[] = [];
-        let cursor: string | undefined;
-        do {
-          const page = await adapter.fetchMessages(threadId, {
-            cursor,
-            limit: 30,
-          });
-          ids.unshift(...page.messages.map((message) => message.id));
-          cursor = page.nextCursor;
-        } while (cursor);
-        return ids;
-      }
-
-      it("keeps the newest 100 messages of a thread and leaves other threads alone", async () => {
-        const adapter = createAdapter();
-        mockFetch.mockResolvedValueOnce(
-          graphApiOk({ id: "PAGE_456", name: "Test Page" })
-        );
-        await adapter.initialize(createMockChat());
-
-        // The control thread's messages are older than every flood message.
-        const controlStatus = await deliver(adapter, [
-          inbound("USER_789", "mid.control.1", -3),
-          inbound("USER_789", "mid.control.2", -2),
-          inbound("USER_789", "mid.control.3", -1),
-        ]);
-        expect(controlStatus).toBe(200);
-
-        // mid.flood.1 is the oldest by send time but arrives last, so the
-        // survivors differ between dropping by send time and by arrival.
-        const flood: MessengerMessagingEvent[] = [];
-        for (let index = 2; index <= 105; index++) {
-          flood.push(inbound("USER_123", `mid.flood.${index}`, index));
-        }
-        flood.push(inbound("USER_123", "mid.flood.1", 1));
-        await expect(deliver(adapter, flood)).resolves.toBe(200);
-
-        for (const index of [1, 2, 3, 4, 5]) {
-          await expect(
-            adapter.fetchMessage(FLOOD_THREAD, `mid.flood.${index}`)
-          ).resolves.toBeNull();
-        }
-        for (const index of [6, 7, 104, 105]) {
-          await expect(
-            adapter.fetchMessage(FLOOD_THREAD, `mid.flood.${index}`)
-          ).resolves.toMatchObject({
-            id: `mid.flood.${index}`,
-            text: `text of mid.flood.${index}`,
-            threadId: FLOOD_THREAD,
-          });
-        }
-
-        const survivors = Array.from(
-          { length: 100 },
-          (_, index) => `mid.flood.${index + 6}`
-        );
-        await expect(walkBackward(adapter, FLOOD_THREAD)).resolves.toEqual(
-          survivors
-        );
-        const fullPage = await adapter.fetchMessages(FLOOD_THREAD, {
-          limit: 100,
-        });
-        expect(fullPage.messages.map((message) => message.id)).toEqual(
-          survivors
-        );
-        expect(fullPage.nextCursor).toBeUndefined();
-
-        const controlIds = ["mid.control.1", "mid.control.2", "mid.control.3"];
-        await expect(walkBackward(adapter, CONTROL_THREAD)).resolves.toEqual(
-          controlIds
-        );
-        for (const id of controlIds) {
-          await expect(
-            adapter.fetchMessage(CONTROL_THREAD, id)
-          ).resolves.toMatchObject({ id, threadId: CONTROL_THREAD });
-        }
-      });
-    });
+    },
   });
 
   describe("thread and channel info", () => {
@@ -2106,13 +1760,6 @@ describe("MessengerAdapter", () => {
     it("always reports isDM as true", () => {
       const adapter = createAdapter();
       expect(adapter.isDM("messenger:USER_123")).toBe(true);
-    });
-
-    it("channelIdFromThreadId returns the thread ID", () => {
-      const adapter = createAdapter();
-      expect(adapter.channelIdFromThreadId("messenger:USER_123")).toBe(
-        "messenger:USER_123"
-      );
     });
 
     it("openDM returns encoded thread ID", async () => {
@@ -2401,6 +2048,17 @@ threadIdContract<MessengerThreadId>({
     { decoded: { recipientId: "USER_123" }, encoded: "messenger:USER_123" },
     { decoded: { recipientId: "1234567890" }, encoded: "messenger:1234567890" },
   ],
+  invalidIds: [
+    ["invalid", ValidationError],
+    ["messenger:", ValidationError],
+    ["slack:C123:ts", ValidationError],
+    ["messenger:foo:bar", ValidationError],
+    ["", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [["messenger:USER_123", "messenger:USER_123"]],
+  },
   // `isDM` is intentionally omitted: every Messenger thread is a 1:1 DM, so
   // there is no non-DM thread id to distinguish. The always-true behaviour is
   // asserted locally in the "DM operations" suite instead.

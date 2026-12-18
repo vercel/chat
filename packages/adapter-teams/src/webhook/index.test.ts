@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import cardInvoke from "../../fixtures/adaptive-card-action.json";
+import channelMention from "../../fixtures/channel-mention.json";
 import { sampleSearchInvoke } from "../test-utils";
 import {
   extractTeamsAttachments,
@@ -54,6 +56,50 @@ describe("Teams webhook primitives", () => {
       text: "<at>Bot</at> hello",
       user: { aadObjectId: "aad-id", id: "user-id", name: "Ada" },
     });
+  });
+
+  it.each([
+    ["28:aBcdef01-2345-6789-abcd-ef0123456789", true],
+    ["aBcdef01-2345-6789-abcd-ef0123456789", true],
+    ["28:other-abcdef01-2345-6789-abcd-ef0123456789", false],
+  ] as const)("matches mention %s by case-insensitive app ID", (id, isMention) => {
+    const activity = {
+      ...channelMention,
+      entities: [{ ...channelMention.entities[0], mentioned: { id } }],
+    };
+    expect(
+      parseTeamsWebhookBody(activity, {
+        botAppId: "ABCDEF01-2345-6789-ABCD-EF0123456789",
+      })
+    ).toMatchObject({ kind: "message", isMention });
+  });
+
+  it("reads the action ID from adaptiveCard/action data and keeps the envelope", () => {
+    expect(parseTeamsWebhookBody(cardInvoke)).toMatchObject({
+      actionId: "approve",
+      kind: "card_action",
+      value: cardInvoke.value,
+    });
+  });
+
+  it("prefers the nested action ID when a flat ID is also present", () => {
+    const value = { ...cardInvoke.value, actionId: "legacy" };
+    expect(parseTeamsWebhookBody({ ...cardInvoke, value })).toMatchObject({
+      actionId: "approve",
+      kind: "card_action",
+    });
+  });
+
+  it("ignores a non-string adaptive card action ID rather than using the verb", () => {
+    expect(
+      parseTeamsWebhookBody({
+        ...cardInvoke,
+        value: {
+          ...cardInvoke.value,
+          action: { ...cardInvoke.value.action, data: { actionId: 42 } },
+        },
+      })
+    ).toMatchObject({ actionId: undefined, kind: "card_action" });
   });
 
   it("classifies card actions and dialogs", () => {

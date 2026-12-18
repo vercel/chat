@@ -13,7 +13,9 @@
     "packages/integration-tests": {
       "entry": [
         "src/exact-optional-adapters.ts",
-        "src/exact-optional-config.ts"
+        "src/exact-optional-config.ts",
+        "src/e2e/next-app/app/api/webhooks/slack/route.js",
+        "vitest.e2e.config.ts"
       ]
     },
     "examples/eve-with-chat-sdk": {

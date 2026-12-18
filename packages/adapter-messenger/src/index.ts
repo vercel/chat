@@ -1,4 +1,5 @@
 import {
+  collectStreamText,
   compareMessagesByTime,
   messageSequence as defaultMessageSequence,
   extractCard,
@@ -468,15 +469,8 @@ export class MessengerAdapter
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<MessengerRawMessage>> {
-    let accumulated = "";
-    for await (const chunk of textStream) {
-      if (typeof chunk === "string") {
-        accumulated += chunk;
-      } else if (chunk.type === "markdown_text") {
-        accumulated += chunk.text;
-      }
-    }
-    return this.postMessage(threadId, { markdown: accumulated });
+    const text = await collectStreamText(textStream);
+    return this.postMessage(threadId, { markdown: text });
   }
 
   async deleteMessage(_threadId: string, _messageId: string): Promise<void> {

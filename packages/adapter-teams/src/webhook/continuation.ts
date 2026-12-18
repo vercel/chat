@@ -78,14 +78,15 @@ export function isTeamsMention(
   activity: TeamsActivity,
   botAppId?: string
 ): boolean {
-  if (!botAppId) {
+  const appId = botAppId?.toLowerCase();
+  if (!appId) {
     return false;
   }
-  return (activity.entities ?? []).some(
-    (entity) =>
-      entity.type === "mention" &&
-      typeof entity.mentioned?.id === "string" &&
-      (entity.mentioned.id === botAppId ||
-        entity.mentioned.id.endsWith(`:${botAppId}`))
-  );
+  return (activity.entities ?? []).some((entity) => {
+    if (entity.type !== "mention" || typeof entity.mentioned?.id !== "string") {
+      return false;
+    }
+    const id = entity.mentioned.id.toLowerCase();
+    return id === appId || id.endsWith(`:${appId}`);
+  });
 }
