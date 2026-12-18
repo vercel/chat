@@ -222,6 +222,9 @@ export const CLI_SCAFFOLD_SPEC = {
   messenger: {
     invocation: { kind: "zero-arg" },
   },
+  mycrmsim: {
+    invocation: { kind: "zero-arg" },
+  },
   notion: {
     invocation: { kind: "zero-arg" },
   },

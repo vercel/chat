@@ -49,6 +49,7 @@ import { lark } from "./vendor-official/lark";
 import { linq } from "./vendor-official/linq";
 import { liveblocks } from "./vendor-official/liveblocks";
 import { matrix } from "./vendor-official/matrix";
+import { mycrmsim } from "./vendor-official/mycrmsim";
 import { novu } from "./vendor-official/novu";
 import { photon } from "./vendor-official/photon";
 import { resend } from "./vendor-official/resend";
@@ -103,6 +104,7 @@ export const ADAPTERS = {
   wayza,
   hibira,
   wati,
+  mycrmsim,
 } as const satisfies Record<string, CatalogAdapter>;
 
 /**
