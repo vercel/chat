@@ -1144,27 +1144,21 @@ importers:
       '@emulators/ai':
         specifier: 0.15.0
         version: 0.15.0
-      '@emulators/ai-core':
-        specifier: npm:@emulators/core@0.15.0
-        version: '@emulators/core@0.15.0'
       '@emulators/core':
-        specifier: ^0.6.0
-        version: 0.6.0
+        specifier: ^0.15.0
+        version: 0.15.0
       '@emulators/github':
-        specifier: ^0.6.0
-        version: 0.6.0
+        specifier: ^0.15.0
+        version: 0.15.0
       '@emulators/linear':
         specifier: ^0.15.0
         version: 0.15.0
-      '@emulators/linear-core':
-        specifier: npm:@emulators/core@0.15.0
-        version: '@emulators/core@0.15.0'
       '@emulators/microsoft':
-        specifier: 0.6.0
-        version: 0.6.0
+        specifier: 0.15.0
+        version: 0.15.0
       '@emulators/slack':
-        specifier: ^0.6.0
-        version: 0.6.0
+        specifier: ^0.15.0
+        version: 0.15.0
       '@hono/node-server':
         specifier: ^2.1.8
         version: 2.1.8(hono@4.12.18)
@@ -1999,20 +1993,17 @@ packages:
   '@emulators/core@0.15.0':
     resolution: {integrity: sha512-mfAbjjwUBdi7KC7+YO5epdJtPP865A8wJjp3sk6Y31wlJjPe6jL2YeQNeT/m3vAGz9NBkjOnkqbQLElSFn/Ccw==}
 
-  '@emulators/core@0.6.0':
-    resolution: {integrity: sha512-HFGyF4yA3NoUCYq/5lg7YNXx5Cfaz8oMUz5gfJ/8X+tFdZbi2oKAmQoAzfXV9kiAUWvXlkiahZ1EZDpxeC36gA==}
-
-  '@emulators/github@0.6.0':
-    resolution: {integrity: sha512-12mpVv8gUrYcAAfohFDLlPWA4y2OoZVWgPbLCabULL9P6D6dzRi4Ik/JyZ1Kc3ryLwUSWmCm6VqVjY1YvVnOvQ==}
+  '@emulators/github@0.15.0':
+    resolution: {integrity: sha512-lFG1hYdK6GrZrJSXSfnUFKkMCAR/FaupODT9tYLGrRvBsc8dIO4QwVxHVQSngSIuFqMCMQiCkpm1kikr2inevg==}
 
   '@emulators/linear@0.15.0':
     resolution: {integrity: sha512-znX6hF1Q9ij+wcTID8Z0pdNyKn3L5M6Io7DvytBKQYnqmSdEFQH8bee0z/F3gavmxpXRYrj/edMSYrG30p0y2A==}
 
-  '@emulators/microsoft@0.6.0':
-    resolution: {integrity: sha512-88tCAogiZX2t9/cLurRevr0+g1ZHZNmf65jIXrtk11Ty/ulE62JTFeUySv2Rxv4BYrTEtwY6OVBXUXgkqkTDHg==}
+  '@emulators/microsoft@0.15.0':
+    resolution: {integrity: sha512-5akG8TBY4bd56hgLnnaZIbCNzPzYO+HiRXIZfFmLMrEHSHjnGB0Did6d9tzlymVH1vnZkCddMsDIdLx3ryOAZA==}
 
-  '@emulators/slack@0.6.0':
-    resolution: {integrity: sha512-zXrrYFdwFczRO4+BdZmmuWWtwJkI62B7BEy0+E7ddpXOTditaGKzM3Aso8xm/YbRsypkdLfZ/q48RjIfSkxf5Q==}
+  '@emulators/slack@0.15.0':
+    resolution: {integrity: sha512-I+ZELx8Ij+xJiUH392YqmCS/2N7E/i1Ro68om+/IGvYQ1FMDxsp/PQ3Ra1DLWyuo8go2v3U7aZH0NzRQrdNgjQ==}
 
   '@esbuild/aix-ppc64@0.27.2':
     resolution: {integrity: sha512-GZMB+a0mOMZs4MpDbj8RJp4cw+w1WV5NYD6xzgvzUJ5Ek2jerwfO2eADyI6ExDSUED+1X8aMbegahsJi+8mgpw==}
@@ -15201,27 +15192,23 @@ snapshots:
     dependencies:
       jose: 6.2.3
 
-  '@emulators/core@0.6.0':
+  '@emulators/github@0.15.0':
     dependencies:
-      jose: 6.2.3
-
-  '@emulators/github@0.6.0':
-    dependencies:
-      '@emulators/core': 0.6.0
+      '@emulators/core': 0.15.0
 
   '@emulators/linear@0.15.0':
     dependencies:
       '@emulators/core': 0.15.0
       graphql: 17.1.0
 
-  '@emulators/microsoft@0.6.0':
+  '@emulators/microsoft@0.15.0':
     dependencies:
-      '@emulators/core': 0.6.0
+      '@emulators/core': 0.15.0
       jose: 6.2.3
 
-  '@emulators/slack@0.6.0':
+  '@emulators/slack@0.15.0':
     dependencies:
-      '@emulators/core': 0.6.0
+      '@emulators/core': 0.15.0
 
   '@esbuild/aix-ppc64@0.27.2':
     optional: true

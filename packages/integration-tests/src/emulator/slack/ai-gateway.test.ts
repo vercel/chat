@@ -4,7 +4,7 @@ import {
   type CallRecord,
   seedFromConfig,
 } from "@emulators/ai";
-import { createServer } from "@emulators/ai-core";
+import { createServer } from "@emulators/core";
 import {
   APICallError,
   createGateway,
