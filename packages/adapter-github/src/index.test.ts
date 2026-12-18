@@ -87,6 +87,14 @@ vi.mock("@octokit/rest", () => {
       deleteForIssueComment: mockReactionsDeleteForIssueComment,
       deleteForPullRequestComment: mockReactionsDeleteForPullRequestComment,
     };
+    paginate = {
+      async *iterator(
+        list: typeof mockReactionsListForIssueComment,
+        params: unknown
+      ) {
+        yield await list(params);
+      },
+    };
     users = {
       getAuthenticated: mockUsersGetAuthenticated,
       getByUsername: mockUsersGetByUsername,
