@@ -172,6 +172,8 @@ The adapter converts card elements to WhatsApp interactive messages:
 
 WhatsApp reply buttons cannot open URLs, so when a card with reply buttons also contains link buttons, each link button is appended to the interactive message body as a `Label: url` line.
 
+For button replies, list selections, and template quick replies, `event.messageId` in your `onAction` handler identifies the original message. If WhatsApp omits `context.id`, the adapter uses the ID of the incoming reply. To mark the user's reply as read, call `await event.thread?.markAsRead()` without passing `event.messageId`.
+
 ## Link buttons (CTA URL)
 
 A card whose only interactive element is a single `LinkButton` is sent as a native WhatsApp CTA URL message with a tappable link button. The card is promoted only when all of these hold:
@@ -248,6 +250,8 @@ WhatsApp allows one media item per message, which shapes how the adapter sends f
 - To send a photo with buttons, pass the image through `files` or `attachments`. Card-embedded images (`imageUrl` or `<Image>` children) are not sent as native media.
 
 ## Inbound attachments
+
+For incoming images, documents, and videos, `message.text` contains the caption when present. For videos without a caption, it contains `[Video]`.
 
 Incoming media attachments expose a lazy `fetchData()`. Media is downloaded only from Meta's `fbcdn.net` and `fbsbx.com` hosts or the configured Graph origin. Downloads refuse private and internal addresses, are limited to 25 MB, and time out after 30 seconds, and the access token never follows a redirect off those hosts. Pass a custom transport to `downloadMedia()` to route downloads through a proxy.
 

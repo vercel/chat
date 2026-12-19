@@ -349,7 +349,11 @@ describe("parseMessage - media attachments", () => {
     expect(message.attachments[0].mimeType).toBe("audio/ogg");
   });
 
-  it("should create a video attachment", () => {
+  it.each([
+    ["Watch *this*", "Watch *this*"],
+    ["", ""],
+    [undefined, "[Video]"],
+  ])("parses a video attachment with caption %j", (caption, expectedText) => {
     const adapter = createTestAdapter();
     const raw = {
       message: {
@@ -358,6 +362,7 @@ describe("parseMessage - media attachments", () => {
         timestamp: "1700000500",
         type: "video" as const,
         video: {
+          caption,
           id: "media-vid-101",
           mime_type: "video/mp4",
           sha256: "jkl",
@@ -366,7 +371,7 @@ describe("parseMessage - media attachments", () => {
       phoneNumberId: "123456789",
     };
     const message = adapter.parseMessage(raw);
-    expect(message.text).toBe("[Video]");
+    expect(message.text).toBe(expectedText);
     expect(message.attachments).toHaveLength(1);
     expect(message.attachments[0].type).toBe("video");
     expect(message.attachments[0].mimeType).toBe("video/mp4");
@@ -1100,6 +1105,36 @@ describe("handleWebhook - POST message processing", () => {
       expect.objectContaining({
         actionId: "btn_approve",
         value: "btn_approve",
+        messageId: "wamid.original",
+        raw: expect.objectContaining({ id: "wamid.buttonReply" }),
+      }),
+      undefined
+    );
+  });
+
+  it.each([
+    [{ id: "wamid.template", from: "15550000000" }, "wamid.template"],
+    [undefined, "wamid.quickReply"],
+  ] as const)("routes a template quick reply with context %j", async (context, messageId) => {
+    const adapter = createTestAdapter();
+    await adapter.initialize(mockChat);
+    const reply = inbound({
+      context,
+      from: "15551234567",
+      id: "wamid.quickReply",
+      type: "button",
+      text: undefined,
+      button: { payload: "confirm", text: "Confirm order" },
+    });
+
+    await adapter.handleWebhook(webhook(notification([reply])));
+
+    expect(mockChat.processAction).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        actionId: "confirm",
+        value: "Confirm order",
+        messageId,
+        raw: reply,
       }),
       undefined
     );
@@ -2228,6 +2263,7 @@ describe("handleWebhook - business-scoped user IDs", () => {
       expect.objectContaining({
         actionId: "approve",
         value: "order-1",
+        messageId: "wamid.inbound",
         threadId: "whatsapp:123456789:15551234567",
       }),
       undefined
@@ -2264,6 +2300,7 @@ describe("handleWebhook - business-scoped user IDs", () => {
               from: "15551234567",
               type: "interactive",
               text: undefined,
+              context: { from: "15550000000", id: "wamid.list" },
               interactive: {
                 type: "list_reply",
                 list_reply: { id, title: "Pro plan" },
@@ -2280,6 +2317,7 @@ describe("handleWebhook - business-scoped user IDs", () => {
     expect(chat.processAction).toHaveBeenCalledWith(
       expect.objectContaining({
         ...expected,
+        messageId: "wamid.list",
         threadId: "whatsapp:123456789:15551234567",
       }),
       undefined
