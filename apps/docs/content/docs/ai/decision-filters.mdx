@@ -12,6 +12,8 @@ related:
 
 When your bot subscribes to a thread, it can receive replies meant for someone else. Use `decide.shouldRespond()` from `chat/ai` to skip the reply handler for side conversations and acknowledgments.
 
+If you can express the rule in code, use a [custom message filter](/docs/handling-events#filtering-messages) instead. Checks like matching a channel ID or looking up a sender's permissions don't need a model.
+
 ## Set up the decision model
 
 In your [bot project](/docs/usage), install AI SDK 7 and Zod. Decision filters require [`experimental_decide`](https://vercel.com/docs/ai-gateway/getting-started/decision), available in `ai` starting with 7.0.128.
@@ -45,7 +47,7 @@ bot.onSubscribedMessage(
 
 By default, `shouldRespond()` accepts direct messages and messages marked [`isMention`](/docs/api/message#properties) without fetching history or calling the model. With automatic history, this includes mentions in [messages grouped into the same turn](/docs/concurrency#messagecontext). Custom `instructions` disable this shortcut. No other decision helper uses it.
 
-You can pass `{ filter }` before the handler on `onNewMention`, `onSubscribedMessage`, `onNewMessage`, and `onDirectMessage`. For rules you can express in code, use a [custom message filter](/docs/api/chat#message-filters) without a model.
+You can pass `{ filter }` before the handler on `onNewMention`, `onSubscribedMessage`, `onNewMessage`, and `onDirectMessage`.
 
 To try this in the [Next.js example](https://github.com/vercel/chat/tree/main/examples/nextjs-chat#try-decision-filters), set `ENABLE_DECISION_API=true` in the app's `.env.local` and restart the server. The example checks unmentioned follow-ups in subscribed threads that it would otherwise ignore. The flag is specific to the example, not a Chat SDK setting.
 

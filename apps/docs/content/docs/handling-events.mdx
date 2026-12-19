@@ -15,14 +15,14 @@ You register a handler for each type of event your bot cares about, and the SDK 
 
 ## How routing works
 
-When a message arrives, the SDK evaluates handlers in this order:
+Chat SDK chooses the first matching route for each message:
 
-1. Direct messages: if the thread is a DM and any `onDirectMessage` handlers are registered, they fire before `onSubscribedMessage`, `onNewMention`, and pattern handlers.
-2. Subscribed threads: if the thread is subscribed, `onSubscribedMessage` fires and no other message handler runs. DMs reach this step only when no `onDirectMessage` handlers are registered.
-3. Mentions: if the bot is @-mentioned in an unsubscribed thread, `onNewMention` fires. For backward compatibility, unsubscribed DMs are treated as mentions when no `onDirectMessage` handler is registered.
+1. Direct messages: if you register an `onDirectMessage` handler, all DMs go to this route.
+2. Subscribed threads: if your bot has subscribed to the thread, messages go to `onSubscribedMessage`. DMs reach this step only when no `onDirectMessage` handlers are registered.
+3. Mentions: if someone @-mentions your bot in an unsubscribed thread, the message goes to `onNewMention`. For backward compatibility, unsubscribed DMs are treated as mentions when no `onDirectMessage` handler is registered.
 4. Pattern routing: `onNewMessage` handlers run one after another in registration order. Regex handlers fire when their pattern matches the message text. A handler registered on its own receives every message that reaches this step, including messages with empty text.
 
-After routing, Chat SDK checks each handler's optional [`filter`](/docs/api/chat#message-filters). Returning `false` skips only that handler. For example, a [decision filter](/docs/ai/decision-filters) can skip replies to conversations between other people without unsubscribing your bot.
+After routing, Chat SDK checks each handler's optional [message filter](#filtering-messages). Returning `false` skips only that handler. The other handlers on the same route can still run, and the message never falls through to another route.
 
 Reactions, slash commands, actions, and modals have their own dedicated routing and are not affected by subscription state.
 
@@ -229,6 +229,78 @@ bot.onNewMessage(/\b(outage|down|incident|p[01])\b/i, async (thread, message) =>
   });
 });
 ```
+
+## Filtering messages
+
+Pass `{ filter }` before a message handler to decide when it runs. Chat SDK calls your [filter function](/docs/api/chat#message-filters) with the thread, message, and optional [message context](/docs/concurrency#messagecontext). Return `true` to run the handler or `false` to skip it. You don't need an AI model.
+
+For `onNewMessage`, use a [regular expression](#handling-pattern-matches) to match text alone. Use `filter` to check the sender, channel, or attachments. To combine both checks, test the text with a regex like `/^help$/i.test(message.text)` inside the filter.
+
+### Reuse a filter across handlers
+
+For example, acknowledge attachments in both DMs and new channel messages, even when the sender leaves the text blank:
+
+```typescript title="lib/bot.ts" lineNumbers
+import type { MessageFilter } from "chat";
+
+const hasAttachment: MessageFilter = (_thread, message) =>
+  message.attachments.length > 0;
+
+bot.onDirectMessage({ filter: hasAttachment }, async (thread) => {
+  await thread.post("Thanks for sending the file.");
+});
+
+bot.onNewMessage({ filter: hasAttachment }, async (thread) => {
+  await thread.post("Who should review this file?");
+});
+```
+
+A text-only DM skips the first handler. It doesn't reach `onNewMessage` or `onNewMention`.
+
+### Check channel and sender permissions
+
+To let only reviewers start a review in a specific Slack channel, check the channel before querying your database. Replace `slack:C123ABC` with your [channel ID](/docs/api/channel) and `canReview` with a function that looks up the sender's permissions and returns `Promise<boolean>`.
+
+```typescript title="lib/bot.ts" lineNumbers
+bot.onNewMention(
+  {
+    filter: (thread, message) =>
+      thread.channelId === "slack:C123ABC" &&
+      canReview(message.author.userId, thread.channelId),
+  },
+  async (thread, message) => {
+    await thread.subscribe();
+    await thread.setState({ reviewerId: message.author.userId });
+    await thread.post("Attach the file you want reviewed.");
+  }
+);
+```
+
+Mentions in other channels skip the lookup. Chat SDK waits for the result before running the handler. If the lookup rejects, the error propagates and the handler doesn't run.
+
+### Check thread state before handling a reply
+
+Once the bot subscribes, replies go to `onSubscribedMessage`. The previous filter doesn't apply to that handler. To accept a file only from the reviewer who started the review, compare the sender's ID with the one you saved in [thread state](/docs/api/thread#state):
+
+```typescript title="lib/bot.ts" lineNumbers
+bot.onSubscribedMessage(
+  {
+    filter: async (thread, message) =>
+      message.attachments.length > 0 &&
+      (await thread.state)?.reviewerId === message.author.userId,
+  },
+  async (thread) => {
+    await thread.unsubscribe();
+    await thread.post("File received.");
+  }
+);
+```
+
+A text reply or a file from someone else leaves the bot subscribed. When the reviewer sends a file, the handler unsubscribes the bot and confirms receipt.
+
+### When to use a decision filter
+
+If you need to infer whether a reply addresses your bot or another participant, pass a [decision filter](/docs/ai/decision-filters) from `chat/ai` as the `filter` function.
 
 ## Handling reactions
 
