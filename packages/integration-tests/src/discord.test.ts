@@ -1,9 +1,10 @@
 import {
   createDiscordAdapter,
   type DiscordAdapter,
+  encodeDiscordCustomId,
 } from "@chat-adapter/discord";
 import { createMemoryState } from "@chat-adapter/state-memory";
-import { Chat, type Logger } from "chat";
+import { Chat, type Logger, Modal, TextInput } from "chat";
 import { InteractionType } from "discord-api-types/v10";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -143,6 +144,61 @@ describe("Discord Integration", () => {
       await tracker.waitForAll();
 
       expect(handlerMock).toHaveBeenCalledWith("approve", "USER789");
+      expect(mockApi.messages.create).toHaveBeenCalled();
+    });
+
+    it("should open a modal and deliver its submission", async () => {
+      const submitted = vi.fn();
+      chat.onAction("request", async (event) => {
+        await event.openModal(
+          Modal({
+            callbackId: "request_form",
+            title: "Request",
+            privateMetadata: "meta",
+            children: [TextInput({ id: "reason", label: "Reason" })],
+          })
+        );
+      });
+      chat.onModalSubmit("request_form", async (event) => {
+        submitted(event.values, event.privateMetadata);
+        await event.relatedThread?.post("Received");
+      });
+
+      const opened = await chat.webhooks.discord(
+        createDiscordButtonRequest({
+          customId: encodeDiscordCustomId("request", undefined, "modal"),
+          guildId: TEST_GUILD,
+          channelId: TEST_CHANNEL,
+          messageId: "msg_123",
+        }),
+        { waitUntil: tracker.waitUntil }
+      );
+      const modal = await opened.json();
+      expect(modal.type).toBe(9); // MODAL
+      await tracker.waitForAll();
+
+      const interaction = createDiscordInteraction({
+        type: InteractionType.ModalSubmit,
+        guildId: TEST_GUILD,
+        channelId: TEST_CHANNEL,
+      });
+      interaction.data = {
+        custom_id: modal.data.custom_id,
+        components: [
+          {
+            type: 18,
+            component: { type: 4, custom_id: "reason", value: "Help" },
+          },
+        ],
+      };
+      const response = await chat.webhooks.discord(
+        createDiscordWebhookRequest(interaction),
+        { waitUntil: tracker.waitUntil }
+      );
+      expect(await response.json()).toEqual({ type: 6 });
+      await tracker.waitForAll();
+
+      expect(submitted).toHaveBeenCalledWith({ reason: "Help" }, "meta");
       expect(mockApi.messages.create).toHaveBeenCalled();
     });
 

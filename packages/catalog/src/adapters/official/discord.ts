@@ -37,7 +37,7 @@ export const discord = {
     tables: { status: "yes", label: "GFM" },
     fields: "yes",
     imagesInCards: "yes",
-    modals: "no",
+    modals: { status: "partial", label: "HTTP buttons" },
     slashCommands: "yes",
     mentions: "yes",
     addReactions: "yes",
