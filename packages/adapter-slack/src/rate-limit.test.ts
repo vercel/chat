@@ -248,4 +248,151 @@ describe("Slack rate limits through the installed WebClient", () => {
       data: { error: "channel_not_found" },
     });
   });
+
+  it("fails fast on status 429s without retrying, suppresses follow-ups during cooldown, and never stalls chat.postMessage", async () => {
+    const { adapter, methods } = await slackReplying(
+      (method) => {
+        if (
+          method === "assistant.threads.setStatus" ||
+          method === "agents.sessions.setStatus"
+        ) {
+          return limited("15");
+        }
+        return { status: 200, body: { ok: true, ts: "1.23", channel: "C123" } };
+      },
+      { retryConfig: undefined }
+    );
+
+    await expect(
+      adapter.setAssistantStatus("C123", "1234.000", "Working...")
+    ).rejects.toMatchObject({
+      adapter: "slack",
+      code: "RATE_LIMITED",
+      retryAfter: 15,
+    });
+    await expect(
+      adapter.setAssistantStatus("C123", "1234.000", "Still working...")
+    ).rejects.toMatchObject({
+      adapter: "slack",
+      code: "RATE_LIMITED",
+    });
+
+    await expect(
+      adapter.setSessionStatus("C123", "1234.000", "processing")
+    ).rejects.toMatchObject({
+      adapter: "slack",
+      code: "RATE_LIMITED",
+      retryAfter: 15,
+    });
+    await expect(
+      adapter.setSessionStatus("C123", "1234.000", "active")
+    ).rejects.toMatchObject({
+      adapter: "slack",
+      code: "RATE_LIMITED",
+    });
+
+    const posted = await adapter.postMessage(THREAD, "hello");
+    expect(posted.id).toBe("1.23");
+    expect(methods()).toEqual([
+      "assistant.threads.setStatus",
+      "agents.sessions.setStatus",
+      "chat.postMessage",
+    ]);
+  });
+
+  it("shares per-method read cooldowns across adapter calls and webClient without blocking other tokens or chat.postMessage", async () => {
+    const { adapter, methods } = await slackReplying((method) => {
+      if (method === "conversations.info") {
+        return limited("15");
+      }
+      return { status: 200, body: { ok: true, ts: "1.23", channel: "C123" } };
+    });
+
+    await expect(adapter.fetchThread(THREAD)).rejects.toMatchObject({
+      adapter: "slack",
+      code: "RATE_LIMITED",
+      retryAfter: 15,
+    });
+
+    // Second read on the same installation fails fast during cooldown without
+    // hitting the server again, including through adapter.webClient.
+    await expect(adapter.fetchThread(THREAD)).rejects.toMatchObject({
+      adapter: "slack",
+      code: "RATE_LIMITED",
+    });
+    await expect(
+      adapter.webClient.conversations.info({ channel: "C999" })
+    ).rejects.toMatchObject({
+      code: "slack_webapi_rate_limited_error",
+    });
+
+    // Unrelated per-channel writes and other installations are not blocked.
+    const posted = await adapter.postMessage(THREAD, "hello");
+    expect(posted.id).toBe("1.23");
+
+    await adapter.withBotToken("xoxb-other-workspace", async () => {
+      await expect(adapter.fetchThread(THREAD)).rejects.toMatchObject({
+        adapter: "slack",
+        code: "RATE_LIMITED",
+        retryAfter: 15,
+      });
+    });
+
+    expect(methods()).toEqual([
+      "conversations.info",
+      "chat.postMessage",
+      "conversations.info",
+    ]);
+  });
+
+  it("retries a short read 429 once while failing concurrent callers fast", async () => {
+    let infoCalls = 0;
+    const { adapter, methods } = await slackReplying(
+      (method) => {
+        if (method === "conversations.info") {
+          infoCalls += 1;
+          if (infoCalls === 1) {
+            return limited("1");
+          }
+          return {
+            status: 200,
+            body: { ok: true, channel: { id: "C123", name: "general" } },
+          };
+        }
+        return { status: 200, body: { ok: true } };
+      },
+      { retryConfig: undefined }
+    );
+
+    const first = adapter.fetchThread(THREAD);
+    // Give the first request time to receive the 429 and record the cooldown.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const second = adapter.fetchThread(THREAD).catch((error) => error);
+
+    const [secondResult, firstResult] = await Promise.all([second, first]);
+    expect(secondResult).toBeInstanceOf(AdapterRateLimitError);
+    expect(firstResult.channelName).toBe("general");
+    expect(methods()).toEqual(["conversations.info", "conversations.info"]);
+  });
+
+  it.each([
+    ["rejectRateLimitedCalls: true", { rejectRateLimitedCalls: true }],
+    ["retryConfig: { retries: 0 }", { retryConfig: { retries: 0 } }],
+  ])("never waits on shared read cooldowns when %s", async (_label, webClientOptions) => {
+    const { adapter, methods } = await slackReplying(
+      () => limited("1"),
+      webClientOptions
+    );
+
+    await expect(adapter.fetchThread(THREAD)).rejects.toMatchObject({
+      adapter: "slack",
+      code: "RATE_LIMITED",
+      retryAfter: 1,
+    });
+    await expect(adapter.fetchThread(THREAD)).rejects.toMatchObject({
+      adapter: "slack",
+      code: "RATE_LIMITED",
+    });
+    expect(methods()).toEqual(["conversations.info"]);
+  });
 });
