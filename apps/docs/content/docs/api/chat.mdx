@@ -104,6 +104,8 @@ bot.onDirectMessage({ filter: hasText }, async (thread, message) => {
 
 `MessageFilter<TState>` takes `(thread: Thread<TState>, message: Message, context?: MessageContext)` and returns `boolean` or `Promise<boolean>`. The third argument is always the optional [message context](/docs/concurrency#messagecontext), even for DMs. Read the DM channel from `thread.channel` inside the filter.
 
+For examples of reusing filters, checking permissions, and reading thread state, see [Filtering messages](/docs/handling-events#filtering-messages).
+
 If your filter throws or rejects, Chat SDK propagates the error without calling the handler. The built-in [decision filters](/docs/ai/decision-filters) from `chat/ai` return `false` when the model call fails.
 
 ### onNewMention
