@@ -6,6 +6,7 @@
     "decision-filters",
     "to-ai-messages",
     "generative-ui",
+    "sandbox",
     "tanstack-ai",
     "types"
   ]
