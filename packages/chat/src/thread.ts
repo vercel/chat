@@ -1,6 +1,6 @@
 import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from "@workflow/serde";
 import type { Root } from "mdast";
-import { processCardCallbackUrls } from "./callback-url";
+import { type CallbackOptions, processCardCallbackUrls } from "./callback-url";
 import { cardToFallbackText } from "./cards";
 import { ChannelImpl, deriveChannelId } from "./channel";
 import { ChatBinding, type ChatSingleton } from "./chat-singleton";
@@ -863,7 +863,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
 
   private async processCallbackUrls(
     postable: string | AdapterPostableMessage,
-    scope: { id: string; type: "channel" | "thread" } = {
+    options: CallbackOptions = {
       id: this.id,
       type: "thread",
     }
@@ -873,14 +873,14 @@ export class ThreadImpl<TState = Record<string, unknown>>
     }
 
     if ("type" in postable && postable.type === "card") {
-      return processCardCallbackUrls(postable, this._stateAdapter, scope);
+      return processCardCallbackUrls(postable, this._stateAdapter, options);
     }
 
     if ("card" in postable && postable.card?.type === "card") {
       const processed = await processCardCallbackUrls(
         postable.card,
         this._stateAdapter,
-        scope
+        options
       );
       if (processed !== postable.card) {
         return { ...postable, card: processed };
@@ -906,10 +906,6 @@ export class ThreadImpl<TState = Record<string, unknown>>
       postable = message as AdapterPostableMessage;
     }
 
-    postable = (await this.processCallbackUrls(
-      postable
-    )) as AdapterPostableMessage;
-
     if (!this.adapter.scheduleMessage) {
       throw new NotImplementedError(
         "Scheduled messages are not supported by this adapter",
@@ -917,6 +913,11 @@ export class ThreadImpl<TState = Record<string, unknown>>
       );
     }
 
+    postable = await this.processCallbackUrls(postable, {
+      id: this.id,
+      type: "thread",
+      postAt: options.postAt,
+    });
     return this.adapter.scheduleMessage(this.id, postable, options);
   }
 
