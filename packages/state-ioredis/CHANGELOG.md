@@ -1,5 +1,19 @@
 # @chat-adapter/state-ioredis
 
+## 4.50.0
+
+### Patch Changes
+
+- Updated dependencies [7b28479]
+- Updated dependencies [ee7989b]
+- Updated dependencies [b18d69d]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+
 ## 4.49.0
 
 ### Minor Changes

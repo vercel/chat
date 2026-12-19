@@ -1,5 +1,26 @@
 # @chat-adapter/discord
 
+## 4.50.0
+
+### Patch Changes
+
+- 6d314eb: Fix Discord message edits that left the previous card's embed and buttons visible after replacing it with text. Editing a card to remove its actions now also removes the buttons and selects.
+- 2b6b6f4: Release each Discord Gateway listener's abort callback when its duration expires. Long-running servers can reuse one shutdown signal without retaining completed listeners.
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [b18d69d]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [762fe53]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes

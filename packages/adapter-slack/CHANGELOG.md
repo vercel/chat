@@ -1,5 +1,34 @@
 # @chat-adapter/slack
 
+## 4.50.0
+
+### Minor Changes
+
+- 6d3e4fa: Use `slackAdapter.currentInstallation` in a handler to read the installation ID and bot token the adapter is using without another lookup. The getter returns `undefined` when no installation ID or bot token is in scope.
+
+### Patch Changes
+
+- ea3d488: Filter individual message handlers with a synchronous or asynchronous predicate. Use `decide` from `chat/ai` to ask a yes/no question or choose `decide.shouldRespond()`, `decide.shouldSubscribe()`, or `decide.shouldUnsubscribe()`. The presets use Gemini Decision 2 by default and leave replies and subscription changes to your handler.
+  
+  Decision filters share a bounded history read within a turn. Set `history: false` for the current message only, or supply a callback to choose the earlier messages. Gmail defaults to the current message only. GitHub, Notion, Slack, and Teams support bounded thread reads with `singleNativePage`, and Teams recognizes the bot's own messages and mentions in Graph history even when the app ID differs in case or carries a `28:` prefix.
+- e553564: Honor `fallbackText` when posting, editing, or scheduling Slack cards, including ephemeral messages. The adapter still generates text from the card when `fallbackText` is empty or omitted.
+- 6d3e4fa: On a workspace install, modal submissions and closes now run under the workspace named in `view.app_installed_team_id` when it differs from the payload's `team`, as it can for a modal opened from a Slack Connect channel. When that workspace has no installation, the adapter uses `team` as before. When the lookup fails, it doesn't run the handler. Org-wide installs still resolve by enterprise ID.
+- 8c733ce: Share one `users.info` request when the Slack adapter looks up the same user concurrently in the same installation.
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [b18d69d]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [762fe53]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Minor Changes

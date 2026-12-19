@@ -1,5 +1,30 @@
 # @chat-adapter/linear
 
+## 4.50.0
+
+### Minor Changes
+
+- a095422: Handle edits and deletions of Linear issue comments with `onMessageUpdated` and `onMessageDeleted` in `comments` mode. Use `fetchMessage()` to read a single comment and `thread.channel.fetchMetadata()` to get the issue title, identifier, and URL.
+
+### Patch Changes
+
+- 80941db: Return the response activity ID when Linear creates an agent reply without a source comment. Both `postMessage()` and `stream()` now report success instead of throwing after Linear accepts the reply.
+- 3d7ac6f: Keep Linear replies in the root comment's thread, respect `fallbackStreamingPlaceholderText` when streaming comments, and fetch message history in either direction without repeating the root or the first page.
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [b18d69d]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [762fe53]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes
