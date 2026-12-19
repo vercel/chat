@@ -114,6 +114,7 @@
         "$TURBO_ROOT$/apps/docs/public/.well-known/agent-skills/chat-sdk/SKILL.md",
         "$TURBO_ROOT$/apps/docs/resources-edge-config.json",
         "$TURBO_ROOT$/examples/*/package.json",
+        "$TURBO_ROOT$/packages/adapter-*/fixtures/*.fixture.json",
         "$TURBO_ROOT$/packages/*/README.md",
         "$TURBO_ROOT$/packages/*/package.json",
         "$TURBO_ROOT$/packages/*/src/**",

@@ -81,6 +81,10 @@ When editing a specific package, read its **AGENTS.md** if present (most adapter
 
 ## Testing
 
+- For webhook regressions, follow the [fixture schema](packages/integration-tests/src/fixtures/fixture.schema.json) and the [Slack examples](packages/adapter-slack/fixtures/app-mentions.fixture.json). The [contract tests](packages/integration-tests/src/adapter-fixtures.test.ts) discover `packages/adapter-*/fixtures/*.fixture.json`. Add a runner for a new adapter or event before adding cases.
+- Use `expected.parser` for classification. Add `expected.sdk` when routing or state matters. Reuse the same input across scenarios. Keep mocks and setup in TypeScript.
+- Write literal expectations for the smallest observable difference. For a negative case, prove what happened instead: assert the right callback and its arguments, not just HTTP 200 or a missing call. Change the triggering field once to check that the test fails for the intended reason.
+
 `packages/chat/src/mock-adapter.ts`:
 
 - `createMockAdapter(name)`, `createMockState()`, `createTestMessage()`, `mockLogger`

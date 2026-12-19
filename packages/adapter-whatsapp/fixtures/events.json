@@ -190,44 +190,5 @@
         ]
       }
     ]
-  },
-  "delivered": {
-    "object": "whatsapp_business_account",
-    "entry": [
-      {
-        "id": "123456789",
-        "changes": [
-          {
-            "value": {
-              "messaging_product": "whatsapp",
-              "metadata": {
-                "display_phone_number": "15550000000",
-                "phone_number_id": "123456789"
-              },
-              "statuses": [
-                {
-                  "id": "wamid.original",
-                  "status": "delivered",
-                  "timestamp": "1700000004",
-                  "recipient_id": "15551234567",
-                  "conversation": {
-                    "id": "CONVERSATION_ID",
-                    "origin": {
-                      "type": "utility"
-                    }
-                  },
-                  "pricing": {
-                    "billable": true,
-                    "pricing_model": "CBP",
-                    "category": "utility"
-                  }
-                }
-              ]
-            },
-            "field": "messages"
-          }
-        ]
-      }
-    ]
   }
 }

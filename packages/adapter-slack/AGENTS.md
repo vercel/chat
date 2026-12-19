@@ -370,8 +370,8 @@ falling back to `appToken`).
 - **Adapter contract tests** — exercise `Adapter` interface conformance
   via the shared test kit at `packages/tests`.
 
-When you change mention detection, extend `fixtures/app-mentions.json`
-and the assertions in `src/mention.test.ts` together.
+When you change mention detection, add a case with its expected results
+to `fixtures/app-mentions.fixture.json`. `src/mention.test.ts` runs the parser cases.
 
 ## Coding conventions
 
