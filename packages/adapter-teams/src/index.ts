@@ -122,6 +122,7 @@ import type {
   TeamsPostableMessage,
   TeamsThreadId,
 } from "./types";
+import { reactionTargetId } from "./webhook/continuation";
 import { parseTeamsSearchInvoke } from "./webhook/search";
 
 /**
@@ -145,7 +146,6 @@ const CARD_ACTION_INVOKE_ACK: AdaptiveCardActionMessageResponse = {
   value: "OK",
 };
 
-const MESSAGEID_CAPTURE_PATTERN = /messageid=(\d+)/;
 const MESSAGEID_STRIP_PATTERN = /;messageid=\d+/;
 const BOT_USER_ID_PREFIX = "28:";
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -1233,9 +1233,8 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
 
     const chat = this.chat;
     const activity = ctx.activity;
-    const conversationId = activity.conversation?.id || "";
-    const messageIdMatch = conversationId.match(MESSAGEID_CAPTURE_PATTERN);
-    const messageId = messageIdMatch?.[1] || activity.replyToId || "";
+    const messageId =
+      reactionTargetId(activity.replyToId, activity.conversation?.id) ?? "";
 
     const threadId = this.threadIdFromActivity(activity);
 

@@ -4050,7 +4050,7 @@ describe("TeamsAdapter", () => {
     });
   });
 
-  describe("sender bot classification on events", () => {
+  describe("activity events", () => {
     class EventTestAdapter extends TeamsAdapter {
       reaction(activity: Record<string, unknown>) {
         this.handleReactionFromContext({ activity } as never);
@@ -4091,6 +4091,33 @@ describe("TeamsAdapter", () => {
       from: { ...from, name: "Sender" },
       conversation: { id: "19:abc@thread.tacv2;messageid=1767297849909" },
       serviceUrl: TEST_SERVICE_URL,
+    });
+
+    it.each([
+      { replyToId: "1767297850020", target: "1767297850020" },
+      { replyToId: undefined, target: "1767297849909" },
+    ])("targets $target for reaction additions and removals", async ({
+      replyToId,
+      target,
+    }) => {
+      const { adapter, chat } = await setup();
+      adapter.reaction({
+        ...baseActivity({ id: "29:human" }),
+        type: "messageReaction",
+        replyToId,
+        reactionsAdded: [{ type: "like" }],
+        reactionsRemoved: [{ type: "heart" }],
+      });
+
+      expect(
+        vi.mocked(chat.processReaction).mock.calls.map(([event]) => ({
+          added: event.added,
+          messageId: event.messageId,
+        }))
+      ).toEqual([
+        { added: true, messageId: target },
+        { added: false, messageId: target },
+      ]);
     });
 
     it.each([

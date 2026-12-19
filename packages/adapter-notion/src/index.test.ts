@@ -536,40 +536,62 @@ describe("handleWebhook", () => {
   });
 
   it("fans out defensive batched events envelope via testing builders", async () => {
-    const comment = fixtureComment();
-    fetchMock.mockImplementation(async (url: string) => {
-      if (String(url).endsWith("/users/me")) {
-        return Response.json({
-          object: "user",
-          id: BOT_USER_ID,
-          name: "Bot",
-          avatar_url: null,
-          type: "bot",
-          bot: {},
-        });
-      }
-      if (String(url).includes("/comments/")) {
-        return Response.json(comment);
-      }
-      return new Response("not found", { status: 404 });
-    });
+    fetchMock.mockImplementation(
+      routeNotion({
+        comments: [
+          fixtureComment(),
+          fixtureComment({
+            id: FOREIGN_COMMENT_ID,
+            discussion_id: OTHER_DISCUSSION_ID,
+          }),
+        ],
+      })
+    );
 
     const adapter = createTestAdapter({ mentionMode: "all-comments" });
     const chat = createMockChatInstance();
-    await adapter.initialize(chat as never);
+    await adapter.initialize(chat);
+    fetchMock.mockClear();
 
     const batch = buildAggregatedEventsEnvelope([
       buildCommentCreatedEvent({ id: "e1" }),
       buildCommentCreatedEvent({
         id: "e2",
-        entity: { id: COMMENT_ID, type: "comment" },
+        entity: { id: FOREIGN_COMMENT_ID, type: "comment" },
       }),
     ]);
     const res = await adapter.handleWebhook(
       buildSignedNotionWebhook(batch, VERIFICATION_TOKEN)
     );
     expect(res.status).toBe(200);
-    expect(chat.processMessage).toHaveBeenCalledTimes(2);
+    const calls = vi.mocked(chat.processMessage).mock.calls;
+    expect(calls).toHaveLength(2);
+    const messages = await Promise.all(
+      calls.map(async ([, threadId, factory]) => {
+        const message = await (factory as () => Promise<Message>)();
+        expect(message.threadId).toBe(threadId);
+        return message;
+      })
+    );
+    expect(messages).toMatchObject([
+      {
+        id: COMMENT_ID,
+        threadId: `notion:${PAGE_ID}:${DISCUSSION_ID}`,
+        raw: { event: { id: "e1" }, comment: { discussion_id: DISCUSSION_ID } },
+      },
+      {
+        id: FOREIGN_COMMENT_ID,
+        threadId: `notion:${PAGE_ID}:${OTHER_DISCUSSION_ID}`,
+        raw: {
+          event: { id: "e2" },
+          comment: { discussion_id: OTHER_DISCUSSION_ID },
+        },
+      },
+    ]);
+    expect(requestsOf(fetchMock)).toEqual([
+      `GET /comments/${COMMENT_ID}`,
+      `GET /comments/${FOREIGN_COMMENT_ID}`,
+    ]);
   });
 
   it("drops comment.created when comment fetch returns 404", async () => {

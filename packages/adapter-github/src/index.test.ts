@@ -1063,7 +1063,11 @@ describe("GitHubAdapter", () => {
       });
       await adapter.initialize(chat);
       const options = { waitUntil: vi.fn() };
-      const body = JSON.stringify(issueOpened);
+      // Distinguish the webhook sender from the author credited on the issue.
+      const body = JSON.stringify({
+        ...issueOpened,
+        sender: { id: 456, login: "reporter", type: "User" },
+      });
       const response = await adapter.handleWebhook(
         makeWebhookRequest(body, "issues", signPayload(body)),
         options
@@ -1164,13 +1168,12 @@ describe("GitHubAdapter", () => {
       expect(chat).not.toHaveDispatched("processMessage");
     });
 
-    it("does not dispatch the bot's own issue to Chat", async () => {
+    it("skips issue events sent by the bot even with a different author", async () => {
       const chat = createMockChatInstance();
-      mockUsersGetAuthenticated.mockResolvedValueOnce({
-        data: issueOpened.sender,
-      });
+      const sender = { id: 777, login: "test-bot", type: "Bot" };
+      mockUsersGetAuthenticated.mockResolvedValueOnce({ data: sender });
       await adapter.initialize(chat);
-      const body = JSON.stringify(issueOpened);
+      const body = JSON.stringify({ ...issueOpened, sender });
       const response = await adapter.handleWebhook(
         makeWebhookRequest(body, "issues", signPayload(body))
       );

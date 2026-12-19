@@ -188,6 +188,19 @@ describe("Teams webhook primitives", () => {
     expect(malformed).not.toHaveProperty("skip");
   });
 
+  it.each([
+    ["19:abc@thread.tacv2;messageid=1767297849909", "1767297849909"],
+    ["conversation-id", "activity-id"],
+  ])("resolves a reaction without replyToId in %s", (conversationId, messageId) => {
+    expect(
+      parseTeamsWebhookBody({
+        ...baseActivity,
+        type: "messageReaction",
+        conversation: { id: conversationId },
+      })
+    ).toMatchObject({ kind: "message_reaction", messageId });
+  });
+
   it("classifies reaction and lifecycle activities", () => {
     expect(
       parseTeamsWebhookBody({

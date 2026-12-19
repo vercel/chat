@@ -102,11 +102,11 @@
     },
     {
       "name": "MMS inbound with media",
-      "description": "The parser pairs the JPEG URL with its content type and keeps the caption.",
+      "description": "Keep the caption and pair each media URL with its own content type in index order.",
       "source": "synthetic",
       "input": {
         "contentType": "application/x-www-form-urlencoded",
-        "body": "AccountSid=AC000000000000000000000000000&Body=Check+this+photo&From=%2B15551234567&MediaContentType0=image%2Fjpeg&MediaUrl0=https%3A%2F%2Fapi.twilio.com%2F2010-04-01%2FAccounts%2FAC000000000000000000000000000%2FMessages%2FSM66666666666666666666666666666%2FMedia%2FME00000000000000000000000000000&MessageSid=SM66666666666666666666666666666&NumMedia=1&To=%2B15559876543"
+        "body": "AccountSid=AC000000000000000000000000000&Body=Check+this+photo&From=%2B15551234567&MediaContentType0=image%2Fjpeg&MediaUrl0=https%3A%2F%2Fapi.twilio.com%2F2010-04-01%2FAccounts%2FAC000000000000000000000000000%2FMessages%2FSM66666666666666666666666666666%2FMedia%2FME00000000000000000000000000000&MediaContentType1=image%2Fpng&MediaUrl1=https%3A%2F%2Fapi.twilio.com%2F2010-04-01%2FAccounts%2FAC000000000000000000000000000%2FMessages%2FSM66666666666666666666666666666%2FMedia%2FME11111111111111111111111111111&MessageSid=SM66666666666666666666666666666&NumMedia=2&To=%2B15559876543"
       },
       "expected": {
         "parser": {
@@ -116,6 +116,10 @@
             {
               "contentType": "image/jpeg",
               "url": "https://api.twilio.com/2010-04-01/Accounts/AC000000000000000000000000000/Messages/SM66666666666666666666666666666/Media/ME00000000000000000000000000000"
+            },
+            {
+              "contentType": "image/png",
+              "url": "https://api.twilio.com/2010-04-01/Accounts/AC000000000000000000000000000/Messages/SM66666666666666666666666666666/Media/ME11111111111111111111111111111"
             }
           ]
         }

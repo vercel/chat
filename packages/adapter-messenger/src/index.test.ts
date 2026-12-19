@@ -523,12 +523,10 @@ describe("MessengerAdapter", () => {
 
         await adapter.handleWebhook(request);
         expect(chat).not.toHaveDispatched("processMessage");
-        const cached = await adapter.fetchMessage(
-          "messenger:USER_123",
-          "mid.echo1"
-        );
-        expect(cached).not.toBeNull();
-        expect(cached?.text).toBe("bot reply");
+        const { messages } = await adapter.fetchMessages("messenger:USER_123");
+        expect(messages).toMatchObject([
+          { id: "mid.echo1", text: "bot reply" },
+        ]);
       });
 
       it("handles delivery confirmations without errors", async () => {
@@ -1350,20 +1348,19 @@ describe("MessengerAdapter", () => {
       expect(parsed.isMention).toBe(true);
     });
 
-    it("marks echo messages as isMe and isBot", () => {
+    it("parses an echo as the page's message in the recipient's thread", () => {
       const adapter = createAdapter();
-      const chat = createMockChat();
-      mockFetch.mockResolvedValueOnce(
-        graphApiOk({ id: "PAGE_456", name: "Test Page" })
-      );
-      return adapter.initialize(chat).then(() => {
-        const event = sampleMessagingEvent({
-          sender: { id: "PAGE_456" },
-          message: { mid: "mid.echo", text: "bot says", is_echo: true },
-        });
-        const parsed = adapter.parseMessage(event);
-        expect(parsed.author.isMe).toBe(true);
-        expect(parsed.author.isBot).toBe(true);
+      const event = sampleMessagingEvent({
+        sender: { id: "PAGE_456" },
+        recipient: { id: "USER_123" },
+        message: { mid: "mid.echo", text: "bot says", is_echo: true },
+      });
+      const parsed = adapter.parseMessage(event);
+      expect(parsed.threadId).toBe("messenger:USER_123");
+      expect(parsed.author).toMatchObject({
+        userId: "PAGE_456",
+        isMe: true,
+        isBot: true,
       });
     });
 

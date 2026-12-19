@@ -1021,7 +1021,7 @@ describe("emoji events", () => {
     expect(chat.processReaction).not.toHaveBeenCalled();
   });
 
-  it("ignores reactions on internal notes and confidential issues", async () => {
+  it("ignores reactions on internal notes", async () => {
     const { adapter, chat } = await setup();
     const base = emojiEvent();
     await adapter.handleWebhook(
@@ -1030,17 +1030,33 @@ describe("emoji events", () => {
         { "x-gitlab-event": "Emoji Hook" }
       )
     );
-    await adapter.handleWebhook(
+    expect(chat.processReaction).not.toHaveBeenCalled();
+  });
+
+  it("dispatches issue reactions only when the issue is public", async () => {
+    const { adapter, chat } = await setup();
+    const base = emojiEvent();
+    const issueReaction = (confidential: boolean) =>
       webhookRequest(
         emojiEvent({
           merge_request: undefined,
           note: base.note && { ...base.note, noteable_type: "Issue" },
-          issue: { id: 92, iid: 17, confidential: true },
+          issue: { id: 92, iid: 17, confidential },
         }),
         { "x-gitlab-event": "Emoji Hook" }
-      )
-    );
+      );
+
+    await adapter.handleWebhook(issueReaction(true));
     expect(chat.processReaction).not.toHaveBeenCalled();
+
+    await adapter.handleWebhook(issueReaction(false));
+    expect(chat.processReaction).toHaveBeenCalledOnce();
+    const [event] = vi.mocked(chat.processReaction).mock.calls[0];
+    expect(event).toMatchObject({
+      added: true,
+      messageId: "500",
+      threadId: `gitlab:42:issue:17:${DISCUSSION_ID}`,
+    });
   });
 });
 

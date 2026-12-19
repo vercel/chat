@@ -1717,9 +1717,11 @@ describe("WebAdapter — data-card", () => {
       title: "Order #42",
       children: [CardText("Total: $50")],
     });
+    const dispatched: { id: string; text: string }[] = [];
     const historyTexts: string[] = [];
 
     chat.onDirectMessage(async (thread, message) => {
+      dispatched.push({ id: message.id, text: message.text });
       if (message.text === "first") {
         await thread.post({ card, fallbackText: "Order #42 fallback" });
         return;
@@ -1745,11 +1747,26 @@ describe("WebAdapter — data-card", () => {
     const second = await chat.webhooks.web(
       makeWebRequest({
         id: "conv-card-history",
-        messages: [makeUserMessage("second", "m2")],
+        messages: [
+          makeUserMessage("client user history", "m1"),
+          {
+            id: "a1",
+            role: "assistant",
+            parts: [{ type: "text", text: "client assistant history" }],
+          },
+          makeUserMessage("second", "m2"),
+        ],
       })
     );
-    await readSseEvents(second);
-    expect(historyTexts).toContain("Order #42 fallback");
+    const secondEvents = (await readSseEvents(second)) as UIMessageChunk[];
+    expect(dispatched).toEqual([
+      { id: "m1", text: "first" },
+      { id: "m2", text: "second" },
+    ]);
+    expect(
+      secondEvents.filter((e) => e.type === "text-delta").map((e) => e.delta)
+    ).toEqual(["checked"]);
+    expect(historyTexts).toEqual(["second", "Order #42 fallback", "first"]);
   });
 
   it("streams text followed by a card into one assistant UIMessage in order", async () => {

@@ -934,40 +934,11 @@ async function nextLoopTurn(): Promise<void> {
   });
 }
 
-function makeWebhookPayload(overrides?: {
-  field?: string;
-  hasMessages?: boolean;
-}) {
-  const field = overrides?.field ?? "messages";
-  const hasMessages = overrides?.hasMessages ?? true;
-  return {
-    entry: [
-      {
-        changes: [
-          {
-            field,
-            value: {
-              metadata: { phone_number_id: "123456789" },
-              contacts: [{ profile: { name: "User" }, wa_id: "15551234567" }],
-              ...(hasMessages
-                ? {
-                    messages: [
-                      {
-                        id: "wamid.xxx",
-                        from: "15551234567",
-                        timestamp: "1700000000",
-                        type: "text",
-                        text: { body: "Hello" },
-                      },
-                    ],
-                  }
-                : {}),
-            },
-          },
-        ],
-      },
-    ],
-  };
+function makeWebhookPayload() {
+  return notification(
+    [inbound({ id: "wamid.xxx", from: "15551234567" })],
+    [{ profile: { name: "User" }, wa_id: "15551234567" }]
+  );
 }
 
 const mockChat = createMockChatInstance();
@@ -1098,24 +1069,13 @@ describe("handleWebhook - POST message processing", () => {
     const adapter = createTestAdapter();
     await adapter.initialize(mockChat);
 
-    const payload = makeWebhookPayload();
-    const body = JSON.stringify(payload);
-    const sig = makeSignature(body);
-    const request = new Request("https://example.com/webhook", {
-      method: "POST",
-      headers: {
-        "x-hub-signature-256": sig,
-        "content-type": "application/json",
-      },
-      body,
-    });
-
-    const response = await adapter.handleWebhook(request);
+    const response = await adapter.handleWebhook(webhook(makeWebhookPayload()));
     expect(response.status).toBe(200);
     expect(mockChat.processMessage).toHaveBeenCalledOnce();
-    const [, threadId, message] = mockChat.processMessage.mock.calls[0];
+    const [, threadId, message] = vi.mocked(mockChat.processMessage).mock
+      .calls[0];
     expect(threadId).toBe("whatsapp:123456789:15551234567");
-    expect(message.text).toBe("Hello");
+    expect(message).toMatchObject({ id: "wamid.xxx", text: "Hello" });
   });
 
   it("routes reactions to the original message", async () => {
@@ -1145,26 +1105,13 @@ describe("handleWebhook - POST message processing", () => {
     );
   });
 
-  it("non-messages field change is skipped", async () => {
+  it("ignores an inbound text message under a non-messages field", async () => {
     const adapter = createTestAdapter();
     await adapter.initialize(mockChat);
 
-    const payload = makeWebhookPayload({
-      field: "statuses",
-      hasMessages: false,
-    });
-    const body = JSON.stringify(payload);
-    const sig = makeSignature(body);
-    const request = new Request("https://example.com/webhook", {
-      method: "POST",
-      headers: {
-        "x-hub-signature-256": sig,
-        "content-type": "application/json",
-      },
-      body,
-    });
-
-    const response = await adapter.handleWebhook(request);
+    const payload = makeWebhookPayload();
+    payload.entry[0].changes[0].field = "statuses";
+    const response = await adapter.handleWebhook(webhook(payload));
     expect(response.status).toBe(200);
     expect(mockChat).not.toHaveDispatched("processMessage");
   });

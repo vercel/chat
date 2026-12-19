@@ -1607,6 +1607,7 @@ describe("handleWebhook - agent session events", () => {
       action: "prompted",
       activityBody: "Can you elaborate?",
     });
+    payload.agentActivity.sourceCommentId = "comment-reply";
     const body = JSON.stringify(payload);
     const request = buildWebhookRequest(body, signPayload(body));
     const response = await adapter.handleWebhook(request);
@@ -1615,6 +1616,7 @@ describe("handleWebhook - agent session events", () => {
     expect(chat.processMessage).toHaveBeenCalledTimes(1);
     const message = chat.processMessage.mock.calls[0][2];
     expect(message.threadId).toBe("linear:issue-123:s:agent-session-1");
+    expect(message.id).toBe("comment-reply");
     expect(message.text).toBe("Can you elaborate?");
   });
 

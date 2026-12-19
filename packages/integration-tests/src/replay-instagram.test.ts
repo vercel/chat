@@ -139,7 +139,20 @@ describe("Instagram", () => {
   });
 
   it("caches echo events without dispatching a DM", async () => {
+    const processMessage = vi.spyOn(chat, "processMessage");
     await sendWebhook(fixtures.echoMessage);
+    expect(processMessage).not.toHaveBeenCalled();
+
+    const threadId = `instagram:${fixtures.accountId}:${fixtures.userId}`;
+    const { messages } = await adapter.fetchMessages(threadId);
+    expect(messages).toMatchObject([
+      {
+        id: "mid_ig_echo_001",
+        threadId,
+        text: "Bot response",
+        author: { userId: fixtures.accountId, isMe: true, isBot: true },
+      },
+    ]);
     expect(capturedMessage).toBeNull();
     expect(mockApi.sentMessages).toHaveLength(0);
   });

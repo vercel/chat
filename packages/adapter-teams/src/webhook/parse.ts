@@ -3,6 +3,7 @@ import {
   extractTeamsContinuation,
   extractTeamsUser,
   isTeamsMention,
+  reactionTargetId,
 } from "./continuation";
 import { parseTeamsFeedbackInvoke } from "./feedback";
 import { parseTeamsSearchInvoke } from "./search";
@@ -54,7 +55,9 @@ export function parseTeamsWebhookBody(
       action: typeof activity.action === "string" ? activity.action : undefined,
       continuation,
       kind: "message_reaction",
-      messageId: activity.replyToId ?? activity.id,
+      messageId:
+        reactionTargetId(activity.replyToId, continuation.conversationId) ??
+        activity.id,
       raw: activity,
       user,
     };

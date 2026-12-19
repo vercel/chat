@@ -332,6 +332,112 @@
           "isMention": true
         }
       }
+    },
+    {
+      "name": "authored-attachment",
+      "description": "A real mention in an attachment counts even if the body only shows the bot ID as code.",
+      "source": "synthetic",
+      "input": {
+        "contentType": "application/json",
+        "body": {
+          "type": "event_callback",
+          "team_id": "T00FAKE00AA",
+          "event": {
+            "type": "app_mention",
+            "channel": "C00FAKECHAN1",
+            "user": "U00FAKEUSER1",
+            "ts": "1789700000.000300",
+            "text": "Use `<@U00FAKEBOT01>`",
+            "attachments": [
+              {
+                "text": "<@U00FAKEBOT01> help",
+                "mrkdwn_in": ["text"],
+                "is_msg_unfurl": false
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "parser": {
+          "kind": "app_mention",
+          "text": "Use `<@U00FAKEBOT01>`",
+          "isMention": true
+        },
+        "sdk": [
+          {
+            "name": "unsubscribed",
+            "response": {
+              "status": 200
+            },
+            "handlers": [
+              {
+                "name": "onNewMention",
+                "threadId": "slack:C00FAKECHAN1:1789700000.000300",
+                "message": {
+                  "isMention": true,
+                  "author": {
+                    "userId": "U00FAKEUSER1"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unfurled-attachment",
+      "description": "An unfurled message cannot turn a bot ID shown as code into a mention.",
+      "source": "synthetic",
+      "input": {
+        "contentType": "application/json",
+        "body": {
+          "type": "event_callback",
+          "team_id": "T00FAKE00AA",
+          "event": {
+            "type": "app_mention",
+            "channel": "C00FAKECHAN1",
+            "user": "U00FAKEUSER1",
+            "ts": "1789700000.000300",
+            "text": "Use `<@U00FAKEBOT01>`",
+            "attachments": [
+              {
+                "text": "<@U00FAKEBOT01> help",
+                "mrkdwn_in": ["text"],
+                "is_msg_unfurl": true
+              }
+            ]
+          }
+        }
+      },
+      "expected": {
+        "parser": {
+          "kind": "app_mention",
+          "text": "Use `<@U00FAKEBOT01>`",
+          "isMention": false
+        },
+        "sdk": [
+          {
+            "name": "unsubscribed",
+            "response": {
+              "status": 200
+            },
+            "handlers": [
+              {
+                "name": "onNewMessage",
+                "threadId": "slack:C00FAKECHAN1:1789700000.000300",
+                "message": {
+                  "isMention": false,
+                  "author": {
+                    "userId": "U00FAKEUSER1"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

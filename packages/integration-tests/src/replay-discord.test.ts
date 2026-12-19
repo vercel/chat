@@ -907,6 +907,32 @@ describe("Discord Gateway Forwarded Events", () => {
   });
 
   describe("Thread Reaction Thread ID Resolution", () => {
+    it("should route a forwarded DM reaction without member or guild_id", async () => {
+      const onReaction = vi.fn<(event: ReactionEvent) => void>();
+      ctx = await createDiscordTestContext({}, { onReaction });
+
+      const event = discordFixtures.gatewayReactionAdd;
+      const { guild_id: _guildId, member, ...data } = event.data;
+      await ctx.sendGatewayEvent({
+        ...event,
+        data: {
+          ...data,
+          channel_id: "DM_CHANNEL_123",
+          channel_type: 1,
+          user: member.user,
+        },
+      });
+
+      expect(onReaction).toHaveBeenCalledTimes(1);
+      expect(onReaction.mock.calls[0][0]).toMatchObject({
+        threadId: "discord:@me:DM_CHANNEL_123",
+        thread: { id: "discord:@me:DM_CHANNEL_123", isDM: true },
+        messageId: "1457536955662471180",
+        user: { userId: REAL_USER_ID, userName: REAL_USER_NAME, isMe: false },
+        added: true,
+      });
+    });
+
     it("should produce a 4-segment thread ID for forwarded reactions in a thread", async () => {
       let capturedReaction: ReactionEvent | null = null;
 
