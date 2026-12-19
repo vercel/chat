@@ -199,6 +199,7 @@ import { streamText } from "ai";
 
 bot.onDirectMessage(async (thread, message) => {
   const result = streamText({
+    abortSignal: thread.signal,
     model: "openai/gpt-6-astra",
     prompt: message.text,
   });
@@ -212,17 +213,27 @@ import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 
 bot.onDirectMessage(async (thread, message) => {
-  const stream = chat({
-    adapter: vercelGatewayText("openai/gpt-6-astra"),
-    messages: [{ role: "user", content: message.text }],
-  });
-  await thread.post(stream);
+  if (thread.signal.aborted) return;
+
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      messages: [{ role: "user", content: message.text }],
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
 });
 ```
   </CodeBlockTab>
 </CodeBlockTabs>
 
-The adapter honors `request.signal`, so calling `stop()` from the client short-circuits the iterator on the server.
+If your server aborts `request.signal` when the client disconnects or calls `stop()`, Chat SDK aborts `thread.signal` for that message. Pass it to the model to stop generation even while you're waiting for the next chunk. Other requests in the same conversation keep running.
 
 ### Task and plan updates
 

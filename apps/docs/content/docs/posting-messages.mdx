@@ -104,13 +104,13 @@ When you need interactive elements like buttons, dropdowns, or structured layout
 Use the function-call API for type-safe card construction:
 
 ```typescript title="lib/bot.ts" lineNumbers
-import { Card, Text, Actions, Button } from "chat";
+import { Card, CardText, Actions, Button } from "chat";
 
 await thread.post(
   Card({
     title: "Order #1234",
     children: [
-      Text("Your order has been received!"),
+      CardText("Your order has been received!"),
       Actions([
         Button({ id: "approve", label: "Approve", style: "primary" }),
         Button({ id: "reject", label: "Reject", style: "danger" }),
@@ -170,7 +170,7 @@ const agent = new ToolLoopAgent({
   model: "openai/gpt-6-astra",
   instructions: "You are a helpful assistant.",
 });
-const result = await agent.stream({ prompt: message.text });
+const result = await agent.stream({ prompt: message.text, abortSignal: thread.signal });
 await thread.post(result.fullStream);
 ```
   </CodeBlockTab>
@@ -179,12 +179,24 @@ await thread.post(result.fullStream);
 import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 
-const stream = chat({
-  adapter: vercelGatewayText("openai/gpt-6-astra"),
-  systemPrompts: ["You are a helpful assistant."],
-  messages: [{ role: "user", content: message.text }],
+bot.onNewMention(async (thread, message) => {
+  if (thread.signal.aborted) return;
+
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      systemPrompts: ["You are a helpful assistant."],
+      messages: [{ role: "user", content: message.text }],
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
 });
-await thread.post(stream);
 ```
   </CodeBlockTab>
 </CodeBlockTabs>

@@ -121,9 +121,9 @@ async function attachmentToPart(
  *
  * @example
  * ```typescript
- * const result = await thread.adapter.fetchMessages(thread.id, { limit: 20 });
+ * const result = await bot.history.thread.list(thread.id, { limit: 20 });
  * const history = await toAiMessages(result.messages);
- * const response = await agent.stream({ prompt: history });
+ * const response = await agent.stream({ prompt: history, abortSignal: thread.signal });
  * ```
  */
 export async function toAiMessages(

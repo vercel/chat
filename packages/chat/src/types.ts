@@ -396,6 +396,9 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
   getChannelVisibility?(threadId: string): ChannelVisibility;
   getConcurrencyScope?(): string | undefined;
 
+  /** Optional cancellation signal for this specific incoming message, not the whole thread. */
+  getMessageSignal?(message: Message): AbortSignal | undefined;
+
   /**
    * Look up user information by user ID.
    * Optional — not all platforms support this.
@@ -1464,12 +1467,12 @@ export interface Thread<TState = Record<string, unknown>, TRawMessage = unknown>
    * // JSX Card (with @jsxImportSource chat)
    * await thread.post(
    *   <Card title="Welcome!">
-   *     <Text>Hello world</Text>
+   *     <CardText>Hello world</CardText>
    *   </Card>
    * );
    *
    * // Stream from AI SDK
-   * const result = await agent.stream({ prompt: message.text });
+   * const result = await agent.stream({ prompt: message.text, abortSignal: thread.signal });
    * await thread.post(result.textStream);
    *
    * // Stream with options via StreamingPlan PostableObject

@@ -157,6 +157,8 @@ This deletes every entry stored under the key. Single-entry and time-range delet
 
 `bot.history.thread` reads thread messages through `adapter.fetchMessages` and keeps a per-thread cache for adapters that lack server-side message history APIs and set `persistThreadHistory: true`, such as Telegram and WhatsApp. For those adapters, `list()` falls back to the cache when the adapter returns an empty first page. For every other adapter, the platform response is authoritative.
 
+If [`thread.signal`](/docs/api/thread#signal) interrupts a stream, the cache keeps the incoming message but skips the partial reply. If the stream finishes before cancellation and the adapter completes the final send or edit, the cache keeps the full reply.
+
 Telegram sets `persistThreadHistory: true` by default. If you pass `persistThreadHistory: false` to `createTelegramAdapter`, the SDK doesn't write to the cache or fall back to it, so `list()` returns only the messages the current process has seen. On serverless platforms, that list is empty after a cold start.
 
 ```typescript title="lib/bot.ts" lineNumbers

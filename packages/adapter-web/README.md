@@ -249,6 +249,7 @@ import { streamText } from "ai";
 
 bot.onDirectMessage(async (thread, message) => {
   const result = streamText({
+    abortSignal: thread.signal,
     model: myModel,
     prompt: message.text,
   });
@@ -256,7 +257,7 @@ bot.onDirectMessage(async (thread, message) => {
 });
 ```
 
-The adapter honors `request.signal`, so calling `stop()` from the client short-circuits the iterator on the server.
+If your server aborts `request.signal` when the client disconnects or calls `stop()`, Chat SDK aborts `thread.signal` for that message. Pass it to the model to stop generation even while you're waiting for the next chunk. Other requests in the same conversation keep running.
 
 With `"ai-sdk"`, `task_update` and `plan_update` `StreamChunk`s reach `useChat` as `data-task` and `data-plan` message parts, posted or edited `Card` elements arrive as `data-card` parts, and `reasoning` chunks arrive as reasoning parts. With `"ag-ui"`, reasoning streams as `REASONING_*` events, task and plan updates arrive as `CUSTOM` events named `task` and `plan`, and cards arrive as `CUSTOM` events named `card` with `{ id, card }` as `value`. Call `sendAction` on the React, Vue, or Svelte `useChat` helper to dispatch card button clicks and select changes to `bot.onAction` and apply in-place card edits (`editMessage`) and replies. See the [Web adapter docs](https://chat-sdk.dev/adapters/official/web#cards-and-interactive-actions).
 

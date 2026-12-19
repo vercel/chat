@@ -41,7 +41,9 @@ The TanStack AI examples use [AI Gateway](/docs/ai/tanstack-ai#install). `create
 
 ## Typical flow
 
-Add this handler to a [configured bot](/docs/usage). When a message arrives in a subscribed thread, convert the last 20 messages, give the model read-only tools, and [stream the reply](/docs/streaming) back to the thread.
+Add these handlers to a [configured bot](/docs/usage) to answer direct messages and replies in subscribed threads. Read up to 20 messages with [`bot.history.thread.list`](/docs/history#thread-history). Unlike `thread.adapter.fetchMessages`, it can also read cached turns on adapters such as [Web](/adapters/official/web). If the history is empty, use the incoming message.
+
+Pass [`thread.signal`](/docs/api/thread#signal) to the model so a stop request cancels generation as well as delivery. TanStack AI takes an `AbortController` instead of a signal.
 
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">
@@ -50,6 +52,7 @@ Add this handler to a [configured bot](/docs/usage). When a message arrives in a
   </CodeBlockTabsList>
   <CodeBlockTab value="ai-sdk">
 ```typescript title="lib/bot.ts" lineNumbers
+import type { Message, Thread } from "chat";
 import { createChatTools, toAiMessages } from "chat/ai";
 import { ToolLoopAgent } from "ai";
 
@@ -59,32 +62,51 @@ const agent = new ToolLoopAgent({
   tools: createChatTools({ chat: bot, preset: "reader" }),
 });
 
-bot.onSubscribedMessage(async (thread) => {
-  const { messages } = await thread.adapter.fetchMessages(thread.id, {
-    limit: 20,
+async function respond(thread: Thread, message: Message) {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const history = await toAiMessages(messages.length ? messages : [message]);
+  const result = await agent.stream({
+    prompt: history,
+    abortSignal: thread.signal,
   });
-  const history = await toAiMessages(messages);
-  const result = await agent.stream({ prompt: history });
   await thread.post(result.fullStream);
-});
+}
+
+bot.onSubscribedMessage(respond);
+bot.onDirectMessage(respond);
 ```
   </CodeBlockTab>
   <CodeBlockTab value="tanstack-ai">
 ```typescript title="lib/bot.ts" lineNumbers
+import type { Message, Thread } from "chat";
 import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 import { createTanStackTools, toTanStackMessages } from "chat/ai/tanstack";
 
-bot.onSubscribedMessage(async (thread) => {
-  const result = await thread.adapter.fetchMessages(thread.id, { limit: 20 });
-  const stream = chat({
-    adapter: vercelGatewayText("openai/gpt-6-astra"),
-    systemPrompts: ["You operate inside a chat workspace via Chat SDK tools."],
-    tools: createTanStackTools({ chat: bot, preset: "reader" }),
-    messages: await toTanStackMessages(result.messages),
-  });
-  await thread.post(stream);
-});
+async function respond(thread: Thread, message: Message) {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const history = await toTanStackMessages(messages.length ? messages : [message]);
+  if (thread.signal.aborted) return;
+
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      systemPrompts: ["You operate inside a chat workspace via Chat SDK tools."],
+      tools: createTanStackTools({ chat: bot, preset: "reader" }),
+      messages: history,
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
+}
+
+bot.onSubscribedMessage(respond);
+bot.onDirectMessage(respond);
 ```
   </CodeBlockTab>
 </CodeBlockTabs>

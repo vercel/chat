@@ -271,8 +271,16 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
       () =>
         chat.processMessage(this, threadId, message, {
           deduplicate: false,
-        })
+        }),
+      message
     );
+  }
+
+  getMessageSignal(message: Message): AbortSignal | undefined {
+    const ctx = webRequestContext.getStore();
+    return ctx && !ctx.closed && ctx.incomingMessage === message
+      ? ctx.signal
+      : undefined;
   }
 
   private runSseTurn(
@@ -280,7 +288,8 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
     threadId: string,
     user: WebUser,
     signal: AbortSignal,
-    execute: () => Promise<void>
+    execute: () => Promise<void>,
+    incomingMessage?: Message
   ): Response {
     return createSseResponse(this.protocol, async (send) => {
       for (const payload of this.protocol.begin(run)) {
@@ -293,6 +302,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
           }
         },
         signal,
+        incomingMessage,
         threadId,
         userId: user.id,
         conversationId: run.conversationId,
@@ -537,8 +547,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
   /**
    * Native streaming path. Pumps text chunks straight onto the per-request SSE
    * response body — no edit loop, no rate limiting concerns. Honors the
-   * inbound request's abort signal so the client's `stop()` short-circuits
-   * the generator on the server side.
+   * inbound request's abort signal when the host reports a disconnect.
    */
   async stream(
     threadId: string,

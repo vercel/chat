@@ -355,15 +355,16 @@ bot.onDirectMessage(async (thread, message, channel) => {
 
   await channel.startTyping("Thinking...");
 
-  // Build history from the user's transcript rather than channel history:
-  // channel history only contains user turns (bot replies are threaded —
-  // always on some platforms, and on Slack whenever agent_view is enabled),
-  // so it can't give the model both sides of the conversation. The transcript
-  // records user and assistant turns across thread IDs, which also survives
-  // agent_view's one-thread-per-message model.
   await bot.history.user.append(thread, message);
   let history: (AiMessage | PromptEntry)[] = [];
-  if (message.userKey) {
+  // Web conversations have stable thread IDs. Slack agent_view can start a
+  // new thread for every DM, so keep the user transcript for other platforms.
+  if (thread.adapter.name === "web") {
+    const { messages } = await bot.history.thread.list(thread.id, {
+      limit: 20,
+    });
+    history = await toAiMessages(messages);
+  } else if (message.userKey) {
     history = toPromptEntries(
       await bot.history.user.list({ userKey: message.userKey, limit: 20 })
     );
@@ -379,6 +380,9 @@ bot.onDirectMessage(async (thread, message, channel) => {
       abortSignal: thread.signal,
     });
     await thread.post(observeStream(result.fullStream));
+    if (thread.signal.aborted) {
+      return;
+    }
     // Persist the assistant reply so the next turn sees both sides.
     if (message.userKey) {
       await bot.history.user.append(
@@ -388,6 +392,9 @@ bot.onDirectMessage(async (thread, message, channel) => {
       );
     }
   } catch (err) {
+    if (thread.signal.aborted) {
+      return;
+    }
     logger.error("Error in DM AI response");
     await channel.post(
       `${emoji.warning} Error: ${
@@ -1905,6 +1912,9 @@ bot.onSubscribedMessage(async (thread, message, context) => {
         abortSignal: thread.signal,
       });
       await thread.post(observeStream(result.fullStream));
+      if (thread.signal.aborted) {
+        return;
+      }
       const responseText = await result.text;
       // Persist the assistant reply alongside the user message, so the next
       // turn can read both sides of the conversation from the history.

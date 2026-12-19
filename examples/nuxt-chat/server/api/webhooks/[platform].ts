@@ -1,7 +1,7 @@
 import { createError, useLogger } from "evlog";
-import { toWebRequest } from "h3";
 import { bot } from "../../lib/bot";
 import { runChat } from "../../lib/logging";
+import { toChatRequest } from "../../lib/web-request";
 
 type Platform = keyof typeof bot.webhooks;
 
@@ -32,7 +32,7 @@ export default defineEventHandler(async (event) => {
   return runChat(
     requestLog,
     platform,
-    (options) => handler(toWebRequest(event), options),
+    (options) => handler(toChatRequest(event), options),
     (task) => event.waitUntil(task)
   );
 });

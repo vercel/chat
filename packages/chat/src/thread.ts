@@ -218,7 +218,8 @@ async function* textOnly(
 
 async function* takeUntilAborted<T>(
   source: AsyncIterable<T>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  onComplete: () => void
 ): AsyncIterable<T> {
   const iterator = source[Symbol.asyncIterator]();
   let onAbort: (() => void) | undefined;
@@ -234,7 +235,11 @@ async function* takeUntilAborted<T>(
       if (onAbort) {
         signal.removeEventListener("abort", onAbort);
       }
-      if (result.done || signal.aborted) {
+      if (signal.aborted) {
+        return;
+      }
+      if (result.done) {
+        onComplete();
         return;
       }
       yield result.value;
@@ -949,11 +954,16 @@ export class ThreadImpl<TState = Record<string, unknown>>
     // Normalize: handles plain strings, AI SDK fullStream events, and StreamChunk objects
     const adapter = this.adapter;
     const normalized = fromFullStream(rawStream);
+    // Delivery can finish after a late stop. Only an interrupted source loses its reply.
+    let sourceComplete = false;
     const textStream = takeUntilAborted(
       adapter.supportsReasoningChunks
         ? normalized
         : withoutReasoning(normalized),
-      this.signal
+      this.signal,
+      () => {
+        sourceComplete = true;
+      }
     );
     const defaults = this._binding
       ?.resolveOwner(adapter)
@@ -985,7 +995,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
       );
     }
 
-    // Use adapter-provided streaming if available.
+    let sent: SentMessage | undefined;
     if (adapter.stream) {
       let accumulated = "";
       const wrappedStream = tapText(textStream, (text) => {
@@ -1001,21 +1011,19 @@ export class ThreadImpl<TState = Record<string, unknown>>
       }
       if (raw) {
         this._typingStarted = false;
-        const sent = this.createSentMessage(
+        sent = this.createSentMessage(
           raw.id,
           withMessageFlags({ markdown: accumulated }, options),
           raw.threadId
         );
-
-        if (this._threadHistory) {
-          await this._threadHistory.append(this.id, new Message(sent));
-        }
-
-        return sent;
       }
     }
 
-    return this.fallbackStream(textOnly(textStream), options);
+    sent ??= await this.fallbackStream(textOnly(textStream), options);
+    if (this._threadHistory && (sourceComplete || !this.signal.aborted)) {
+      await this._threadHistory.append(this.id, new Message(sent));
+    }
+    return sent;
   }
 
   /**
@@ -1262,17 +1270,11 @@ export class ThreadImpl<TState = Record<string, unknown>>
       }
     }
 
-    const sent = this.createSentMessage(
+    return this.createSentMessage(
       msg.id,
       withMessageFlags({ markdown: accumulated }, options),
       threadIdForEdits
     );
-
-    if (this._threadHistory) {
-      await this._threadHistory.append(this.id, new Message(sent));
-    }
-
-    return sent;
   }
 
   async refresh(): Promise<void> {
