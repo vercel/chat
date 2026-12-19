@@ -84,6 +84,22 @@ npm create chat-sdk@latest -- email-bot --adapter resend postgres -y --no-git
 npm create chat-sdk@latest -- my-bot --adapter slack memory -y --force
 ```
 
+## Build an AI agent
+
+Pass `--ai` after the project name to generate an agent instead of the default echo bot. The agent responds to mentions, subscribes to follow-ups, and answers direct messages. It streams replies using up to 20 messages of thread history, including the current message.
+
+```bash
+npm create chat-sdk@latest -- slack-agent --ai --adapter slack redis -y
+npm create chat-sdk@latest -- web-agent --ai tanstack --adapter web memory -y
+```
+
+- `--ai`, `--ai ai-sdk`, and `--ai aisdk` select the [AI SDK](https://ai-sdk.dev).
+- `--ai tanstack` and `--ai tanstack-ai` select [TanStack AI](/docs/ai/tanstack-ai).
+
+`--framework` still selects the app framework. Either AI library works with Next.js, Nuxt, and TanStack Start. For the [Web adapter](/adapters/official/web), `/api/chat` uses the AI SDK UI message stream protocol with AI SDK and AG-UI with TanStack AI.
+
+Set `AI_GATEWAY_API_KEY` in your local environment file or use [Vercel OIDC](https://vercel.com/docs/ai-gateway/authentication-and-byok). Ask "What time is it in UTC?" to try the generated `getCurrentTime` tool. To change the model, instructions, or tools, edit `src/lib/bot.ts` (`server/lib/bot.ts` on Nuxt).
+
 ## What gets generated
 
 The CLI generates a webhook-only app without a client UI. All three frameworks use the same API endpoints but store the handlers in different files.
@@ -148,6 +164,7 @@ team. This setup requires releases of both `@vercel/connect` and
 | `--framework <name>` | Choose `nextjs` (default), `nuxt`, or `tanstack-start`. |
 | `--adapter <values...>` | Platform or state adapters to include. |
 | `--vendor` | List only vendor-official adapters in the interactive prompt. |
+| `--ai [provider]` | Generate an [AI agent](#build-an-ai-agent). Defaults to `ai-sdk` when you pass `--ai` without a value. |
 | `--connect` | Authenticate [supported adapters](/docs/vercel-connect#adapter-support) with Vercel Connect. |
 | `--pm <manager>` | Package manager to use: `npm`, `yarn`, `pnpm`, or `bun`. |
 | `-y, --yes` | Skip prompts and accept defaults. |

@@ -1,5 +1,6 @@
 import { frameworks } from "../frameworks.js";
 import type { ProjectConfig } from "../types.js";
+import { aiStarters } from "./ai.js";
 
 const hasAdapter = (config: ProjectConfig, slug: string): boolean =>
   config.platformAdapters.some((adapter) => adapter.slug === slug);
@@ -78,6 +79,12 @@ const connectSection = (config: ProjectConfig): string => {
 };
 
 const webhookSetupInstruction = (config: ProjectConfig): string => {
+  if (
+    config.ai &&
+    config.platformAdapters.every((adapter) => adapter.slug === "web")
+  ) {
+    return "Send a message to `/api/chat` using the protocol below. Replace the demo authentication before exposing the server.";
+  }
   const forwarded: string[] = [];
   const native: string[] = [];
   for (const adapter of config.platformAdapters) {
@@ -133,9 +140,26 @@ export function generateReadme(config: ProjectConfig): string {
   if (hasAdapter(config, "discord")) {
     structure.push(`${spec.discord}    Discord Gateway listener`);
   }
+  const ai = config.ai
+    ? [
+        "## AI replies",
+        "",
+        `This bot streams replies with ${aiStarters[config.ai].name} through [Vercel AI Gateway](https://vercel.com/docs/ai-gateway). Set \`AI_GATEWAY_API_KEY\` in \`${spec.env}\` or use Vercel OIDC.`,
+        "",
+        `Ask "What time is it in UTC?" to try the \`getCurrentTime\` tool. Edit the model, instructions, and tools in \`${spec.bot}\`.`,
+        ...(hasAdapter(config, "web")
+          ? [
+              "",
+              `Use the ${config.ai === "tanstack" ? "AG-UI" : "AI SDK UI message stream"} protocol at \`/api/chat\`. Replace the demo user in \`${spec.auth}\` with real authentication before deployment.`,
+            ]
+          : []),
+        "",
+        "",
+      ].join("\n")
+    : "";
   const connect = connectSection(config);
   const setup = connect
     ? "Follow the Vercel Connect instructions below and fill in any remaining values from `.env.example`."
     : `Copy the example environment file and fill in your credentials:\n\n\`\`\`bash\ncp .env.example ${spec.env}\n\`\`\``;
-  return `# ${config.name}\n\n${config.description || "A chat bot built with Chat SDK."}\n\n## Getting Started\n\n1. ${setup}\n\n2. Start the dev server:\n\n\`\`\`bash\n${config.packageManager} run dev\n\`\`\`\n\n3. ${webhookSetupInstruction(config)}\n\n${connect}## Endpoints\n\n${webhookLines(config).join("\n")}\n\n## Project Structure\n\n\`\`\`\n${structure.join("\n")}\n.env.example    Required environment variables\n\`\`\`\n\n## Scripts\n\n| Command | Description |\n| --- | --- |\n| \`${config.packageManager} run dev\` | Start the development server |\n| \`${config.packageManager} run build\` | Create a production build |\n| \`${config.packageManager} run start\` | Start the production server |\n| \`${config.packageManager} run typecheck\` | Type-check the project |\n\n## Learn More\n\n- [Chat SDK Documentation](https://chat-sdk.dev/docs)\n- [Adapter Setup Guides](https://chat-sdk.dev/adapters)\n- [GitHub Repository](https://github.com/vercel/chat)\n`;
+  return `# ${config.name}\n\n${config.description || "A chat bot built with Chat SDK."}\n\n## Getting Started\n\n1. ${setup}\n\n2. Start the dev server:\n\n\`\`\`bash\n${config.packageManager} run dev\n\`\`\`\n\n3. ${webhookSetupInstruction(config)}\n\n${ai}${connect}## Endpoints\n\n${webhookLines(config).join("\n")}\n\n## Project Structure\n\n\`\`\`\n${structure.join("\n")}\n.env.example    Required environment variables\n\`\`\`\n\n## Scripts\n\n| Command | Description |\n| --- | --- |\n| \`${config.packageManager} run dev\` | Start the development server |\n| \`${config.packageManager} run build\` | Create a production build |\n| \`${config.packageManager} run start\` | Start the production server |\n| \`${config.packageManager} run typecheck\` | Type-check the project |\n\n## Learn More\n\n- [Chat SDK Documentation](https://chat-sdk.dev/docs)\n- [Adapter Setup Guides](https://chat-sdk.dev/adapters)\n- [GitHub Repository](https://github.com/vercel/chat)\n`;
 }

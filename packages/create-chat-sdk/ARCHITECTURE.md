@@ -17,6 +17,7 @@ packages/create-chat-sdk/
 │   │   ├── scaffold-spec.ts
 │   │   └── selection.ts
 │   ├── generators/
+│   │   ├── ai.ts
 │   │   ├── bot.ts
 │   │   ├── env-example.ts
 │   │   ├── next-config.ts
@@ -110,6 +111,8 @@ The scaffold spec is declared with `satisfies Record<AdapterSlug, CliScaffoldSpe
 `frameworkOptions` in `src/types.ts` supplies both the `--framework` choices and the interactive prompt. `prompts/flow.ts` defaults to Next.js. Each framework template includes a webhook handler, a package manifest, TypeScript configuration, and a `gitignore` file that the CLI renames to `.gitignore`.
 
 `src/frameworks.ts` maps each framework to its file paths, local environment filename, and generators for the framework configuration and optional routes. All frameworks share the same logic for selecting adapters, dependencies, environment variables, and cron jobs.
+
+`--ai` selects a reply handler independently of the app framework. `cli/program.ts` normalizes aliases before prompting. `generators/ai.ts` pairs each starter with its imports and dependencies. The handlers live in the generated bot module, so `--force` can switch libraries or restore the echo bot without leaving an extra file.
 
 The TanStack Start template uses `@tanstack/react-start` with Vite and Nitro. It includes the required router (`src/router.ts`) and root route (`src/routes/__root.ts`) without a client UI. `src/routes/api/webhooks/$platform.ts` registers the same handler for `GET` and `POST`. The `typecheck` script generates the route tree before running TypeScript, so it works before the first build. The bot calls `shutdown()` when Nitro closes to release persistent state connections.
 

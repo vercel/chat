@@ -55,6 +55,7 @@ describe("runPrompts", () => {
     const options = vi.mocked(multiselect).mock.calls[0]?.[0].options ?? [];
     expect(options).toContainEqual({ label: "Discord", value: "discord" });
     expect(options.every((option) => !("hint" in option))).toBe(true);
+    expect(result).not.toHaveProperty("ai");
     expect(result?.name).toBe("my-bot");
     expect(result?.description).toBe("desc");
     expect(result?.platformAdapters.map((adapter) => adapter.slug)).toEqual([
@@ -111,14 +112,36 @@ describe("runPrompts", () => {
     expect(multiselect).not.toHaveBeenCalled();
   });
 
-  it("honors --framework nuxt in yes mode", async () => {
+  it("keeps the AI provider without adding an interactive question", async () => {
+    vi.mocked(multiselect).mockResolvedValueOnce(["gchat"]);
+    vi.mocked(select).mockResolvedValueOnce("memory");
+
     const result = await runPrompts({
+      ai: "tanstack",
+      description: "",
+      framework: "nextjs",
+      install: false,
+      name: "my-bot",
+      quiet: false,
+      yes: false,
+    });
+
+    expect(result?.ai).toBe("tanstack");
+    expect(result?.stateAdapter.slug).toBe("memory");
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("honors --ai and --framework nuxt in yes mode", async () => {
+    const result = await runPrompts({
+      ai: "ai-sdk",
       framework: "nuxt",
       quiet: true,
       selectedAdapters: ["slack"],
       yes: true,
     });
 
+    expect(result?.ai).toBe("ai-sdk");
     expect(result?.framework).toBe("nuxt");
     expect(select).not.toHaveBeenCalled();
   });
@@ -191,6 +214,7 @@ describe("runPrompts", () => {
       yes: true,
     });
 
+    expect(result).not.toHaveProperty("ai");
     expect(result?.description).toBe("");
     expect(result?.framework).toBe("nextjs");
     expect(select).not.toHaveBeenCalled();

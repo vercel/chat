@@ -5,7 +5,8 @@ import {
   type ScaffoldInvocation,
   type ScaffoldProperty,
 } from "../catalog/index.js";
-import type { ProjectConfig } from "../types.js";
+import type { AiProvider, ProjectConfig } from "../types.js";
+import { aiStarters, bufferedAdapters, generateAiHandlers } from "./ai.js";
 
 const INDENT = "  ";
 
@@ -44,7 +45,8 @@ const renderObjectInvocation = (
 
 const renderFactoryCall = (
   adapter: CatalogAdapter,
-  invocation: ScaffoldInvocation
+  invocation: ScaffoldInvocation,
+  ai?: AiProvider
 ): string => {
   if (invocation.kind === "zero-arg") {
     return `${adapter.factoryExport}()`;
@@ -53,7 +55,9 @@ const renderFactoryCall = (
     return `${adapter.factoryExport}({})`;
   }
   if (invocation.kind === "web-server") {
-    return `${adapter.factoryExport}({\n${INDENT.repeat(3)}userName: process.env.BOT_USERNAME ?? ${quote(adapter.name)},\n${INDENT.repeat(3)}getUser,\n${INDENT.repeat(2)}})`;
+    const protocol =
+      ai === "tanstack" ? `${INDENT.repeat(3)}protocol: "ag-ui",\n` : "";
+    return `${adapter.factoryExport}({\n${protocol}${INDENT.repeat(3)}userName: process.env.BOT_USERNAME ?? ${quote(adapter.name)},\n${INDENT.repeat(3)}getUser,\n${INDENT.repeat(2)}})`;
   }
   return renderObjectInvocation(adapter.factoryExport, invocation);
 };
@@ -76,53 +80,7 @@ const REQUIRE_ENV_HELPER = `const requireEnv = (name: string): string => {\n${IN
 const importLine = (adapter: CatalogAdapter): string =>
   `import { ${adapter.factoryExport} } from ${quote(adapter.importPath ?? adapter.packageName)};`;
 
-/**
- * Generate the contents of the bot module.
- *
- * @param config - Resolved project configuration.
- * @returns TypeScript source for the bot entry point.
- */
-export function generateBotTs(config: ProjectConfig): string {
-  const useConnect = config.useConnect === true;
-  const connectHelpers = new Set<string>();
-
-  const adapterEntries = config.platformAdapters
-    .map((adapter) => {
-      const spec = getCliScaffoldSpec(adapter.slug);
-      if (useConnect && adapter.vercelConnect) {
-        connectHelpers.add(adapter.vercelConnect.helper);
-        return `${INDENT.repeat(2)}${adapter.slug}: ${renderConnectCall(adapter, adapter.vercelConnect, spec.connectProperties)},`;
-      }
-      const call = renderFactoryCall(adapter, spec.invocation);
-      return `${INDENT.repeat(2)}${adapter.slug}: ${call},`;
-    })
-    .join("\n");
-
-  const selectedAdapters = [...config.platformAdapters, config.stateAdapter];
-  const imports = selectedAdapters.map(importLine);
-  if (connectHelpers.size > 0) {
-    imports.push(
-      `import { ${[...connectHelpers].sort().join(", ")} } from ${quote(CONNECT_CHAT_IMPORT)};`
-    );
-  }
-  imports.push('import { Chat } from "chat";');
-
-  const usesWeb = config.platformAdapters.some(
-    (adapter) => adapter.slug === "web"
-  );
-  if (usesWeb) {
-    imports.push('import { getUser } from "./auth-stub";');
-  }
-
-  const stateSpec = getCliScaffoldSpec(config.stateAdapter.slug);
-  const stateCall = renderFactoryCall(
-    config.stateAdapter,
-    stateSpec.invocation
-  );
-  const adaptersBlock = adapterEntries
-    ? `{\n${adapterEntries}\n${INDENT}}`
-    : "{}";
-  const preamble = connectHelpers.size > 0 ? `${REQUIRE_ENV_HELPER}\n\n` : "";
+function echoHandlers(usesWeb: boolean): string[] {
   const handlers = [
     "bot.onNewMention(async (thread, message) => {",
     `${INDENT}await thread.subscribe();`,
@@ -142,6 +100,70 @@ export function generateBotTs(config: ProjectConfig): string {
       "});"
     );
   }
+
+  return handlers;
+}
+
+/**
+ * Generate the contents of the bot module.
+ *
+ * @param config - Resolved project configuration.
+ * @returns TypeScript source for the bot entry point.
+ */
+export function generateBotTs(config: ProjectConfig): string {
+  const useConnect = config.useConnect === true;
+  const connectHelpers = new Set<string>();
+
+  const adapterEntries = config.platformAdapters
+    .map((adapter) => {
+      const spec = getCliScaffoldSpec(adapter.slug);
+      if (useConnect && adapter.vercelConnect) {
+        connectHelpers.add(adapter.vercelConnect.helper);
+        return `${INDENT.repeat(2)}${adapter.slug}: ${renderConnectCall(adapter, adapter.vercelConnect, spec.connectProperties)},`;
+      }
+      const call = renderFactoryCall(adapter, spec.invocation, config.ai);
+      return `${INDENT.repeat(2)}${adapter.slug}: ${call},`;
+    })
+    .join("\n");
+
+  const selectedAdapters = [...config.platformAdapters, config.stateAdapter];
+  const imports = selectedAdapters.map(importLine);
+  if (connectHelpers.size > 0) {
+    imports.push(
+      `import { ${[...connectHelpers].sort().join(", ")} } from ${quote(CONNECT_CHAT_IMPORT)};`
+    );
+  }
+  const starter = config.ai && aiStarters[config.ai];
+  const buffered = bufferedAdapters(config.platformAdapters);
+  if (starter) {
+    imports.push(
+      `import { Chat, ${buffered.length ? "fromFullStream, " : ""}type Message, type StreamEvent, type Thread } from "chat";`,
+      ...starter.imports,
+      'import { z } from "zod";'
+    );
+  } else {
+    imports.push('import { Chat } from "chat";');
+  }
+
+  const usesWeb = config.platformAdapters.some(
+    (adapter) => adapter.slug === "web"
+  );
+  if (usesWeb) {
+    imports.push('import { getUser } from "./auth-stub";');
+  }
+
+  const stateSpec = getCliScaffoldSpec(config.stateAdapter.slug);
+  const stateCall = renderFactoryCall(
+    config.stateAdapter,
+    stateSpec.invocation
+  );
+  const adaptersBlock = adapterEntries
+    ? `{\n${adapterEntries}\n${INDENT}}`
+    : "{}";
+  const preamble = connectHelpers.size > 0 ? `${REQUIRE_ENV_HELPER}\n\n` : "";
+  const handlers = starter
+    ? [generateAiHandlers(starter.respond, buffered)]
+    : echoHandlers(usesWeb);
 
   if (config.framework === "tanstack-start") {
     imports.push('import { useNitroHooks } from "nitro/app";');

@@ -51,6 +51,22 @@ Adapter values come from [`@chat-adapter/catalog`](https://chat-sdk.dev/docs/ada
 
 When the CLI detects a coding agent environment, it announces the detection and automatically runs in non-interactive mode. Pass at least one platform adapter with `--adapter`; the state adapter defaults to `memory`. If no project name is provided, the default name is `my-bot`. Pass `--interactive` to force prompts.
 
+## Build an AI agent
+
+Pass `--ai` after the project name to generate an agent instead of the default echo bot. The agent responds to mentions, subscribes to follow-ups, and answers direct messages. It streams replies using up to 20 messages of thread history, including the current message.
+
+```bash
+npm create chat-sdk@latest -- slack-agent --ai --adapter slack redis -y
+npm create chat-sdk@latest -- web-agent --ai tanstack --adapter web memory -y
+```
+
+- `--ai`, `--ai ai-sdk`, and `--ai aisdk` select the [AI SDK](https://ai-sdk.dev).
+- `--ai tanstack` and `--ai tanstack-ai` select [TanStack AI](https://chat-sdk.dev/docs/ai/tanstack-ai).
+
+`--framework` still selects the app framework. Either AI library works with Next.js, Nuxt, and TanStack Start. For the [Web adapter](https://chat-sdk.dev/adapters/official/web), `/api/chat` uses the AI SDK UI message stream protocol with AI SDK and AG-UI with TanStack AI.
+
+Set `AI_GATEWAY_API_KEY` in your local environment file or use [Vercel OIDC](https://vercel.com/docs/ai-gateway/authentication-and-byok). Ask "What time is it in UTC?" to try the generated `getCurrentTime` tool. To change the model, instructions, or tools, edit `src/lib/bot.ts` (`server/lib/bot.ts` on Nuxt).
+
 ## Vercel Connect
 
 Pass `--connect` or choose **Vercel Connect** at the interactive prompt to use managed credentials for [supported adapters](https://chat-sdk.dev/docs/vercel-connect#adapter-support). If you also select adapters that don't support Connect, the CLI keeps their native setup. Notion and Telegram still require native webhook verification.
@@ -88,6 +104,8 @@ Options:
   --adapter <values...>     platform or state adapters to include
   --vendor                  list vendor-official adapters in the interactive
                             prompt
+  --ai [provider]           stream replies with ai-sdk (alias: aisdk) or
+                            tanstack (alias: tanstack-ai) (preset: "ai-sdk")
   --connect                 authenticate supported adapters with Vercel Connect
   --pm <manager>            package manager to use (npm, yarn, pnpm, bun)
   -y, --yes                 skip prompts and accept defaults
