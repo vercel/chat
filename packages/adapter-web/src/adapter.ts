@@ -238,7 +238,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
     }
 
     const conversationId = parsed.conversationId ?? generateId();
-    if (conversationId.includes(":")) {
+    if (!conversationId || conversationId.includes(":")) {
       return jsonError(400, "Invalid conversation id");
     }
     const threadId = this.threadIdFor({ user, conversationId });
@@ -478,6 +478,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
         raw: assistantMessageFromText(id, ""),
       };
     }
+    ctx.closeOpenPart?.();
     ctx.write({ type: "text-start", id });
     ctx.write({ type: "text-delta", id, delta: text });
     ctx.write({ type: "text-end", id });
@@ -548,8 +549,8 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
     const id = generateId();
     // The parts this stream wrote, as a client assembles them from its events.
     const parts: WebMessagePart[] = [];
-    // At most one text or reasoning part is open at a time, so parts keep
-    // the order the handler yielded them in.
+    // Only one part can be open across all posts in this response. A resumed
+    // stream needs a new part so its next delta appears after intervening posts.
     let open: {
       id: string;
       kind: "text" | "reasoning";
@@ -561,13 +562,14 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
       if (open) {
         ctx.write({ type: `${open.kind}-end`, id: open.id });
         open = null;
+        ctx.closeOpenPart = undefined;
       }
     };
     const openPart = (kind: "text" | "reasoning") => {
       if (open?.kind === kind) {
         return open;
       }
-      closePart();
+      ctx.closeOpenPart?.();
       const index = started[kind]++;
       let partId = `${id}-reasoning-${index}`;
       if (kind === "text") {
@@ -578,6 +580,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
       parts.push(opened.part);
       ctx.write({ type: `${kind}-start`, id: partId });
       open = opened;
+      ctx.closeOpenPart = closePart;
       return opened;
     };
     const writeDelta = (kind: "text" | "reasoning", delta: string) => {
@@ -589,8 +592,6 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
       ctx.write({ type: `${kind}-delta`, id: target.id, delta });
     };
 
-    const prevCloseOpenPart = ctx.closeOpenPart;
-    ctx.closeOpenPart = closePart;
     try {
       for await (const chunk of iterable) {
         if (ctx.signal.aborted) {
@@ -617,7 +618,7 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
         const key = `${event.type}:${event.id}`;
         if (!ctx.dataParts.has(key)) {
           ctx.dataParts.add(key);
-          closePart();
+          ctx.closeOpenPart?.();
         }
         ctx.write(event);
         const existing = parts.findIndex(
@@ -630,7 +631,6 @@ export class WebAdapter implements Adapter<WebThreadIdData, WebMessage> {
         }
       }
     } finally {
-      ctx.closeOpenPart = prevCloseOpenPart;
       // A stream that produced nothing still sends one (empty) text part.
       if (parts.length === 0) {
         openPart("text");

@@ -56,16 +56,14 @@ export type WebUseChatHelpers<UI_MESSAGE extends UIMessage = UIMessage> =
 export function useChat<UI_MESSAGE extends UIMessage = UIMessage>(
   opts: WebUseChatOptions<UI_MESSAGE> = {}
 ): WebUseChatHelpers<UI_MESSAGE> {
-  const { api = "/api/chat", threadId, ...rest } = opts;
+  const { api = "/api/chat", id: chatId, threadId, ...rest } = opts;
   const transport = useMemo(
     () => new DefaultChatTransport<UI_MESSAGE>({ api }),
     [api]
   );
-  // Only pass `id` when explicitly provided. Passing `id: undefined` makes
-  // @ai-sdk/react's useChat recreate its internal Chat instance on every
-  // render (because `"id" in options` becomes true with a value that never
-  // matches the auto-generated id), which silently wipes message state.
-  const id = threadId ?? rest.id;
+  // @ai-sdk/react v3 checks `"id" in options`, so passing `id: undefined`
+  // recreates the chat on every render and discards its messages.
+  const id = threadId ?? chatId;
   const chat = useChatRaw<UI_MESSAGE>({
     ...rest,
     transport,

@@ -300,15 +300,20 @@ describe("WebAdapter.handleWebhook — input validation", () => {
     expect(response.status).toBe(400);
   });
 
-  it("returns 400 when conversation id contains a colon", async () => {
+  it.each([
+    "",
+    "bad:id",
+  ])("rejects an invalid conversation id (%j) before dispatch", async (id) => {
     const { chat } = buildChat({});
-    await chat.webhooks.web(makeWebRequest({ messages: [] }));
+    const handler = vi.fn();
+    chat.onDirectMessage(handler);
     const response = await chat.webhooks.web(
-      makeWebRequest({ id: "bad:id", messages: [makeUserMessage("hello")] })
+      makeWebRequest({ id, messages: [makeUserMessage("hello")] })
     );
     expect(response.status).toBe(400);
     const body = (await response.json()) as { error: string };
     expect(body.error).toContain("conversation id");
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it("returns 400 when user id contains a colon", async () => {
@@ -383,6 +388,24 @@ describe("WebAdapter.handleWebhook — request shape", () => {
     );
     expect(response.status).toBe(400);
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("generates a fresh conversation id for each request that omits it", async () => {
+    const { chat, adapter } = buildChat({});
+    const ids: string[] = [];
+    chat.onDirectMessage(async (thread) => {
+      ids.push(adapter.decodeThreadId(thread.id).conversationId);
+    });
+    for (let i = 0; i < 2; i++) {
+      const response = await chat.webhooks.web(
+        makeWebRequest({ messages: [makeUserMessage("hello")] })
+      );
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+    expect(ids).toEqual([expect.any(String), expect.any(String)]);
+    expect(ids).not.toContain("");
+    expect(ids[0]).not.toBe(ids[1]);
   });
 
   it("points at the protocol option when the body is an AG-UI request", async () => {
@@ -696,6 +719,35 @@ describe("WebAdapter — end-to-end handler dispatch", () => {
       { type: "text-end", id },
       { type: "finish-step" },
       { type: "finish" },
+    ]);
+  });
+
+  it.each([
+    "text",
+    "stream",
+  ])("keeps a %s post between the surrounding chunks", async (kind) => {
+    const { chat } = buildChat({});
+    chat.onDirectMessage(async (thread) => {
+      async function* gen() {
+        yield "before";
+        if (kind === "text") {
+          await thread.post("middle");
+        } else {
+          async function* inner() {
+            yield "middle";
+          }
+          await thread.post(inner());
+        }
+        yield "after";
+      }
+      await thread.post(gen());
+    });
+
+    const message = await sendWithAiSdkClient(chat);
+    expect(message.parts.filter((part) => part.type !== "step-start")).toEqual([
+      { type: "text", text: "before", state: "done" },
+      { type: "text", text: "middle", state: "done" },
+      { type: "text", text: "after", state: "done" },
     ]);
   });
 
@@ -1575,13 +1627,16 @@ describe("WebAdapter — AG-UI protocol", () => {
     expect(handler).toHaveBeenCalledTimes(2);
   });
 
-  it("returns 400 when threadId contains a colon", async () => {
+  it.each([
+    "",
+    "bad:id",
+  ])("rejects an invalid threadId (%j)", async (threadId) => {
     const { chat } = buildAgUiChat();
-    await chat.webhooks.web(makeWebRequest({ messages: [] })); // init
     const response = await chat.webhooks.web(
-      makeWebRequest(agUiBody("hi", { threadId: "bad:id" }))
+      makeWebRequest(agUiBody("hi", { threadId }))
     );
     expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Invalid conversation id" });
   });
 
   it("ends the run with RUN_ERROR instead of RUN_FINISHED on handler errors", async () => {
