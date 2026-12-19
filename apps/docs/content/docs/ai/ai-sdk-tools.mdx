@@ -75,6 +75,7 @@ const bot = new Chat({
 });
 
 const result = await chat({
+  threadId: crypto.randomUUID(),
   adapter: vercelGatewayText("openai/gpt-6-astra"),
   stream: false,
   tools: createTanStackTools({
@@ -216,7 +217,7 @@ A channel scope is unaffected by `strictScope`. It still allows any thread withi
 
 ## Approval control
 
-Write operations (posting, editing, deleting, reacting, subscribing) and `getUser` default to `needsApproval: true`. The AI SDK pauses execution and surfaces an approval request that your application confirms before the tool runs. This keeps a human in the loop for anything visible to the workspace or anything that can expose a user profile.
+Write operations (posting, editing, deleting, reacting, subscribing) and `getUser` default to `needsApproval: true`. The AI SDK pauses execution and surfaces an approval request that your application confirms before the tool runs. To collect that decision in the conversation and resume the run, [post an approval card](/docs/approvals#approving-ai-tool-calls).
 
 ```typescript
 // All writes and getUser need approval (default)

@@ -41,7 +41,7 @@ The TanStack AI examples use [AI Gateway](/docs/ai/tanstack-ai#install). `create
 
 ## Typical flow
 
-Add these handlers to a [configured bot](/docs/usage) to answer direct messages and replies in subscribed threads. Read up to 20 messages with [`bot.history.thread.list`](/docs/history#thread-history). Unlike `thread.adapter.fetchMessages`, it can also read cached turns on adapters such as [Web](/adapters/official/web). If the history is empty, use the incoming message.
+Add these handlers to a [configured bot](/docs/usage) to answer direct messages and replies in subscribed threads. Read up to 20 messages with [`bot.history.thread.list`](/docs/history#thread-history). Unlike `thread.adapter.fetchMessages`, it can also read cached turns on adapters such as [Web](/adapters/official/web). Use the incoming message in place of its cached copy so the converter can still [read its attachments](/docs/files#analyze-attachments-with-ai).
 
 Pass [`thread.signal`](/docs/api/thread#signal) to the model so a stop request cancels generation as well as delivery. TanStack AI takes an `AbortController` instead of a signal.
 
@@ -64,7 +64,10 @@ const agent = new ToolLoopAgent({
 
 async function respond(thread: Thread, message: Message) {
   const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
-  const history = await toAiMessages(messages.length ? messages : [message]);
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toAiMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
   const result = await agent.stream({
     prompt: history,
     abortSignal: thread.signal,
@@ -85,14 +88,17 @@ import { createTanStackTools, toTanStackMessages } from "chat/ai/tanstack";
 
 async function respond(thread: Thread, message: Message) {
   const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
-  const history = await toTanStackMessages(messages.length ? messages : [message]);
-  if (thread.signal.aborted) return;
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toTanStackMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
 
   const abortController = new AbortController();
   const stop = () => abortController.abort(thread.signal.reason);
   thread.signal.addEventListener("abort", stop, { once: true });
   try {
     const stream = chat({
+      threadId: thread.id,
       abortController,
       adapter: vercelGatewayText("openai/gpt-6-astra"),
       systemPrompts: ["You operate inside a chat workspace via Chat SDK tools."],
@@ -111,11 +117,11 @@ bot.onDirectMessage(respond);
   </CodeBlockTab>
 </CodeBlockTabs>
 
-The [`reader` preset](/docs/ai/ai-sdk-tools#presets) limits the agent to read operations. To use tools that require approval, such as `getUser`, handle the approval request in your app before resuming the [AI SDK](/docs/ai/ai-sdk-tools#approval-control) or [TanStack AI](/docs/ai/tanstack-ai#approval) run.
+The [`reader` preset](/docs/ai/ai-sdk-tools#presets) limits the agent to read operations. To use tools that require approval, such as `getUser`, [collect the decision with an approval card](/docs/approvals#approving-ai-tool-calls) before resuming the [AI SDK](/docs/ai/ai-sdk-tools#approval-control) or [TanStack AI](/docs/ai/tanstack-ai#approval) run.
 
 To let the model choose a table or chart instead of replying with text, [build a generative UI agent with json-render](/docs/ai/generative-ui).
 
-To see which part of a reply took the most time, [trace AI SDK calls and Chat SDK delivery together](/docs/observability/ai-sdk).
+To see which part of a reply took the most time, trace Chat SDK delivery alongside [AI SDK](/docs/observability/ai-sdk) or [TanStack AI](/docs/observability/tanstack-ai) calls.
 
 ## Backwards compatibility
 

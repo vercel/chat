@@ -187,6 +187,7 @@ bot.onNewMention(async (thread, message) => {
   thread.signal.addEventListener("abort", stop, { once: true });
   try {
     const stream = chat({
+      threadId: thread.id,
       abortController,
       adapter: vercelGatewayText("openai/gpt-6-astra"),
       systemPrompts: ["You are a helpful assistant."],

@@ -1,0 +1,144 @@
+---
+title: TanStack AI
+description: Trace TanStack AI model calls and tools inside a Chat SDK reply to see why a streamed post was slow or empty.
+type: guide
+prerequisites:
+  - /docs/observability/opentelemetry
+related:
+  - /docs/ai/tanstack-ai
+  - /docs/streaming
+  - /docs/observability/debugging
+  - /docs/observability/reference
+---
+
+When you pass a TanStack AI stream to `thread.post()`, the post waits for the model and any server tools. Add [TanStack AI's OpenTelemetry middleware](https://tanstack.com/ai/latest/docs/advanced/otel) to see which part of the reply took the most time.
+
+## What each SDK measures
+
+| Question | Chat SDK (`chat/otel`) | TanStack AI (`otelMiddleware`) |
+|---|---|---|
+| Did the bot handle the message? | Shows webhook processing, lock attempts, and the handler that ran. | Starts when the post reads the `chat()` stream. |
+| Why was the reply slow? | Measures the whole post, including stream consumption. | Shows each model iteration and the tools it ran. |
+| Did the reply succeed? | Reports whether the post completed or threw. | Reports model finish reasons, available token counts, and tool outcomes. |
+
+## Connect both integrations
+
+Start with a [bot configured for OpenTelemetry](/docs/observability/opentelemetry#enable-opentelemetry). Register one tracer provider and context manager at server startup so both SDKs use the same active trace. To collect metrics, configure a meter provider and reader as well.
+
+This example uses Node.js 22 or later and [AI Gateway](/docs/ai/tanstack-ai#install). Install the packages in your bot project and set `AI_GATEWAY_API_KEY` on the server. Model calls can incur charges. To test without credentials, [use the local example](#try-it-without-a-model-key).
+
+```bash
+pnpm add @tanstack/ai@1.15.0 @tanstack/ai-vercel-gateway@1.3.0 @opentelemetry/api@1.9.0
+```
+
+Keep your existing [Chat options](/docs/usage#configuration-options), exported here from `./config`. Create the middleware once and pass it to each `chat()` call you want to trace.
+
+```typescript title="src/lib/bot.ts" lineNumbers
+import { metrics, trace } from "@opentelemetry/api";
+import { chat } from "@tanstack/ai";
+import { otelMiddleware } from "@tanstack/ai/middlewares/otel";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+import { Chat } from "chat";
+import { OpenTelemetry } from "chat/otel";
+import { config } from "./config";
+
+const otel = otelMiddleware({
+  tracer: trace.getTracer("bot-reply"),
+  meter: metrics.getMeter("bot-reply"),
+});
+export const bot = new Chat({ ...config, telemetry: new OpenTelemetry() });
+
+bot.onDirectMessage(async (thread, message) => {
+  if (thread.signal.aborted) return;
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      threadId: crypto.randomUUID(),
+      messages: [{ role: "user", content: message.text }],
+      middleware: [otel],
+      abortController,
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
+});
+```
+
+Await `thread.post()` so the handler stays open while Chat SDK [consumes the stream](/docs/streaming#tanstack-ai-integration). Keep the cancellation listener attached until the post finishes.
+
+<Callout type="warn">
+  TanStack AI leaves `captureContent` off by default, but it records `threadId` as `gen_ai.conversation.id`. This single-turn example generates a new ID per reply. For a multi-turn conversation, reuse an opaque ID rather than exposing a platform thread ID. Even with prompt and reply capture off, exception messages can contain sensitive data.
+</Callout>
+
+## Try it without a model key
+
+Start with `observe.mjs` from the [local OpenTelemetry example](/docs/observability/opentelemetry#try-it-locally). You only need one additional package:
+
+```bash
+pnpm add @tanstack/ai@1.15.0
+```
+
+Replace the `bot.onDirectMessage(...)` block with the following code. Keep the request and shutdown logic. Create a `fakeText` adapter inside the handler so each request gets its own queue of scripted responses. TanStack AI runs the local tool, and both SDKs emit telemetry.
+
+```javascript title="observe.mjs" lineNumbers
+const { metrics, trace } = await import("@opentelemetry/api");
+const { chat, toolDefinition } = await import("@tanstack/ai");
+const { otelMiddleware } = await import("@tanstack/ai/middlewares/otel");
+const { fakeText } = await import("@tanstack/ai/testing");
+
+const otel = otelMiddleware({
+  tracer: trace.getTracer("bot-reply"),
+  meter: metrics.getMeter("bot-reply"),
+});
+const getStatus = toolDefinition({
+  name: "getStatus",
+  description: "Check the build status.",
+}).server(async () => "passed");
+
+bot.onDirectMessage(async (thread, message) => {
+  const adapter = fakeText();
+  adapter.setResponses([
+    { toolCalls: [{ name: "getStatus", input: {} }] },
+    { text: "The build passed." },
+  ]);
+  const stream = chat({
+    adapter,
+    threadId: crypto.randomUUID(),
+    messages: [{ role: "user", content: message.text }],
+    tools: [getStatus],
+    middleware: [otel],
+  });
+  await thread.post(stream);
+});
+```
+
+```bash
+OTEL_TRACES_EXPORTER=console OTEL_METRICS_EXPORTER=console OTEL_LOGS_EXPORTER=none node observe.mjs
+```
+
+## Read the combined trace
+
+The `text-delta` events in the response spell out `The build passed.` Group spans by `traceId` and match each `parentSpanContext.spanId` to its parent's `id`. With lock spans omitted, the local example produces this tree:
+
+```text
+chat.webhook
+└── chat.processMessage
+    └── chat.onDirectMessage
+        └── chat.thread.post
+            └── chat fake-model
+                ├── chat fake-model #0
+                │   └── execute_tool getStatus
+                └── chat fake-model #1
+```
+
+`chat fake-model` sits under `chat.thread.post` because TanStack AI starts the streaming run when the post reads the stream. Iteration `#0` requests the tool, and `#1` finishes with `stop`. The parent reports `tanstack.ai.iterations: 2` and the fake adapter's estimated totals of 13 input tokens and 8 output tokens.
+
+- **Slow reply:** Check `execute_tool getStatus` before attributing the whole first iteration to the model. Tool time falls inside the iteration, and both iterations fall inside the post. Don't add their durations.
+- **Empty reply:** Check the TanStack AI spans for errors. To reproduce an empty reply, replace the `adapter.setResponses(...)` call with `adapter.setResponses([{ error: "demo failure" }])`. TanStack AI marks the run and iteration spans as errors. Chat SDK skips the `RUN_ERROR` event when extracting text, so the post reports `chat.outcome: success` even though the stream contains no reply text.
+- **Missing model spans:** Check that the [handler ran](/docs/observability/debugging#the-webhook-returns-200-but-the-bot-does-not-reply), that `middleware` includes `otel`, and that the handler consumes the stream.
+
+For trends, compare [`chat.thread.post.duration`](/docs/observability/reference#metrics) with `gen_ai.client.operation.duration`. Both use seconds. TanStack AI records one duration for the whole `chat()` call and records `gen_ai.client.token.usage` separately for input and output on each iteration.

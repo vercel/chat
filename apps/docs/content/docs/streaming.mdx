@@ -52,6 +52,7 @@ bot.onNewMention(async (thread, message) => {
   thread.signal.addEventListener("abort", stop, { once: true });
   try {
     const stream = chat({
+      threadId: thread.id,
       abortController,
       adapter: vercelGatewayText("openai/gpt-6-astra"),
       systemPrompts: ["You are a helpful assistant."],
@@ -104,7 +105,7 @@ await thread.post(
 
 Pass the stream returned by `chat()` to `thread.post()`. To stop generation when the platform cancels a reply, forward `thread.signal` to the `AbortController` you pass to `chat()`.
 
-TanStack AI streams follow the AG-UI protocol. Chat SDK extracts non-empty `TEXT_MESSAGE_CONTENT` deltas and uses `TEXT_MESSAGE_END` to separate messages that emit text with `\n\n`. Tool call, reasoning, run, and step events are skipped.
+TanStack AI streams follow the AG-UI protocol. Chat SDK extracts non-empty `TEXT_MESSAGE_CONTENT` deltas and uses `TEXT_MESSAGE_END` to separate messages that emit text with `\n\n`. Chat SDK skips tool calls, reasoning, step events, and run events, including `RUN_ERROR`. If the stream ends without throwing, a successful post doesn't tell you whether the model finished. [Check the TanStack AI spans](/docs/observability/tanstack-ai#read-the-combined-trace) to distinguish model errors from delivery failures.
 
 This is for text responses. A structured-output run (`chat({ ..., outputSchema, stream: true })`) streams its JSON as `TEXT_MESSAGE_CONTENT` deltas, so posting that stream would show raw JSON in the channel. Format the result yourself and post the string instead.
 
@@ -282,6 +283,7 @@ import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 import type { StreamChunk } from "chat";
 
 const result = chat({
+  threadId: thread.id,
   adapter: vercelGatewayText("openai/gpt-6-astra"),
   messages: [{ role: "user", content: message.text }],
 });
@@ -397,7 +399,7 @@ Adapters that don't support PostableObject editing (e.g. WhatsApp) render the pl
 
 ## Streaming with conversation history
 
-Use [`bot.history.thread.list`](/docs/history#thread-history) to fetch up to 20 recent messages from the platform or the SDK cache. Use the incoming message if neither has history. For [direct messages](/docs/direct-messages), register the same handler with `bot.onDirectMessage`.
+Use [`bot.history.thread.list`](/docs/history#thread-history) to fetch up to 20 recent messages from the platform or the SDK cache. Merge in the incoming message by ID to keep its attachments available without duplicating the message. For [direct messages](/docs/direct-messages), register the same handler with `bot.onDirectMessage`.
 
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">
@@ -410,8 +412,10 @@ import { toAiMessages } from "chat/ai";
 
 bot.onSubscribedMessage(async (thread, message) => {
   const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
-
-  const history = await toAiMessages(messages.length ? messages : [message]);
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toAiMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
 
   const response = await agent.stream({
     prompt: history,
@@ -429,14 +433,17 @@ import { toTanStackMessages } from "chat/ai/tanstack";
 
 bot.onSubscribedMessage(async (thread, message) => {
   const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
-  const history = await toTanStackMessages(messages.length ? messages : [message]);
-  if (thread.signal.aborted) return;
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toTanStackMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
 
   const abortController = new AbortController();
   const stop = () => abortController.abort(thread.signal.reason);
   thread.signal.addEventListener("abort", stop, { once: true });
   try {
     const stream = chat({
+      threadId: thread.id,
       abortController,
       adapter: vercelGatewayText("openai/gpt-6-astra"),
       messages: history,
