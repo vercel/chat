@@ -23,8 +23,9 @@ The base class for SDK errors. `RateLimitError`, `NotImplementedError`, and `Loc
 | `NOT_SUPPORTED` | `bot.openDM`, `bot.getUser` | The resolved adapter doesn't implement this method |
 | `INVALID_THREAD_ID` | `bot.thread`, internal routing | Thread ID does not match the `adapter:channel:thread` shape |
 | `INVALID_CHANNEL_ID` | `bot.channel` | Channel ID does not match the `adapter:channel` shape |
-| `ADAPTER_NOT_FOUND` | `bot.thread`, `bot.channel` | Thread/channel ID references an adapter that wasn't registered on this `Chat` instance |
-| `AMBIGUOUS_USER_ID` | `bot.getUser`, `bot.openDM` | Numeric user ID could match more than one registered adapter (Discord/Telegram/GitHub) |
+| `ADAPTER_NOT_FOUND` | `bot.thread`, `bot.channel`, `bot.getUser`, `bot.openDM` | Thread/channel ID or `{ adapter }` option names an adapter that wasn't registered on this `Chat` instance |
+| `AMBIGUOUS_USER_ID` | `bot.getUser`, `bot.openDM` | User ID matches more than one registered adapter (through `ownsUserId` or a built-in format, e.g. numeric with Discord/Telegram/GitHub). Pass `{ adapter }` |
+| `AMBIGUOUS_ADAPTER` | `bot.getUser`, `bot.openDM` | The `{ adapter }` name isn't a registered key and matches the `name` of more than one registered adapter. Pass the registered key |
 | `UNKNOWN_USER_ID_FORMAT` | `bot.getUser`, `bot.openDM` | The `userId` doesn't match any platform's known ID format |
 | `RATE_LIMITED` | Any platform call | Platform returned 429; see `RateLimitError` below |
 | `NOT_IMPLEMENTED` | Any platform call | The adapter doesn't implement this feature; see `NotImplementedError` below |
