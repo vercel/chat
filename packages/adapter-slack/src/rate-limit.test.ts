@@ -250,15 +250,18 @@ describe("Slack rate limits through the installed WebClient", () => {
   });
 
   it("fails fast on status 429s without retrying, suppresses follow-ups during cooldown, and never stalls chat.postMessage", async () => {
-    const { adapter, methods } = await slackReplying((method) => {
-      if (
-        method === "assistant.threads.setStatus" ||
-        method === "agents.sessions.setStatus"
-      ) {
-        return limited("15");
-      }
-      return { status: 200, body: { ok: true, ts: "1.23", channel: "C123" } };
-    });
+    const { adapter, methods } = await slackReplying(
+      (method) => {
+        if (
+          method === "assistant.threads.setStatus" ||
+          method === "agents.sessions.setStatus"
+        ) {
+          return limited("15");
+        }
+        return { status: 200, body: { ok: true, ts: "1.23", channel: "C123" } };
+      },
+      { retryConfig: undefined }
+    );
 
     await expect(
       adapter.setAssistantStatus("C123", "1234.000", "Working...")
@@ -344,19 +347,22 @@ describe("Slack rate limits through the installed WebClient", () => {
 
   it("retries a short read 429 once while failing concurrent callers fast", async () => {
     let infoCalls = 0;
-    const { adapter, methods } = await slackReplying((method) => {
-      if (method === "conversations.info") {
-        infoCalls += 1;
-        if (infoCalls === 1) {
-          return limited("1");
+    const { adapter, methods } = await slackReplying(
+      (method) => {
+        if (method === "conversations.info") {
+          infoCalls += 1;
+          if (infoCalls === 1) {
+            return limited("1");
+          }
+          return {
+            status: 200,
+            body: { ok: true, channel: { id: "C123", name: "general" } },
+          };
         }
-        return {
-          status: 200,
-          body: { ok: true, channel: { id: "C123", name: "general" } },
-        };
-      }
-      return { status: 200, body: { ok: true } };
-    });
+        return { status: 200, body: { ok: true } };
+      },
+      { retryConfig: undefined }
+    );
 
     const first = adapter.fetchThread(THREAD);
     // Give the first request time to receive the 429 and record the cooldown.
@@ -369,10 +375,14 @@ describe("Slack rate limits through the installed WebClient", () => {
     expect(methods()).toEqual(["conversations.info", "conversations.info"]);
   });
 
-  it("never waits on shared read cooldowns when rejectRateLimitedCalls is true", async () => {
-    const { adapter, methods } = await slackReplying(() => limited("1"), {
-      rejectRateLimitedCalls: true,
-    });
+  it.each([
+    ["rejectRateLimitedCalls: true", { rejectRateLimitedCalls: true }],
+    ["retryConfig: { retries: 0 }", { retryConfig: { retries: 0 } }],
+  ])("never waits on shared read cooldowns when %s", async (_label, webClientOptions) => {
+    const { adapter, methods } = await slackReplying(
+      () => limited("1"),
+      webClientOptions
+    );
 
     await expect(adapter.fetchThread(THREAD)).rejects.toMatchObject({
       adapter: "slack",

@@ -185,12 +185,22 @@ function normalizeTokenScope(tokenScope: string): string {
 export function createSlackRateLimitTracker(
   options: SlackRateLimitTrackerOptions = {}
 ): SlackRateLimitTracker {
-  const maxReadRetryAfterMs =
-    options.maxReadRetryAfterMs ?? DEFAULT_SLACK_MAX_READ_RETRY_AFTER_MS;
-  const maxRetryAfterMs =
-    options.maxRetryAfterMs ?? DEFAULT_SLACK_MAX_RETRY_AFTER_MS;
-  const maxCooldownMs = options.maxCooldownMs ?? DEFAULT_SLACK_MAX_COOLDOWN_MS;
-  const maxEntries = options.maxEntries ?? DEFAULT_SLACK_MAX_COOLDOWN_ENTRIES;
+  const maxReadRetryAfterMs = Math.max(
+    0,
+    options.maxReadRetryAfterMs ?? DEFAULT_SLACK_MAX_READ_RETRY_AFTER_MS
+  );
+  const maxRetryAfterMs = Math.max(
+    0,
+    options.maxRetryAfterMs ?? DEFAULT_SLACK_MAX_RETRY_AFTER_MS
+  );
+  const maxCooldownMs = Math.max(
+    0,
+    options.maxCooldownMs ?? DEFAULT_SLACK_MAX_COOLDOWN_MS
+  );
+  const maxEntries = Math.max(
+    1,
+    Math.floor(options.maxEntries ?? DEFAULT_SLACK_MAX_COOLDOWN_ENTRIES)
+  );
   const cooldowns = new Map<string, RateLimitCooldown>();
 
   function keyFor(method: string, tokenScope: string): string | undefined {
@@ -427,6 +437,8 @@ export function createSlackApiFetch(
         return response;
       }
 
+      releaseProbe();
+      releaseProbe = noop;
       const retryAfterMs = parseSlackRetryAfterMs(
         response.headers.get("retry-after")
       );
@@ -521,9 +533,13 @@ async function normalizeRateLimitedResponse(
     return response;
   }
   await response.body?.cancel();
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  headers.delete("content-type");
   return Response.json(
     { error: "ratelimited", ok: false },
-    { headers: response.headers, status: 429 }
+    { headers, status: 429 }
   );
 }
 

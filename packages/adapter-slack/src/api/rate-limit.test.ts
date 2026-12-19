@@ -361,10 +361,33 @@ describe("Slack API transport rate-limit and timeout handling", () => {
 
     const plain429 = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
       new Response("rate limited", {
-        headers: { "content-type": "text/plain", "retry-after": "12" },
+        headers: {
+          "content-encoding": "gzip",
+          "content-length": "12",
+          "content-type": "text/plain",
+          "retry-after": "12",
+        },
         status: 429,
       })
     );
+    const normalized = await createSlackApiFetch({
+      fetch: plain429,
+      timeoutMs: 0,
+    })("https://slack.com/api/chat.postMessage", {
+      headers: { authorization: "Bearer xoxb-plain" },
+      method: "POST",
+    });
+    expect(normalized.status).toBe(429);
+    expect(normalized.headers.get("content-type")).toContain(
+      "application/json"
+    );
+    expect(normalized.headers.get("content-encoding")).toBeNull();
+    expect(normalized.headers.get("retry-after")).toBe("12");
+    await expect(normalized.json()).resolves.toEqual({
+      error: "ratelimited",
+      ok: false,
+    });
+
     await expect(
       callSlackApi(
         "chat.postMessage",

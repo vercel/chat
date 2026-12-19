@@ -61,7 +61,7 @@ function isRateLimitedError(error: unknown): error is WebAPIRateLimitedError {
  * `chat.delete`) continue through `super.apiCall` unchanged.
  */
 export class CoordinatedSlackWebClient extends WebClient {
-  private readonly callerRejectRateLimitedCalls: boolean;
+  private readonly allowRateLimitRetry: boolean;
   private readonly failFastClient: WebClient;
   private readonly rateLimitTracker: SlackRateLimitTracker;
 
@@ -73,9 +73,8 @@ export class CoordinatedSlackWebClient extends WebClient {
     const baseOptions = cloneWebClientOptions(options);
     super(token, baseOptions);
     this.rateLimitTracker = rateLimitTracker;
-    this.callerRejectRateLimitedCalls = Boolean(
-      options?.rejectRateLimitedCalls
-    );
+    this.allowRateLimitRetry =
+      !options?.rejectRateLimitedCalls && options?.retryConfig?.retries !== 0;
     this.failFastClient = new WebClient(token, {
       ...cloneWebClientOptions(options),
       rejectRateLimitedCalls: true,
@@ -101,7 +100,7 @@ export class CoordinatedSlackWebClient extends WebClient {
       typeof options.token === "string" && options.token.length > 0
         ? options.token
         : (this.token ?? "");
-    const allowRetry = !this.callerRejectRateLimitedCalls;
+    const allowRetry = this.allowRateLimitRetry;
     let attempt = 0;
     let releaseProbe = () => {
       // No reservation to release.
@@ -124,8 +123,11 @@ export class CoordinatedSlackWebClient extends WebClient {
         this.rateLimitTracker.onSuccess(method, tokenScope);
         return result;
       } catch (error) {
+        releaseProbe();
+        releaseProbe = () => {
+          // Reservation released.
+        };
         if (!isRateLimitedError(error)) {
-          releaseProbe();
           throw error;
         }
         const retryAfterMs = Math.max(0, Math.round(error.retryAfter * 1_000));
