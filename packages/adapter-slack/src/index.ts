@@ -13,9 +13,9 @@ import {
   ValidationError,
 } from "@chat-adapter/shared";
 import { SocketModeClient, type SocketModeOptions } from "@slack/socket-mode";
-import {
-  type ChatAppendStreamArguments,
-  type ChatStopStreamArguments,
+import type {
+  ChatAppendStreamArguments,
+  ChatStopStreamArguments,
   WebClient,
 } from "@slack/web-api";
 import type {
@@ -74,6 +74,10 @@ import {
   type SlackAppContext,
   type SlackAppContextChangedEvent,
 } from "./agent-context";
+import {
+  createSlackRateLimitTracker,
+  type SlackRateLimitTracker,
+} from "./api/rate-limit";
 import { cardToBlockKit, cardToFallbackText } from "./cards";
 import { abortSource, SlackCodeChannels } from "./code";
 import type { EncryptedTokenData } from "./crypto";
@@ -112,6 +116,7 @@ import {
   selectOptionToSlackOption,
 } from "./modals";
 import { richTextBody } from "./rich-text";
+import { CoordinatedSlackWebClient } from "./web-client";
 import { verifySlackRequest } from "./webhook/index";
 import { selectedOptionValues } from "./webhook/utils";
 
@@ -1315,6 +1320,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   }
 
   protected readonly _client: WebClient;
+  protected readonly rateLimitTracker: SlackRateLimitTracker =
+    createSlackRateLimitTracker();
   protected readonly tokenClientCache = new Map<string, WebClient>();
   private readonly userFetches = new Map<string, Promise<CachedUser | null>>();
   /** In-flight `usergroups.list` calls, keyed like the cached directory. */
@@ -1498,13 +1505,17 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   private getClientForToken(token: string): WebClient {
     let client = this.tokenClientCache.get(token);
     if (!client) {
-      client = new WebClient(token, {
-        ...this.webClientOptions,
-        ...(this.webClientOptions?.headers
-          ? { headers: { ...this.webClientOptions.headers } }
-          : {}),
-        ...(this.slackApiUrl ? { slackApiUrl: this.slackApiUrl } : {}),
-      });
+      client = new CoordinatedSlackWebClient(
+        token,
+        {
+          ...this.webClientOptions,
+          ...(this.webClientOptions?.headers
+            ? { headers: { ...this.webClientOptions.headers } }
+            : {}),
+          ...(this.slackApiUrl ? { slackApiUrl: this.slackApiUrl } : {}),
+        },
+        this.rateLimitTracker
+      );
       this.tokenClientCache.set(token, client);
     }
     return client;
@@ -1563,13 +1574,17 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     this.configuredFileTransport = config.fileTransport;
     // WebClient token argument is only a fallback; every API call below routes
     // through withToken() which resolves the current provider per-call.
-    this._client = new WebClient(undefined, {
-      ...this.webClientOptions,
-      ...(this.webClientOptions?.headers
-        ? { headers: { ...this.webClientOptions.headers } }
-        : {}),
-      ...(this.slackApiUrl ? { slackApiUrl: this.slackApiUrl } : {}),
-    });
+    this._client = new CoordinatedSlackWebClient(
+      undefined,
+      {
+        ...this.webClientOptions,
+        ...(this.webClientOptions?.headers
+          ? { headers: { ...this.webClientOptions.headers } }
+          : {}),
+        ...(this.slackApiUrl ? { slackApiUrl: this.slackApiUrl } : {}),
+      },
+      this.rateLimitTracker
+    );
     // webhookVerifier takes precedence; signingSecret is only used when no
     // verifier is configured.
     this.signingSecret = signingSecret;
@@ -5090,17 +5105,21 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     // A custom status is surfaced through the legacy Assistants API: its
     // compatibility bridge renders the text in the agent-session loading UX,
     // while `agents.sessions.setStatus` only supports lifecycle states.
-    await this._client.assistant.threads.setStatus(
-      await this.withWriteToken({
-        channel_id: channelId,
-        thread_ts: threadTs,
-        status,
-        loading_messages:
-          loadingMessages ??
-          this.loadingMessages ??
-          (this.agentView ? [status] : undefined),
-      })
-    );
+    try {
+      await this._client.assistant.threads.setStatus(
+        await this.withWriteToken({
+          channel_id: channelId,
+          thread_ts: threadTs,
+          status,
+          loading_messages:
+            loadingMessages ??
+            this.loadingMessages ??
+            (this.agentView ? [status] : undefined),
+        })
+      );
+    } catch (error) {
+      this.handleSlackError(error);
+    }
     if (this.agentView) {
       this.codeChannels?.trackProcessing(channelId, threadTs, true);
     }
@@ -5144,12 +5163,16 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         : {}),
       ...(options?.title ? { title: options.title } : {}),
     };
-    await this._client.apiCall(
-      "agents.sessions.setStatus",
-      handlerOutput
-        ? await this.withWriteToken(payload)
-        : await this.withToken(payload)
-    );
+    try {
+      await this._client.apiCall(
+        "agents.sessions.setStatus",
+        handlerOutput
+          ? await this.withWriteToken(payload)
+          : await this.withToken(payload)
+      );
+    } catch (error) {
+      this.handleSlackError(error);
+    }
   }
 
   protected async renameAgentSession(

@@ -1,5 +1,6 @@
 import type { SlackFetch } from "../fetch";
 import { isSlackAuthUrl } from "../file";
+import { parseSlackRetryAfterSeconds } from "./rate-limit";
 
 export type { SlackFetch } from "../fetch";
 
@@ -105,16 +106,24 @@ export interface SlackFileFetchOptions extends SlackApiOptions {
 export class SlackApiError extends Error {
   method: string;
   response?: SlackApiResponse;
+  /** Retry delay reported by Slack's `Retry-After` header, in seconds. */
+  retryAfter?: number;
   status?: number;
 
   constructor(
     message: string,
-    options: { method: string; response?: SlackApiResponse; status?: number }
+    options: {
+      method: string;
+      response?: SlackApiResponse;
+      retryAfter?: number;
+      status?: number;
+    }
   ) {
     super(message);
     this.name = "SlackApiError";
     this.method = options.method;
     this.response = options.response;
+    this.retryAfter = options.retryAfter;
     this.status = options.status;
   }
 }
@@ -148,18 +157,33 @@ export async function callSlackApi<
       method: "POST",
     }
   );
-  const payload = (await response.json()) as TResponse;
+  const retryAfter =
+    response.status === 429
+      ? parseSlackRetryAfterSeconds(response.headers.get("retry-after"))
+      : undefined;
+  let payload: TResponse | undefined;
+  try {
+    payload = (await response.json()) as TResponse;
+  } catch (error) {
+    if (response.ok) {
+      throw error;
+    }
+    if (response.status === 429) {
+      payload = { error: "ratelimited", ok: false } as TResponse;
+    }
+  }
   if (!response.ok) {
     throw new SlackApiError(
       `Slack ${method} returned HTTP ${response.status}`,
       {
         method,
         response: payload,
+        retryAfter,
         status: response.status,
       }
     );
   }
-  return payload;
+  return payload as TResponse;
 }
 
 export async function postSlackMessage(

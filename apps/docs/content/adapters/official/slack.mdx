@@ -1085,7 +1085,9 @@ Standalone `@chat-adapter/slack/api` functions have their own `options.fetch` pa
 
 [Slack returns thread replies oldest-first](https://docs.slack.dev/reference/methods/conversations.replies/#pagination), so a backward read follows every Slack API page in the thread before it returns the newest messages in chronological order. Each read makes one `conversations.replies` call per page, even when `limit` is small. Pass `nextCursor` to fetch the preceding messages; each of those reads also starts from the beginning of the thread. See the [History API reference](/docs/api/history#bothistorythread).
 
-Slack limits [new commercially distributed apps outside the Slack Marketplace and new installations of existing apps](https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps/) to one `conversations.replies` request per minute and 15 messages per page. Existing installations, Marketplace apps, and internal customer-built apps are exempt from these stricter limits. For affected installations, a backward read of a 400-message thread can take about 30 minutes, because `@slack/web-api` waits out each rate limit by default. Use `direction: "forward"` to read incrementally through Slack's native pagination.
+Slack limits [new commercially distributed apps outside the Slack Marketplace and new installations of existing apps](https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps/) to one `conversations.replies` request per minute and 15 messages per page. Existing installations, Marketplace apps, and internal customer-built apps are exempt from these stricter limits. When Slack returns an HTTP 429 with a `Retry-After` longer than 3 seconds on workspace-scoped read methods (`conversations.info`, `conversations.replies`, `conversations.history`, `conversations.list`, `users.info`, and `chat.getPermalink`), the adapter records a shared per-method, per-installation cooldown and fails fast with `AdapterRateLimitError` instead of stalling the client queue. Use `direction: "forward"` to read incrementally through Slack's native pagination.
+
+Transient status writes (`assistant.threads.setStatus` and `agents.sessions.setStatus`) also share per-method, per-installation cooldowns and never retry on HTTP 429, so throttled typing indicators do not block `chat.postMessage` or streaming replies. Per-channel write methods continue to follow your `webClientOptions` retry policy.
 
 ## Direct API client
 
@@ -1294,7 +1296,28 @@ const result = await callSlackApi(
 
 `markdownText` maps to the `markdown_text` field on [`chat.postMessage`](https://docs.slack.dev/reference/methods/chat.postMessage/) and cannot be combined with `text` or `blocks`. Use `text` with `blocks` when you need fallback text.
 
-The subpath also includes `postSlackEphemeral`, `deleteSlackMessage`, `resolveSlackBotToken`, `encodeSlackApiBody`, and `assertSlackOk`.
+The subpath also includes `postSlackEphemeral`, `deleteSlackMessage`, `resolveSlackBotToken`, `encodeSlackApiBody`, `assertSlackOk`, `createSlackApiFetch`, `createSlackRateLimitTracker`, and `parseSlackRetryAfterMs`.
+
+Use `createSlackApiFetch` to apply per-request timeouts (default 15 seconds), bounded HTTP 429 retries, fail-fast status writes, and shared per-method, per-installation read cooldowns to standalone `@chat-adapter/slack/api` calls:
+
+```typescript
+import {
+  callSlackApi,
+  createSlackApiFetch,
+  createSlackRateLimitTracker,
+} from "@chat-adapter/slack/api";
+
+const rateLimitTracker = createSlackRateLimitTracker();
+const slackFetch = createSlackApiFetch({ rateLimitTracker });
+
+await callSlackApi(
+  "conversations.replies",
+  { channel: "C123", ts: "1710000000.000001" },
+  { fetch: slackFetch, token: process.env.SLACK_BOT_TOKEN! }
+);
+```
+
+Pass the same `rateLimitTracker` to multiple `createSlackApiFetch` instances (for example, one with a 15-second timeout for API calls and one with a 60-second timeout for file uploads) to share cooldown state across them.
 
 Use `fetchSlackThreadReplies` when a custom runtime needs to refresh a thread with [`conversations.replies`](https://docs.slack.dev/reference/methods/conversations.replies/):
 
