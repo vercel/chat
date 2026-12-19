@@ -1,5 +1,20 @@
 # @chat-adapter/state-redis
 
+## 4.50.0
+
+### Patch Changes
+
+- 91613fe: Skip the queue depth check on busy threads unless the queue or burst strategy uses `drop-newest`. The Redis state adapter now returns the depth from the push and trims the queue only when it exceeds the limit.
+- Updated dependencies [7b28479]
+- Updated dependencies [ee7989b]
+- Updated dependencies [b18d69d]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+
 ## 4.49.0
 
 ### Minor Changes

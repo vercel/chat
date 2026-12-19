@@ -1,5 +1,29 @@
 # chat
 
+## 4.50.0
+
+### Minor Changes
+
+- ea3d488: Filter individual message handlers with a synchronous or asynchronous predicate. Use `decide` from `chat/ai` to ask a yes/no question or choose `decide.shouldRespond()`, `decide.shouldSubscribe()`, or `decide.shouldUnsubscribe()`. The presets use Gemini Decision 2 by default and leave replies and subscription changes to your handler.
+  
+  Decision filters share a bounded history read within a turn. Set `history: false` for the current message only, or supply a callback to choose the earlier messages. Gmail defaults to the current message only. GitHub, Notion, Slack, and Teams support bounded thread reads with `singleNativePage`, and Teams recognizes the bot's own messages and mentions in Graph history even when the app ID differs in case or carries a `28:` prefix.
+
+### Patch Changes
+
+- 7b28479: Google Chat's `parseMessage()` now returns the same thread ID as `onDirectMessage`. Pub/Sub events and message history also use that ID when the adapter can identify the DM, so you can look up the conversation's state by thread ID.
+- ee7989b: Subscribe your GitHub webhook to **Issues** to receive newly opened issues as messages in the same thread as their comments. The opening message includes the original issue in `message.raw.issue`. Use the thread ID to fetch or react to the opening message.
+- b18d69d: Fix overlapping Web requests that sent both replies to the first request and left the second response empty. Web now uses `concurrent` when you configure `queue`, `debounce`, or `burst`. Other adapters keep their configured strategy.
+- daa1c85: Preserve the original send time and report the latest edit time on messages returned by `edit()`. Ignore empty AI SDK and AG-UI text deltas when separating streamed paragraphs. Stop automatic pagination after an adapter returns the same cursor it received.
+- 705931c: Keep button callbacks valid for seven days after a card's scheduled post time. Skip storing callbacks when the adapter doesn't support scheduling.
+- 91613fe: Skip the queue depth check on busy threads unless the queue or burst strategy uses `drop-newest`. The Redis state adapter now returns the depth from the push and trims the queue only when it exceeds the limit.
+- 44d1963: Abort `thread.signal` when the server aborts a Web message request. Pass the signal to your model to stop generation without interrupting other turns in the same conversation. Chat SDK no longer saves partial replies from aborted streams in the thread cache.
+- Updated dependencies [4b1d343]
+- Updated dependencies [bd5a036]
+- Updated dependencies [ee7989b]
+- Updated dependencies [a095422]
+- Updated dependencies [f173779]
+  - @chat-adapter/catalog@4.50.0
+
 ## 4.49.0
 
 ### Minor Changes

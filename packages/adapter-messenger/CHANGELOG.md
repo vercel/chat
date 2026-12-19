@@ -1,5 +1,25 @@
 # @chat-adapter/messenger
 
+## 4.50.0
+
+### Patch Changes
+
+- 59d467f: Keep Messenger echoes in the recipient's thread when calling `parseMessage`, matching webhook delivery. The Page remains the message author.
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [b18d69d]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [762fe53]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes

@@ -1,5 +1,27 @@
 # @chat-adapter/web
 
+## 4.50.0
+
+### Patch Changes
+
+- b18d69d: Fix overlapping Web requests that sent both replies to the first request and left the second response empty. Web now uses `concurrent` when you configure `queue`, `debounce`, or `burst`. Other adapters keep their configured strategy.
+- 44d1963: Abort `thread.signal` when the server aborts a Web message request. Pass the signal to your model to stop generation without interrupting other turns in the same conversation. Chat SDK no longer saves partial replies from aborted streams in the thread cache.
+- bccc865: Preserve the order of interleaved text posts in the browser. Preserve React chat state when `id` is `undefined` with `@ai-sdk/react` v3. Reject empty conversation IDs with HTTP 400 for both AI SDK and AG-UI requests. Omit the ID to generate one.
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [b18d69d]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [762fe53]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes

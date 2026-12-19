@@ -1,5 +1,16 @@
 # @chat-adapter/tests
 
+## 4.50.0
+
+### Minor Changes
+
+- d5e09c9: Test how an adapter handles message edits, deletions, unsupported operations, and cached history with shared Vitest contracts. Check malformed thread IDs and channel routing with `threadIdContract`, and choose rendering tests that match the platform's output format.
+- c3452e2: Use `stateAdapterContract` to run shared Vitest cases against a state adapter. Use `createTestQueueEntry` to build a queue entry with a Chat SDK message.
+
+### Patch Changes
+
+- d3736d9: Fix `toHavePosted`, `toHaveEdited`, and `toHavePostedToChannel` so you can reuse global and sticky regular expressions without changing `lastIndex`. When the text doesn't match, the error now shows the message text for the requested target.
+
 ## 4.49.0
 
 ### Minor Changes
