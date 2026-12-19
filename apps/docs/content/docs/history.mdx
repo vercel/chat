@@ -96,6 +96,61 @@ Choose the user history handler below or the [thread history handler](#thread-hi
 
 Filter by both `userKey` and `threadId` so a reply in a shared thread can't draw on the user's private conversations elsewhere. If your resolver can't identify the sender, answer the current message without reading or saving user history.
 
+Use this handler with one of the `generateReply` functions below. It keeps a copy of the posted reply in the state adapter until both history writes succeed. If a retry reaches the handler while the copy is available, it can finish saving the exchange without generating or posting a second reply.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { toPromptEntries } from "chat";
+
+type Turn = { role: "user" | "assistant"; content: string };
+type Reply = { text: string; platformMessageId: string };
+
+bot.onSubscribedMessage(async (thread, message) => {
+  if (!message.text.trim() || thread.signal.aborted) return;
+  const { userKey } = message;
+  const recent = userKey
+    ? await bot.history.user.list({ userKey, threadId: thread.id, limit: 20 })
+    : [];
+  const saved = recent.some(
+    (entry) => entry.role === "user" && entry.platformMessageId === message.id
+  );
+  const state = bot.getState();
+  const key = JSON.stringify(["pending-reply", userKey, thread.id, message.id]);
+  let reply = userKey ? await state.get<Reply>(key) : null;
+
+  if (!reply) {
+    if (saved || thread.signal.aborted) return;
+    const messages = toPromptEntries(recent).flatMap(({ role, content }) =>
+      role === "system" ? [] : [{ role, content }]
+    );
+    messages.push({ role: "user", content: message.text });
+    const text = await generateReply(thread, messages);
+    if (thread.signal.aborted || !text.trim()) return;
+    const sent = await thread.post(text);
+    reply = { text, platformMessageId: sent.id };
+    if (userKey) await state.set(key, reply, 60 * 60 * 1000);
+  }
+
+  if (!userKey) return;
+  if (!saved) await bot.history.user.append(thread, message);
+  const replyId = reply.platformMessageId;
+  const replySaved = recent.some(
+    (entry) => entry.role === "assistant" && entry.platformMessageId === replyId
+  );
+  if (!replySaved) {
+    await bot.history.user.append(
+      thread,
+      { role: "assistant", ...reply },
+      { userKey }
+    );
+  }
+  await state.delete(key);
+});
+```
+
+`list()` returns up to 20 recent entries, oldest first. [`toPromptEntries`](/docs/api/history#topromptentries) converts them to text messages. The handler skips stored system instructions and adds the current message once. Chat SDK doesn't save replies to user history automatically.
+
+Posting a reply and saving it aren't atomic. This example limits recovery to one hour and the last 20 entries. If the process stops between the post and the state write, a retry can post again. For stronger delivery guarantees, track each exchange in a durable job with an idempotent delivery step.
+
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">
     <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
@@ -104,78 +159,49 @@ Filter by both `userKey` and `threadId` so a reply in a shared thread can't draw
   <CodeBlockTab value="ai-sdk">
 ```typescript title="lib/bot.ts" lineNumbers
 import { generateText } from "ai";
-import { toPromptEntries } from "chat";
+import type { Thread } from "chat";
 
-bot.onSubscribedMessage(async (thread, message) => {
-  if (!message.text.trim() || thread.signal.aborted) return;
-  const { userKey } = message;
-  const recent = userKey
-    ? await bot.history.user.list({ userKey, threadId: thread.id, limit: 20 })
-    : [];
-  if (recent.some((entry) => entry.platformMessageId === message.id)) return;
-
-  const messages = toPromptEntries(recent).filter((m) => m.role !== "system");
-  messages.push({ role: "user", content: message.text });
+async function generateReply(thread: Thread, messages: Turn[]) {
   const { text } = await generateText({
     model: "openai/gpt-6-astra",
     messages,
     abortSignal: thread.signal,
   });
-  if (thread.signal.aborted || !text.trim()) return;
-  await thread.post(text);
-
-  if (userKey) {
-    await bot.history.user.append(thread, message);
-    await bot.history.user.append(thread, { role: "assistant", text }, { userKey });
-  }
-});
+  return text;
+}
 ```
   </CodeBlockTab>
   <CodeBlockTab value="tanstack-ai">
 ```typescript title="lib/bot.ts" lineNumbers
 import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
-import { toPromptEntries } from "chat";
+import type { Thread } from "chat";
 
-// Accept ChatResult and the string returned by older TanStack AI versions.
+async function generateReply(thread: Thread, messages: Turn[]) {
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const result = await chat({
+      threadId: thread.id,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      messages,
+      abortController,
+      stream: false,
+    });
+    return replyText(result);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
+}
+
+// Older versions of TanStack AI return a string instead of a ChatResult.
 function replyText(result: string | { text: string }) {
   return typeof result === "string" ? result : result.text;
 }
-
-bot.onSubscribedMessage(async (thread, message) => {
-  if (!message.text.trim() || thread.signal.aborted) return;
-  const { userKey } = message;
-  const recent = userKey
-    ? await bot.history.user.list({ userKey, threadId: thread.id, limit: 20 })
-    : [];
-  if (recent.some((entry) => entry.platformMessageId === message.id)) return;
-
-  const messages = toPromptEntries(recent).flatMap(({ role, content }) =>
-    role === "system" ? [] : [{ role, content }]
-  );
-  messages.push({ role: "user", content: message.text });
-  const result = await chat({
-    threadId: thread.id,
-    adapter: vercelGatewayText("openai/gpt-6-astra"),
-    messages,
-    stream: false,
-  });
-  const text = replyText(result);
-  if (thread.signal.aborted || !text.trim()) return;
-  await thread.post(text);
-
-  if (userKey) {
-    await bot.history.user.append(thread, message);
-    await bot.history.user.append(thread, { role: "assistant", text }, { userKey });
-  }
-});
 ```
   </CodeBlockTab>
 </CodeBlockTabs>
-
-`list()` returns up to 20 recent entries, oldest first. [`toPromptEntries`](/docs/api/history#topromptentries) converts them to text messages. Both examples skip stored system instructions.
-
-If the current message ID already appears in that window, the handler skips it. Otherwise, it adds the message to the prompt and saves the exchange after `thread.post()` succeeds. Chat SDK doesn't save replies to user history automatically.
 
 ### Filtering entries
 
