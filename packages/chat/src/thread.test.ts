@@ -12,6 +12,7 @@ import {
 import { Plan } from "./plan";
 import { StreamingPlan } from "./streaming-plan";
 import { ThreadImpl } from "./thread";
+import { ThreadHistoryCache } from "./thread-history";
 import type { Adapter, ScheduledMessage, StreamChunk } from "./types";
 import { NotImplementedError } from "./types";
 
@@ -1440,6 +1441,34 @@ describe("ThreadImpl", () => {
         "post failed"
       );
       expect(closed).toBe(true);
+    });
+
+    it("caches completed fallback streams but not interrupted ones", async () => {
+      const controller = new AbortController();
+      const adapter = createMockAdapter();
+      adapter.stream = undefined;
+      const state = createMockState();
+      const history = new ThreadHistoryCache(state);
+      const thread = new ThreadImpl({
+        id: "slack:C123:1234.5678",
+        adapter,
+        channelId: "C123",
+        stateAdapter: state,
+        threadHistory: history,
+        fallbackStreamingPlaceholderText: null,
+        signal: controller.signal,
+      });
+      async function* reply(stop: boolean) {
+        yield "first";
+        if (stop) {
+          controller.abort();
+        }
+        yield " second";
+      }
+      expect((await thread.post(reply(false))).text).toBe("first second");
+      expect((await thread.post(reply(true))).text).toBe("first");
+      const cached = await history.getMessages(thread.id);
+      expect(cached.map((message) => message.text)).toEqual(["first second"]);
     });
 
     it("closes the source when the thread is aborted", async () => {

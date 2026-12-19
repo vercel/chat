@@ -151,7 +151,7 @@ async function collectUserAttachments(
  * ```typescript
  * import { chat } from "@tanstack/ai";
  *
- * const result = await thread.adapter.fetchMessages(thread.id, { limit: 20 });
+ * const result = await bot.history.thread.list(thread.id, { limit: 20 });
  * const stream = chat({
  *   adapter,
  *   systemPrompts: ["You are a helpful assistant."],

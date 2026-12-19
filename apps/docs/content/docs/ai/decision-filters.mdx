@@ -35,6 +35,7 @@ bot.onSubscribedMessage(
   async (thread, message) => {
     const { text } = await generateText({
       model: "openai/gpt-6-astra",
+      abortSignal: thread.signal,
       prompt: message.text,
     });
     await thread.post(text);

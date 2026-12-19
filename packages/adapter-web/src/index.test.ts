@@ -783,6 +783,68 @@ describe("WebAdapter — end-to-end handler dispatch", () => {
     expect(textEnd?.id).toBe(captured.id);
   });
 
+  it("cancels only the disconnected request even for overlapping turns in one chat", async () => {
+    const { chat } = buildChat({ concurrency: { strategy: "concurrent" } });
+    const controller = new AbortController();
+    const other = new AbortController();
+    const signals = new Map<string, AbortSignal>();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    chat.onDirectMessage(async (thread, message) => {
+      signals.set(message.text, thread.signal);
+      await gate;
+      if (!thread.signal.aborted) {
+        await thread.post(`Reply to ${message.text}`);
+      }
+    });
+    const send = (text: string, signal: AbortSignal) =>
+      chat.webhooks.web(
+        makeWebRequest(
+          { id: "shared", messages: [makeUserMessage(text)] },
+          signal
+        )
+      );
+    const [first, second] = await Promise.all([
+      send("first", controller.signal),
+      send("second", other.signal),
+    ]);
+    try {
+      await vi.waitFor(() => expect(signals.size).toBe(2));
+      expect(signals.get("first")?.aborted).toBe(false);
+      controller.abort();
+      expect(signals.get("first")?.aborted).toBe(true);
+      expect(signals.get("second")?.aborted).toBe(false);
+    } finally {
+      release();
+    }
+    expect(await readSseEvents(first)).toContainEqual({ type: "finish" });
+    expect(await readSseEvents(second)).toContainEqual(
+      expect.objectContaining({ type: "text-delta", delta: "Reply to second" })
+    );
+    // Once a turn finishes, closing its connection must not cancel it retroactively.
+    other.abort();
+    expect(signals.get("second")?.aborted).toBe(false);
+  });
+
+  it("exposes an already aborted request when the handler starts", async () => {
+    const { chat } = buildChat({});
+    const controller = new AbortController();
+    const seen: boolean[] = [];
+    chat.onDirectMessage(async (thread) => {
+      seen.push(thread.signal.aborted);
+    });
+    const request = makeWebRequest(
+      { id: "early", messages: [makeUserMessage("stop")] },
+      controller.signal
+    );
+    controller.abort();
+    const response = await chat.webhooks.web(request);
+    await readSseEvents(response);
+    expect(seen).toEqual([true]);
+  });
+
   it("short-circuits stream iteration when request.signal aborts", async () => {
     const { chat } = buildChat({});
     const ctrl = new AbortController();
@@ -832,6 +894,10 @@ describe("WebAdapter — end-to-end handler dispatch", () => {
     ).toEqual(["pending"]);
     expect(events.filter((e) => e.type === "text-end")).toHaveLength(1);
     expect(seen).toEqual(["done"]);
+    const { messages } = await chat.history.thread.list(
+      "web:u-test:conv-abort"
+    );
+    expect(messages.map((message) => message.text)).toEqual(["trigger"]);
   });
 
   it("streams task_update and plan_update chunks as data parts in order", async () => {

@@ -3762,6 +3762,8 @@ export class Chat<
   ): Promise<void> {
     const turnId = randomUUID();
     const controller = new AbortController();
+    const messageSignal = adapter.getMessageSignal?.(message);
+    const stop = () => controller.abort(messageSignal?.reason);
     const key = this.concurrencyKey(adapter, threadId, scope);
     let controllers = this.activeTurnControllers.get(key);
     if (!controllers) {
@@ -3798,6 +3800,11 @@ export class Chat<
     let matched = false;
     let failed = true;
     try {
+      if (messageSignal?.aborted) {
+        stop();
+      } else {
+        messageSignal?.addEventListener("abort", stop, { once: true });
+      }
       matched = await this.cancellationScopes.run(
         adapter,
         scope,
@@ -3813,6 +3820,7 @@ export class Chat<
       );
       failed = false;
     } finally {
+      messageSignal?.removeEventListener("abort", stop);
       if (failed || matched) {
         this.record({
           type: "message.processed",

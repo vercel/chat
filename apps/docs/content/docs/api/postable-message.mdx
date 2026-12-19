@@ -247,7 +247,7 @@ Both AI SDK stream types and TanStack AI streams are supported:
   <CodeBlockTab value="ai-sdk">
 ```typescript
 // fullStream (recommended): preserves step boundaries in multi-step agents
-const result = await agent.stream({ prompt: message.text });
+const result = await agent.stream({ prompt: message.text, abortSignal: thread.signal });
 await thread.post(result.fullStream);
 
 // For plain string chunks, use this instead:

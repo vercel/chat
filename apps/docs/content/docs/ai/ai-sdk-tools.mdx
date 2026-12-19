@@ -145,6 +145,7 @@ bot.onNewMention(async (thread, message) => {
   const result = await generateText({
     model: "openai/gpt-6.3-astra",
     tools,
+    abortSignal: thread.signal,
     prompt: message.text,
   });
 });
@@ -162,6 +163,7 @@ bot.onNewMention(async (thread, message) => {
   const result = await generateText({
     model: "openai/gpt-6.3-astra",
     tools,
+    abortSignal: thread.signal,
     prompt: message.text,
   });
 });
@@ -202,6 +204,7 @@ bot.onNewMention(async (thread, message) => {
   const result = await generateText({
     model: "openai/gpt-6.3-astra",
     tools,
+    abortSignal: thread.signal,
     prompt: message.text,
   });
 });
@@ -262,6 +265,7 @@ bot.onNewMention(async (thread, message) => {
       postMessage: postMessage(chat, { needsApproval: false }),
       addReaction: addReaction(chat, { needsApproval: false }),
     },
+    abortSignal: thread.signal,
     prompt: message.text,
   });
 });

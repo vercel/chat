@@ -220,7 +220,7 @@ An `AbortSignal` for the active turn. Slack aborts it when the user clicks the
 native agent-session stop button, including when the stop webhook reaches a
 different serverless instance sharing the same state adapter.
 
-Pass it to model and tool APIs so cancellation stops upstream work:
+For [Web](/adapters/official/web#streaming) messages, aborting the incoming request also aborts `thread.signal` for that turn. Pass the signal to model and tool APIs so cancellation stops upstream work:
 
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">
@@ -241,17 +241,23 @@ await thread.post(result.fullStream);
 import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 
-const abortController = new AbortController();
-thread.signal.addEventListener("abort", () => abortController.abort(), {
-  once: true,
-});
+bot.onNewMention(async (thread, message) => {
+  if (thread.signal.aborted) return;
 
-const stream = chat({
-  adapter: vercelGatewayText("openai/gpt-6-astra"),
-  messages: [{ role: "user", content: message.text }],
-  abortController,
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      messages: [{ role: "user", content: message.text }],
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
 });
-await thread.post(stream);
 ```
   </CodeBlockTab>
 </CodeBlockTabs>

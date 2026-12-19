@@ -1006,7 +1006,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
           raw.threadId
         );
 
-        if (this._threadHistory) {
+        if (this._threadHistory && !this.signal.aborted) {
           await this._threadHistory.append(this.id, new Message(sent));
         }
 
@@ -1267,7 +1267,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
       threadIdForEdits
     );
 
-    if (this._threadHistory) {
+    if (this._threadHistory && !this.signal.aborted) {
       await this._threadHistory.append(this.id, new Message(sent));
     }
 

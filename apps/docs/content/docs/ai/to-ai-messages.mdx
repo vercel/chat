@@ -27,7 +27,7 @@ import { toAiMessages } from "chat/ai";
 
 ## Usage
 
-Convert the most recent messages before streaming a reply. The AI SDK example uses a [configured agent](/docs/ai#typical-flow). For TanStack AI, see [setup and message conversion](/docs/ai/tanstack-ai).
+Read [thread history](/docs/history#thread-history) from the platform or the SDK cache before streaming a reply. The AI SDK example uses a [configured agent](/docs/ai#typical-flow). For TanStack AI, see [setup and message conversion](/docs/ai/tanstack-ai).
 
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">
@@ -38,10 +38,13 @@ Convert the most recent messages before streaming a reply. The AI SDK example us
 ```typescript title="lib/bot.ts" lineNumbers
 import { toAiMessages } from "chat/ai";
 
-bot.onSubscribedMessage(async (thread) => {
-  const result = await thread.adapter.fetchMessages(thread.id, { limit: 20 });
-  const history = await toAiMessages(result.messages);
-  const response = await agent.stream({ prompt: history });
+bot.onSubscribedMessage(async (thread, message) => {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const history = await toAiMessages(messages.length ? messages : [message]);
+  const response = await agent.stream({
+    prompt: history,
+    abortSignal: thread.signal,
+  });
   await thread.post(response.fullStream);
 });
 ```
@@ -52,13 +55,24 @@ import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 import { toTanStackMessages } from "chat/ai/tanstack";
 
-bot.onSubscribedMessage(async (thread) => {
-  const result = await thread.adapter.fetchMessages(thread.id, { limit: 20 });
-  const stream = chat({
-    adapter: vercelGatewayText("openai/gpt-6-astra"),
-    messages: await toTanStackMessages(result.messages),
-  });
-  await thread.post(stream);
+bot.onSubscribedMessage(async (thread, message) => {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const history = await toTanStackMessages(messages.length ? messages : [message]);
+  if (thread.signal.aborted) return;
+
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      messages: history,
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
 });
 ```
   </CodeBlockTab>
@@ -169,7 +183,7 @@ interface AiFilePart {
 Prefix each user message with the sender's username so the model can tell speakers apart:
 
 ```typescript
-const history = await toAiMessages(result.messages, { includeNames: true });
+const history = await toAiMessages(messages, { includeNames: true });
 // [{ role: "user", content: "[alice]: Hello" },
 //  { role: "assistant", content: "Hi there!" },
 //  { role: "user", content: "[bob]: Thanks" }]
@@ -180,7 +194,7 @@ const history = await toAiMessages(result.messages, { includeNames: true });
 Replace raw user IDs with readable names:
 
 ```typescript
-const history = await toAiMessages(result.messages, {
+const history = await toAiMessages(messages, {
   transformMessage: (aiMessage) => {
     if (typeof aiMessage.content === "string") {
       return {
@@ -198,7 +212,7 @@ const history = await toAiMessages(result.messages, {
 Skip messages from a specific user:
 
 ```typescript
-const history = await toAiMessages(result.messages, {
+const history = await toAiMessages(messages, {
   transformMessage: (aiMessage, source) => {
     if (source.author.userId === "U_NOISY_BOT") return null;
     return aiMessage;
@@ -209,7 +223,7 @@ const history = await toAiMessages(result.messages, {
 ### Handling unsupported attachments
 
 ```typescript
-const history = await toAiMessages(result.messages, {
+const history = await toAiMessages(messages, {
   onUnsupportedAttachment: (attachment, message) => {
     logger.warn(`Skipped ${attachment.type} attachment in message ${message.id}`);
   },

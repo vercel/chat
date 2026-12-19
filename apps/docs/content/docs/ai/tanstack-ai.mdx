@@ -46,29 +46,33 @@ import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 import type { Message, Thread } from "chat";
 import { toTanStackMessages } from "chat/ai/tanstack";
 
-// thread.messages yields newest first, so collect and reverse.
-async function recentMessages(thread: Thread, limit = 20) {
-  const history: Message[] = [];
-  for await (const message of thread.messages) {
-    history.unshift(message);
-    if (history.length === limit) {
-      break;
-    }
+async function respond(thread: Thread, message: Message) {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const history = await toTanStackMessages(messages.length ? messages : [message]);
+  if (thread.signal.aborted) return;
+
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      systemPrompts: ["You are a helpful assistant in a team chat workspace."],
+      messages: history,
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
   }
-  return history;
 }
 
-bot.onNewMention(async (thread) => {
-  const stream = chat({
-    adapter: vercelGatewayText("openai/gpt-6.3-astra"),
-    systemPrompts: ["You are a helpful assistant in a team chat workspace."],
-    messages: await toTanStackMessages(await recentMessages(thread)),
-  });
-  await thread.post(stream);
-});
+bot.onNewMention(respond);
 ```
 
-`thread.messages` reads from the platform when it has a history API, such as Slack or Discord. When the adapter returns nothing, it falls back to Chat SDK's [history cache](/docs/history), where adapters without a history API keep prior turns. Calling `thread.adapter.fetchMessages` directly skips that fallback, so with the Web adapter it always returns an empty list.
+[`bot.history.thread.list`](/docs/history#thread-history) reads from the platform or, for adapters that persist history, the SDK cache. Calling `thread.adapter.fetchMessages` directly skips that fallback, so with the Web adapter it always returns an empty list.
+
+TanStack AI accepts an `AbortController`. Check [`thread.signal`](/docs/api/thread#signal) after loading history in case the user stopped the turn while you were waiting. Keep the listener attached until `thread.post()` finishes consuming the stream.
 
 ### What gets converted
 
@@ -100,27 +104,21 @@ function toTanStackMessages(
 
 `createTanStackTools` returns an array of plain tool objects (`name`, `description`, `inputSchema`, `needsApproval`, `execute`) that `chat({ tools })` accepts as-is. TanStack AI runs the tool loop itself, so server tools execute during the same `chat()` call and their results feed back into the model before the stream finishes.
 
-```typescript title="lib/bot.ts" lineNumbers
-import { chat } from "@tanstack/ai";
-import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
-import { createTanStackTools, toTanStackMessages } from "chat/ai/tanstack";
+Import `createTanStackTools` from `chat/ai/tanstack`. In the [handler above](#converting-history), replace the `chat()` call with this one:
 
-bot.onNewMention(async (thread) => {
-  const stream = chat({
-    adapter: vercelGatewayText("openai/gpt-6.3-astra"),
-    systemPrompts: ["You operate inside a chat workspace via Chat SDK tools."],
-    messages: await toTanStackMessages(await recentMessages(thread)),
-    tools: createTanStackTools({
-      chat: bot,
-      preset: "messenger",
-      requireApproval: false,
-    }),
-  });
-  await thread.post(stream);
+```typescript title="lib/bot.ts" lineNumbers
+const stream = chat({
+  abortController,
+  adapter: vercelGatewayText("openai/gpt-6-astra"),
+  systemPrompts: ["You operate inside a chat workspace via Chat SDK tools."],
+  messages: history,
+  tools: createTanStackTools({
+    chat: bot,
+    preset: "messenger",
+    requireApproval: false,
+  }),
 });
 ```
-
-`recentMessages` is the helper from [Converting history](#converting-history).
 
 ### Options
 
@@ -194,19 +192,9 @@ export const bot = new Chat({
 });
 ```
 
-Web messages are routed as direct messages, so handle them in `onDirectMessage`. The handler can be the same function your other platforms use:
+Web messages arrive as direct messages. Register the same [reply handler](#converting-history) for them:
 
 ```typescript title="lib/bot.ts" lineNumbers
-async function respond(thread: Thread) {
-  const stream = chat({
-    adapter: vercelGatewayText("openai/gpt-6.3-astra"),
-    systemPrompts: ["You are a helpful assistant."],
-    messages: await toTanStackMessages(await recentMessages(thread)),
-  });
-  await thread.post(stream);
-}
-
-bot.onNewMention(respond);
 bot.onDirectMessage(respond);
 ```
 
@@ -233,11 +221,11 @@ export default function ChatPage() {
 
 ### How the browser chat behaves
 
-- History: the adapter reads only the latest user message from the request, because the browser controls the rest of the `messages` array. Prior turns come from the state adapter, which the Web adapter writes to by default, so read them through `thread.messages` as shown in [Converting history](#converting-history).
+- History: the adapter reads only the latest user message from the request, because the browser controls the rest of the `messages` array. Prior turns come from the state adapter, which the Web adapter writes to by default, so read them through `bot.history.thread.list` as shown in [Converting history](#converting-history).
 - Replies: each `thread.post` call arrives in the browser as its own assistant message. Text from every model turn in the `chat()` tool loop streams into that message, and tool call events are not forwarded.
 - Tools: server tools, including `createTanStackTools`, run on the server inside `chat()`. TanStack AI client tools aren't supported, because the adapter never sends tool calls to the browser and rejects a request whose last message isn't from the user.
 - Reload: `reload()` resends the last user message, and the handler runs again. History keeps the earlier reply alongside the new one.
-- Stop: calling `stop()` ends the response, and the adapter stops reading the stream you posted.
+- Stop: calling `stop()` ends the response. If your server aborts `request.signal`, the [reply handler](#converting-history) forwards the cancellation to TanStack AI.
 - Errors: if the handler throws, the run ends with a `RUN_ERROR` event carrying the error message, which `useChat` exposes as `error`.
 
 ## Differences from the AI SDK helpers

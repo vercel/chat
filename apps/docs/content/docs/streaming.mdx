@@ -45,18 +45,22 @@ import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 
 bot.onNewMention(async (thread, message) => {
-  const abortController = new AbortController();
-  thread.signal.addEventListener("abort", () => abortController.abort(), {
-    once: true,
-  });
+  if (thread.signal.aborted) return;
 
-  const stream = chat({
-    adapter: vercelGatewayText("openai/gpt-6-astra"),
-    systemPrompts: ["You are a helpful assistant."],
-    messages: [{ role: "user", content: message.text }],
-    abortController,
-  });
-  await thread.post(stream);
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      systemPrompts: ["You are a helpful assistant."],
+      messages: [{ role: "user", content: message.text }],
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
 });
 ```
   </CodeBlockTab>
@@ -253,6 +257,7 @@ import { streamText } from "ai";
 import type { StreamChunk } from "chat";
 
 const result = streamText({
+  abortSignal: thread.signal,
   model: "openai/gpt-6-astra",
   prompt: message.text,
 });
@@ -392,7 +397,7 @@ Adapters that don't support PostableObject editing (e.g. WhatsApp) render the pl
 
 ## Streaming with conversation history
 
-Fetch up to 20 messages and convert them to the format your model expects. This example uses an adapter with a message history API. For adapters without one, use [`thread.messages`](/docs/ai/tanstack-ai#converting-history) to include cached history.
+Use [`bot.history.thread.list`](/docs/history#thread-history) to fetch up to 20 recent messages from the platform or the SDK cache. Use the incoming message if neither has history. For [direct messages](/docs/direct-messages), register the same handler with `bot.onDirectMessage`.
 
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">
@@ -403,13 +408,15 @@ Fetch up to 20 messages and convert them to the format your model expects. This 
 ```typescript title="lib/bot.ts" lineNumbers
 import { toAiMessages } from "chat/ai";
 
-bot.onSubscribedMessage(async (thread) => {
-  // Fetch recent messages for context
-  const result = await thread.adapter.fetchMessages(thread.id, { limit: 20 });
+bot.onSubscribedMessage(async (thread, message) => {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
 
-  const history = await toAiMessages(result.messages);
+  const history = await toAiMessages(messages.length ? messages : [message]);
 
-  const response = await agent.stream({ prompt: history });
+  const response = await agent.stream({
+    prompt: history,
+    abortSignal: thread.signal,
+  });
   await thread.post(response.fullStream);
 });
 ```
@@ -420,13 +427,24 @@ import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 import { toTanStackMessages } from "chat/ai/tanstack";
 
-bot.onSubscribedMessage(async (thread) => {
-  const result = await thread.adapter.fetchMessages(thread.id, { limit: 20 });
-  const stream = chat({
-    adapter: vercelGatewayText("openai/gpt-6-astra"),
-    messages: await toTanStackMessages(result.messages),
-  });
-  await thread.post(stream);
+bot.onSubscribedMessage(async (thread, message) => {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const history = await toTanStackMessages(messages.length ? messages : [message]);
+  if (thread.signal.aborted) return;
+
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      messages: history,
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
 });
 ```
   </CodeBlockTab>
