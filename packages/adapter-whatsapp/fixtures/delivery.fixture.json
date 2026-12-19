@@ -1,0 +1,70 @@
+{
+  "$schema": "../../integration-tests/src/fixtures/fixture.schema.json",
+  "cases": [
+    {
+      "name": "delivery-receipt",
+      "description": "A receipt must reach the status callback for the original message without dispatching an inbound message.",
+      "source": "synthetic",
+      "input": {
+        "contentType": "application/json",
+        "body": {
+          "object": "whatsapp_business_account",
+          "entry": [
+            {
+              "id": "987650001",
+              "changes": [
+                {
+                  "value": {
+                    "messaging_product": "whatsapp",
+                    "metadata": {
+                      "display_phone_number": "15550000000",
+                      "phone_number_id": "123456789"
+                    },
+                    "statuses": [
+                      {
+                        "id": "wamid.original",
+                        "status": "delivered",
+                        "timestamp": "1700000004",
+                        "recipient_id": "15551234567",
+                        "conversation": {
+                          "id": "CONVERSATION_ID",
+                          "origin": {
+                            "type": "utility"
+                          }
+                        },
+                        "pricing": {
+                          "billable": true,
+                          "pricing_model": "CBP",
+                          "category": "utility"
+                        }
+                      }
+                    ]
+                  },
+                  "field": "messages"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sdk": [
+          {
+            "name": "delivery without a messages array",
+            "response": {
+              "status": 200
+            },
+            "handlers": [
+              {
+                "name": "onStatus",
+                "id": "wamid.original",
+                "status": "delivered",
+                "phoneNumberId": "123456789"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

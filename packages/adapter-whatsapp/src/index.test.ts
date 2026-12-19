@@ -22,6 +22,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import delivery from "../fixtures/delivery.fixture.json";
 import events from "../fixtures/events.json";
 import {
   createWhatsAppAdapter,
@@ -781,7 +782,10 @@ function makeSignature(body: string, secret = "test-secret"): string {
 }
 
 function webhook(
-  payload: WhatsAppWebhookPayload | (typeof events)[keyof typeof events]
+  payload:
+    | WhatsAppWebhookPayload
+    | (typeof events)[keyof typeof events]
+    | (typeof delivery.cases)[number]["input"]["body"]
 ): Request {
   const body = JSON.stringify(payload);
   return new Request("https://example.com/webhook", {
@@ -1069,11 +1073,13 @@ describe("handleWebhook - POST signature verification", () => {
     expect(response.status).toBe(400);
   });
 
-  it("status update without messages array returns 200 without processing", async () => {
+  it.each(
+    delivery.cases
+  )("acknowledges $name without dispatching a message", async ({ input }) => {
     const adapter = createTestAdapter();
     const chat = createMockChatInstance();
     await adapter.initialize(chat);
-    const response = await adapter.handleWebhook(webhook(events.delivered));
+    const response = await adapter.handleWebhook(webhook(input.body));
     expect(response.status).toBe(200);
     expect(chat.processMessage).not.toHaveBeenCalled();
   });

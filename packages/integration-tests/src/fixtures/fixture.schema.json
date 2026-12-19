@@ -1,0 +1,377 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Adapter webhook regression cases",
+  "description": "Keep a sanitized request next to the behavior it proves. The adapter directory selects the runner. Use the parser for classification and the SDK for routing or state.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "cases"],
+  "properties": {
+    "$schema": {
+      "const": "../../integration-tests/src/fixtures/fixture.schema.json",
+      "description": "Relative path from the adapter's fixtures directory for editor validation."
+    },
+    "cases": {
+      "description": "Give each distinct regression a unique name. Reuse one input across SDK scenarios.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "description", "source", "input", "expected"],
+        "properties": {
+          "name": { "$ref": "#/definitions/name" },
+          "description": {
+            "type": "string",
+            "pattern": "\\S",
+            "description": "Explain the edge case and why the observed behavior matters.",
+            "examples": [
+              "A bot ID inside inline code must not trigger a mention."
+            ]
+          },
+          "source": {
+            "enum": ["captured", "documented", "synthetic"],
+            "description": "Use captured for sanitized traffic, documented for platform examples, or synthetic for constructed inputs."
+          },
+          "input": {
+            "description": "Preserve the original encoding. Omit secrets and signatures. The runner signs the request at delivery time.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["contentType", "body"],
+            "properties": {
+              "contentType": {
+                "enum": [
+                  "application/json",
+                  "application/x-www-form-urlencoded"
+                ],
+                "description": "Media type sent by the platform."
+              },
+              "body": {
+                "description": "Sanitized JSON object or raw form string. Keep platform fields, even those the SDK currently ignores.",
+                "examples": [
+                  "Body=Hello+bot&From=%2B15551234567&To=%2B15559876543"
+                ]
+              }
+            },
+            "if": {
+              "properties": { "contentType": { "const": "application/json" } }
+            },
+            "then": {
+              "properties": { "body": { "type": "object", "minProperties": 1 } }
+            },
+            "else": {
+              "properties": { "body": { "type": "string", "pattern": "\\S" } }
+            }
+          },
+          "expected": {
+            "description": "Specify parser, sdk, or both. Write literal expectations independently of the implementation.",
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "parser": {
+                "description": "Assert the parsed event kind and the fields that distinguish it from a plausible wrong result.",
+                "examples": [
+                  {
+                    "kind": "app_mention",
+                    "text": "New request",
+                    "isMention": true
+                  },
+                  { "kind": "text", "body": "Hello bot", "media": [] }
+                ],
+                "oneOf": [
+                  { "$ref": "#/definitions/mention" },
+                  { "$ref": "#/definitions/text" },
+                  { "$ref": "#/definitions/action" },
+                  { "$ref": "#/definitions/status" },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind"],
+                    "properties": {
+                      "kind": {
+                        "const": "unsupported",
+                        "description": "No supported content. The Twilio runner also verifies that supplying only the missing body produces a message."
+                      }
+                    }
+                  }
+                ]
+              },
+              "sdk": {
+                "description": "Each scenario starts with fresh state and delivers the same body through Chat.webhooks once.",
+                "type": "array",
+                "minItems": 1,
+                "items": { "$ref": "#/definitions/scenario" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "name": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "Stable test name, unique among siblings.",
+      "examples": ["inline-code", "subscribed"]
+    },
+    "mention": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "text", "isMention"],
+      "properties": {
+        "kind": {
+          "const": "app_mention",
+          "description": "Slack's event classification, independent of whether the bot was addressed."
+        },
+        "text": {
+          "type": "string",
+          "description": "Webhook text before formatting or mention substitution."
+        },
+        "isMention": {
+          "type": "boolean",
+          "description": "Whether the content actually addresses the configured bot."
+        }
+      }
+    },
+    "text": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "body"],
+      "properties": {
+        "kind": {
+          "const": "text",
+          "description": "Inbound Twilio message, including media and location messages."
+        },
+        "body": {
+          "type": "string",
+          "description": "Decoded text. Use an empty string for media without a caption."
+        },
+        "from": {
+          "type": "string",
+          "description": "Sender including any channel prefix."
+        },
+        "media": {
+          "type": "array",
+          "description": "All media in order. Use [] to assert no attachments.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url", "contentType"],
+            "properties": {
+              "url": {
+                "type": "string",
+                "description": "Sanitized attachment URL."
+              },
+              "contentType": {
+                "type": "string",
+                "description": "Attachment MIME type."
+              }
+            }
+          }
+        },
+        "channelMetadata": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "type": "string",
+              "description": "Channel type decoded from the form's JSON metadata."
+            }
+          }
+        },
+        "latitude": {
+          "type": "string",
+          "description": "Latitude as sent, without rounding."
+        },
+        "longitude": {
+          "type": "string",
+          "description": "Longitude as sent, without rounding."
+        },
+        "address": {
+          "type": "string",
+          "description": "Decoded location address."
+        },
+        "label": { "type": "string", "description": "Location label." }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "buttonPayload"],
+      "properties": {
+        "kind": {
+          "const": "action",
+          "description": "Twilio button tap rather than a text message."
+        },
+        "buttonPayload": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Decoded button callback data."
+        },
+        "buttonText": {
+          "type": "string",
+          "description": "Visible button label."
+        },
+        "from": {
+          "type": "string",
+          "description": "Sender including any channel prefix."
+        }
+      }
+    },
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "messageStatus"],
+      "properties": {
+        "kind": {
+          "const": "status",
+          "description": "Twilio delivery callback rather than an inbound message."
+        },
+        "messageStatus": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Delivery state selected by the parser."
+        },
+        "messageSid": {
+          "type": "string",
+          "description": "Original message identifier."
+        },
+        "channelPrefix": {
+          "type": "string",
+          "description": "Channel reported by the delivery callback."
+        },
+        "eventType": {
+          "type": "string",
+          "description": "Case-sensitive platform event type."
+        },
+        "from": {
+          "type": "string",
+          "description": "Sender including any channel prefix."
+        }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "response", "handlers"],
+      "properties": {
+        "name": { "$ref": "#/definitions/name" },
+        "given": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["subscribedThreadId"],
+          "description": "Omit for an empty state store.",
+          "properties": {
+            "subscribedThreadId": {
+              "type": "string",
+              "pattern": "\\S",
+              "description": "Subscribe to this exact thread before delivering the Slack event.",
+              "examples": ["slack:C123:1234567890.123456"]
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "description": "Webhook acknowledgement, separate from background work.",
+          "properties": {
+            "status": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599,
+              "description": "HTTP response status.",
+              "examples": [200]
+            }
+          }
+        },
+        "handlers": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Exhaustive ordered callbacks, including duplicates. A 200 with no evidence of processing cannot pass.",
+          "items": {
+            "oneOf": [
+              { "$ref": "#/definitions/messageHandler" },
+              { "$ref": "#/definitions/statusHandler" }
+            ]
+          }
+        }
+      }
+    },
+    "messageHandler": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "threadId", "message"],
+      "properties": {
+        "name": {
+          "enum": ["onNewMessage", "onNewMention", "onSubscribedMessage"],
+          "description": "Slack message route. The harness registers all three, including a catch-all message handler."
+        },
+        "threadId": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Exact SDK thread that receives the event."
+        },
+        "message": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "description": "Check only the normalized fields relevant to this regression.",
+          "properties": {
+            "id": { "type": "string", "description": "SDK message ID." },
+            "text": {
+              "type": "string",
+              "description": "Normalized message text."
+            },
+            "isMention": {
+              "type": "boolean",
+              "description": "Mention flag received by the handler, even in a subscribed thread."
+            },
+            "author": {
+              "type": "object",
+              "required": ["userId"],
+              "additionalProperties": false,
+              "description": "Sender after normalization.",
+              "properties": {
+                "userId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Platform user ID."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "statusHandler": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "id", "status", "phoneNumberId"],
+      "properties": {
+        "name": {
+          "const": "onStatus",
+          "description": "WhatsApp delivery callback. No message handler should run for a receipt alone."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ID of the outbound message."
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Reported delivery state.",
+          "examples": ["delivered"]
+        },
+        "phoneNumberId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Phone number ID from webhook metadata, not adapter configuration."
+        }
+      }
+    }
+  }
+}

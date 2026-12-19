@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import webhookBodies from "../../fixtures/webhook-bodies.json";
+import webhookBodies from "../../fixtures/webhook-bodies.fixture.json";
 import {
   parseTwilioWebhookBody,
   readTwilioWebhook,
@@ -126,126 +126,9 @@ describe("Twilio webhook verification", () => {
 });
 
 describe("Twilio webhook fixtures", () => {
-  const samples = new Map(Object.entries(webhookBodies));
-  const expectations = new Map<string, Record<string, unknown>>([
-    ["SMS inbound text", { body: "Hello bot", kind: "text", media: [] }],
-    [
-      "RCS inbound text with ChannelMetadata",
-      {
-        body: "Hello from RCS",
-        channelMetadata: { type: "rcs" },
-        kind: "text",
-      },
-    ],
-    [
-      "RCS button tap (ButtonPayload)",
-      {
-        buttonPayload: 'chat:{"a":"approve","v":"prod"}',
-        buttonText: "Approve",
-        kind: "action",
-      },
-    ],
-    [
-      "RCS location share",
-      {
-        body: "",
-        kind: "text",
-        latitude: "37.4220936",
-        longitude: "-122.0840897",
-      },
-    ],
-    [
-      "Status callback with ChannelPrefix=rcs",
-      { channelPrefix: "rcs", kind: "status", messageStatus: "delivered" },
-    ],
-    [
-      "Status callback with EventType=READ",
-      { eventType: "READ", kind: "status", messageStatus: "read" },
-    ],
-    [
-      "MMS inbound with media",
-      {
-        body: "Check this photo",
-        kind: "text",
-        media: [
-          {
-            contentType: "image/jpeg",
-            url: "https://api.twilio.com/2010-04-01/Accounts/AC000000000000000000000000000/Messages/SM66666666666666666666666666666/Media/ME00000000000000000000000000000",
-          },
-        ],
-      },
-    ],
-    [
-      "SMS inbound text with SmsStatus=received",
-      { body: "Hello bot", from: "+15551234567", kind: "text", media: [] },
-    ],
-    [
-      "MMS inbound with media and no caption",
-      {
-        body: "",
-        from: "+15551234567",
-        kind: "text",
-        media: [
-          {
-            contentType: "image/jpeg",
-            url: "https://api.twilio.com/2010-04-01/Accounts/AC000000000000000000000000000/Messages/MM88888888888888888888888888888/Media/ME11111111111111111111111111111",
-          },
-        ],
-      },
-    ],
-    [
-      "WhatsApp location share",
-      {
-        address: "500 Castro St, Mountain View, CA",
-        body: "",
-        from: "whatsapp:+15551234567",
-        kind: "text",
-        label: "Cafe",
-        latitude: "37.3893889",
-        longitude: "-122.0832101",
-      },
-    ],
-    [
-      "WhatsApp quick-reply button tap",
-      {
-        buttonPayload: 'chat:{"a":"approve","v":"prod"}',
-        buttonText: "Approve",
-        from: "whatsapp:+15551234567",
-        kind: "action",
-      },
-    ],
-    ["WhatsApp inbound without supported content", { kind: "unsupported" }],
-    [
-      "Status callback with MessageStatus and SmsStatus",
-      {
-        from: "+15559876543",
-        kind: "status",
-        messageSid: "SMddddddddddddddddddddddddddddd",
-        messageStatus: "delivered",
-      },
-    ],
-    [
-      "WhatsApp status callback with MessageStatus=read",
-      { channelPrefix: "whatsapp", kind: "status", messageStatus: "read" },
-    ],
-  ]);
-
-  // Fail if a body has no expectation or an expectation has no body.
-  it.each([
-    ...new Set([...samples.keys(), ...expectations.keys()]),
-  ])("parses %s", (name) => {
-    const sample = samples.get(name);
-    const expected = expectations.get(name);
-    if (!sample) {
-      throw new Error(`No webhook body for "${name}"`);
-    }
-    if (!expected) {
-      throw new Error(`No expected payload for the sample "${name}"`);
-    }
-
-    expect(parseTwilioWebhookBody(new URLSearchParams(sample))).toMatchObject(
-      expected
-    );
+  it.each(webhookBodies.cases)("parses $name", ({ input, expected }) => {
+    const payload = parseTwilioWebhookBody(new URLSearchParams(input.body));
+    expect(payload).toMatchObject(expected.parser);
   });
 });
 
