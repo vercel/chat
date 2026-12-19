@@ -181,6 +181,169 @@ await requestApproval(thread, {
 
 Set `approvers` for anything consequential.
 
+## Approving AI tool calls
+
+Ask a reviewer before letting a model subscribe the bot to every message in a thread. The [`subscribeThread` tool](/docs/ai/ai-sdk-tools#approval-control) defaults to `needsApproval: true`, so you can show the proposed call in a card before it runs.
+
+Complete the [workflow setup](#setup), [install your AI framework](/docs/ai), and [configure AI Gateway](/docs/ai/tanstack-ai#install). Export your bot from `lib/bot.ts` and call `bot.registerSingleton()` there. Run `await bot.initialize()` at startup in each step worker, including workers that never handle webhooks.
+
+Replace `U_ALICE` with a trusted reviewer's platform ID. In your mention handler, call `await start(reviewSubscription, [thread, message.text])`.
+
+```typescript title="workflows/subscribe.ts" lineNumbers
+import type { Thread } from "chat";
+import { requestApproval } from "chat/workflow";
+import { propose, resume } from "./steps";
+
+export async function reviewSubscription(thread: Thread, prompt: string) {
+  "use workflow";
+
+  const pending = await propose(thread.id, prompt);
+  if (!pending || pending.threadId !== thread.id) return;
+
+  const { approved, timedOut } = await requestApproval(thread, {
+    title: "Subscribe to future messages in this thread?",
+    fields: { Tool: "subscribeThread", threadId: pending.threadId },
+    approvers: ["U_ALICE"],
+    timeout: "10m",
+  });
+  if (timedOut) return;
+  return resume(pending, approved);
+}
+```
+
+Wait for approval in the workflow. Run the model and tools in steps, and keep the original messages and request ID on the server. This example skips batches and requests for other threads, so each card authorizes at most one call in the current thread.
+
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
+AI SDK 7.1 returns a `tool-approval-request`. Append the response messages and a `tool-approval-response` with the matching `approvalId`.
+
+```typescript title="workflows/steps.ts" lineNumbers
+import { generateText, type ModelMessage } from "ai";
+import { subscribeThread } from "chat/ai";
+import { bot } from "../lib/bot";
+
+function options(scope: string) {
+  const tool = subscribeThread(bot, { scope, strictScope: true });
+  return { model: "openai/gpt-6-astra", tools: { subscribeThread: tool } };
+}
+
+export async function propose(threadId: string, prompt: string) {
+  "use step";
+  const messages: ModelMessage[] = [
+    { role: "user", content: `Thread: ${threadId}\n${prompt}` },
+  ];
+  const result = await generateText({ ...options(threadId), messages });
+  const [request, ...rest] = result.content.filter(
+    (part) => part.type === "tool-approval-request"
+  );
+  if (!request || rest.length || request.toolCall.dynamic) return;
+  messages.push(...result.responseMessages);
+  return {
+    threadId: request.toolCall.input.threadId,
+    approvalId: request.approvalId,
+    messages,
+  };
+}
+
+type Pending = NonNullable<Awaited<ReturnType<typeof propose>>>;
+
+export async function resume(pending: Pending, approved: boolean) {
+  "use step";
+  const { threadId, approvalId, messages } = pending;
+  const result = await generateText({
+    ...options(threadId),
+    activeTools: [],
+    messages: [
+      ...messages,
+      {
+        role: "tool",
+        content: [{ type: "tool-approval-response", approvalId, approved }],
+      },
+    ],
+  });
+  return result.text;
+}
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+TanStack AI 1.15 ends the stream with a `tool-approval` interrupt. Use `StreamProcessor` to keep the message snapshot. Pass the interrupted run ID as `parentRunId` and the decision in `resume`.
+
+```typescript title="workflows/steps.ts" lineNumbers
+import { chat, readInterruptBinding, StreamProcessor } from "@tanstack/ai";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+import { createTanStackTools } from "chat/ai/tanstack";
+import { z } from "zod";
+import { bot } from "../lib/bot";
+
+function options(threadId: string) {
+  const tools = createTanStackTools({
+    chat: bot,
+    scope: threadId,
+    strictScope: true,
+  }).filter((tool) => tool.name === "subscribeThread");
+  return { adapter: vercelGatewayText("openai/gpt-6-astra"), threadId, tools };
+}
+
+export async function propose(threadId: string, prompt: string) {
+  "use step";
+  const processor = new StreamProcessor();
+  const stream = chat({
+    ...options(threadId),
+    messages: [{ role: "user", content: `Thread: ${threadId}\n${prompt}` }],
+  });
+  for await (const chunk of stream) {
+    if (chunk.type === "RUN_ERROR") throw new Error(chunk.message);
+    processor.processChunk(chunk);
+    if (chunk.type !== "RUN_FINISHED" || chunk.outcome?.type !== "interrupt") {
+      continue;
+    }
+    const [first, ...rest] = chunk.outcome.interrupts;
+    if (!first || rest.length) return;
+    const binding = readInterruptBinding(first);
+    if (binding?.kind !== "tool-approval" || binding.toolName !== "subscribeThread") {
+      return;
+    }
+    const args = z.object({ threadId: z.string() }).parse(binding.originalArgs);
+    return {
+      threadId: args.threadId,
+      interruptId: binding.interruptId,
+      parentRunId: binding.interruptedRunId,
+      messages: processor.toModelMessages(),
+    };
+  }
+}
+
+type Pending = NonNullable<Awaited<ReturnType<typeof propose>>>;
+
+export async function resume(pending: Pending, approved: boolean) {
+  "use step";
+  const { threadId, parentRunId, interruptId, messages } = pending;
+  const result = await chat({
+    ...options(threadId),
+    stream: false,
+    messages,
+    parentRunId,
+    resume: [{ interruptId, status: "resolved", payload: approved }],
+    middleware: [
+      {
+        onConfig({ phase }) {
+          if (phase === "beforeModel") return { tools: [] };
+        },
+      },
+    ],
+  });
+  return result.text;
+}
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+Both **Approve** and **Deny** resume the model, but only **Approve** runs `subscribeThread`. The final model call has no tools, so it can't request another subscription. On timeout, the workflow stops without resuming the model.
+
 ## Card builders
 
 The card builders are exported for cases the wrapper doesn't cover, such as posting an approval card whose buttons target a webhook you manage yourself:

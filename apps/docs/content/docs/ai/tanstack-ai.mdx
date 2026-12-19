@@ -48,14 +48,17 @@ import { toTanStackMessages } from "chat/ai/tanstack";
 
 async function respond(thread: Thread, message: Message) {
   const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
-  const history = await toTanStackMessages(messages.length ? messages : [message]);
-  if (thread.signal.aborted) return;
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toTanStackMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
 
   const abortController = new AbortController();
   const stop = () => abortController.abort(thread.signal.reason);
   thread.signal.addEventListener("abort", stop, { once: true });
   try {
     const stream = chat({
+      threadId: thread.id,
       abortController,
       adapter: vercelGatewayText("openai/gpt-6-astra"),
       systemPrompts: ["You are a helpful assistant in a team chat workspace."],
@@ -72,9 +75,13 @@ bot.onNewMention(respond);
 
 [`bot.history.thread.list`](/docs/history#thread-history) reads from the platform or, for adapters that persist history, the SDK cache. Calling `thread.adapter.fetchMessages` directly skips that fallback, so with the Web adapter it always returns an empty list.
 
+TanStack AI 1.15 requires a `threadId` for each `chat()` call. The example uses the Chat SDK thread ID. If you [enable tracing](/docs/observability/tanstack-ai), consider using an opaque ID instead.
+
 TanStack AI accepts an `AbortController`. Check [`thread.signal`](/docs/api/thread#signal) after loading history in case the user stopped the turn while you were waiting. Keep the listener attached until `thread.post()` finishes consuming the stream.
 
 ### What gets converted
+
+To process an upload without sending the rest of the conversation, see [Analyze attachments with AI](/docs/files#analyze-attachments-with-ai).
 
 - Roles: messages authored by the bot (`author.isMe === true`) become `assistant`, and everything else becomes `user`. Messages are sorted oldest first by `metadata.dateSent`.
 - Text: `message.text` becomes string `content`. With `includeNames: true`, user messages are prefixed with `[username]: `.
@@ -108,6 +115,7 @@ Import `createTanStackTools` from `chat/ai/tanstack`. In the [handler above](#co
 
 ```typescript title="lib/bot.ts" lineNumbers
 const stream = chat({
+  threadId: thread.id,
   abortController,
   adapter: vercelGatewayText("openai/gpt-6-astra"),
   systemPrompts: ["You operate inside a chat workspace via Chat SDK tools."],
@@ -148,16 +156,14 @@ The `reader`, `messenger`, and `moderator` presets select the same tools as they
 
 ### Approval
 
-Write tools and `getUser` default to `needsApproval: true`, matching `createChatTools`. In TanStack AI, that flag stops the run: when the model calls an approval-gated tool, `chat()` ends with a `tool-approval` interrupt instead of executing it. To continue, you call `chat()` again with the message history plus a `resume` array that carries the decision and the `parentRunId` of the paused run, as described in [TanStack's tool approval docs](https://tanstack.com/ai/latest/docs/interrupts/tool-approval).
+Write tools and `getUser` default to `needsApproval: true`, matching `createChatTools`. In TanStack AI, that flag stops the run: when the model calls an approval-gated tool, `chat()` ends with a `tool-approval` interrupt instead of executing it. To continue, you call `chat()` again with the message history plus a `resume` array that carries the decision and the `parentRunId` of the paused run, as described in [TanStack's tool approval docs](https://tanstack.com/ai/latest/docs/tools/tool-approval).
 
 <Callout type="warn">
   When you post the stream straight to a thread, nothing collects that
   decision, so an approval-gated tool call ends the run without the tool
   running. This applies to the Web adapter too, because it doesn't forward
-  tool events to the browser. Unless you implement the resume flow yourself,
-  pass `requireApproval: false` and limit risky tools another way, such as a
-  smaller preset, a tighter `scope`, or an approval step before you call
-  `chat()`.
+  tool events to the browser. To collect the decision in chat, [post an
+  approval card and resume the run](/docs/approvals#approving-ai-tool-calls).
 </Callout>
 
 ### Scope
@@ -234,9 +240,9 @@ export default function ChatPage() {
 |---|---|---|
 | Tools return type | Object keyed by tool name, spread into `tools` | Array of tool objects, passed as `tools` |
 | Tool overrides | The `ToolOverrides` keys: `description`, `title`, `needsApproval`, `metadata`, `providerOptions`, `strict`, `inputExamples`, `toModelOutput`, and the `onInput*` hooks | `description`, `needsApproval`, `metadata`, and `lazy` only |
-| Text file attachments | `file` parts with base64 data | Inlined into the message text as `[File: name (mime)]` blocks |
+| Text file attachments | `file` parts with `data` and `mediaType` | Inlined into the message text as `[File: name (mime)]` blocks |
 | Image attachments | `file` parts with `data` and `mediaType` | `image` parts with `source: { type: "data", value, mimeType }` |
-| System prompt | A `system` message or the call's `system` option | `chat({ systemPrompts })` only, because there is no system role |
+| System prompt | The `instructions` option in AI SDK 7 | `chat({ systemPrompts })` only, because there is no system role |
 | zod requirement | Any version the AI SDK accepts | 4.2 or newer for `createTanStackTools` |
 | Approval flow | The AI SDK surfaces an approval request your app confirms | `chat()` pauses with an interrupt you resume with `resume` and `parentRunId` |
 | Web adapter protocol | `"ai-sdk"` (default), for AI SDK `useChat` | `"ag-ui"`, for TanStack AI `useChat` |

@@ -21,6 +21,7 @@ Choose an integration based on what you want to observe and where you already co
 | [Langfuse](/docs/observability/langfuse) | Model generation and message delivery in one trace. | Find the model call and post under the same handler. |
 | [PostHog](/docs/observability/posthog) | Traces and metrics sent over OTLP, plus optional structured logs. | Find `chat.webhook.count` and `chat.handler.duration` in **Metrics**. |
 | [Sentry](/docs/observability/sentry) | A captured exception linked to the handler that failed. | Follow the test error to `chat.onDirectMessage`. |
+| [TanStack AI](/docs/observability/tanstack-ai) | Model and tool spans from TanStack AI alongside Chat SDK delivery. | Find the model call and the outgoing post in the same trace. |
 | [Vercel Observability](/docs/observability/vercel) | Chat SDK spans alongside a deployed function's request and runtime logs. | Open **Traces → Spans** and search for `span.name:chat.webhook`. |
 
 ## Combine integrations

@@ -40,7 +40,10 @@ import { toAiMessages } from "chat/ai";
 
 bot.onSubscribedMessage(async (thread, message) => {
   const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
-  const history = await toAiMessages(messages.length ? messages : [message]);
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toAiMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
   const response = await agent.stream({
     prompt: history,
     abortSignal: thread.signal,
@@ -57,14 +60,17 @@ import { toTanStackMessages } from "chat/ai/tanstack";
 
 bot.onSubscribedMessage(async (thread, message) => {
   const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
-  const history = await toTanStackMessages(messages.length ? messages : [message]);
-  if (thread.signal.aborted) return;
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toTanStackMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
 
   const abortController = new AbortController();
   const stop = () => abortController.abort(thread.signal.reason);
   thread.signal.addEventListener("abort", stop, { once: true });
   try {
     const stream = chat({
+      threadId: thread.id,
       abortController,
       adapter: vercelGatewayText("openai/gpt-6-astra"),
       messages: history,
@@ -231,6 +237,8 @@ const history = await toAiMessages(messages, {
 ```
 
 ## Supported attachment types
+
+For a handler that summarizes an upload and replies when it can't read a file, see [Analyze attachments with AI](/docs/files#analyze-attachments-with-ai).
 
 | Type | MIME types | Included as |
 |------|-----------|-------------|

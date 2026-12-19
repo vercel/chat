@@ -4,6 +4,7 @@
   "pages": [
     "vercel",
     "ai-sdk",
+    "tanstack-ai",
     "evlog",
     "posthog",
     "sentry",
