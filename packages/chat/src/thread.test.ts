@@ -251,6 +251,50 @@ describe("ThreadImpl", () => {
       }
     }
 
+    it.each([
+      "native",
+      "fallback",
+    ])("caches the complete reply when cancellation arrives during final %s delivery", async (mode) => {
+      const controller = new AbortController();
+      const history = new ThreadHistoryCache(mockState);
+      const target = new ThreadImpl({
+        id: thread.id,
+        adapter: mockAdapter,
+        channelId: "C123",
+        stateAdapter: mockState,
+        threadHistory: history,
+        signal: controller.signal,
+      });
+      if (mode === "native") {
+        mockAdapter.stream = async (threadId, stream) => {
+          let text = "";
+          for await (const chunk of stream) {
+            text += chunk;
+          }
+          controller.abort();
+          return mockAdapter.postMessage(threadId, { markdown: text });
+        };
+      } else {
+        mockAdapter.stream = undefined;
+        vi.mocked(mockAdapter.editMessage).mockImplementation(
+          async (threadId, id) => {
+            controller.abort();
+            return { id, threadId, raw: {} };
+          }
+        );
+      }
+
+      await target.post(createTextStream(["Hello", " world"]));
+      expect(controller.signal.aborted).toBe(true);
+      const delivery =
+        mode === "native" ? mockAdapter.postMessage : mockAdapter.editMessage;
+      expect(vi.mocked(delivery).mock.calls.at(-1)?.at(-1)).toEqual({
+        markdown: "Hello world",
+      });
+      const cached = await history.getMessages(thread.id);
+      expect(cached.map((message) => message.text)).toEqual(["Hello world"]);
+    });
+
     it("should use adapter native streaming when available", async () => {
       const mockStream = vi.fn().mockResolvedValue({
         id: "msg-stream",
