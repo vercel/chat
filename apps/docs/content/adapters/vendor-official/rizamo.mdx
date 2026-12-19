@@ -1,0 +1,219 @@
+---
+title: Rizamo
+description: Comments on Instagram, Facebook, TikTok, Threads, LinkedIn, YouTube, and Bluesky, private messages on Instagram, Facebook, and Bluesky, and Google Business Profile reviews, for the accounts connected to Rizamo.
+packageName: "@rizamo/chat-sdk-adapter"
+slug: rizamo
+type: platform
+tagline: Answer comments, messages, and Google Business Profile reviews on the social accounts connected to Rizamo, with one API key and one webhook instead of a developer app on each network.
+community: true
+vendorOfficial: true
+author: Rizamo
+mdxBody: true
+---
+
+## Create a new bot
+
+Scaffold a Next.js bot with the Rizamo adapter using [`create-chat-sdk`](/docs/create-chat-sdk):
+
+<CreateChatSdk adapters="rizamo memory" />
+
+The generated app uses the [Memory state adapter](/adapters/official/memory) for local development. To add the adapter to an existing app, start at [Install](#install).
+
+## Install
+
+<PackageInstall package="@rizamo/chat-sdk-adapter chat @chat-adapter/state-memory" />
+
+## Quick start
+
+```typescript title="lib/bot.ts" lineNumbers
+import { Chat } from "chat";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { createRizamoAdapter } from "@rizamo/chat-sdk-adapter";
+
+export const bot = new Chat({
+  userName: "cafe-bot",
+  adapters: {
+    rizamo: createRizamoAdapter(),
+  },
+  state: createMemoryState(),
+});
+
+// A new comment thread or review
+bot.onNewMention(async (thread, message) => {
+  await thread.post(`Thanks, ${message.author.fullName}!`);
+});
+
+// An Instagram, Facebook, or Bluesky message
+bot.onDirectMessage(async (thread) => {
+  await thread.post("Thanks for your message. We answer within the hour.");
+});
+```
+
+`createRizamoAdapter()` reads `RIZAMO_API_KEY` and `RIZAMO_WEBHOOK_SECRET`. The memory state adapter keeps subscriptions and locks in process memory, which suits local development. Use [Redis](/adapters/official/redis) or [PostgreSQL](/adapters/official/postgres) in production.
+
+Then create the webhook route:
+
+```typescript title="app/api/webhooks/rizamo/route.ts" lineNumbers
+import { after } from "next/server";
+import { bot } from "@/lib/bot";
+
+export async function POST(request: Request): Promise<Response> {
+  return bot.webhooks.rizamo(request, {
+    waitUntil: (task) => after(() => task),
+  });
+}
+```
+
+## Platform setup
+
+The social accounts connect in Rizamo, so the bot needs no Meta, TikTok, LinkedIn, or Google developer app of its own.
+
+1. In Rizamo, open **Developers** and create an API key with the `inbox:read` and `inbox:write` scopes. Add `accounts:read` if the bot calls `fetchChannelInfo`, and `posts:read` if it reads `message.subject`. Set the key as `RIZAMO_API_KEY`.
+2. Open the **Webhooks** tab and add an endpoint at your deployed `/api/webhooks/rizamo` route. Subscribe to `comment.received` and `message.received`. Both starter bots automatically post a public reply to each new Google review they receive. Before adding `review.received` and `review.updated`, route reviews to a person for approval or obtain the business's [specific, express consent to automated replies](https://developers.google.com/my-business/content/policies?hl=en).
+3. Copy the endpoint's signing secret (`whsec_...`) into `RIZAMO_WEBHOOK_SECRET`.
+
+An endpoint created through the API with an API key receives these events only if that key has `inbox:read`. See [Rizamo webhooks](https://docs.rizamo.com/webhooks).
+
+## Configuration
+
+<TypeTable
+  type={{
+    apiKey: {
+      type: "string | (() => string | Promise<string>)",
+      description: "API key with `inbox:read` and `inbox:write`. A function is called again on every request, so the key can rotate without a restart. Falls back to `RIZAMO_API_KEY`.",
+    },
+    webhookSecret: {
+      type: "string | (() => string | Promise<string>)",
+      description: "Signing secret of the webhook endpoint (`whsec_...`). A function is called again on every delivery. Falls back to `RIZAMO_WEBHOOK_SECRET`.",
+    },
+    baseUrl: {
+      type: "string",
+      description: "API base URL. Falls back to `RIZAMO_BASE_URL`, then `https://api.rizamo.com/v1`.",
+    },
+    client: {
+      type: "RizamoClient",
+      description: "Your own client from the `rizamo` SDK. Takes the place of `apiKey` and `baseUrl`.",
+    },
+    userName: {
+      type: "string",
+      description: "The bot's name in Chat SDK. Replies always go out as the connected account. Defaults to `rizamo`.",
+    },
+    onEvent: {
+      type: "(event: RizamoEvent) => void | Promise<void>",
+      description: "Called with every verified webhook event, including the ones the adapter doesn't route, such as `message.sent` or Google's decision on a review reply.",
+    },
+  }}
+/>
+
+### Environment variables
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `RIZAMO_API_KEY` | Yes, unless `apiKey` or `client` is passed | API key with `inbox:read` and `inbox:write` |
+| `RIZAMO_WEBHOOK_SECRET` | Yes, unless `webhookSecret` is passed | Signing secret of the webhook endpoint |
+| `RIZAMO_BASE_URL` | No | API base URL, `https://api.rizamo.com/v1` by default |
+
+## Webhooks
+
+The adapter verifies each delivery against `webhookSecret` on the raw body, following [Standard Webhooks](https://www.standardwebhooks.com), and refuses deliveries older than 5 minutes. A delivery that fails verification gets a `401`. Without a secret, the adapter refuses every delivery.
+
+Every comment, message, and review in Rizamo's inbox is addressed to the account, so the adapter marks each one as a mention:
+
+- `onDirectMessage` receives Instagram, Facebook, and Bluesky messages.
+- `onNewMention` receives comments and reviews in unsubscribed threads. It also receives DMs in unsubscribed threads when no `onDirectMessage` handler is set.
+- `onSubscribedMessage` receives follow-ups in subscribed threads, including DMs when no `onDirectMessage` handler is set.
+- `onMessageUpdated` receives `review.updated` when the reviewer changed the text or the stars.
+
+A reply under someone else's comment also arrives as a mention, with `message.raw.event.data.reply` set to `true`. A review's stars are in `message.raw.event.data.rating`.
+
+## Replies
+
+Replies are plain text. The adapter flattens Markdown, keeps link addresses, renders cards and link buttons as text, and rejects files. It buffers streamed replies and sends them once. Every reply must fit within 2,000 UTF-16 code units (`text.length` in JavaScript) **and** the applicable limits below. The adapter checks text length locally. Rizamo enforces reply windows and quotas.
+
+| Thread | Replies |
+| --- | --- |
+| Instagram and Facebook comments | Up to 2,000 characters |
+| TikTok comments | Up to 1,200 characters |
+| Threads comments | Up to 500 characters, with an emoji counted as its UTF-8 bytes |
+| LinkedIn comments (Pages) | Up to 1,248 characters |
+| YouTube comments | Up to 2,000 characters, under the thread's first comment, 50 per channel per day |
+| Bluesky comments | Up to 300 characters as people see them |
+| Instagram and Facebook messages | Within 24 hours of the person's last message |
+| Bluesky messages | Up to 1,000 characters as people see them, at any time |
+| Google Business Profile reviews | Up to 4,096 bytes. Replying again replaces the reply, and Google reviews it |
+
+Threads, LinkedIn, and YouTube replies go out in the background: `thread.post` returns while the reply is on its way, with `raw.message.delivery` set to `sending`.
+
+## Moderation
+
+The adapter exposes Rizamo's inbox actions by Chat SDK thread ID:
+
+```typescript title="lib/bot.ts"
+const rizamo = bot.getAdapter("rizamo");
+
+// Instagram, Facebook, TikTok, Threads, and Bluesky
+export async function hideComment(threadId: string, messageId: string) {
+  await rizamo.hideComment(threadId, messageId);
+}
+
+// Facebook and LinkedIn Pages
+export async function likeComment(threadId: string, messageId: string) {
+  await rizamo.likeComment(threadId, messageId);
+}
+
+export async function markDone(threadId: string) {
+  await rizamo.updateThread(threadId, { status: "done" });
+}
+
+// Only call rizamo.deleteMessage(threadId, messageId) after confirmation.
+// Deleting a comment also deletes its replies and can't be undone.
+```
+
+`rizamo.client` is a client from the [`rizamo`](https://www.npmjs.com/package/rizamo) SDK for the rest of the API, such as listing open threads:
+
+```typescript title="lib/bot.ts"
+const { data } = await rizamo.client.inbox.list({ status: "open" });
+const open = data.map((t) => bot.thread(rizamo.threadIdFor(t)));
+```
+
+## Error handling
+
+The adapter maps Rizamo API errors to the classes below. Check the error class rather than matching the message text. For example, `ResourceNotFoundError` identifies the missing resource, and `AdapterRateLimitError` includes `retryAfter` when available.
+
+| HTTP status | Error class |
+| --- | --- |
+| 400 | `ValidationError` |
+| 401 | `AuthenticationError` |
+| 403 | `PermissionError`, such as a missing scope |
+| 404 | `ResourceNotFoundError` |
+| 409, 422 | `RizamoApiError`, with Rizamo's `code`, such as a message past its 24 hours |
+| 429 | `AdapterRateLimitError`, with `retryAfter` |
+| 5xx | `NetworkError` |
+
+## Thread IDs
+
+Thread IDs take the form `rizamo:{accountId}:{network}:{kind}:{threadId}`, for example `rizamo:acc_01j...:instagram:comment:thr_01j...`. The channel is the connected account, `rizamo:{accountId}`.
+
+| `kind` | Thread |
+| --- | --- |
+| `comment` | A comment and the replies under it |
+| `dm` | Private messages with one person (`thread.isDM`) |
+| `review` | A Google Business Profile review, whose reply is the business's one reply |
+
+## Limitations
+
+- Comments and messages can't be edited once sent. `editMessage` works only on a review's reply, by replying again.
+- Messages can't be deleted.
+- Rizamo has no typing indicator, so `startTyping` does nothing.
+- Instagram and Facebook messages need the account connected through its Facebook Page. An Instagram account connected with Instagram's own login has no messages.
+- On Threads, replies to the account arrive only for Threads testers until Meta approves Rizamo's access.
+
+## Feature support
+
+<FeatureSupport />
+
+## Resources
+
+- [Rizamo's Chat SDK guide](https://docs.rizamo.com/frameworks/chat-sdk)
+- [Rizamo webhooks](https://docs.rizamo.com/webhooks)
+- [Adapter source](https://github.com/rizamohq/rizamo-chat-sdk-adapter)
