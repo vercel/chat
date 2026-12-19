@@ -11,6 +11,8 @@ export const frameworkOptions = [
 
 export type Framework = (typeof frameworkOptions)[number]["value"];
 
+export type AiProvider = "ai-sdk" | "tanstack";
+
 /**
  * Package managers supported by generated install commands.
  */
@@ -34,6 +36,10 @@ export interface AdapterSelection {
  * Configuration needed to create a project on disk.
  */
 export interface ProjectConfig extends AdapterSelection {
+  /**
+   * AI library for generated replies. Omit to keep the default bot handlers.
+   */
+  ai?: AiProvider;
   /**
    * Optional package description.
    */

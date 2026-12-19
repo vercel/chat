@@ -6,12 +6,28 @@ import {
 } from "../catalog/index.js";
 import { isPackageManager } from "../prompts/validate.js";
 import {
+  type AiProvider,
   type Framework,
   frameworkOptions,
   type PackageManager,
 } from "../types.js";
 import { determineAgent } from "./agent.js";
 import { runCli } from "./run.js";
+
+const parseAiProvider = (value: string): AiProvider => {
+  switch (value) {
+    case "ai-sdk":
+    case "aisdk":
+      return "ai-sdk";
+    case "tanstack":
+    case "tanstack-ai":
+      return "tanstack";
+    default:
+      throw new InvalidArgumentError(
+        "Choose ai-sdk or tanstack. Put the project name first: create-chat-sdk my-bot --ai."
+      );
+  }
+};
 
 const parsePackageManager = (value: string): PackageManager => {
   if (isPackageManager(value)) {
@@ -80,6 +96,14 @@ export function createProgram(): Command {
         "list vendor-official adapters in the interactive prompt"
       ).conflicts(["adapter", "yes"])
     )
+    .addOption(
+      new Option(
+        "--ai [provider]",
+        "stream replies with ai-sdk (alias: aisdk) or tanstack (alias: tanstack-ai)"
+      )
+        .preset("ai-sdk")
+        .argParser(parseAiProvider)
+    )
     .option(
       "--connect",
       `authenticate ${connectAdapterNames} with Vercel Connect`
@@ -107,6 +131,8 @@ export function createProgram(): Command {
         "",
         "Examples:",
         "  $ create-chat-sdk my-bot",
+        "  $ create-chat-sdk my-bot --ai --adapter slack -y",
+        "  $ create-chat-sdk web-bot --ai tanstack --adapter web -y",
         "  $ create-chat-sdk my-bot -d 'My awesome bot' --adapter slack teams redis",
         "  $ create-chat-sdk --adapter discord telegram postgres",
         "",
@@ -117,6 +143,7 @@ export function createProgram(): Command {
         name: string | undefined,
         opts: {
           adapter?: string[];
+          ai?: AiProvider;
           connect?: boolean;
           description?: string;
           force?: boolean;
@@ -139,6 +166,7 @@ export function createProgram(): Command {
           ? agentResult.agent.name
           : undefined;
         await runCli({
+          ai: opts.ai,
           connect: opts.connect === true,
           description: opts.description,
           detectedAgent,

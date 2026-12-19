@@ -14,6 +14,7 @@ import {
 } from "../catalog/index.js";
 import { resolveAdapterSelection } from "../catalog/selection.js";
 import {
+  type AiProvider,
   type Framework,
   frameworkOptions,
   type PackageManager,
@@ -29,6 +30,7 @@ import { detectPackageManager, validatePackageName } from "./validate.js";
  * config's `shouldInitializeGit` field.
  */
 interface PromptInputs {
+  ai?: AiProvider;
   connect?: boolean;
   description?: string;
   framework?: Framework;
@@ -203,6 +205,7 @@ export async function runPrompts(
   }
 
   const config: ProjectConfig = {
+    ...(inputs.ai && { ai: inputs.ai }),
     description: String(rawDescription || ""),
     framework,
     name,

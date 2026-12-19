@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parseEnv } from "node:util";
 import { runInNewContext } from "node:vm";
 import {
   ADAPTER_NAMES,
@@ -48,6 +49,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cwdSpy.mockRestore();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
@@ -57,26 +59,28 @@ afterEach(() => {
 function loadBot(
   source: string,
   platform: CatalogAdapter,
-  state: CatalogAdapter
+  state: CatalogAdapter,
+  overrides: Record<string, unknown> = {}
 ) {
   const shutdown = vi.fn().mockResolvedValue(undefined);
   const hooks = new Map<string, () => Promise<void>>();
+  class Chat {
+    readonly config: unknown;
+    readonly history = { thread: { list: vi.fn() } };
+    shutdown = shutdown;
+    onNewMention = vi.fn();
+    onSubscribedMessage = vi.fn();
+    onDirectMessage = vi.fn();
+
+    constructor(config: unknown) {
+      this.config = config;
+    }
+  }
   const modules = new Map<string, unknown>([
     ["nitro/app", { useNitroHooks: () => ({ hook: hooks.set.bind(hooks) }) }],
     [
       "chat",
-      {
-        Chat: class {
-          readonly config: unknown;
-          constructor(config: unknown) {
-            this.config = config;
-          }
-          shutdown = shutdown;
-          onNewMention = vi.fn();
-          onSubscribedMessage = vi.fn();
-          onDirectMessage = vi.fn();
-        },
-      },
+      { Chat, fromFullStream: (stream: AsyncIterable<string>) => stream },
     ],
     ["./auth-stub", { getUser: vi.fn() }],
   ]);
@@ -85,19 +89,24 @@ function loadBot(
       [adapter.factoryExport]: () => adapter.slug,
     });
   }
+  for (const [name, value] of Object.entries(overrides)) {
+    modules.set(name, value);
+  }
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022,
     },
   });
-  const exports = {} as { bot: { config: unknown } };
+  const exports = {} as { bot: Chat };
   runInNewContext(outputText, {
+    AbortController,
+    Date,
     exports,
     process: { env: {} },
     require: (id: string) => modules.get(id),
   });
-  return { config: exports.bot.config, hooks, shutdown };
+  return { bot: exports.bot, config: exports.bot.config, hooks, shutdown };
 }
 
 describe.each([
@@ -280,5 +289,262 @@ describe("CLI agent mode", () => {
     expect(readProjectFile("my-bot", "src/lib/bot.ts")).toContain(
       "createSlackAdapter"
     );
+  });
+});
+
+// Pass messages through the generated handlers and consume their output. Only
+// the platform and model boundaries are simulated, not the generated logic.
+function loadAgent(source: string) {
+  interface Clock {
+    execute: () => Promise<string> | string;
+  }
+  const generate = vi.fn(async function* (
+    _protocol: string,
+    _messages: string[],
+    _signal: AbortSignal,
+    clock: Clock
+  ): AsyncGenerator<string | { type: string; message: string }> {
+    yield await clock.execute();
+  });
+  const createWebAdapter = vi.fn((config: { protocol?: string }) => config);
+  const convert = (messages: { text: string }[]) =>
+    messages.map(({ text }) => text).filter(Boolean);
+  const { bot } = loadBot(source, getAdapter("web"), getAdapter("memory"), {
+    "@chat-adapter/web": { createWebAdapter },
+    "@chat-adapter/twilio": { createTwilioAdapter: vi.fn() },
+    "chat/ai": { toAiMessages: convert },
+    "chat/ai/tanstack": { toTanStackMessages: convert },
+    zod: { z: { object: vi.fn() } },
+    ai: {
+      stepCountIs: vi.fn(),
+      tool: (definition: Clock) => definition,
+      ToolLoopAgent: class {
+        readonly clock: Clock;
+        constructor({ tools }: { tools: { getCurrentTime: Clock } }) {
+          this.clock = tools.getCurrentTime;
+        }
+        stream({
+          prompt,
+          abortSignal,
+        }: {
+          prompt: string[];
+          abortSignal: AbortSignal;
+        }) {
+          return {
+            fullStream: generate("ai-sdk", prompt, abortSignal, this.clock),
+          };
+        }
+      },
+    },
+    "@tanstack/ai-vercel-gateway": { vercelGatewayText: vi.fn() },
+    "@tanstack/ai": {
+      maxIterations: vi.fn(),
+      toolDefinition: ({ name }: { name: string }) => ({
+        server: (execute: Clock["execute"]) => ({ name, execute }),
+      }),
+      chat: ({
+        messages,
+        abortController,
+        tools,
+      }: {
+        messages: string[];
+        abortController: AbortController;
+        tools: (Clock & { name: string })[];
+      }) => {
+        const clock = tools.find((item) => item.name === "getCurrentTime");
+        if (!clock) {
+          throw new Error("Missing getCurrentTime tool");
+        }
+        return generate("ag-ui", messages, abortController.signal, clock);
+      },
+    },
+  });
+  return { bot, list: bot.history.thread.list, generate, createWebAdapter };
+}
+
+describe("AI starters", () => {
+  it.each([
+    ["nextjs", "src/lib/bot.ts", ["--ai"], "ai-sdk"],
+    ["nuxt", "server/lib/bot.ts", ["--ai", "aisdk"], "ai-sdk"],
+    ["tanstack-start", "src/lib/bot.ts", ["--ai=ai-sdk"], "ai-sdk"],
+    ["nextjs", "src/lib/bot.ts", ["--ai", "tanstack-ai"], "ag-ui"],
+    ["nuxt", "server/lib/bot.ts", ["--ai=tanstack"], "ag-ui"],
+    ["tanstack-start", "src/lib/bot.ts", ["--ai", "tanstack"], "ag-ui"],
+  ] as const)("runs the %s handlers in %s with %j", async (framework, file, flags, protocol) => {
+    await runCli(
+      "agent",
+      ["web", "memory"],
+      ["--framework", framework, ...flags]
+    );
+    const { dependencies } = JSON.parse(
+      readProjectFile("agent", "package.json")
+    );
+    const env = parseEnv(readProjectFile("agent", ".env.example"));
+    expect(env.AI_GATEWAY_API_KEY).toBe("");
+    const packages = Object.keys(dependencies).filter((key) =>
+      ["ai", "@tanstack/ai", "@tanstack/ai-vercel-gateway", "zod"].includes(key)
+    );
+    expect(packages).toEqual(
+      protocol === "ai-sdk"
+        ? ["ai", "zod"]
+        : ["@tanstack/ai", "@tanstack/ai-vercel-gateway", "zod"]
+    );
+
+    const now = "2026-05-01T12:00:00.000Z";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(now));
+    const { bot, list, generate, createWebAdapter } = loadAgent(
+      readProjectFile("agent", file)
+    );
+    expect(createWebAdapter.mock.calls[0][0].protocol ?? "ai-sdk").toBe(
+      protocol
+    );
+    const message = { id: "2", text: "question" };
+    const controller = new AbortController();
+    const thread = {
+      adapter: { name: "web", hasMixedThreadHistory: false },
+      id: "web:user:demo",
+      signal: controller.signal,
+      subscribe: vi.fn(),
+      post: vi.fn(async (stream: AsyncIterable<string>) => {
+        let text = "";
+        for await (const chunk of stream) {
+          text += chunk;
+        }
+        return text;
+      }),
+    };
+    const previous = { id: "1", text: "earlier" };
+    list.mockResolvedValueOnce({
+      messages: [
+        previous,
+        { id: "2", text: "stale" },
+        { id: "3", text: "later" },
+      ],
+    });
+    await bot.onNewMention.mock.calls[0][0](thread, message);
+    expect(thread.subscribe).toHaveBeenCalledOnce();
+    expect(list).toHaveBeenCalledWith(thread.id, { limit: 20 });
+    expect(generate).toHaveBeenCalledWith(
+      protocol,
+      ["earlier", "question"],
+      expect.any(AbortSignal),
+      expect.any(Object)
+    );
+    expect(await thread.post.mock.results[0].value).toBe(now);
+
+    list.mockRejectedValueOnce(new Error("no history permission"));
+    await bot.onSubscribedMessage.mock.calls[0][0](thread, message);
+    expect(generate).toHaveBeenLastCalledWith(
+      protocol,
+      ["question"],
+      expect.any(AbortSignal),
+      expect.any(Object)
+    );
+    await bot.onDirectMessage.mock.calls[0][0](thread, { id: "3", text: "" });
+    expect(generate).toHaveBeenCalledTimes(2);
+    thread.adapter.hasMixedThreadHistory = true;
+    thread.post.mockImplementationOnce(async () => {
+      expect(generate.mock.calls[2][2].aborted).toBe(false);
+      controller.abort();
+      return "";
+    });
+    await bot.onDirectMessage.mock.calls[0][0](thread, message);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(generate).toHaveBeenCalledTimes(3);
+    expect(generate.mock.calls[2][1]).toEqual(["question"]);
+    expect(generate.mock.calls[2][2].aborted).toBe(true);
+    expect(thread.post).toHaveBeenCalledTimes(3);
+    await bot.onDirectMessage.mock.calls[0][0](thread, message);
+    expect(generate).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    "ai-sdk",
+    "tanstack",
+  ])("buffers one complete %s reply for Twilio", async (ai) => {
+    await runCli("agent", ["twilio", "memory"], ["--ai", ai]);
+    const { bot, list, generate } = loadAgent(
+      readProjectFile("agent", "src/lib/bot.ts")
+    );
+    list.mockResolvedValue({ messages: [] });
+    generate.mockImplementationOnce(async function* () {
+      yield "Hello";
+      yield " world";
+    });
+    const thread = {
+      id: "twilio:demo",
+      adapter: { name: "twilio" },
+      signal: new AbortController().signal,
+      post: vi.fn(),
+    };
+    await bot.onDirectMessage.mock.calls[0][0](thread, {
+      id: "1",
+      text: "hello",
+    });
+    expect(thread.post).toHaveBeenCalledExactlyOnceWith({
+      markdown: "Hello world",
+    });
+  });
+
+  it.each([
+    ["ai-sdk", "error"],
+    ["tanstack", "RUN_ERROR"],
+  ])("surfaces %s stream failures without exposing provider details", async (ai, type) => {
+    await runCli("agent", ["web", "memory"], ["--ai", ai]);
+    const { bot, list, generate } = loadAgent(
+      readProjectFile("agent", "src/lib/bot.ts")
+    );
+    list.mockResolvedValue({ messages: [] });
+    generate
+      .mockImplementationOnce(async function* () {
+        yield { type, message: "private provider details" };
+      })
+      .mockImplementationOnce(async function* () {
+        yield "partial";
+        throw new Error("private provider details");
+      });
+    const output: unknown[] = [];
+    const thread = {
+      id: "web:demo",
+      adapter: { name: "web" },
+      signal: new AbortController().signal,
+      async post(stream: AsyncIterable<unknown>) {
+        for await (const event of stream) {
+          output.push(event);
+        }
+      },
+    };
+    const send = bot.onDirectMessage.mock.calls[0][0];
+    for (const id of ["1", "2"]) {
+      await expect(send(thread, { id, text: "ask" })).rejects.toMatchObject({
+        message: "The model could not generate a reply.",
+      });
+    }
+    expect(output).toEqual(["partial"]);
+  });
+
+  it("removes AI dependencies and env placeholders on a non-AI rerun", async () => {
+    await runCli(
+      "agent",
+      ["slack", "memory"],
+      ["--ai", "tanstack", "--connect"]
+    );
+    const manifest = () =>
+      JSON.parse(readProjectFile("agent", "package.json")).dependencies;
+    const env = () => parseEnv(readProjectFile("agent", ".env.example"));
+    expect(manifest()).toMatchObject({
+      "@tanstack/ai": "latest",
+      "@vercel/connect": "latest",
+    });
+    expect(env()).toMatchObject({
+      AI_GATEWAY_API_KEY: "",
+      SLACK_CONNECTOR: "",
+    });
+    await runCli("agent", ["slack", "memory"], ["--force"]);
+    expect(manifest()["@chat-adapter/slack"]).toBe("latest");
+    expect(manifest()["@tanstack/ai"]).toBeUndefined();
+    expect(manifest().ai).toBeUndefined();
+    expect(env().AI_GATEWAY_API_KEY).toBeUndefined();
   });
 });

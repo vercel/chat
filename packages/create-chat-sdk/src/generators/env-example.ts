@@ -154,6 +154,9 @@ export function generateEnvExample(config: ProjectConfig): string {
     "# Bot Configuration",
     `BOT_USERNAME=${config.name}`,
     "",
+    ...(config.ai
+      ? ["# Vercel AI Gateway (or use Vercel OIDC)", "AI_GATEWAY_API_KEY=", ""]
+      : []),
     ...connectNoteLines(config),
     ...config.platformAdapters.flatMap((adapter) => [
       ...platformSection(adapter, config),
