@@ -1461,6 +1461,313 @@ describe("cardToAdaptiveCard with TextInput", () => {
   });
 });
 
+describe("portable section layouts", () => {
+  it("keeps buttons and input controls within their native column", () => {
+    const card = Card({
+      children: [
+        Section(
+          [
+            Section([
+              CardText("Choose a deployment"),
+              Actions([
+                Select({
+                  id: "environment",
+                  label: "Environment",
+                  initialOption: "production",
+                  options: [
+                    SelectOption({ label: "Production", value: "production" }),
+                  ],
+                }),
+                Button({ id: "deploy", label: "Deploy", value: "web" }),
+              ]),
+              CardText("This follows the controls"),
+            ]),
+            Section([
+              CardText("Documentation"),
+              Actions([
+                LinkButton({
+                  label: "Open docs",
+                  url: "https://example.com/docs",
+                }),
+              ]),
+            ]),
+          ],
+          { layout: "columns" }
+        ),
+      ],
+    });
+    const native = cardToAdaptiveCard(card);
+    expect(native.actions ?? []).toEqual([]);
+    expect(native.body).toMatchObject([
+      {
+        type: "ColumnSet",
+        columns: [
+          {
+            type: "Column",
+            width: "stretch",
+            items: [
+              { type: "TextBlock", text: "Choose a deployment" },
+              {
+                type: "Input.ChoiceSet",
+                id: "environment",
+                value: "production",
+              },
+              {
+                type: "ActionSet",
+                actions: [
+                  {
+                    type: "Action.Submit",
+                    data: { actionId: "deploy", value: "web" },
+                  },
+                ],
+              },
+              { type: "TextBlock", text: "This follows the controls" },
+            ],
+          },
+          {
+            type: "Column",
+            items: [
+              { type: "TextBlock", text: "Documentation" },
+              {
+                type: "ActionSet",
+                actions: [
+                  { type: "Action.OpenUrl", url: "https://example.com/docs" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(JSON.parse(JSON.stringify(native))).toMatchObject(
+      JSON.parse(JSON.stringify(primitivesCardToAdaptiveCard(card)))
+    );
+  });
+
+  it.each([
+    Section([]),
+    Actions([]),
+    Table({ headers: [], rows: [] }),
+  ])("stacks the whole group if a column converts to nothing ($type)", (empty) => {
+    const columns = [Section([empty]), Section([CardText("Visible")])];
+    const native = Card({
+      children: [Section(columns, { layout: "columns" })],
+    });
+    const stacked = Card({ children: [Section(columns)] });
+    for (const render of [cardToAdaptiveCard, primitivesCardToAdaptiveCard]) {
+      expect(render(native)).toEqual(render(stacked));
+      expect(JSON.stringify(render(native))).toContain("Visible");
+    }
+  });
+
+  it("uses up to three native columns and keeps wider groups in source order", () => {
+    const labels = ["One", "Two", "Three", "Four"];
+    const sections = labels.map((label) =>
+      Section([CardText(label), Actions([Button({ id: label, label })])])
+    );
+    for (const render of [cardToAdaptiveCard, primitivesCardToAdaptiveCard]) {
+      const renderColumns = (count: number) =>
+        render(
+          Card({
+            children: [
+              Section(sections.slice(0, count), { layout: "columns" }),
+            ],
+          })
+        );
+      expect(renderColumns(3).body).toMatchObject([
+        {
+          type: "ColumnSet",
+          columns: [{ type: "Column" }, { type: "Column" }, { type: "Column" }],
+        },
+      ]);
+      expect(renderColumns(4)).toMatchObject({
+        body: [
+          {
+            type: "Container",
+            items: labels.map((actionId) => ({
+              items: [
+                { text: actionId },
+                { type: "ActionSet", actions: [{ data: { actionId } }] },
+              ],
+            })),
+          },
+        ],
+      });
+    }
+  });
+
+  it("flattens descendant layout hints without moving inline actions", () => {
+    const card = Card({
+      children: [
+        Section(
+          [
+            Section([
+              Section(
+                [
+                  Section([CardText("Nested column")]),
+                  Section([CardText("Another nested column")]),
+                ],
+                { layout: "columns" }
+              ),
+              Section(
+                [
+                  CardText("Before"),
+                  Actions([
+                    Button({ id: "choose", label: "Choose", value: "chosen" }),
+                  ]),
+                  CardText("After"),
+                ],
+                { layout: "columns" }
+              ),
+              CardText("Last"),
+            ]),
+          ],
+          { layout: "columns" }
+        ),
+      ],
+    });
+    for (const render of [cardToAdaptiveCard, primitivesCardToAdaptiveCard]) {
+      const output = render(card);
+      expect(output.actions ?? []).toEqual([]);
+      expect(output.body).toMatchObject([
+        {
+          type: "ColumnSet",
+          columns: [
+            {
+              items: [
+                { type: "TextBlock", text: "Nested column" },
+                { type: "TextBlock", text: "Another nested column" },
+                { type: "TextBlock", text: "Before" },
+                {
+                  type: "ActionSet",
+                  actions: [{ data: { actionId: "choose", value: "chosen" } }],
+                },
+                { type: "TextBlock", text: "After" },
+                { type: "TextBlock", text: "Last" },
+              ],
+            },
+          ],
+        },
+      ]);
+    }
+  });
+
+  it.each([
+    true,
+    false,
+  ])("keeps one automatic submit in the action bar (native: %s)", (native) => {
+    const choice = (id: string) =>
+      RadioSelect({
+        id,
+        label: "Choose",
+        options: [SelectOption({ label: "Yes", value: "yes" })],
+      });
+    const card = Card({
+      children: [
+        Section(
+          [
+            Section([Actions([choice("in-column")])]),
+            ...(native ? [] : [Section([])]),
+          ],
+          { layout: "columns" }
+        ),
+        Actions([choice("outside-column")]),
+      ],
+    });
+
+    for (const render of [cardToAdaptiveCard, primitivesCardToAdaptiveCard]) {
+      const output = render(card);
+      expect(output.body).toMatchObject([
+        native
+          ? {
+              type: "ColumnSet",
+              columns: [
+                { items: [{ id: "in-column", type: "Input.ChoiceSet" }] },
+              ],
+            }
+          : {
+              type: "Container",
+              items: [
+                { items: [{ id: "in-column", type: "Input.ChoiceSet" }] },
+              ],
+            },
+        { id: "outside-column", type: "Input.ChoiceSet" },
+      ]);
+      expect(output.actions).toMatchObject([
+        { type: "Action.Submit", data: { actionId: "__auto_submit" } },
+      ]);
+    }
+  });
+
+  it("stacks carousel groups without requiring a newer Teams host", () => {
+    const card = Card({
+      children: [
+        Section(
+          [
+            Section([
+              CardText("First"),
+              Actions([Button({ id: "first", label: "Choose first" })]),
+            ]),
+            Section([
+              CardText("Second"),
+              Actions([Button({ id: "second", label: "Choose second" })]),
+            ]),
+          ],
+          { layout: "carousel" }
+        ),
+      ],
+    });
+    const rendered = cardToAdaptiveCard(card);
+    expect(JSON.stringify(rendered)).not.toContain('"Carousel"');
+    expect(rendered.body).toMatchObject([
+      {
+        type: "Container",
+        items: [
+          ...["first", "second"].map((actionId) => ({
+            type: "Container",
+            items: [
+              { type: "TextBlock" },
+              { type: "ActionSet", actions: [{ data: { actionId } }] },
+            ],
+          })),
+        ],
+      },
+    ]);
+    expect(rendered.actions ?? []).toEqual([]);
+    expect(JSON.parse(JSON.stringify(rendered))).toMatchObject(
+      JSON.parse(JSON.stringify(primitivesCardToAdaptiveCard(card)))
+    );
+  });
+
+  it("stacks mixed column children without dropping buttons", () => {
+    const rendered = cardToAdaptiveCard(
+      Card({
+        children: [
+          Section(
+            [
+              CardText("Before"),
+              Actions([Button({ id: "choose", label: "Choose" })]),
+              CardText("After"),
+            ],
+            { layout: "columns" }
+          ),
+        ],
+      })
+    );
+    expect(rendered.body).toMatchObject([
+      {
+        type: "Container",
+        items: [
+          { text: "Before" },
+          { type: "ActionSet", actions: [{ data: { actionId: "choose" } }] },
+          { text: "After" },
+        ],
+      },
+    ]);
+    expect(rendered.actions ?? []).toEqual([]);
+  });
+});
+
 describe("prepareTeamsMessage", () => {
   it("passes a null message through instead of probing it for a card", () => {
     expect(prepareTeamsMessage(null as never)).toEqual({

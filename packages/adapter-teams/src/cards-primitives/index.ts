@@ -1,4 +1,5 @@
 import { convertTeamsEmojiPlaceholders } from "../format";
+import { MAX_SECTION_COLUMNS } from "../section-layout";
 import {
   type CardPlacement,
   claimAutoSubmit,
@@ -251,6 +252,9 @@ function convertSelect(
     isRequired: !(select.optional ?? false),
     label: select.label,
     ...(select.placeholder ? { placeholder: select.placeholder } : {}),
+    ...(select.initialOption === undefined
+      ? {}
+      : { value: select.initialOption }),
     style,
     type: "Input.ChoiceSet",
   };
@@ -260,6 +264,38 @@ function convertSection(
   section: TeamsSectionElement,
   placement: CardPlacement
 ): ConvertedChild {
+  const columns = section.children.filter(
+    (child): child is TeamsSectionElement => child.type === "section"
+  );
+  if (
+    section.layout === "columns" &&
+    columns.length > 0 &&
+    columns.length <= MAX_SECTION_COLUMNS &&
+    columns.length === section.children.length
+  ) {
+    // Probe with a copy: a column that renders empty must not consume the
+    // card's auto-submit before the vertical fallback is converted.
+    const columnPlacement: CardPlacement = { ...placement, inline: true };
+    const columnResults = columns.map((column) =>
+      convertColumnItems(column, columnPlacement)
+    );
+    if (columnResults.every((result) => result.body.length > 0)) {
+      placement.autoSubmitAdded = columnPlacement.autoSubmitAdded;
+      return {
+        actions: columnResults.flatMap((result) => result.actions),
+        body: [
+          {
+            type: "ColumnSet",
+            columns: columnResults.map(({ body: items }) => ({
+              type: "Column",
+              width: "stretch",
+              items,
+            })),
+          },
+        ],
+      };
+    }
+  }
   const body: unknown[] = [];
   const actions: unknown[] = [];
   for (const child of section.children) {
@@ -328,6 +364,22 @@ function tableColumnCount(headers: string[], rows: string[][]): number {
   return count;
 }
 
+function convertColumnItems(
+  section: TeamsSectionElement,
+  placement: CardPlacement
+): ConvertedChild {
+  const body: unknown[] = [];
+  const actions: unknown[] = [];
+  for (const child of section.children) {
+    const result =
+      child.type === "section"
+        ? convertColumnItems(child, placement)
+        : convertChild(child, placement);
+    body.push(...result.body);
+    actions.push(...result.actions);
+  }
+  return { body, actions };
+}
 // Returns an array so "no columns means nothing to draw" needs no null check at
 // the call site, matching what the empty ASCII fallback says.
 function convertTable(table: TeamsTableElement): unknown[] {

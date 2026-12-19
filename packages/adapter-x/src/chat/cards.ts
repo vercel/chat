@@ -36,9 +36,14 @@ interface CollectedLink {
   url: string;
 }
 
-function collectLinks(children: CardChild[], out: CollectedLink[]): void {
+function collectLinks(
+  children: CardChild[],
+  out: CollectedLink[],
+  inlineUrls: Set<string>
+): void {
   for (const child of children) {
     if (child.type === "link") {
+      inlineUrls.add(child.url);
       out.push({ label: child.label, url: child.url });
     } else if (child.type === "actions") {
       for (const action of child.children) {
@@ -47,7 +52,7 @@ function collectLinks(children: CardChild[], out: CollectedLink[]): void {
         }
       }
     } else if (child.type === "section") {
-      collectLinks(child.children, out);
+      collectLinks(child.children, out, inlineUrls);
     }
   }
 }
@@ -79,7 +84,8 @@ function firstImageUrl(card: CardElement): string | undefined {
  */
 export function cardToXChat(card: CardElement): XchatCardResult {
   const links: CollectedLink[] = [];
-  collectLinks(card.children, links);
+  const inlineUrls = new Set<string>();
+  collectLinks(card.children, links, inlineUrls);
 
   // XChat renders plain text, so unwrap the bold markers the shared
   // fallback puts around the title.
@@ -96,29 +102,9 @@ export function cardToXChat(card: CardElement): XchatCardResult {
   // The first link is the card's primary destination; the rest surface as
   // extra lines (the shared fallback already renders inline `link` children,
   // so only action-row link buttons need appending).
-  const buttonLinks: CollectedLink[] = [];
-  const seenInText = new Set<string>();
-  for (const child of card.children) {
-    if (child.type === "link") {
-      seenInText.add(child.url);
-    }
-    if (child.type === "section") {
-      for (const inner of child.children) {
-        if (inner.type === "link") {
-          seenInText.add(inner.url);
-        }
-      }
-    }
-  }
-  for (const link of links) {
-    if (!seenInText.has(link.url)) {
-      buttonLinks.push(link);
-    }
-  }
-
-  const linkLines = buttonLinks.map((l) =>
-    l.label ? `${l.label}: ${l.url}` : l.url
-  );
+  const linkLines = links
+    .filter((link) => !inlineUrls.has(link.url))
+    .map((link) => (link.label ? `${link.label}: ${link.url}` : link.url));
   const fullText = [text, ...linkLines].filter(Boolean).join("\n");
 
   const primary = links[0];

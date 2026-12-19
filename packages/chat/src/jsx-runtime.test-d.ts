@@ -13,6 +13,7 @@ import type {
   SectionElement,
   TextElement,
 } from "./cards";
+import { Section } from "./index";
 import type { CardJSXElement, ChatElement } from "./jsx-runtime";
 import type {
   CheckboxesElement,
@@ -27,6 +28,13 @@ import type {
 } from "./modals";
 
 describe("ChatElement type compatibility", () => {
+  it("accepts Section as an array map callback", () => {
+    const groups: CardChild[][] = [];
+    expectTypeOf(groups.map<SectionElement>(Section)).toEqualTypeOf<
+      SectionElement[]
+    >();
+  });
+
   it("CardJSXElement is assignable to ChatElement", () => {
     expectTypeOf<CardJSXElement>().toMatchTypeOf<ChatElement>();
   });

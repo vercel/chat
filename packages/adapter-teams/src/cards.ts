@@ -31,7 +31,9 @@ import {
   Image as AdaptiveImage,
   Choice,
   ChoiceSetInput,
+  Column,
   ColumnDefinition,
+  ColumnSet,
   Container,
   Fact,
   FactSet,
@@ -70,6 +72,7 @@ import {
   hasContentAfterButtons,
 } from "./cards-primitives/action-placement";
 import { adaptiveTextColor } from "./cards-primitives/text-color";
+import { MAX_SECTION_COLUMNS } from "./section-layout";
 import type { TeamsPostableMessage } from "./types";
 
 /**
@@ -545,6 +548,35 @@ function convertSectionToElements(
   element: SectionElement,
   placement: CardPlacement
 ): ConvertResult {
+  const columns = element.children.filter(
+    (child): child is SectionElement => child.type === "section"
+  );
+  if (
+    element.layout === "columns" &&
+    columns.length > 0 &&
+    columns.length <= MAX_SECTION_COLUMNS &&
+    columns.length === element.children.length
+  ) {
+    // Probe with a copy: a column that renders empty must not consume the
+    // card's auto-submit before the vertical fallback is converted.
+    const columnPlacement: CardPlacement = { ...placement, inline: true };
+    const columnResults = columns.map((column) =>
+      convertColumnItems(column, columnPlacement)
+    );
+    if (columnResults.every((result) => result.elements.length > 0)) {
+      placement.autoSubmitAdded = columnPlacement.autoSubmitAdded;
+      return {
+        elements: [
+          new ColumnSet({
+            columns: columnResults.map(({ elements: items }) =>
+              new Column(...items).withWidth("stretch")
+            ),
+          }),
+        ],
+        actions: columnResults.flatMap((result) => result.actions),
+      };
+    }
+  }
   const elements: CardElementArray = [];
   const actions: ActionArray = [];
 
@@ -564,6 +596,22 @@ function convertSectionToElements(
   return { elements, actions };
 }
 
+function convertColumnItems(
+  section: SectionElement,
+  placement: CardPlacement
+): ConvertResult {
+  const elements: CardElementArray = [];
+  const actions: ActionArray = [];
+  for (const child of section.children) {
+    const result =
+      child.type === "section"
+        ? convertColumnItems(child, placement)
+        : convertChildToAdaptive(child, placement);
+    elements.push(...result.elements);
+    actions.push(...result.actions);
+  }
+  return { elements, actions };
+}
 const TABLE_HORIZONTAL_ALIGNMENT: Record<TableAlignment, HorizontalAlignment> =
   {
     left: "Left",
