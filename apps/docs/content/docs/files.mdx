@@ -105,6 +105,8 @@ bot.onSubscribedMessage(async (thread, message) => {
 
 ## Analyze attachments with AI
 
+To analyze the same CSV across multiple messages, [keep a sandbox per thread](/docs/ai/sandbox).
+
 To summarize an image or text file, pass the incoming message to [`toAiMessages`](/docs/ai/to-ai-messages#supported-attachment-types) or [`toTanStackMessages`](/docs/ai/tanstack-ai#what-gets-converted). Both helpers call `fetchData()` for you. Only send files that the user can share with your model provider.
 
 Use the live message from the handler. The [thread history cache](/docs/history#thread-history) stores attachment metadata but doesn't restore `fetchData()`.
