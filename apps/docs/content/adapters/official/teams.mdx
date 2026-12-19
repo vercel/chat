@@ -290,6 +290,10 @@ By default, Teams bots only receive messages when directly @-mentioned. The RSC 
 
 The adapter sets `isBot` for the adapter's own bot, senders with `from.role: "bot"`, and Teams bot account IDs starting with `28:`. `isMe` identifies only the adapter's own bot. The same values appear on `message.author` and on `event.user` for reactions, card actions, and dialog events, so handlers can exclude bot activity from human-only conversations.
 
+## Reactions to replies
+
+When someone reacts to a reply, `onReaction` receives the reply's ID in `event.messageId` and the original thread in `event.thread`. If Teams omits `replyToId`, the adapter uses the root message ID from the conversation when available.
+
 ## Message edits
 
 `onMessageUpdated` fires when Teams sends the bot an edited message. Teams sends only the new version, so `previousMessage` is `undefined`, and `isMention` comes from the edited message's mentions. `metadata.dateSent` and `metadata.editedAt` are both the edit time, because Teams doesn't send the original send time. Undeleted messages are ignored.
@@ -717,7 +721,7 @@ export async function POST(request: Request) {
 | Kind | Teams surface |
 |------|---------------|
 | `message` | Message activities. `isMention` compares the mentioned account ID with `botAppId` without regard to case. |
-| `message_reaction` | Reaction activities |
+| `message_reaction` | `messageId` is the target reply ID, falling back to the conversation root and then the activity ID. |
 | `card_action` | For `adaptiveCard/action` invokes, the parser reads `actionId` from `value.action.data.actionId` and falls back to `value.actionId`. For `Action.Submit` messages, it reads `value.actionId`. |
 | `card_search` | Adaptive Card dynamic typeahead search requests (`application/search` invokes), with `dataset`, `queryText`, `top`, and `skip` |
 | `dialog_open` | Task Module `task/fetch` invokes |

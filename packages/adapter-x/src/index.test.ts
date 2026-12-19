@@ -467,7 +467,7 @@ describe("XAdapter", () => {
                 id: "9102",
                 message_create: {
                   message_data: { text: "second of batch" },
-                  sender_id: "111",
+                  sender_id: "222",
                   target: { recipient_id: BOT_USER_ID },
                 },
                 type: "message_create",
@@ -477,18 +477,38 @@ describe("XAdapter", () => {
               "111": {
                 data: { id: "111", name: "Ada Lovelace", username: "ada" },
               },
+              "222": {
+                data: { id: "222", name: "Grace Hopper", username: "grace" },
+              },
             },
           },
         },
       };
       await adapter.handleWebhook(webhookRequest(envelope));
-      const processMessage = chat.processMessage as ReturnType<typeof vi.fn>;
-      expect(processMessage).toHaveBeenCalledTimes(2);
+      const calls = vi.mocked(chat.processMessage).mock.calls;
+      expect(calls).toHaveLength(2);
       expect(
-        processMessage.mock.calls.map(
-          (c) => (c[2] as Message<XRawMessage>).text
-        )
-      ).toEqual(["first of batch", "second of batch"]);
+        calls.map(([, threadId, message]) => ({ threadId, message }))
+      ).toMatchObject([
+        {
+          threadId: "x:dm:111",
+          message: {
+            threadId: "x:dm:111",
+            id: "9101",
+            author: { userId: "111", userName: "ada" },
+            text: "first of batch",
+          },
+        },
+        {
+          threadId: "x:dm:222",
+          message: {
+            threadId: "x:dm:222",
+            id: "9102",
+            author: { userId: "222", userName: "grace" },
+            text: "second of batch",
+          },
+        },
+      ]);
     });
 
     it("ignores unknown event types", async () => {

@@ -600,45 +600,51 @@ describe("handleWebhook", () => {
     expect(dispatched(chat).message.isMention).toBe(true);
   });
 
-  it("treats replies to the bot's messages as mentions", async () => {
+  it("does not flag a reply to another user in a thread started by the bot", async () => {
     const { adapter, chat } = await initialized();
     await adapter.handleWebhook(
       chatNotification({
         reply: {
           parent_message_body: "Hello!",
           parent_message_id: "parent-1",
-          parent_user_id: BOT_ID,
-          parent_user_login: BOT_LOGIN,
-          parent_user_name: BOT_LOGIN,
-          thread_message_id: "parent-1",
+          parent_user_id: "1234",
+          parent_user_login: "other",
+          parent_user_name: "Other",
+          thread_message_id: "root-1",
           thread_user_id: BOT_ID,
           thread_user_login: BOT_LOGIN,
           thread_user_name: BOT_LOGIN,
         },
       })
     );
-    expect(dispatched(chat).message.isMention).toBe(true);
+    const { message } = dispatched(chat);
+    expect(message.isMention).toBeUndefined();
+    expect(message.replyTo).toMatchObject({
+      id: "parent-1",
+      author: { userId: "1234", isMe: false },
+    });
   });
 
-  it("exposes the replied-to message as replyTo", async () => {
+  it("flags a reply to the bot and exposes the direct parent, not the thread root", async () => {
     const { adapter, chat } = await initialized();
     await adapter.handleWebhook(
       chatNotification({
-        message: { fragments: [], text: `@${BOT_LOGIN} how come?` },
         reply: {
           parent_message_body: "Celeste is a great pick",
           parent_message_id: "parent-1",
           parent_user_id: BOT_ID,
           parent_user_login: BOT_LOGIN,
           parent_user_name: BOT_LOGIN,
-          thread_message_id: "parent-1",
-          thread_user_id: BOT_ID,
-          thread_user_login: BOT_LOGIN,
-          thread_user_name: BOT_LOGIN,
+          thread_message_id: "root-1",
+          thread_user_id: "1234",
+          thread_user_login: "other",
+          thread_user_name: "Other",
         },
       })
     );
-    const { replyTo } = dispatched(chat).message;
+    const { message } = dispatched(chat);
+    expect(message.isMention).toBe(true);
+    const { replyTo } = message;
     expect(replyTo?.id).toBe("parent-1");
     expect(replyTo?.text).toBe("Celeste is a great pick");
     expect(replyTo?.author.isMe).toBe(true);
@@ -653,7 +659,7 @@ describe("handleWebhook", () => {
       kind: "chat",
     });
     expect(replyTo?.metadata.dateSent.getTime()).toBeLessThan(
-      dispatched(chat).message.metadata.dateSent.getTime()
+      message.metadata.dateSent.getTime()
     );
   });
 

@@ -279,16 +279,9 @@ export class MessengerAdapter
   }
 
   protected handleEcho(event: MessengerMessagingEvent): void {
-    if (!event.message) {
-      return;
+    if (event.message) {
+      this.parseMessage(event);
     }
-
-    const threadId = this.encodeThreadId({
-      recipientId: event.recipient.id,
-    });
-
-    const parsedMessage = this.parseMessengerMessage(event, threadId);
-    this.cacheMessage(parsedMessage);
   }
 
   protected handleReaction(
@@ -604,7 +597,7 @@ export class MessengerAdapter
 
   parseMessage(raw: MessengerRawMessage): Message<MessengerRawMessage> {
     const threadId = this.encodeThreadId({
-      recipientId: raw.sender.id,
+      recipientId: raw.message?.is_echo ? raw.recipient.id : raw.sender.id,
     });
 
     const message = this.parseMessengerMessage(raw, threadId);

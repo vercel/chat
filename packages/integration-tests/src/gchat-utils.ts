@@ -152,6 +152,11 @@ export function createMockGoogleChatApi() {
     addedReactions,
     spaces: {
       messages: {
+        get: vi.fn<
+          (params: { name: string }) => Promise<{
+            data: { name: string; thread: { name: string } };
+          }>
+        >(),
         create: vi.fn(
           (params: {
             parent: string;

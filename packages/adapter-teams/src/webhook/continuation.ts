@@ -5,6 +5,21 @@ import type {
   TeamsWebhookUser,
 } from "./types";
 
+const THREAD_ROOT = /messageid=(\d+)/;
+
+/** A reaction can target a reply even when the conversation identifies the root. */
+export function reactionTargetId(
+  replyToId: string | undefined,
+  conversationId: string | undefined
+): string | undefined {
+  if (replyToId) {
+    return replyToId;
+  }
+  return typeof conversationId === "string"
+    ? conversationId.match(THREAD_ROOT)?.[1]
+    : undefined;
+}
+
 export function extractTeamsContinuation(
   activity: TeamsActivity
 ): TeamsContinuation {

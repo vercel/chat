@@ -190,7 +190,7 @@ messenger:{recipientId}
 
 Example: `messenger:27161130920158013`.
 
-`recipientId` is the user's ID as Meta sends it in the webhook's `sender.id`. Each conversation between the Page and one user is one thread.
+`recipientId` identifies the user, not the Page. The adapter reads `sender.id` for incoming messages and `recipient.id` for echoes of messages the Page sent. Both belong to the same thread.
 
 ## Feature support
 

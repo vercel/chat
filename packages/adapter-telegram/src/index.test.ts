@@ -951,6 +951,16 @@ describe("TelegramAdapter", () => {
     ).toBe(false);
   });
 
+  it("matches a group text_mention by user ID, not display name", async () => {
+    const other = structuredClone(updates.groupTextMention);
+    other.message.entities[0].user.id = 8000000002;
+
+    const botMention = await deliverMessage(updates.groupTextMention);
+    const otherMention = await deliverMessage(other);
+    expect(botMention.isMention).toBe(true);
+    expect(otherMention.isMention).toBe(false);
+  });
+
   it.each([
     {
       // Outside forums, Telegram also sets message_thread_id on a reply to
