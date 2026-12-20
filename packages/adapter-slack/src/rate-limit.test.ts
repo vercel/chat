@@ -370,6 +370,34 @@ describe("Slack rate limits through the installed WebClient", () => {
     expect(methods()).toEqual(["conversations.info", "conversations.info"]);
   });
 
+  it("preserves caller retryConfig for non-429 transient failures on terminal agents.sessions.setStatus transitions", async () => {
+    let statusCalls = 0;
+    const { adapter, methods } = await slackReplying(
+      (method) => {
+        if (method === "agents.sessions.setStatus") {
+          statusCalls += 1;
+          if (statusCalls === 1) {
+            return {
+              status: 503,
+              body: { ok: false, error: "service_unavailable" },
+            };
+          }
+          return { status: 200, body: { ok: true } };
+        }
+        return { status: 200, body: { ok: true } };
+      },
+      { retryConfig: { retries: 1, minTimeout: 0, maxTimeout: 0 } }
+    );
+
+    await expect(
+      adapter.setSessionStatus("C123", "1234.000", "active")
+    ).resolves.toBeUndefined();
+    expect(methods()).toEqual([
+      "agents.sessions.setStatus",
+      "agents.sessions.setStatus",
+    ]);
+  });
+
   it("shares per-method read cooldowns across adapter calls and webClient without blocking other tokens or chat.postMessage", async () => {
     const { adapter, methods } = await slackReplying((method) => {
       if (method === "conversations.info") {

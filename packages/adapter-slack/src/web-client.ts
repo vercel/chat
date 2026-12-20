@@ -9,7 +9,7 @@ import {
 import {
   isTerminalAgentSessionStatus,
   type SlackRateLimitTracker,
-  waitWithSignal,
+  waitUntilTimestamp,
 } from "./api/rate-limit";
 
 function cloneWebClientOptions(
@@ -126,9 +126,13 @@ export class CoordinatedSlackWebClient extends WebClient {
     const isTransientStatus =
       this.rateLimitTracker.isTransientStatusMethod(method);
     const bypassCooldown = isTerminalAgentSessionStatus(method, options.status);
-    const targetClient = isTransientStatus
-      ? this.statusClient
-      : this.readClient;
+    // Terminal agents.sessions.setStatus transitions ("active", "suspended")
+    // use readClient so caller retryConfig still recovers transient 5xx/socket
+    // errors while 429s still abort immediately without pausing the main queue.
+    const targetClient =
+      isTransientStatus && !bypassCooldown
+        ? this.statusClient
+        : this.readClient;
     const allowRetry = this.allowRateLimitRetry;
     let attempt = 0;
     let callGeneration = 0;
@@ -178,12 +182,14 @@ export class CoordinatedSlackWebClient extends WebClient {
         callGeneration = decision.generation;
         releaseReservation = decision.release;
         try {
-          await waitWithSignal(decision.waitMs);
+          await waitUntilTimestamp(decision.until);
         } catch (waitError) {
           releaseReservation();
           throw waitError;
         }
-        const recheck = this.rateLimitTracker.beforeRetry(method, tokenScope);
+        const recheck = this.rateLimitTracker.beforeRetry(method, tokenScope, {
+          expectedUntil: decision.until,
+        });
         if (recheck.action === "reject") {
           releaseReservation();
           throw createRateLimitedError(recheck.retryAfterSeconds);

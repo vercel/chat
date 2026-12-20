@@ -79,6 +79,7 @@ export interface SlackRateLimitDecision {
   readonly generation: number;
   readonly release: () => void;
   readonly retry: boolean;
+  readonly until: number;
   readonly waitMs: number;
 }
 
@@ -106,9 +107,14 @@ export interface SlackRateLimitTracker {
   ): Promise<SlackRateLimitGateResult>;
   /**
    * Recheck whether an active cooldown was extended while a retry slept.
-   * Returns `"reject"` if another response extended the cooldown beyond now.
+   * Returns `"reject"` if another response extended the cooldown beyond
+   * `expectedUntil` (or `Date.now()` when omitted).
    */
-  beforeRetry(method: string, tokenScope: string): SlackRateLimitRecheckResult;
+  beforeRetry(
+    method: string,
+    tokenScope: string,
+    options?: { expectedUntil?: number }
+  ): SlackRateLimitRecheckResult;
   /** Clear all tracked cooldowns. */
   clear(): void;
   /** True when the Slack method participates in shared per-installation cooldowns. */
@@ -372,9 +378,10 @@ export function createSlackRateLimitTracker(
         };
       }
       const owner = Symbol("probe");
+      const expectedUntil = active.until;
       active.reservedBy = owner;
       try {
-        await waitWithSignal(remainingMs, signal);
+        await waitUntilTimestamp(expectedUntil, signal);
       } catch (error) {
         releaseEntryReservation(active, owner);
         throw error;
@@ -384,7 +391,7 @@ export function createSlackRateLimitTracker(
       const latest = cooldowns.get(key);
       if (latest !== undefined) {
         const postSleepRemainingMs = latest.until - Date.now();
-        if (postSleepRemainingMs > 0) {
+        if (latest.until > expectedUntil && postSleepRemainingMs > 0) {
           releaseEntryReservation(latest, owner);
           return {
             action: "reject",
@@ -408,7 +415,7 @@ export function createSlackRateLimitTracker(
       };
     },
 
-    beforeRetry(method, tokenScope) {
+    beforeRetry(method, tokenScope, callOptions) {
       const key = keyFor(method, tokenScope);
       if (key === undefined) {
         return { action: "proceed", generation: nextGeneration };
@@ -418,7 +425,11 @@ export function createSlackRateLimitTracker(
         return { action: "proceed", generation: nextGeneration };
       }
       const remainingMs = active.until - Date.now();
-      if (remainingMs > 0) {
+      const extended =
+        callOptions?.expectedUntil === undefined
+          ? remainingMs > 0
+          : active.until > callOptions.expectedUntil && remainingMs > 0;
+      if (extended) {
         return {
           action: "reject",
           remainingMs,
@@ -467,6 +478,7 @@ export function createSlackRateLimitTracker(
                 releaseEntryReservation(stored, owner);
               },
         retry: willRetry,
+        until: stored?.until ?? now + waitMs,
         waitMs,
       };
     },
@@ -535,7 +547,13 @@ export function createSlackApiFetch(
     const combinedSignal = combineSignals(callerSignals);
     const bypassCooldown =
       method === AGENTS_SESSIONS_SET_STATUS
-        ? await shouldBypassCooldownForRequest(method, target, init)
+        ? await shouldBypassCooldownForRequest(
+            method,
+            target,
+            init,
+            combinedSignal?.signal,
+            timeoutMs
+          )
         : false;
     let attempt = 0;
     let callGeneration = 0;
@@ -616,6 +634,7 @@ export function createSlackApiFetch(
                     retryAfterMs <=
                       (options.maxRetryAfterMs ??
                         DEFAULT_SLACK_MAX_RETRY_AFTER_MS),
+                  until: Date.now() + retryAfterMs,
                   waitMs: retryAfterMs,
                 }
               : tracker.onRateLimit(method, tokenScope ?? "", retryAfterMs, {
@@ -627,13 +646,15 @@ export function createSlackApiFetch(
             releaseReservation = decision.release;
             await response.body?.cancel();
             try {
-              await waitWithSignal(decision.waitMs, combinedSignal?.signal);
+              await waitUntilTimestamp(decision.until, combinedSignal?.signal);
             } catch (error) {
               releaseReservation();
               throw error;
             }
             if (method !== undefined && tokenScope !== undefined) {
-              const recheck = tracker.beforeRetry(method, tokenScope);
+              const recheck = tracker.beforeRetry(method, tokenScope, {
+                expectedUntil: decision.until,
+              });
               if (recheck.action === "reject") {
                 releaseReservation();
                 return syntheticRateLimitedResponse(recheck.retryAfterSeconds);
@@ -706,18 +727,24 @@ function extractAuthorizationScope(
 async function shouldBypassCooldownForRequest(
   method: string | undefined,
   target: Parameters<SlackFetch>[0],
-  init: Parameters<SlackFetch>[1]
+  init: Parameters<SlackFetch>[1],
+  signal: AbortSignal | undefined,
+  timeoutMs: number
 ): Promise<boolean> {
   if (method !== AGENTS_SESSIONS_SET_STATUS) {
     return false;
   }
-  const status = await extractStatusField(target, init);
+  const status = await extractStatusField(target, init, signal, timeoutMs);
   return isTerminalAgentSessionStatus(method, status);
 }
 
+const MAX_STATUS_INSPECT_BYTES = 64 * 1024;
+
 async function extractStatusField(
   target: Parameters<SlackFetch>[0],
-  init: Parameters<SlackFetch>[1]
+  init: Parameters<SlackFetch>[1],
+  signal: AbortSignal | undefined,
+  timeoutMs: number
 ): Promise<string | undefined> {
   const body = init?.body;
   if (body instanceof URLSearchParams) {
@@ -727,14 +754,85 @@ async function extractStatusField(
     return parseStatusFromString(body);
   }
   if (target instanceof Request && !target.bodyUsed) {
-    try {
-      const text = await target.clone().text();
-      return parseStatusFromString(text);
-    } catch {
+    const clone = target.clone();
+    if (clone.body === null) {
       return undefined;
     }
+    const text = await readStreamTextWithDeadline(
+      clone.body,
+      signal,
+      timeoutMs,
+      MAX_STATUS_INSPECT_BYTES
+    );
+    return text === undefined ? undefined : parseStatusFromString(text);
   }
   return undefined;
+}
+
+async function readStreamTextWithDeadline(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  maxBytes: number
+): Promise<string | undefined> {
+  if (signal?.aborted) {
+    await stream.cancel(signal.reason).catch(noop);
+    throw signal.reason;
+  }
+  const reader = stream.getReader();
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onCallerAbort = () => {
+    controller.abort(signal?.reason);
+  };
+  const onAbort = () => {
+    reader.cancel(controller.signal.reason).catch(noop);
+  };
+
+  signal?.addEventListener("abort", onCallerAbort, { once: true });
+  controller.signal.addEventListener("abort", onAbort, { once: true });
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      controller.abort(
+        new DOMException("The Slack API request timed out.", "TimeoutError")
+      );
+    }, timeoutMs);
+    timer.unref?.();
+  }
+
+  const decoder = new TextDecoder();
+  let text = "";
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (controller.signal.aborted) {
+        throw controller.signal.reason;
+      }
+      if (done) {
+        text += decoder.decode();
+        return text;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(noop);
+        return undefined;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch {
+    if (controller.signal.aborted) {
+      throw controller.signal.reason;
+    }
+    return undefined;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    signal?.removeEventListener("abort", onCallerAbort);
+    controller.signal.removeEventListener("abort", onAbort);
+  }
 }
 
 function parseStatusFromString(body: string): string | undefined {
@@ -980,6 +1078,20 @@ async function fetchWithDeadline(
   });
 }
 
+export async function waitUntilTimestamp(
+  untilMs: number,
+  signal?: AbortSignal
+): Promise<void> {
+  while (true) {
+    const remainingMs = untilMs - Date.now();
+    if (remainingMs <= 0) {
+      signal?.throwIfAborted();
+      return;
+    }
+    await waitWithSignal(remainingMs, signal);
+  }
+}
+
 export function waitWithSignal(
   ms: number,
   signal?: AbortSignal
@@ -1000,7 +1112,6 @@ export function waitWithSignal(
       signal?.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }

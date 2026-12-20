@@ -795,4 +795,73 @@ describe("Slack API transport rate-limit and timeout handling", () => {
     ).resolves.toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("honors timeout and cancellation when inspecting a stalled streaming agents.sessions.setStatus Request body", async () => {
+    vi.useFakeTimers();
+    const stalledBody = () =>
+      new ReadableStream<Uint8Array>({
+        start() {
+          // Never enqueues or closes.
+        },
+      });
+    const fetchMock = vi.fn<typeof globalThis.fetch>();
+    const wrapped = createSlackApiFetch({ fetch: fetchMock, timeoutMs: 25 });
+
+    const timedOutReq = new Request(
+      "https://slack.com/api/agents.sessions.setStatus",
+      {
+        body: stalledBody(),
+        // @ts-expect-error Node fetch supports duplex for streaming request bodies
+        duplex: "half",
+        headers: { authorization: "Bearer xoxb-stream" },
+        method: "POST",
+      }
+    );
+    const pendingTimeout = wrapped(timedOutReq);
+    const timeoutAssertion = expect(pendingTimeout).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    await timeoutAssertion;
+
+    const ac = new AbortController();
+    const abortedReq = new Request(
+      "https://slack.com/api/agents.sessions.setStatus",
+      {
+        body: stalledBody(),
+        // @ts-expect-error Node fetch supports duplex for streaming request bodies
+        duplex: "half",
+        headers: { authorization: "Bearer xoxb-stream" },
+        method: "POST",
+        signal: ac.signal,
+      }
+    );
+    const pendingAbort = wrapped(abortedReq);
+    ac.abort(new Error("stream-body-aborted"));
+    await expect(pendingAbort).rejects.toThrow("stream-body-aborted");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("waits through early timer wakeups instead of spuriously rejecting recovery probes", async () => {
+    vi.useRealTimers();
+    const tracker = createSlackRateLimitTracker({ maxReadRetryAfterMs: 500 });
+    for (let i = 0; i < 20; i += 1) {
+      tracker.clear();
+      const decision = tracker.onRateLimit(
+        "conversations.info",
+        `xoxb-wake-${i}`,
+        10,
+        { allowRetry: false }
+      );
+      expect(decision.retry).toBe(false);
+      const gate = await tracker.beforeCall(
+        "conversations.info",
+        `xoxb-wake-${i}`
+      );
+      expect(gate.action).toBe("probe");
+      if (gate.action === "probe") {
+        gate.release();
+      }
+    }
+  });
 });
