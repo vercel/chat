@@ -152,7 +152,7 @@ export interface NotionComment {
   discussion_id: string;
   display_name?: {
     type: string;
-    resolved_name?: string;
+    resolved_name?: string | null;
   };
   id: string;
   last_edited_time: string;

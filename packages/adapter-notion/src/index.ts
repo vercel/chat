@@ -66,6 +66,7 @@ import {
 const MAX_RATE_LIMIT_RETRIES = 3;
 /** Cap list-comments pages when walking backward for newest messages. */
 const MAX_FETCH_PAGES = 20;
+const MAX_COMMENT_PAGE_SIZE = 100;
 /**
  * Conservative per-comment markdown ceiling. Notion caps a single rich-text
  * run at 2000 chars; keeping the whole comment under this guarantees no run
@@ -660,7 +661,10 @@ export class NotionAdapter
       author: {
         userId: comment.created_by.id,
         userName: comment.created_by.name ?? comment.created_by.id,
-        fullName: comment.created_by.name ?? comment.created_by.id,
+        fullName:
+          comment.created_by.name ||
+          comment.display_name?.resolved_name?.trim() ||
+          comment.created_by.id,
         isBot: Boolean(isBot),
         isMe,
       },
@@ -673,7 +677,12 @@ export class NotionAdapter
             : undefined,
       },
       attachments: (comment.attachments ?? []).map((att) => ({
-        type: "file" as const,
+        type:
+          att.category === "image" ||
+          att.category === "audio" ||
+          att.category === "video"
+            ? att.category
+            : "file",
         name: att.category,
         url: att.file.url,
       })),
@@ -1030,9 +1039,9 @@ export class NotionAdapter
     const decoded = this.decodeThreadId(threadId);
     const limit = options.limit ?? 50;
     const direction = options.direction ?? "backward";
-    // Notion list-comments ordering is undocumented; we assume oldest-first
-    // (ascending created_time), matching observed API behavior.
-    const pageSize = Math.min(Math.max(limit, 1), 100);
+    if (limit <= 0) {
+      return { messages: [] };
+    }
 
     const toMessages = (comments: NotionComment[]) =>
       comments.map((comment) =>
@@ -1053,7 +1062,7 @@ export class NotionAdapter
     if (direction === "forward") {
       const params = new URLSearchParams({
         block_id: decoded.pageId,
-        page_size: String(pageSize),
+        page_size: String(Math.min(limit, MAX_COMMENT_PAGE_SIZE)),
       });
       if (options.cursor) {
         params.set("start_cursor", options.cursor);
@@ -1070,9 +1079,8 @@ export class NotionAdapter
       };
     }
 
-    // backward: walk oldest-first pages (cap ~20), then take newest `limit`.
-    // nextCursor is set only when the page cap stops us before exhausting
-    // older pages (best-effort; Notion start_cursor walks forward).
+    // Notion lists oldest first. Read full pages even for a small limit so
+    // the page cap doesn't cut off recent comments on busy pages.
     const collected: NotionComment[] = [];
     let cursor = options.cursor;
     let pages = 0;
@@ -1082,7 +1090,7 @@ export class NotionAdapter
     while (pages < MAX_FETCH_PAGES) {
       const params = new URLSearchParams({
         block_id: decoded.pageId,
-        page_size: options.singleNativePage ? "100" : String(pageSize),
+        page_size: String(MAX_COMMENT_PAGE_SIZE),
       });
       if (cursor) {
         params.set("start_cursor", cursor);
@@ -1097,6 +1105,9 @@ export class NotionAdapter
       }
       pages += 1;
       collected.push(...filterDiscussion(list.results));
+      if (collected.length > limit) {
+        collected.splice(0, collected.length - limit);
+      }
 
       if (!(list.has_more && list.next_cursor)) {
         break;
@@ -1110,7 +1121,7 @@ export class NotionAdapter
     }
 
     return {
-      messages: toMessages(collected.slice(-limit)),
+      messages: toMessages(collected),
       nextCursor: stoppedEarly ? earlyCursor : undefined,
     };
   }
@@ -1279,7 +1290,7 @@ export class NotionAdapter
     for (let pages = 0; pages < MAX_FETCH_PAGES; pages++) {
       const params = new URLSearchParams({
         block_id: claimedPageId,
-        page_size: "100",
+        page_size: String(MAX_COMMENT_PAGE_SIZE),
       });
       if (cursor) {
         params.set("start_cursor", cursor);

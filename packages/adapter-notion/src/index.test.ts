@@ -693,6 +693,50 @@ describe("handleWebhook", () => {
   });
 });
 
+describe("parseMessage", () => {
+  it.each([
+    ["image", "image"],
+    ["audio", "audio"],
+    ["video", "video"],
+    ["pdf", "file"],
+    ["productivity", "file"],
+    ["unknown", "file"],
+  ])("maps %s attachments to %s", (category, type) => {
+    const url = "https://example.com/attachment";
+    const comment = fixtureComment({
+      attachments: [
+        { category, file: { url, expiry_time: "2026-07-01T13:00:00.000Z" } },
+      ],
+    });
+    const message = createTestAdapter().parseMessage({
+      comment,
+      pageId: PAGE_ID,
+    });
+    expect(message.attachments).toEqual([{ type, name: category, url }]);
+  });
+
+  it.each([
+    ["Alice", "Alias", "Alice"],
+    [undefined, "Alias", "Alias"],
+    [undefined, "   ", PERSON_USER_ID],
+    [undefined, null, PERSON_USER_ID],
+  ] as const)("uses creator %s then display name %s for fullName", (name, resolvedName, fullName) => {
+    const comment = fixtureComment({
+      created_by: { object: "user", id: PERSON_USER_ID, name },
+      display_name: { type: "custom", resolved_name: resolvedName },
+    });
+    const message = createTestAdapter().parseMessage({
+      comment,
+      pageId: PAGE_ID,
+    });
+    expect(message.author).toMatchObject({
+      fullName,
+      userId: PERSON_USER_ID,
+      userName: name ?? PERSON_USER_ID,
+    });
+  });
+});
+
 describe("mentionMode", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -2714,6 +2758,69 @@ describe("fetchMessages", () => {
     );
     expect(result.messages.map((m) => m.id)).toEqual(["c1", "c3"]);
     expect(result.nextCursor).toBe("cursor-2");
+    expect(
+      new URL(fetchMock.mock.calls[0]?.[0]).searchParams.get("page_size")
+    ).toBe("50");
+  });
+
+  it("returns no comments for a zero limit", async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        object: "list",
+        results: [fixtureComment()],
+        has_more: false,
+        next_cursor: null,
+      })
+    );
+    const result = await createTestAdapter().fetchMessages(
+      `notion:${PAGE_ID}`,
+      { limit: 0 }
+    );
+    expect(result.messages).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reads full pages before taking the latest matching comments", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json({
+          object: "list",
+          results: [
+            fixtureComment({ id: "old" }),
+            fixtureComment({ id: "middle" }),
+          ],
+          has_more: true,
+          next_cursor: "next-page",
+        })
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          object: "list",
+          results: [
+            fixtureComment({ id: "new" }),
+            fixtureComment({
+              id: "unrelated",
+              discussion_id: OTHER_DISCUSSION_ID,
+            }),
+          ],
+          has_more: false,
+          next_cursor: null,
+        })
+      );
+    const result = await createTestAdapter().fetchMessages(
+      `notion:${PAGE_ID}:${DISCUSSION_ID}`,
+      { limit: 2 }
+    );
+    expect(
+      fetchMock.mock.calls.map(([url]) =>
+        Object.fromEntries(new URL(url).searchParams)
+      )
+    ).toEqual([
+      { block_id: PAGE_ID, page_size: "100" },
+      { block_id: PAGE_ID, page_size: "100", start_cursor: "next-page" },
+    ]);
+    expect(result.messages.map((m) => m.id)).toEqual(["middle", "new"]);
+    expect(result.nextCursor).toBeUndefined();
   });
 
   it("omits a partial oldest-first page for a single native page read", async () => {
