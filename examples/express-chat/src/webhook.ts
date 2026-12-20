@@ -30,7 +30,21 @@ export function webhook(
     res.setHeaders(response.headers);
     if (response.body) {
       // Forward server-sent events as they arrive instead of buffering the reply.
-      await pipeline(response.body, res);
+      try {
+        await pipeline(response.body, res, { signal: controller.signal });
+      } catch (error) {
+        // A client disconnect can race the pipeline's abort signal.
+        if (
+          controller.signal.aborted &&
+          error instanceof Error &&
+          "code" in error &&
+          (error.code === "ERR_STREAM_PREMATURE_CLOSE" ||
+            error.code === "ABORT_ERR")
+        ) {
+          return;
+        }
+        throw error;
+      }
     } else {
       res.end();
     }

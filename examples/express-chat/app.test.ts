@@ -1,8 +1,10 @@
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { createSlackAdapter } from "@chat-adapter/slack";
+import express from "express";
 import { expect, it, onTestFinished } from "vitest";
 import { createApp } from "./src/app.js";
+import { webhook } from "./src/webhook.js";
 
 async function listen(app = createApp()) {
   const server = app.listen(0, "127.0.0.1");
@@ -73,4 +75,32 @@ it("preserves signed Slack payloads byte for byte", async () => {
   const changed = await post("/api/webhooks/slack", body.trim(), headers);
   expect(changed.status).toBe(401);
   expect(await changed.text()).toBe("Invalid signature");
+});
+
+it("aborts the request without rejecting the route when a client stops reading", async () => {
+  const app = express();
+  let signal: AbortSignal | undefined;
+  const stream = webhook(async (request) => {
+    signal = request.signal;
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(Buffer.from("first"));
+          request.signal.addEventListener("abort", () => controller.close());
+        },
+      })
+    );
+  });
+  const done = new Promise((resolve) => {
+    app.post("/stream", (req, res, next) => {
+      resolve(stream(req, res, next));
+    });
+  });
+  const { post } = await listen(app);
+  const response = await post("/stream", "");
+  const reader = response.body?.getReader();
+  expect((await reader?.read())?.done).toBe(false);
+  await reader?.cancel();
+  await expect(done).resolves.toBeUndefined();
+  expect(signal?.aborted).toBe(true);
 });
