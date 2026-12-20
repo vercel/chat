@@ -1,3 +1,4 @@
+import { modalLabel, staticSelectOptions } from "./controls";
 import { LIMITS } from "./limits";
 import type { SlackBlock, SlackButtonStyle } from "./types";
 
@@ -116,7 +117,7 @@ export function parseSlackInputResponse(
 export function buildSlackFreeformView(
   options: SlackFreeformViewOptions
 ): Record<string, unknown> {
-  const title = truncate(options.title ?? options.prompt ?? "Your answer", 24);
+  const title = modalLabel(options.title ?? options.prompt ?? "Your answer");
   const blocks: unknown[] = [];
   if (options.prompt) {
     blocks.push({
@@ -227,7 +228,7 @@ function selectElement(request: SlackInputRequest): Record<string, unknown> {
   }));
   return {
     action_id: `${SLACK_INPUT_ACTION_PREFIX}${request.requestId}`,
-    options: options.slice(0, LIMITS.options),
+    ...staticSelectOptions(options.slice(0, LIMITS.options)),
     placeholder: { text: "Choose an option", type: "plain_text" },
     type: "static_select",
   };

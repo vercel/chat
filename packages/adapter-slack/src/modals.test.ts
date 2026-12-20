@@ -478,16 +478,41 @@ describe("modalToSlackView", () => {
     expect(view.notify_on_close).toBe(true);
   });
 
-  it("truncates long titles to 24 chars", () => {
-    const modal = Modal({
-      callbackId: "test",
-      title: "This is a very long modal title that exceeds the limit",
-      children: [],
-    });
+  it("reserves the last character of a long title for an ellipsis", () => {
+    const view = modalToSlackView(
+      Modal({ callbackId: "test", title: "Choose a project for your team" })
+    );
+    expect(view.title.text).toBe("Choose a project for yo…");
+  });
 
-    const view = modalToSlackView(modal);
+  it("keeps whole emoji when shortening the title and button labels", () => {
+    const view = modalToSlackView(
+      Modal({
+        callbackId: "test",
+        title: `${"t".repeat(23)}🚀`,
+        submitLabel: `${"s".repeat(21)}👩🏽‍💻 Send`,
+        closeLabel: `${"c".repeat(21)}🚀 Close`,
+      })
+    );
 
-    expect(view.title.text.length).toBeLessThanOrEqual(24);
+    expect(view.title.text).toBe(`${"t".repeat(23)}…`);
+    expect(view.submit?.text).toBe(`${"s".repeat(21)}…`);
+    expect(view.close?.text).toBe(`${"c".repeat(21)}🚀…`);
+  });
+
+  it("preserves labels that fit exactly, including the final emoji", () => {
+    const label = `${"a".repeat(22)}🚀`;
+    const view = modalToSlackView(
+      Modal({
+        callbackId: "test",
+        title: label,
+        submitLabel: label,
+        closeLabel: label,
+      })
+    );
+    expect(view.title.text).toBe(label);
+    expect(view.submit?.text).toBe(label);
+    expect(view.close?.text).toBe(label);
   });
 
   it("converts a complete modal with multiple inputs", () => {

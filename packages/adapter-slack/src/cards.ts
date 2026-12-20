@@ -33,6 +33,7 @@ import {
   chartElementToFallbackText,
   tableElementToAscii,
 } from "chat";
+import { staticSelectOptions } from "./blocks/controls";
 import type { SlackBlock } from "./event";
 import { escapeSlackText, markdownBoldToSlackMrkdwn } from "./format";
 
@@ -76,6 +77,7 @@ interface SlackSelectElement {
   initial_option?: SlackOptionObject;
   options: SlackOptionObject[];
   placeholder?: SlackTextObject;
+  show_search_input?: boolean;
   type: "static_select";
 }
 
@@ -386,7 +388,7 @@ function convertSelectToElement(select: SelectElement): SlackSelectElement {
   const element: SlackSelectElement = {
     type: "static_select",
     action_id: select.id,
-    options,
+    ...staticSelectOptions(options),
   };
   if (select.placeholder) {
     element.placeholder = {
