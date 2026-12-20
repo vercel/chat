@@ -28,7 +28,7 @@ Reactions, slash commands, actions, and modals have their own dedicated routing 
 
 ## Handling @-mentions
 
-`onNewMention` fires when your bot is @-mentioned in a thread it hasn't subscribed to. Most new conversations with your bot start here.
+`onNewMention` fires when your bot is @-mentioned in a thread it hasn't subscribed to. When the SDK [groups messages](/docs/concurrency#messagecontext), a mention in `context.skipped` can trigger this handler even if the latest message doesn't mention the bot.
 
 ```typescript title="lib/bot.ts" lineNumbers
 bot.onNewMention(async (thread, message) => {
@@ -71,8 +71,8 @@ bot.onNewMention(async (thread, message) => {
 If an `onDirectMessage` handler is registered, DM messages route there before subscription routing. Without a direct handler, subscribed DMs route to `onSubscribedMessage`.
 
 ```typescript title="lib/bot.ts" lineNumbers
-bot.onSubscribedMessage(async (thread, message) => {
-  if (message.isMention) {
+bot.onSubscribedMessage(async (thread, message, context) => {
+  if (message.isMention || context?.skipped.some((m) => m.isMention)) {
     await thread.post("You mentioned me!");
     return;
   }

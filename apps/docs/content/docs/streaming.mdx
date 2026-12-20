@@ -67,10 +67,44 @@ bot.onNewMention(async (thread, message) => {
   </CodeBlockTab>
 </CodeBlockTabs>
 
-Use `thread.signal` to stop generation when the platform cancels a reply. In
-Slack Agent messaging, clicking the native stop button aborts this signal even
-when the stop webhook is handled by another serverless instance using the same
-state adapter.
+## Stop a stream
+
+Pass [`thread.signal`](/docs/api/thread#signal) to the model and any tools that support cancellation. If a user types "stop" while the handler holds the lock, the default [`drop` strategy](/docs/concurrency#drop-default) discards that message. Releasing the lock doesn't stop generation.
+
+On Slack, use the native **Stop** button. Enable [Agent messaging](/adapters/official/slack#agent-messaging-experience) with `createSlackAdapter({ agentView: true })` and subscribe to `message.im` and `agent_session_stopped` in your [Slack app manifest](/adapters/official/slack#slack-app-manifest). Calling `thread.startTyping()` without a custom status shows the button.
+
+For a Slack-only bot, keep the AI SDK `agent` above and replace the handler with this one. It answers only [DMs that start a new thread](/docs/direct-messages#when-do-two-dms-share-state), so stopping one request won't cancel another.
+
+```typescript title="lib/bot.ts" lineNumbers
+bot.onDirectMessage(async (thread, message) => {
+  const { threadTs } = bot.getAdapter("slack").decodeThreadId(thread.id);
+  if (threadTs !== message.id) return;
+
+  await thread.startTyping();
+  if (thread.signal.aborted) return;
+
+  try {
+    const result = await agent.stream({
+      prompt: message.text,
+      abortSignal: thread.signal,
+    });
+    await thread.post(result.fullStream);
+  } catch (error) {
+    const isAbort = error instanceof Error && error.name === "AbortError";
+    if (thread.signal.aborted && isAbort) return;
+    throw error;
+  }
+
+  if (thread.signal.aborted) return;
+  await thread.post("Done!");
+});
+```
+
+Slack sends a separate `agent_session_stopped` event. The adapter calls [`bot.abortTurn(threadId)`](/docs/api/chat#abortturn) before running [`onAgentSessionStopped`](/docs/api/chat#onagentsessionstopped). With [shared state](/docs/state-adapters#production-state-on-vercel), this also works across instances. Don't call `abortTurn` again from that handler: it targets the current work in the thread, which could be a later request.
+
+To test it, send a new top-level DM and click **Stop** while text is streaming. The stream can end without throwing, so the check after `thread.post()` skips the separate "Done!" message. Let a second DM finish and you should see "Done!" once.
+
+On [Web](/adapters/official/web#streaming), use the client's `stop()` instead. If your server aborts `request.signal` on disconnect, Chat SDK aborts only that request's `thread.signal`.
 
 ## AI SDK integration
 

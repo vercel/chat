@@ -30,26 +30,32 @@ Chat SDK has three core concepts:
 2. [Adapters](/adapters) handle the platform-specific work: parsing webhooks, formatting messages, and calling the platform's API.
 3. State is a pluggable persistence layer for thread subscriptions and distributed locking.
 
-```typescript title="lib/bot.ts" lineNumbers
-import { Chat } from "chat";
-import { createSlackAdapter } from "@chat-adapter/slack";
-import { createRedisState } from "@chat-adapter/state-redis";
+The [Getting Started](/docs/getting-started) bot uses Slack and in-memory state. A mention starts the conversation. After `thread.subscribe()`, Chat SDK routes replies in that thread to `onSubscribedMessage`, even if they mention the bot again.
 
-const bot = new Chat({
-  userName: "mybot",
+```typescript title="src/lib/bot.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { Chat } from "chat";
+
+export const bot = new Chat({
+  userName: process.env.BOT_USERNAME ?? "my-bot",
   adapters: {
     slack: createSlackAdapter(),
   },
-  state: createRedisState(),
+  state: createMemoryState(),
 });
 
-bot.onNewMention(async (thread) => {
+bot.onNewMention(async (thread, message) => {
   await thread.subscribe();
-  await thread.post("Hello! I'm listening to this thread.");
+  await thread.post(`Hello, ${message.author.fullName}! I'm listening to this thread.`);
+});
+
+bot.onSubscribedMessage(async (thread, message) => {
+  await thread.post(`You said: ${message.text}`);
 });
 ```
 
-Adapter and state factories read their credentials from environment variables such as `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, and `REDIS_URL`, so the example above passes no options. Pass explicit values to override them.
+To [add Chat SDK to an existing app](/docs/usage#basic-setup), use the same handlers with Redis and connect your webhook route.
 
 ## Adapters
 

@@ -61,16 +61,15 @@ export interface ChatConfig<
    * How to handle messages that arrive while a handler is already
    * processing on the same thread.
    *
-   * - `'drop'` (default) — discard the message (throw `LockError`)
-   * - `'queue'` — queue the message; when the current handler finishes,
-   *   process only the latest queued message with `context.skipped` containing
-   *   all intermediate messages
-   * - `'debounce'` — messages inside the debounce window replace the pending
-   *   message; only the final message in that window is processed
-   * - `'burst'` — wait once before the first handler, then process the
-   *   latest message with `context.skipped` containing earlier burst messages
-   * - `'concurrent'` — no locking; all messages processed in parallel
-   * - `ConcurrencyConfig` — fine-grained control over strategy and parameters
+   * - `'drop'` (default): discard the message (throw `LockError`)
+   * - `'queue'`: process the first message immediately, then drain the queue
+   * - `'debounce'`: wait `debounceMs` before each queue drain
+   * - `'burst'`: wait `debounceMs` only before the first drain per lock
+   * - `'concurrent'`: no locking; all messages processed in parallel
+   * - `ConcurrencyConfig`: fine-grained control over strategy and parameters
+   *
+   * Each drain routes the latest message with earlier messages from the
+   * same thread in `context.skipped`. Queue limits and expiration apply.
    *
    * Adapters that set `supportsQueuedMessages` to `false` (such as Web)
    * use `concurrent` instead of `queue`, `debounce`, or `burst`.
@@ -78,8 +77,8 @@ export interface ChatConfig<
   concurrency?: ConcurrencyStrategy | ConcurrencyConfig;
   /**
    * TTL for message deduplication entries in milliseconds.
-   * Defaults to 300000 (5 minutes). Increase if your webhook cold starts
-   * cause platform retries that arrive after the default TTL expires.
+   * Defaults to 600000 (10 minutes). Increase this if your platform retries
+   * deliveries after the default TTL expires.
    */
   dedupeTtlMs?: number;
   /**
@@ -1038,9 +1037,12 @@ export interface ConcurrencyConfig {
    * thread forever. Default: 600000 (10 minutes).
    */
   maxLockLifetimeMs?: number;
-  /** Max queued messages per thread (queue/burst strategy). Default: 10. */
+  /** Max queued messages per lock (queue, debounce, burst). Default: 10. */
   maxQueueSize?: number;
-  /** What to do when queue is full. Default: 'drop-oldest'. */
+  /**
+   * Overflow policy for queue and burst. Default: 'drop-oldest'.
+   * Debounce ignores this setting and keeps the newest entries.
+   */
   onQueueFull?: "drop-oldest" | "drop-newest";
   /** TTL for queued entries in milliseconds. Default: 90000 (90s). */
   queueEntryTtlMs?: number;
@@ -1062,16 +1064,13 @@ export interface QueueEntry {
 }
 
 /**
- * Context provided to message handlers when messages were queued
- * while a previous handler was running or while waiting for burst.
+ * Context for batches dispatched by `queue`, `debounce`, and `burst`.
+ * The first message that acquires the lock under `queue` has no context.
  */
 export interface MessageContext {
-  /**
-   * Messages that arrived while the previous handler was running,
-   * in chronological order, excluding the current message (which is the latest).
-   */
+  /** Earlier messages from the same thread, in queue order. */
   skipped: Message[];
-  /** Total messages received since last handler ran (skipped.length + 1). */
+  /** Number of messages in this batch, including the latest (skipped.length + 1). */
   totalSinceLastHandler: number;
 }
 
@@ -2071,7 +2070,8 @@ export interface MessageHandlerOptions<TState = Record<string, unknown>> {
  * Once a thread is subscribed (via `thread.subscribe()`), subsequent messages
  * including @-mentions go to `onSubscribedMessage` handlers instead.
  *
- * To detect mentions in subscribed threads, check `message.isMention`:
+ * A mention in `context.skipped` can trigger this handler even when the
+ * latest message has `isMention: false`. Check both in subscribed threads:
  *
  * @example
  * ```typescript
@@ -2082,8 +2082,8 @@ export interface MessageHandlerOptions<TState = Record<string, unknown>> {
  * });
  *
  * // Handle all messages in subscribed threads
- * chat.onSubscribedMessage(async (thread, message) => {
- *   if (message.isMention) {
+ * chat.onSubscribedMessage(async (thread, message, context) => {
+ *   if (message.isMention || context?.skipped.some((m) => m.isMention)) {
  *     // User @-mentioned us in a thread we're already watching
  *     await thread.post("You mentioned me again!");
  *   }
