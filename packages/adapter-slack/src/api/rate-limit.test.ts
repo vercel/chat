@@ -686,7 +686,7 @@ describe("Slack API transport rate-limit and timeout handling", () => {
     await expect(abortedBody).rejects.toThrow("caller-cancelled");
   });
 
-  it("honors Request.signal and replays POST Request bodies on retryable 429", async () => {
+  it("honors Request.signal, skips buffering/replaying Request bodies, and handles init.body = null safely", async () => {
     vi.useFakeTimers();
     const ac = new AbortController();
     let seenSignal: AbortSignal | null | undefined;
@@ -721,46 +721,63 @@ describe("Slack API transport rate-limit and timeout handling", () => {
     await expect(pending).rejects.toThrow("request-aborted");
     expect(seenSignal?.aborted).toBe(true);
 
-    const receivedBodies: string[] = [];
+    // Request with a body (including init.body = null) must not clone/buffer or
+    // throw TypeError on a retryable 429; it returns the normalized 429 cleanly.
     const retryFetch = vi.fn<typeof globalThis.fetch>(async (input) => {
       if (input instanceof Request) {
-        receivedBodies.push(await input.text());
+        await input.text();
       }
-      if (receivedBodies.length === 1) {
-        return new Response("", {
-          headers: { "retry-after": "1" },
-          status: 429,
-        });
-      }
-      return Response.json({ ok: true, ts: "1.0" });
+      return new Response("", {
+        headers: { "retry-after": "0" },
+        status: 429,
+      });
     });
     const wrappedRetry = createSlackApiFetch({
       fetch: retryFetch,
       timeoutMs: 5_000,
     });
 
-    const retryReq = new Request("https://slack.com/api/chat.postMessage", {
-      body: "channel=C01&text=replay-me",
+    const reqWithBody = new Request("https://slack.com/api/chat.postMessage", {
+      body: "channel=C01&text=once",
       headers: {
         authorization: "Bearer xoxb-req",
         "content-type": "application/x-www-form-urlencoded",
       },
       method: "POST",
     });
-    const resultPromise = wrappedRetry(retryReq);
-    await vi.advanceTimersByTimeAsync(1_000);
-    const result = await resultPromise;
-    await expect(result.json()).resolves.toEqual({ ok: true, ts: "1.0" });
-    expect(receivedBodies).toEqual([
-      "channel=C01&text=replay-me",
-      "channel=C01&text=replay-me",
-    ]);
+    const cloneSpy = vi.spyOn(reqWithBody, "clone");
+    const res1 = await wrappedRetry(reqWithBody);
+    expect(res1.status).toBe(429);
+    expect(cloneSpy).not.toHaveBeenCalled();
+
+    const reqWithNullInitBody = new Request(
+      "https://slack.com/api/chat.postMessage",
+      {
+        body: "channel=C01&text=inherited",
+        headers: {
+          authorization: "Bearer xoxb-req",
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        method: "POST",
+      }
+    );
+    const res2 = await wrappedRetry(reqWithNullInitBody, { body: null });
+    expect(res2.status).toBe(429);
+    expect(retryFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("does not suppress terminal agents.sessions.setStatus transitions during a processing cooldown", async () => {
+  it("does not suppress terminal agents.sessions.setStatus transitions across form, JSON, FormData, and multipart Request bodies", async () => {
     vi.useFakeTimers();
     const fetchMock = vi
       .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response("", { headers: { "retry-after": "15" }, status: 429 })
+      )
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(
+        new Response("", { headers: { "retry-after": "15" }, status: 429 })
+      )
+      .mockResolvedValueOnce(Response.json({ ok: true }))
       .mockResolvedValueOnce(
         new Response("", { headers: { "retry-after": "15" }, status: 429 })
       )
@@ -785,7 +802,7 @@ describe("Slack API transport rate-limit and timeout handling", () => {
     ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Terminal active transition must NOT be suppressed locally.
+    // Terminal active transition via form-encoded callSlackApi bypasses cooldown.
     await expect(
       callSlackApi(
         "agents.sessions.setStatus",
@@ -794,6 +811,51 @@ describe("Slack API transport rate-limit and timeout handling", () => {
       )
     ).resolves.toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Re-establish cooldown, then test FormData init.body bypass.
+    await expect(
+      callSlackApi(
+        "agents.sessions.setStatus",
+        { channel_id: "C01", status: "processing", thread_ts: "1.0" },
+        { fetch: wrapped, token: "xoxb-session" }
+      )
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    const formData = new FormData();
+    formData.set("channel_id", "C01");
+    formData.set("status", "active");
+    const formRes = await wrapped(
+      "https://slack.com/api/agents.sessions.setStatus",
+      {
+        body: formData,
+        headers: { authorization: "Bearer xoxb-session" },
+        method: "POST",
+      }
+    );
+    expect(formRes.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    // Re-establish cooldown, then test serialized multipart Request bypass.
+    await expect(
+      callSlackApi(
+        "agents.sessions.setStatus",
+        { channel_id: "C01", status: "processing", thread_ts: "1.0" },
+        { fetch: wrapped, token: "xoxb-session" }
+      )
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    const multipartForm = new FormData();
+    multipartForm.set("channel_id", "C01");
+    multipartForm.set("status", "active");
+    const multipartReq = new Request(
+      "https://slack.com/api/agents.sessions.setStatus",
+      {
+        body: multipartForm,
+        headers: { authorization: "Bearer xoxb-session" },
+        method: "POST",
+      }
+    );
+    const multipartRes = await wrapped(multipartReq);
+    expect(multipartRes.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 
   it("honors timeout, abort, large bodies, and signal cleanup when inspecting agents.sessions.setStatus Request bodies during cooldown", async () => {

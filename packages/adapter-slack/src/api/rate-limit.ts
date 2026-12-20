@@ -580,115 +580,81 @@ export function createSlackApiFetch(
         }
       }
 
-      const bodyReplayable = isBodyReplayable(target, init);
-      const mayRetry =
-        bodyReplayable &&
-        attempt < MAX_SLACK_RATE_LIMIT_RETRIES &&
-        (method === undefined || !tracker.isTransientStatusMethod(method));
-      let retryRequest: Request | undefined;
-      if (
-        mayRetry &&
-        target instanceof Request &&
-        init?.body === undefined &&
-        !target.bodyUsed
-      ) {
-        retryRequest = target.clone();
-      }
-      const canReplayRequest =
-        bodyReplayable &&
-        (!(target instanceof Request) ||
-          init?.body !== undefined ||
-          retryRequest !== undefined);
+      const canReplayRequest = isBodyReplayable(target, init);
 
-      try {
-        for (; ; attempt += 1) {
-          const attemptTarget =
-            attempt > 0 && retryRequest !== undefined ? retryRequest : target;
-          if (attempt > 0 && retryRequest !== undefined) {
-            retryRequest = undefined;
+      for (; ; attempt += 1) {
+        let response: Response;
+        try {
+          response = await fetchWithDeadline(
+            rawFetch,
+            target,
+            init,
+            callerSignals,
+            timeoutMs
+          );
+        } catch (error) {
+          releaseReservation();
+          throw error;
+        }
+
+        if (response.status !== 429) {
+          releaseReservation();
+          if (response.ok && method !== undefined && tokenScope !== undefined) {
+            tracker.onSuccess(method, tokenScope, {
+              generation: callGeneration,
+            });
           }
+          return response;
+        }
 
-          let response: Response;
+        releaseReservation();
+        releaseReservation = noop;
+        const retryAfterMs = parseSlackRetryAfterMs(
+          response.headers.get("retry-after")
+        );
+        const decision =
+          method === undefined
+            ? {
+                generation: callGeneration,
+                release: noop,
+                retry:
+                  canReplayRequest &&
+                  attempt < MAX_SLACK_RATE_LIMIT_RETRIES &&
+                  retryAfterMs <=
+                    (options.maxRetryAfterMs ??
+                      DEFAULT_SLACK_MAX_RETRY_AFTER_MS),
+                until: Date.now() + retryAfterMs,
+                waitMs: retryAfterMs,
+              }
+            : tracker.onRateLimit(method, tokenScope ?? "", retryAfterMs, {
+                allowRetry: canReplayRequest,
+                attempt,
+              });
+
+        if (decision.retry) {
+          callGeneration = decision.generation;
+          releaseReservation = decision.release;
+          await response.body?.cancel();
           try {
-            response = await fetchWithDeadline(
-              rawFetch,
-              attemptTarget,
-              init,
-              callerSignals,
-              timeoutMs
-            );
+            await waitUntilTimestamp(decision.until, combinedSignal?.signal);
           } catch (error) {
             releaseReservation();
             throw error;
           }
-
-          if (response.status !== 429) {
-            releaseReservation();
-            if (
-              response.ok &&
-              method !== undefined &&
-              tokenScope !== undefined
-            ) {
-              tracker.onSuccess(method, tokenScope, {
-                generation: callGeneration,
-              });
-            }
-            return response;
-          }
-
-          releaseReservation();
-          releaseReservation = noop;
-          const retryAfterMs = parseSlackRetryAfterMs(
-            response.headers.get("retry-after")
-          );
-          const decision =
-            method === undefined
-              ? {
-                  generation: callGeneration,
-                  release: noop,
-                  retry:
-                    canReplayRequest &&
-                    attempt < MAX_SLACK_RATE_LIMIT_RETRIES &&
-                    retryAfterMs <=
-                      (options.maxRetryAfterMs ??
-                        DEFAULT_SLACK_MAX_RETRY_AFTER_MS),
-                  until: Date.now() + retryAfterMs,
-                  waitMs: retryAfterMs,
-                }
-              : tracker.onRateLimit(method, tokenScope ?? "", retryAfterMs, {
-                  allowRetry: canReplayRequest,
-                  attempt,
-                });
-
-          if (decision.retry) {
-            callGeneration = decision.generation;
-            releaseReservation = decision.release;
-            await response.body?.cancel();
-            try {
-              await waitUntilTimestamp(decision.until, combinedSignal?.signal);
-            } catch (error) {
+          if (method !== undefined && tokenScope !== undefined) {
+            const recheck = tracker.beforeRetry(method, tokenScope, {
+              expectedUntil: decision.until,
+            });
+            if (recheck.action === "reject") {
               releaseReservation();
-              throw error;
+              return syntheticRateLimitedResponse(recheck.retryAfterSeconds);
             }
-            if (method !== undefined && tokenScope !== undefined) {
-              const recheck = tracker.beforeRetry(method, tokenScope, {
-                expectedUntil: decision.until,
-              });
-              if (recheck.action === "reject") {
-                releaseReservation();
-                return syntheticRateLimitedResponse(recheck.retryAfterSeconds);
-              }
-              callGeneration = recheck.generation;
-            }
-            continue;
+            callGeneration = recheck.generation;
           }
+          continue;
+        }
 
-          return normalizeRateLimitedResponse(response);
-        }
-      } finally {
-        if (retryRequest !== undefined) {
-          retryRequest.body?.cancel().catch(noop);
-        }
+        return normalizeRateLimitedResponse(response);
       }
     } finally {
       combinedSignal?.cleanup();
@@ -727,7 +693,9 @@ function isBodyReplayable(
     return true;
   }
   if (target instanceof Request) {
-    return !target.bodyUsed;
+    // Request bodies are one-shot ReadableStreams; avoid cloning so streaming
+    // uploads are never buffered in memory and init.body = null inherits safely.
+    return target.body === null;
   }
   return true;
 }
@@ -794,6 +762,20 @@ async function shouldBypassCooldownForRequest(
 }
 
 const MAX_STATUS_INSPECT_BYTES = 64 * 1024;
+const MULTIPART_BOUNDARY_PATTERN = /boundary=(?:"([^"]+)"|([^;\s]+))/iu;
+const MULTIPART_STATUS_FIELD_PATTERN =
+  /^content-disposition:[^\r\n]*\bname=(?:"status"|status)(?![^\r\n]*\bfilename=)/imu;
+const TRAILING_LINE_BREAK_PATTERN = /\r?\n$/u;
+
+function extractContentType(
+  target: Parameters<SlackFetch>[0],
+  init: Parameters<SlackFetch>[1]
+): string | undefined {
+  const headers = new Headers(
+    init?.headers ?? (target instanceof Request ? target.headers : undefined)
+  );
+  return headers.get("content-type") ?? undefined;
+}
 
 async function extractStatusField(
   target: Parameters<SlackFetch>[0],
@@ -802,11 +784,16 @@ async function extractStatusField(
   timeoutMs: number
 ): Promise<string | undefined> {
   const body = init?.body;
+  if (typeof FormData !== "undefined" && body instanceof FormData) {
+    const value = body.get("status");
+    return typeof value === "string" ? value : undefined;
+  }
   if (body instanceof URLSearchParams) {
     return body.get("status") ?? undefined;
   }
+  const contentType = extractContentType(target, init);
   if (typeof body === "string") {
-    return parseStatusFromString(body);
+    return parseStatusFromString(body, contentType);
   }
   if (target instanceof Request && !target.bodyUsed) {
     signal?.throwIfAborted();
@@ -820,7 +807,9 @@ async function extractStatusField(
       timeoutMs,
       MAX_STATUS_INSPECT_BYTES
     );
-    return text === undefined ? undefined : parseStatusFromString(text);
+    return text === undefined
+      ? undefined
+      : parseStatusFromString(text, contentType);
   }
   return undefined;
 }
@@ -895,10 +884,16 @@ async function readStreamTextWithDeadline(
   }
 }
 
-function parseStatusFromString(body: string): string | undefined {
+function parseStatusFromString(
+  body: string,
+  contentType?: string
+): string | undefined {
   const trimmed = body.trim();
   if (trimmed.length === 0) {
     return undefined;
+  }
+  if (contentType?.toLowerCase().includes("multipart/form-data")) {
+    return parseStatusFromMultipart(body, contentType);
   }
   if (trimmed.startsWith("{")) {
     try {
@@ -909,6 +904,38 @@ function parseStatusFromString(body: string): string | undefined {
     }
   }
   return new URLSearchParams(trimmed).get("status") ?? undefined;
+}
+
+function parseStatusFromMultipart(
+  body: string,
+  contentType: string
+): string | undefined {
+  const match = MULTIPART_BOUNDARY_PATTERN.exec(contentType);
+  const boundary = match?.[1] ?? match?.[2];
+  if (!boundary) {
+    return undefined;
+  }
+  const delimiter = `--${boundary}`;
+  const parts = body.split(delimiter);
+  for (const part of parts) {
+    if (part.startsWith("--")) {
+      continue;
+    }
+    const crlfIndex = part.indexOf("\r\n\r\n");
+    const lfIndex = crlfIndex === -1 ? part.indexOf("\n\n") : -1;
+    const sepIndex = crlfIndex !== -1 ? crlfIndex : lfIndex;
+    const sepLen = crlfIndex !== -1 ? 4 : 2;
+    if (sepIndex === -1) {
+      continue;
+    }
+    const partHeaders = part.slice(0, sepIndex);
+    if (!MULTIPART_STATUS_FIELD_PATTERN.test(partHeaders)) {
+      continue;
+    }
+    const rawValue = part.slice(sepIndex + sepLen);
+    return rawValue.replace(TRAILING_LINE_BREAK_PATTERN, "");
+  }
+  return undefined;
 }
 
 function collectCallerSignals(
