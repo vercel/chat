@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { AdapterRateLimitError } from "@chat-adapter/shared";
 import { mockLogger } from "@chat-adapter/tests";
+import { WebClientEvent } from "@slack/web-api";
 import { Card } from "chat";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
@@ -285,7 +286,7 @@ describe("Slack rate limits through the installed WebClient", () => {
       retryAfter: 15,
     });
     await expect(
-      adapter.setSessionStatus("C123", "1234.000", "active")
+      adapter.setSessionStatus("C123", "1234.000", "processing")
     ).rejects.toMatchObject({
       adapter: "slack",
       code: "RATE_LIMITED",
@@ -298,6 +299,75 @@ describe("Slack rate limits through the installed WebClient", () => {
       "agents.sessions.setStatus",
       "chat.postMessage",
     ]);
+  });
+
+  it("does not discard terminal agents.sessions.setStatus active transitions during a processing cooldown", async () => {
+    let statusCalls = 0;
+    const { adapter, methods } = await slackReplying(
+      (method) => {
+        if (method === "agents.sessions.setStatus") {
+          statusCalls += 1;
+          if (statusCalls === 1) {
+            return limited("15");
+          }
+          return { status: 200, body: { ok: true } };
+        }
+        return { status: 200, body: { ok: true } };
+      },
+      { retryConfig: undefined }
+    );
+
+    await expect(
+      adapter.setSessionStatus("C123", "1234.000", "processing")
+    ).rejects.toMatchObject({
+      adapter: "slack",
+      code: "RATE_LIMITED",
+      retryAfter: 15,
+    });
+
+    // Follow-up processing call is suppressed during cooldown.
+    await expect(
+      adapter.setSessionStatus("C999", "5678.000", "processing")
+    ).rejects.toMatchObject({
+      adapter: "slack",
+      code: "RATE_LIMITED",
+    });
+
+    // Terminal active transition bypasses local suppression and reaches Slack.
+    await expect(
+      adapter.setSessionStatus("C123", "1234.000", "active")
+    ).resolves.toBeUndefined();
+    expect(methods()).toEqual([
+      "agents.sessions.setStatus",
+      "agents.sessions.setStatus",
+    ]);
+  });
+
+  it("preserves caller retryConfig for non-429 transient failures on shared read methods", async () => {
+    let infoCalls = 0;
+    const { adapter, methods } = await slackReplying(
+      (method) => {
+        if (method === "conversations.info") {
+          infoCalls += 1;
+          if (infoCalls === 1) {
+            return {
+              status: 503,
+              body: { ok: false, error: "service_unavailable" },
+            };
+          }
+          return {
+            status: 200,
+            body: { ok: true, channel: { id: "C123", name: "recovered" } },
+          };
+        }
+        return { status: 200, body: { ok: true } };
+      },
+      { retryConfig: { retries: 1, minTimeout: 0, maxTimeout: 0 } }
+    );
+
+    const info = await adapter.fetchThread(THREAD);
+    expect(info.channelName).toBe("recovered");
+    expect(methods()).toEqual(["conversations.info", "conversations.info"]);
   });
 
   it("shares per-method read cooldowns across adapter calls and webClient without blocking other tokens or chat.postMessage", async () => {
@@ -352,7 +422,7 @@ describe("Slack rate limits through the installed WebClient", () => {
         if (method === "conversations.info") {
           infoCalls += 1;
           if (infoCalls === 1) {
-            return limited("1");
+            return limited("2");
           }
           return {
             status: 200,
@@ -364,9 +434,19 @@ describe("Slack rate limits through the installed WebClient", () => {
       { retryConfig: undefined }
     );
 
+    const internalClient = (
+      adapter as unknown as {
+        _client: { once: (event: string, listener: () => void) => void };
+      }
+    )._client;
+    const rateLimited = new Promise<void>((resolve) => {
+      internalClient.once(WebClientEvent.RATE_LIMITED, () => resolve());
+    });
+
     const first = adapter.fetchThread(THREAD);
-    // Give the first request time to receive the 429 and record the cooldown.
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await rateLimited;
+    // Allow CoordinatedSlackWebClient's catch block to record the cooldown.
+    await new Promise((resolve) => setImmediate(resolve));
     const second = adapter.fetchThread(THREAD).catch((error) => error);
 
     const [secondResult, firstResult] = await Promise.all([second, first]);

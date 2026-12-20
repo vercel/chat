@@ -3,6 +3,8 @@ import type { SlackFetch } from "../fetch";
 
 const DEFAULT_API_URL = "https://slack.com/api/";
 const SLACK_METHOD_PATTERN = /^[a-zA-Z][a-zA-Z0-9.]{1,79}$/u;
+const BEARER_PREFIX_PATTERN = /^bearer\s+/iu;
+const AGENTS_SESSIONS_SET_STATUS = "agents.sessions.setStatus";
 
 export const DEFAULT_SLACK_API_TIMEOUT_MS = 15_000;
 export const DEFAULT_SLACK_MAX_RETRY_AFTER_MS = 10_000;
@@ -18,7 +20,7 @@ const MAX_SLACK_RATE_LIMIT_RETRIES = 1;
  */
 export const SLACK_TRANSIENT_STATUS_METHODS: ReadonlySet<string> = new Set([
   "assistant.threads.setStatus",
-  "agents.sessions.setStatus",
+  AGENTS_SESSIONS_SET_STATUS,
 ]);
 
 const NO_COOLDOWN_RECOVERY_METHODS: ReadonlySet<string> = new Set([
@@ -44,7 +46,8 @@ export const SLACK_SHARED_COOLDOWN_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 interface RateLimitCooldown {
-  retryReserved: boolean;
+  generation: number;
+  reservedBy: symbol | undefined;
   until: number;
 }
 
@@ -60,8 +63,12 @@ export interface SlackRateLimitTrackerOptions {
 }
 
 export type SlackRateLimitGateResult =
-  | { readonly action: "proceed" }
-  | { readonly action: "probe"; readonly release: () => void }
+  | { readonly action: "proceed"; readonly generation: number }
+  | {
+      readonly action: "probe";
+      readonly generation: number;
+      readonly release: () => void;
+    }
   | {
       readonly action: "reject";
       readonly remainingMs: number;
@@ -69,10 +76,19 @@ export type SlackRateLimitGateResult =
     };
 
 export interface SlackRateLimitDecision {
+  readonly generation: number;
   readonly release: () => void;
   readonly retry: boolean;
   readonly waitMs: number;
 }
+
+export type SlackRateLimitRecheckResult =
+  | { readonly action: "proceed"; readonly generation: number }
+  | {
+      readonly action: "reject";
+      readonly remainingMs: number;
+      readonly retryAfterSeconds: number;
+    };
 
 export interface SlackRateLimitTracker {
   /**
@@ -84,9 +100,15 @@ export interface SlackRateLimitTracker {
     tokenScope: string,
     options?: {
       allowRecovery?: boolean;
+      bypassCooldown?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<SlackRateLimitGateResult>;
+  /**
+   * Recheck whether an active cooldown was extended while a retry slept.
+   * Returns `"reject"` if another response extended the cooldown beyond now.
+   */
+  beforeRetry(method: string, tokenScope: string): SlackRateLimitRecheckResult;
   /** Clear all tracked cooldowns. */
   clear(): void;
   /** True when the Slack method participates in shared per-installation cooldowns. */
@@ -106,8 +128,16 @@ export interface SlackRateLimitTracker {
       attempt?: number;
     }
   ): SlackRateLimitDecision;
-  /** Clear any active cooldown for `(method, tokenScope)` after a non-429 response. */
-  onSuccess(method: string, tokenScope: string): void;
+  /**
+   * Clear any active cooldown for `(method, tokenScope)` after a successful
+   * response, ignoring stale in-flight successes from before a newer cooldown
+   * was recorded when `generation` is provided.
+   */
+  onSuccess(
+    method: string,
+    tokenScope: string,
+    options?: { generation?: number }
+  ): void;
 }
 
 export interface SlackApiFetchOptions {
@@ -172,10 +202,21 @@ export function parseSlackRetryAfterSeconds(
   return undefined;
 }
 
-const BEARER_PREFIX_PATTERN = /^bearer\s+/iu;
-
 function normalizeTokenScope(tokenScope: string): string {
   return tokenScope.replace(BEARER_PREFIX_PATTERN, "").trim();
+}
+
+const noop = () => {
+  // No reservation to release.
+};
+
+function releaseEntryReservation(
+  entry: RateLimitCooldown,
+  owner: symbol
+): void {
+  if (entry.reservedBy === owner) {
+    entry.reservedBy = undefined;
+  }
 }
 
 /**
@@ -202,6 +243,7 @@ export function createSlackRateLimitTracker(
     Math.floor(options.maxEntries ?? DEFAULT_SLACK_MAX_COOLDOWN_ENTRIES)
   );
   const cooldowns = new Map<string, RateLimitCooldown>();
+  let nextGeneration = 0;
 
   function keyFor(method: string, tokenScope: string): string | undefined {
     const normalized = normalizeTokenScope(tokenScope);
@@ -214,7 +256,7 @@ export function createSlackRateLimitTracker(
   function recordCooldown(
     key: string,
     retryAfterMs: number,
-    retryReserved: boolean,
+    reserveOwner: symbol | undefined,
     now: number
   ): RateLimitCooldown | undefined {
     const boundedMs = Math.min(maxCooldownMs, retryAfterMs);
@@ -223,9 +265,14 @@ export function createSlackRateLimitTracker(
     }
     const until = now + boundedMs;
     const existing = cooldowns.get(key);
-    if (existing !== undefined && existing.until >= until) {
-      if (retryReserved) {
-        existing.retryReserved = true;
+    if (existing !== undefined && existing.until > now) {
+      if (until > existing.until) {
+        existing.until = until;
+        nextGeneration += 1;
+        existing.generation = nextGeneration;
+      }
+      if (reserveOwner !== undefined) {
+        existing.reservedBy = reserveOwner;
       }
       return existing;
     }
@@ -242,7 +289,12 @@ export function createSlackRateLimitTracker(
         }
       }
     }
-    const next: RateLimitCooldown = { retryReserved, until };
+    nextGeneration += 1;
+    const next: RateLimitCooldown = {
+      generation: nextGeneration,
+      reservedBy: reserveOwner,
+      until,
+    };
     cooldowns.set(key, next);
     return next;
   }
@@ -259,7 +311,7 @@ export function createSlackRateLimitTracker(
     if (existing === undefined || existing.until <= now) {
       return true;
     }
-    if (existing.retryReserved) {
+    if (existing.reservedBy !== undefined) {
       return false;
     }
     const effectiveUntil = Math.max(
@@ -290,24 +342,27 @@ export function createSlackRateLimitTracker(
     async beforeCall(method, tokenScope, callOptions) {
       const key = keyFor(method, tokenScope);
       if (key === undefined) {
-        return { action: "proceed" };
+        return { action: "proceed", generation: nextGeneration };
       }
       const active = cooldowns.get(key);
       if (active === undefined) {
-        return { action: "proceed" };
+        return { action: "proceed", generation: nextGeneration };
       }
       const remainingMs = active.until - Date.now();
       if (remainingMs <= 0) {
         cooldowns.delete(key);
-        return { action: "proceed" };
+        return { action: "proceed", generation: nextGeneration };
       }
       const signal = callOptions?.signal;
       signal?.throwIfAborted();
+      if (callOptions?.bypassCooldown) {
+        return { action: "proceed", generation: active.generation };
+      }
       const allowRecovery = callOptions?.allowRecovery ?? true;
       if (
         !allowRecovery ||
         NO_COOLDOWN_RECOVERY_METHODS.has(method) ||
-        active.retryReserved ||
+        active.reservedBy !== undefined ||
         remainingMs > maxReadRetryAfterMs
       ) {
         return {
@@ -316,19 +371,61 @@ export function createSlackRateLimitTracker(
           retryAfterSeconds: Math.max(1, Math.ceil(remainingMs / 1_000)),
         };
       }
-      active.retryReserved = true;
+      const owner = Symbol("probe");
+      active.reservedBy = owner;
       try {
         await waitWithSignal(remainingMs, signal);
       } catch (error) {
-        active.retryReserved = false;
+        releaseEntryReservation(active, owner);
         throw error;
+      }
+      // Recheck after sleeping in case another concurrent 429 extended the
+      // cooldown past our wait window.
+      const latest = cooldowns.get(key);
+      if (latest !== undefined) {
+        const postSleepRemainingMs = latest.until - Date.now();
+        if (postSleepRemainingMs > 0) {
+          releaseEntryReservation(latest, owner);
+          return {
+            action: "reject",
+            remainingMs: postSleepRemainingMs,
+            retryAfterSeconds: Math.max(
+              1,
+              Math.ceil(postSleepRemainingMs / 1_000)
+            ),
+          };
+        }
       }
       return {
         action: "probe",
+        generation: latest?.generation ?? active.generation,
         release: () => {
-          active.retryReserved = false;
+          releaseEntryReservation(active, owner);
+          if (latest !== undefined && latest !== active) {
+            releaseEntryReservation(latest, owner);
+          }
         },
       };
+    },
+
+    beforeRetry(method, tokenScope) {
+      const key = keyFor(method, tokenScope);
+      if (key === undefined) {
+        return { action: "proceed", generation: nextGeneration };
+      }
+      const active = cooldowns.get(key);
+      if (active === undefined) {
+        return { action: "proceed", generation: nextGeneration };
+      }
+      const remainingMs = active.until - Date.now();
+      if (remainingMs > 0) {
+        return {
+          action: "reject",
+          remainingMs,
+          retryAfterSeconds: Math.max(1, Math.ceil(remainingMs / 1_000)),
+        };
+      }
+      return { action: "proceed", generation: active.generation };
     },
 
     clear() {
@@ -352,33 +449,64 @@ export function createSlackRateLimitTracker(
         allowRetry &&
         canRetryRateLimit(method, attempt, retryAfterMs) &&
         shouldRetrySharedCooldown(key, retryAfterMs, now);
+      const owner = willRetry ? Symbol("retry") : undefined;
       const stored =
         key === undefined
           ? undefined
-          : recordCooldown(key, retryAfterMs, willRetry, now);
+          : recordCooldown(key, retryAfterMs, owner, now);
       const waitMs =
         stored === undefined
           ? retryAfterMs
           : Math.max(retryAfterMs, stored.until - now);
       return {
+        generation: stored?.generation ?? nextGeneration,
         release:
-          stored === undefined
+          stored === undefined || owner === undefined
             ? noop
             : () => {
-                stored.retryReserved = false;
+                releaseEntryReservation(stored, owner);
               },
         retry: willRetry,
         waitMs,
       };
     },
 
-    onSuccess(method, tokenScope) {
+    onSuccess(method, tokenScope, callOptions) {
       const key = keyFor(method, tokenScope);
-      if (key !== undefined) {
-        cooldowns.delete(key);
+      if (key === undefined) {
+        return;
       }
+      const existing = cooldowns.get(key);
+      if (existing === undefined) {
+        return;
+      }
+      if (
+        callOptions?.generation !== undefined &&
+        existing.generation > callOptions.generation
+      ) {
+        return;
+      }
+      cooldowns.delete(key);
     },
   };
+}
+
+/**
+ * Determine whether an `agents.sessions.setStatus` request carries a terminal
+ * lifecycle transition (`"active"` or `"suspended"`, i.e. not `"processing"`),
+ * which must not be discarded locally by a prior cooldown so completed sessions
+ * do not stay stuck in `"processing"`.
+ */
+export function isTerminalAgentSessionStatus(
+  method: string,
+  status: unknown
+): boolean {
+  return (
+    method === AGENTS_SESSIONS_SET_STATUS &&
+    typeof status === "string" &&
+    status.length > 0 &&
+    status !== "processing"
+  );
 }
 
 /**
@@ -403,82 +531,141 @@ export function createSlackApiFetch(
     const rawFetch = baseFetch ?? globalThis.fetch;
     const method = extractSlackMethod(target, apiBaseUrl);
     const tokenScope = extractAuthorizationScope(target, init);
-    const signal = init?.signal ?? undefined;
+    const callerSignals = collectCallerSignals(target, init);
+    const combinedSignal = combineSignals(callerSignals);
+    const bypassCooldown =
+      method === AGENTS_SESSIONS_SET_STATUS
+        ? await shouldBypassCooldownForRequest(method, target, init)
+        : false;
     let attempt = 0;
-    let releaseProbe = noop;
+    let callGeneration = 0;
+    let releaseReservation = noop;
 
-    if (method !== undefined && tokenScope !== undefined) {
-      const gate = await tracker.beforeCall(method, tokenScope, { signal });
-      if (gate.action === "reject") {
-        return syntheticRateLimitedResponse(gate.retryAfterSeconds);
+    try {
+      if (method !== undefined && tokenScope !== undefined) {
+        const gate = await tracker.beforeCall(method, tokenScope, {
+          bypassCooldown,
+          signal: combinedSignal?.signal,
+        });
+        if (gate.action === "reject") {
+          return syntheticRateLimitedResponse(gate.retryAfterSeconds);
+        }
+        callGeneration = gate.generation;
+        if (gate.action === "probe") {
+          attempt = MAX_SLACK_RATE_LIMIT_RETRIES;
+          releaseReservation = gate.release;
+        }
       }
-      if (gate.action === "probe") {
-        attempt = MAX_SLACK_RATE_LIMIT_RETRIES;
-        releaseProbe = gate.release;
-      }
-    }
 
-    for (; ; attempt += 1) {
-      let response: Response;
+      const mayRetry =
+        attempt < MAX_SLACK_RATE_LIMIT_RETRIES &&
+        (method === undefined || !tracker.isTransientStatusMethod(method));
+      let retryRequest: Request | undefined;
+      if (mayRetry && target instanceof Request && !target.bodyUsed) {
+        retryRequest = target.clone();
+      }
+
       try {
-        response =
-          timeoutMs > 0
-            ? await fetchWithTimeout(rawFetch, target, init, timeoutMs)
-            : await rawFetch(target, init);
-      } catch (error) {
-        releaseProbe();
-        throw error;
-      }
+        for (; ; attempt += 1) {
+          const attemptTarget =
+            attempt > 0 && retryRequest !== undefined ? retryRequest : target;
+          if (attempt > 0 && retryRequest !== undefined) {
+            retryRequest = undefined;
+          }
 
-      if (response.status !== 429) {
-        if (method !== undefined && tokenScope !== undefined) {
-          tracker.onSuccess(method, tokenScope);
-        }
-        return response;
-      }
+          let response: Response;
+          try {
+            response = await fetchWithDeadline(
+              rawFetch,
+              attemptTarget,
+              init,
+              callerSignals,
+              timeoutMs
+            );
+          } catch (error) {
+            releaseReservation();
+            throw error;
+          }
 
-      releaseProbe();
-      releaseProbe = noop;
-      const retryAfterMs = parseSlackRetryAfterMs(
-        response.headers.get("retry-after")
-      );
-      const decision =
-        method === undefined
-          ? {
-              release: noop,
-              retry:
-                attempt < MAX_SLACK_RATE_LIMIT_RETRIES &&
-                retryAfterMs <=
-                  (options.maxRetryAfterMs ?? DEFAULT_SLACK_MAX_RETRY_AFTER_MS),
-              waitMs: retryAfterMs,
+          if (response.status !== 429) {
+            releaseReservation();
+            if (
+              response.ok &&
+              method !== undefined &&
+              tokenScope !== undefined
+            ) {
+              tracker.onSuccess(method, tokenScope, {
+                generation: callGeneration,
+              });
             }
-          : tracker.onRateLimit(method, tokenScope ?? "", retryAfterMs, {
-              attempt,
-            });
+            return response;
+          }
 
-      if (decision.retry) {
-        releaseProbe = noop;
-        await response.body?.cancel();
-        try {
-          await waitWithSignal(decision.waitMs, signal);
-        } catch (error) {
-          decision.release();
-          throw error;
+          releaseReservation();
+          releaseReservation = noop;
+          const retryAfterMs = parseSlackRetryAfterMs(
+            response.headers.get("retry-after")
+          );
+          const decision =
+            method === undefined
+              ? {
+                  generation: callGeneration,
+                  release: noop,
+                  retry:
+                    attempt < MAX_SLACK_RATE_LIMIT_RETRIES &&
+                    retryAfterMs <=
+                      (options.maxRetryAfterMs ??
+                        DEFAULT_SLACK_MAX_RETRY_AFTER_MS),
+                  waitMs: retryAfterMs,
+                }
+              : tracker.onRateLimit(method, tokenScope ?? "", retryAfterMs, {
+                  attempt,
+                });
+
+          if (decision.retry) {
+            callGeneration = decision.generation;
+            releaseReservation = decision.release;
+            await response.body?.cancel();
+            try {
+              await waitWithSignal(decision.waitMs, combinedSignal?.signal);
+            } catch (error) {
+              releaseReservation();
+              throw error;
+            }
+            if (method !== undefined && tokenScope !== undefined) {
+              const recheck = tracker.beforeRetry(method, tokenScope);
+              if (recheck.action === "reject") {
+                releaseReservation();
+                return syntheticRateLimitedResponse(recheck.retryAfterSeconds);
+              }
+              callGeneration = recheck.generation;
+            }
+            continue;
+          }
+
+          return normalizeRateLimitedResponse(response);
         }
-        continue;
+      } finally {
+        if (retryRequest !== undefined) {
+          retryRequest.body?.cancel().catch(noop);
+        }
       }
-
-      return normalizeRateLimitedResponse(response);
+    } finally {
+      combinedSignal?.cleanup();
     }
   };
 }
 
-const noop = () => {
-  // No reservation to release.
-};
+function parseUrl(input: string): URL | null {
+  try {
+    return new URL(input);
+  } catch {
+    return null;
+  }
+}
 
 function normalizeApiBaseUrl(apiUrl: string): string {
-  const parsed = URL.parse(apiUrl);
+  const parsed = parseUrl(apiUrl);
   if (parsed === null) {
     return apiUrl.endsWith("/") ? apiUrl : `${apiUrl}/`;
   }
@@ -490,9 +677,7 @@ function extractSlackMethod(
   target: Parameters<SlackFetch>[0],
   apiBaseUrl: string
 ): string | undefined {
-  const url = URL.parse(
-    target instanceof Request ? target.url : String(target)
-  );
+  const url = parseUrl(target instanceof Request ? target.url : String(target));
   if (url === null) {
     return undefined;
   }
@@ -516,6 +701,109 @@ function extractAuthorizationScope(
     return undefined;
   }
   return authorization;
+}
+
+async function shouldBypassCooldownForRequest(
+  method: string | undefined,
+  target: Parameters<SlackFetch>[0],
+  init: Parameters<SlackFetch>[1]
+): Promise<boolean> {
+  if (method !== AGENTS_SESSIONS_SET_STATUS) {
+    return false;
+  }
+  const status = await extractStatusField(target, init);
+  return isTerminalAgentSessionStatus(method, status);
+}
+
+async function extractStatusField(
+  target: Parameters<SlackFetch>[0],
+  init: Parameters<SlackFetch>[1]
+): Promise<string | undefined> {
+  const body = init?.body;
+  if (body instanceof URLSearchParams) {
+    return body.get("status") ?? undefined;
+  }
+  if (typeof body === "string") {
+    return parseStatusFromString(body);
+  }
+  if (target instanceof Request && !target.bodyUsed) {
+    try {
+      const text = await target.clone().text();
+      return parseStatusFromString(text);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function parseStatusFromString(body: string): string | undefined {
+  const trimmed = body.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { status?: unknown };
+      return typeof parsed.status === "string" ? parsed.status : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return new URLSearchParams(trimmed).get("status") ?? undefined;
+}
+
+function collectCallerSignals(
+  target: Parameters<SlackFetch>[0],
+  init: Parameters<SlackFetch>[1]
+): AbortSignal[] {
+  const signals: AbortSignal[] = [];
+  if (init?.signal !== undefined && init.signal !== null) {
+    signals.push(init.signal);
+  }
+  if (
+    target instanceof Request &&
+    target.signal !== undefined &&
+    !signals.includes(target.signal)
+  ) {
+    signals.push(target.signal);
+  }
+  return signals;
+}
+
+function combineSignals(
+  signals: readonly AbortSignal[]
+): { readonly cleanup: () => void; readonly signal: AbortSignal } | undefined {
+  if (signals.length === 0) {
+    return undefined;
+  }
+  if (signals.length === 1) {
+    return { cleanup: noop, signal: signals[0] as AbortSignal };
+  }
+  const controller = new AbortController();
+  const listeners: Array<() => void> = [];
+  const cleanup = () => {
+    for (const remove of listeners) {
+      remove();
+    }
+    listeners.length = 0;
+  };
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      cleanup();
+      return { cleanup: noop, signal: controller.signal };
+    }
+    const onAbort = () => {
+      cleanup();
+      controller.abort(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    listeners.push(() => {
+      signal.removeEventListener("abort", onAbort);
+    });
+  }
+  return { cleanup, signal: controller.signal };
 }
 
 function syntheticRateLimitedResponse(retryAfterSeconds: number): Response {
@@ -543,36 +831,153 @@ async function normalizeRateLimitedResponse(
   );
 }
 
-async function fetchWithTimeout(
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
+/**
+ * Execute `rawFetch` while keeping the timeout and all caller `AbortSignal`s
+ * active until the response body finishes reading, errors, or is cancelled.
+ */
+async function fetchWithDeadline(
   rawFetch: SlackFetch,
   target: Parameters<SlackFetch>[0],
   init: Parameters<SlackFetch>[1],
+  callerSignals: readonly AbortSignal[],
   timeoutMs: number
 ): Promise<Response> {
+  if (timeoutMs <= 0 && callerSignals.length === 0) {
+    return rawFetch(target, init);
+  }
+
   const controller = new AbortController();
-  const callerSignal = init?.signal ?? undefined;
-  const onCallerAbort = () => {
-    controller.abort(callerSignal?.reason);
+  const removeListeners: Array<() => void> = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cleanedUp = false;
+
+  const cleanup = () => {
+    if (cleanedUp) {
+      return;
+    }
+    cleanedUp = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    for (const remove of removeListeners) {
+      remove();
+    }
+    removeListeners.length = 0;
   };
-  if (callerSignal !== undefined) {
+
+  for (const callerSignal of callerSignals) {
     if (callerSignal.aborted) {
       controller.abort(callerSignal.reason);
-    } else {
-      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      break;
     }
+    const onAbort = () => {
+      controller.abort(callerSignal.reason);
+    };
+    callerSignal.addEventListener("abort", onAbort, { once: true });
+    removeListeners.push(() => {
+      callerSignal.removeEventListener("abort", onAbort);
+    });
   }
-  const timer = setTimeout(() => {
-    controller.abort(
-      new DOMException("The Slack API request timed out.", "TimeoutError")
-    );
-  }, timeoutMs);
-  timer.unref?.();
+
+  if (controller.signal.aborted) {
+    cleanup();
+    throw controller.signal.reason;
+  }
+
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      controller.abort(
+        new DOMException("The Slack API request timed out.", "TimeoutError")
+      );
+    }, timeoutMs);
+    timer.unref?.();
+  }
+
+  let response: Response;
   try {
-    return await rawFetch(target, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-    callerSignal?.removeEventListener("abort", onCallerAbort);
+    response = await rawFetch(target, { ...init, signal: controller.signal });
+  } catch (error) {
+    cleanup();
+    throw error;
   }
+
+  if (
+    response.body === null ||
+    response.body.locked ||
+    NULL_BODY_STATUSES.has(response.status)
+  ) {
+    cleanup();
+    return response;
+  }
+
+  const reader = response.body.getReader();
+  let streamClosed = false;
+
+  const wrappedBody = new ReadableStream<Uint8Array>({
+    start(streamController) {
+      const onSignalAbort = () => {
+        if (streamClosed) {
+          return;
+        }
+        streamClosed = true;
+        const reason = controller.signal.reason;
+        cleanup();
+        reader.cancel(reason).catch(noop);
+        try {
+          streamController.error(reason);
+        } catch {
+          // Stream already closed or errored.
+        }
+      };
+
+      if (controller.signal.aborted) {
+        onSignalAbort();
+        return;
+      }
+
+      controller.signal.addEventListener("abort", onSignalAbort, {
+        once: true,
+      });
+      removeListeners.push(() => {
+        controller.signal.removeEventListener("abort", onSignalAbort);
+      });
+    },
+    async pull(streamController) {
+      try {
+        const { done, value } = await reader.read();
+        if (streamClosed) {
+          return;
+        }
+        if (done) {
+          streamClosed = true;
+          cleanup();
+          streamController.close();
+          return;
+        }
+        streamController.enqueue(value);
+      } catch (error) {
+        if (!streamClosed) {
+          streamClosed = true;
+          cleanup();
+          streamController.error(error);
+        }
+      }
+    },
+    async cancel(reason) {
+      streamClosed = true;
+      cleanup();
+      await reader.cancel(reason).catch(noop);
+    },
+  });
+
+  return new Response(wrappedBody, {
+    headers: response.headers,
+    status: response.status,
+    statusText: response.statusText,
+  });
 }
 
 export function waitWithSignal(

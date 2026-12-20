@@ -13,6 +13,7 @@ export {
   type SlackApiFetchOptions,
   type SlackRateLimitDecision,
   type SlackRateLimitGateResult,
+  type SlackRateLimitRecheckResult,
   type SlackRateLimitTracker,
   type SlackRateLimitTrackerOptions,
 } from "./rate-limit";
