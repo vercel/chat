@@ -244,11 +244,13 @@ Notion limits rich-text spans to about 2000 characters each. The adapter splits 
 
 ## Message history
 
-`fetchMessages` uses Notion's list-comments API (`GET /v1/comments?block_id={pageId}`), paginated ascending, then filters client-side to the requested `discussion_id`. The adapter assumes list-comments returns oldest first, because Notion does not document the order. With the SDK default `direction: "backward"`, you get the newest page of matching discussion comments from that assumed order.
+[Notion lists comments](https://developers.notion.com/reference/comment-object) oldest first. With the default `direction: "backward"`, `fetchMessages` reads up to 20 pages of 100 comments each, filters by discussion, and returns the latest `limit` matches it found in chronological order. If the page has more than 2,000 comments, the result can omit newer comments. With `direction: "forward"`, each call reads one page and returns a cursor if more comments are available.
 
 <Callout type="warn">
 List-comments returns only unresolved discussions. Once a discussion is resolved in Notion, its comments disappear from history fetches.
 </Callout>
+
+When Notion omits the creator's name, `message.author.fullName` falls back to the comment's display name, then to the creator's ID. Use `message.author.userId` to identify the author, since a connection can set a custom display name.
 
 ## Message subject
 
@@ -273,6 +275,8 @@ The subject is the Notion page object from the Pages API (title, properties, URL
 ## Cards and files
 
 Notion has no native card UI. JSX cards render as markdown through `fallbackText` or flattened content, the same pattern as Linear and GitHub. Interactive buttons and `callbackUrl` are unsupported.
+
+For incoming comments, `message.attachments` preserves Notion's `image`, `audio`, and `video` types. Other attachments, including PDFs, have type `file`.
 
 Outbound files use Notion's File Uploads API and attach up to 3 files as native comment attachments:
 
