@@ -1,6 +1,7 @@
 ---
 title: Getting Started
-description: Pick a guide to start building with Chat SDK.
+description: Build a Slack bot with Next.js that answers a mention and echoes the next reply in the same thread.
+type: guide
 related:
   - /docs/usage
   - /docs/platform-adapters
@@ -8,14 +9,72 @@ related:
   - /docs/create-chat-sdk
 ---
 
-Start with the usage guides to learn how a bot handles incoming events and posts messages, then add the adapters for your chat platforms and state backend.
+Build a bot that greets you when you mention it in Slack, then echoes your next reply without another mention. If you already have a Next.js app, [add Chat SDK to it](/docs/usage#basic-setup) instead.
 
-## Usage
+You'll need Node.js 20.12 or later, permission to install an app in a Slack workspace, and an HTTPS tunnel to your local server.
 
-Learn the core patterns for handling incoming events and posting messages back to your users.
+## Create the bot
+
+Run [`create-chat-sdk`](/docs/create-chat-sdk) to create a Next.js app with Slack and in-memory state:
+
+```bash
+npm create chat-sdk@latest -- my-bot --adapter slack memory -y
+cd my-bot
+```
+
+The CLI installs the dependencies and creates `src/app/api/webhooks/[platform]/route.ts` to receive events. Open `src/lib/bot.ts` to see the two handlers it generated:
+
+```typescript title="src/lib/bot.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { Chat } from "chat";
+
+export const bot = new Chat({
+  userName: process.env.BOT_USERNAME ?? "my-bot",
+  adapters: {
+    slack: createSlackAdapter(),
+  },
+  state: createMemoryState(),
+});
+
+bot.onNewMention(async (thread, message) => {
+  await thread.subscribe();
+  await thread.post(`Hello, ${message.author.fullName}! I'm listening to this thread.`);
+});
+
+bot.onSubscribedMessage(async (thread, message) => {
+  await thread.post(`You said: ${message.text}`);
+});
+```
+
+## Connect Slack
+
+1. [Create a Slack app](https://api.slack.com/apps) from scratch in your workspace. Under **OAuth & Permissions** → **Bot Token Scopes**, add `app_mentions:read`, `channels:history`, `chat:write`, and `users:read`. The [Slack app manifest](/adapters/official/slack#slack-app-manifest) lists additional scopes and events for other features.
+2. Install the app in your workspace. Add these [Slack credentials](/adapters/official/slack#copy-credentials) to `.env.local` in the project root. Keep this file out of version control.
+   - `SLACK_BOT_TOKEN`: **Bot User OAuth Token** from **OAuth & Permissions**
+   - `SLACK_SIGNING_SECRET`: **Signing Secret** from **Basic Information**
+3. Run `npm run dev`. In another terminal, start an HTTPS tunnel to the port Next.js prints, for example `ngrok http 3000` if you've configured ngrok. Keep both running.
+4. In your Slack app's **Event Subscriptions**, turn on **Enable Events**. Set **Request URL** to your public tunnel URL followed by `/api/webhooks/slack`. Slack sends a verification request to the running app.
+5. Once Slack verifies the URL, add `app_mention` and `message.channels` under **Subscribe to bot events**. Save your changes and reinstall the app if Slack prompts you.
+
+## Check both replies
+
+1. Invite the bot to a public channel. In a new top-level message, type `@` and select the bot, then send the message. Wait for a greeting like `Hello, Alex! I'm listening to this thread.`
+2. Reply `ping` in the same thread without mentioning the bot. You should see `You said: ping`.
+
+Slack's `message.channels` event delivers the second message. `thread.subscribe()` tells Chat SDK to [route it to `onSubscribedMessage`](/docs/handling-events#how-routing-works) instead of looking for another mention.
+
+## If a reply is missing
+
+- **No greeting:** Check that Slack verified the current tunnel URL, the bot joined the channel, and your server received a `POST` at `/api/webhooks/slack`. See [Debugging](/docs/observability/debugging) to trace the request.
+- **Greeting but no echo:** Check that Slack delivers `message.channels`, not just `app_mention`. Confirm that the first handler awaits `thread.subscribe()` and that you registered `onSubscribedMessage`. Both requests must see the same subscription. If you restarted the server, start a new thread with a mention and try again.
+
+Before deploying, switch from memory to a [shared state adapter](/docs/state-adapters#production-state-on-vercel) such as Redis or PostgreSQL so subscriptions survive restarts and are available to every instance.
+
+## Next steps
 
 <Cards>
-  <Card title="Creating a Chat Instance" description="Initialize the Chat class with adapters, state, and configuration options." href="/docs/usage" />
+  <Card title="Testing" description="Test both handlers without connecting to Slack." href="/docs/testing" />
   <Card title="Threads, Messages, and Channels" description="Work with threads, messages, and channels across platforms." href="/docs/threads-messages-channels" />
   <Card title="Handling Events" description="Register handlers for mentions, messages, reactions, and platform-specific events." href="/docs/handling-events" />
   <Card title="Posting Messages" description="Send plain text, markdown, cards, and streams with thread.post()." href="/docs/posting-messages" />

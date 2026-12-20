@@ -15,10 +15,10 @@ The [`@chat-adapter/tests`](https://www.npmjs.com/package/@chat-adapter/tests) p
 ## Install
 
 ```bash
-pnpm add -D @chat-adapter/tests
+pnpm add -D @chat-adapter/tests vitest@5
 ```
 
-`chat` and `vitest` are peer dependencies, so install them in your project if they aren't there already.
+The examples assume you already have `chat` installed. Use Vitest 5 and keep the test package and your tests on the same Vitest installation so TypeScript can find the custom matchers.
 
 ## Setup file (recommended)
 
@@ -37,6 +37,7 @@ export default defineConfig({
 Without the setup file, register matchers manually:
 
 ```typescript
+import { expect } from "vitest";
 import { matchers } from "@chat-adapter/tests/matchers";
 expect.extend(matchers);
 ```
@@ -83,34 +84,44 @@ You can reuse a global (`g`) or sticky (`y`) regular expression across assertion
 
 ## Bot authors: test your handlers
 
-If you're building a bot on Chat SDK, you can exercise your handlers with a mock adapter and mock state instead of real platform webhooks:
+Test the [starter bot's routing](/docs/getting-started) without a Slack workspace. Use the [setup file](#setup-file-recommended) above to register the matchers. `handleIncomingMessage` takes a normalized message and runs the real routing logic. It skips webhook verification and parsing.
 
 ```typescript title="bot.test.ts"
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { Chat } from "chat";
-import { createMockAdapter, createMockState } from "@chat-adapter/tests";
+import { createMockAdapter, createMockState, createTestMessage } from "@chat-adapter/tests";
 
-describe("bot handlers", () => {
-  it("replies with a greeting on mention", async () => {
-    const slack = createMockAdapter("slack");
-    const state = createMockState();
-    const bot = new Chat({
-      userName: "mybot",
-      adapters: { slack },
-      state,
-    });
+it("subscribes on mention and echoes a reply without another mention", async () => {
+  const slack = createMockAdapter("slack");
+  const state = createMockState();
+  const bot = new Chat({ userName: "slack-bot", adapters: { slack }, state });
+  const threadId = "slack:C1:t1";
 
-    bot.onNewMention(async (thread) => {
-      await thread.post("hello there");
-    });
-
-    // Drive a synthesized mention through the bot…
-    // (use your adapter's webhook path or a thread-level call)
-
-    expect(slack).toHavePosted("slack:C1:t1", /hello there/);
+  bot.onNewMention(async (thread, message) => {
+    await thread.subscribe();
+    await thread.post(`Hello, ${message.author.fullName}! I'm listening to this thread.`);
   });
+  bot.onSubscribedMessage(async (thread, message) => {
+    await thread.post(`You said: ${message.text}`);
+  });
+
+  await bot.initialize();
+  try {
+    const mention = createTestMessage("m1", "Hey @slack-bot", { threadId });
+    await bot.handleIncomingMessage(slack, threadId, mention);
+    await expect(state).toBeSubscribedTo(threadId);
+    expect(slack).toHavePosted(threadId, /I'm listening to this thread/);
+
+    const reply = createTestMessage("m2", "ping", { threadId });
+    await bot.handleIncomingMessage(slack, threadId, reply);
+    expect(slack).toHavePosted(threadId, "You said: ping");
+  } finally {
+    await bot.shutdown();
+  }
 });
 ```
+
+Run `pnpm exec vitest run bot.test.ts`. Both messages use the same thread ID so the second reaches `onSubscribedMessage`. Give each message a different ID or the SDK will treat the reply as a duplicate. To check that the test catches a routing mistake, remove `await thread.subscribe()` and run it again. The subscription assertion should fail.
 
 ## Adapter authors: test webhook → dispatch
 

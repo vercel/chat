@@ -126,19 +126,24 @@ bot.onNewMention(async (thread, message) => {
       type: 'Thread',
     },
     message: {
-      description: 'The message that contains the @-mention.',
+      description: 'The latest message. Its `isMention` can be `false` if an earlier message in `context.skipped` mentioned the bot.',
       type: 'Message',
+    },
+    context: {
+      description: 'Earlier messages grouped with this one. See [MessageContext](/docs/concurrency#messagecontext).',
+      type: 'MessageContext | undefined',
     },
   }}
 />
 
 ### onDirectMessage
 
-Fires for every direct message when registered. Direct message handlers run before `onSubscribedMessage`, `onNewMention`, and pattern handlers. If no direct message handler is registered, unsubscribed DMs fall through to `onNewMention` for backward compatibility.
+When registered, direct message handlers receive DMs instead of `onSubscribedMessage`, `onNewMention`, or pattern handlers. If no direct message handler is registered, unsubscribed DMs fall through to `onNewMention` for backward compatibility.
 
 ```typescript
-bot.onDirectMessage(async (thread, message, channel) => {
-  await thread.post(`Got your DM in ${channel.id}: ${message.text}`);
+bot.onDirectMessage(async (thread, message, channel, context) => {
+  const count = context?.totalSinceLastHandler ?? 1;
+  await thread.post(`Batch size in ${channel.id}: ${count}. Latest: ${message.text}`);
 });
 ```
 
@@ -156,19 +161,24 @@ bot.onDirectMessage(async (thread, message, channel) => {
       description: 'The DM channel.',
       type: 'Channel',
     },
+    context: {
+      description: 'Optional fourth argument. See [MessageContext](/docs/concurrency#messagecontext).',
+      type: 'MessageContext | undefined',
+    },
   }}
 />
 
 ### onSubscribedMessage
 
-Fires for every new message in a subscribed non-DM thread. Once subscribed, messages (including @-mentions) route here instead of `onNewMention`. DM threads route to `onDirectMessage` first when a direct message handler is registered.
+Fires for new messages in subscribed threads, including @-mentions. DMs still route to `onDirectMessage` if you registered a direct message handler.
 
 ```typescript
-bot.onSubscribedMessage(async (thread, message) => {
-  if (message.isMention) {
-    // User @-mentioned us in a thread we're already watching
+bot.onSubscribedMessage(async (thread, message, context) => {
+  if (message.isMention || context?.skipped.some((m) => m.isMention)) {
+    await thread.post("Thanks for the mention!");
+  } else {
+    await thread.post(`Got: ${message.text}`);
   }
-  await thread.post(`Got: ${message.text}`);
 });
 ```
 
@@ -195,13 +205,25 @@ bot.onNewMessage(async (thread, message) => {
       type: 'RegExp | MessageHandlerOptions<TState>',
     },
     handler: {
-      description: 'Handler called for each matching message. `context` is set by the `queue` and `burst` concurrency strategies. See [MessageContext](/docs/concurrency#messagecontext).',
+      description: 'Handler called for each matching message. `queue`, `burst`, and `debounce` provide `context` when draining the queue. See [MessageContext](/docs/concurrency#messagecontext).',
       type: '(thread: Thread, message: Message, context?: MessageContext) => void | Promise<void>',
     },
   }}
 />
 
 The handler-only form doesn't receive DMs or mentions, even when no `onDirectMessage` or `onNewMention` handler is registered. Passing the arguments in the wrong order or omitting the handler throws a `ChatError` at registration.
+
+### onMessageUpdated
+
+`bot.onMessageUpdated(handler)` takes a `MessageUpdatedHandler<TState>` with the signature `(thread: Thread<TState>, message: Message, previousMessage?: Message) => void | Promise<void>`.
+
+Fires for edits to messages other than the bot's own. Slack and Linear can include the previous version. Linear reports only issue comments in `comments` mode. [Teams](/adapters/official/teams#message-edits) sends only the new version. Edits bypass new-message routing and concurrency strategies. See the [edit example](/docs/handling-events#handling-edits-and-deletes).
+
+### onMessageDeleted
+
+`bot.onMessageDeleted(handler)` takes a `MessageDeletedHandler` with the signature `(event: MessageDeletedEvent) => void | Promise<void>`.
+
+Slack reports message deletions. Linear reports deleted issue comments in `comments` mode only. Use `event.messageId` and `event.threadId` to identify the message because `event.previousMessage` is optional. Deletes bypass new-message routing and concurrency strategies. See the [delete example](/docs/handling-events#handling-edits-and-deletes).
 
 ### onReaction
 
@@ -581,6 +603,18 @@ bot.onAppHomeOpened(async (event) => {
     },
   }}
 />
+
+### onAppContextChanged
+
+`bot.onAppContextChanged(handler)` takes an `AppContextChangedHandler` with the signature `(event: AppContextChangedEvent) => void | Promise<void>`.
+
+Fires when the user's active view changes in Slack's Agent messaging experience (`agent_view` only). `event.entities` lists what the user is viewing and can be empty. See the [active-view example](/docs/handling-events#handling-active-view-context-agent-messaging).
+
+### onMemberJoinedChannel
+
+`bot.onMemberJoinedChannel(handler)` takes a `MemberJoinedChannelHandler` with the signature `(event: MemberJoinedChannelEvent) => void | Promise<void>`.
+
+Slack reports members joining channels the bot can see. Teams reports only the bot joining a channel or group chat. `event.userId` identifies the member who joined, and `event.inviterId` is optional. See the [welcome message example](/docs/handling-events#handling-member-joined-channel).
 
 ### onInstalled
 

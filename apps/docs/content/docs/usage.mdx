@@ -16,30 +16,59 @@ The `Chat` class is the main entry point for your bot. It coordinates adapters, 
 
 ## Basic setup
 
+To add the [Getting Started](/docs/getting-started) bot to an existing Next.js App Router project, install Chat SDK with the Slack and Redis adapters. Redis lets multiple instances share the same thread subscriptions.
+
+<PackageInstall package="chat @chat-adapter/slack @chat-adapter/state-redis" />
+
+Set `REDIS_URL` to your [Redis connection URL](/adapters/official/redis#quick-start) in `.env.local`. Export the bot from `lib/bot.ts` so the [webhook route](#webhook-routing) can import it:
+
 ```typescript title="lib/bot.ts" lineNumbers
-import { Chat } from "chat";
 import { createSlackAdapter } from "@chat-adapter/slack";
 import { createRedisState } from "@chat-adapter/state-redis";
+import { Chat } from "chat";
 
-const bot = new Chat({
-  userName: "mybot",
+export const bot = new Chat({
+  userName: process.env.BOT_USERNAME ?? "my-bot",
   adapters: {
     slack: createSlackAdapter(),
   },
   state: createRedisState(),
 });
 
-bot.onNewMention(async (thread) => {
+bot.onNewMention(async (thread, message) => {
   await thread.subscribe();
-  await thread.post("Hello! I'm listening to this thread.");
+  await thread.post(`Hello, ${message.author.fullName}! I'm listening to this thread.`);
+});
+
+bot.onSubscribedMessage(async (thread, message) => {
+  await thread.post(`You said: ${message.text}`);
 });
 ```
 
 <Callout type="info">
-  This example uses Redis. Chat SDK also supports [PostgreSQL](/adapters/official/postgres) and [ioredis](/adapters/official/ioredis) as production state adapters. See [State Adapters](/docs/state-adapters) for all options.
+  Chat SDK also supports [PostgreSQL](/adapters/official/postgres) and [ioredis](/adapters/official/ioredis) as production state adapters. See [State Adapters](/docs/state-adapters) for all options.
 </Callout>
 
-Adapter and state factories read their credentials from environment variables such as `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, and `REDIS_URL`, so the example above passes no options. Pass explicit values to override them. For setup UIs and build scripts, [`@chat-adapter/catalog`](/docs/adapter-catalog) lists official and vendor-official adapter env specs without importing adapter packages.
+Both factories read credentials from the environment by default. You can also pass credentials explicitly. For setup UIs and build scripts, [`@chat-adapter/catalog`](/docs/adapter-catalog) lists environment variables for official and vendor-official adapters without importing their packages.
+
+## Webhook routing
+
+The `webhooks` property provides a typed handler for each registered adapter. Create a route for Slack at `/api/webhooks/slack`. This example assumes `@/` points to your project root:
+
+```typescript title="app/api/webhooks/slack/route.ts" lineNumbers
+import { after } from "next/server";
+import { bot } from "@/lib/bot";
+
+export async function POST(request: Request): Promise<Response> {
+  return bot.webhooks.slack(request, {
+    waitUntil: (task) => after(() => task),
+  });
+}
+```
+
+Your event handlers can keep running after the webhook responds. `waitUntil` keeps the function alive until they finish, so a serverless platform doesn't stop them early. This example uses Next.js `after`. In other Vercel Functions, pass `waitUntil` from `@vercel/functions`.
+
+[Connect Slack](/docs/getting-started#connect-slack) to set `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET`, start the server, and register the public webhook URL. Then [check both replies](/docs/getting-started#check-both-replies).
 
 ## Multiple adapters
 
@@ -52,7 +81,7 @@ import { createTeamsAdapter } from "@chat-adapter/teams";
 import { createDiscordAdapter } from "@chat-adapter/discord";
 import { createRedisState } from "@chat-adapter/state-redis";
 
-const bot = new Chat({
+export const bot = new Chat({
   userName: "mybot",
   adapters: {
     slack: createSlackAdapter(),
@@ -61,6 +90,19 @@ const bot = new Chat({
   },
   state: createRedisState(),
 });
+```
+
+Add a route for each additional adapter. For example, to receive Teams events:
+
+```typescript title="app/api/webhooks/teams/route.ts" lineNumbers
+import { after } from "next/server";
+import { bot } from "@/lib/bot";
+
+export async function POST(request: Request): Promise<Response> {
+  return bot.webhooks.teams(request, {
+    waitUntil: (task) => after(() => task),
+  });
+}
 ```
 
 Your event handlers work the same way for every registered adapter, because the SDK normalizes messages, threads, and reactions into one format. Where platforms differ, such as rate limits or unsupported features, the SDK throws typed errors. See [Error Handling](/docs/error-handling).
@@ -80,7 +122,9 @@ Your event handlers work the same way for every registered adapter, because the 
 | `fallbackStreamingPlaceholderText` | `string \| null` | `"..."` | Placeholder text while streaming starts. Set to `null` to skip |
 | `lockScope` | `"thread" \| "channel" \| function` | Adapter default | Whether messages share a lock per thread or per channel. See [Lock scope](/docs/concurrency#lock-scope) |
 | `history` | `HistoryConfig` | | User, thread, and channel history settings. See [History](/docs/history) |
-| `onLockConflict` | `'drop' \| 'force' \| (threadId, message) => 'drop' \| 'force'` | `"drop"` | Deprecated: use `concurrency`. Under the `drop` strategy, `'force'` releases the existing lock and re-acquires it so a new message can interrupt a long-running handler |
+| `onLockConflict` | `'drop' \| 'force' \| (threadId, message) => 'drop' \| 'force'` | `"drop"` | Deprecated: use `concurrency`. Under `drop`, `'force'` releases the lock and tries to acquire it for the new message. The previous handler keeps running, so both handlers can post replies. |
+
+Releasing a lock doesn't cancel generation. To [stop a stream](/docs/streaming#stop-a-stream), pass `thread.signal` to the model so it can respond when you or the adapter call [`bot.abortTurn(thread.id)`](/docs/api/chat#abortturn).
 
 ## Accessing adapters
 
@@ -106,34 +150,6 @@ const github = bot.getAdapter("github").octokit; // Octokit
 The previous `.client` getter still works as a deprecated alias on all three adapters.
 
 See [`getAdapter`](/docs/api/chat#getadapter) for multi-tenant constraints.
-
-## Webhook routing
-
-The `webhooks` property provides a typed handler for each registered adapter. Wire each one to a route in your HTTP framework:
-
-```typescript title="app/api/webhooks/slack/route.ts" lineNumbers
-import { after } from "next/server";
-import { bot } from "@/lib/bot";
-
-export async function POST(request: Request): Promise<Response> {
-  return bot.webhooks.slack(request, {
-    waitUntil: (task) => after(() => task),
-  });
-}
-```
-
-```typescript title="app/api/webhooks/teams/route.ts" lineNumbers
-import { after } from "next/server";
-import { bot } from "@/lib/bot";
-
-export async function POST(request: Request): Promise<Response> {
-  return bot.webhooks.teams(request, {
-    waitUntil: (task) => after(() => task),
-  });
-}
-```
-
-Your event handlers can keep running after the webhook responds. `waitUntil` keeps the function alive until they finish, so a serverless platform doesn't stop them early. These examples use Next.js `after`. In other Vercel Functions, pass `waitUntil` from `@vercel/functions`.
 
 ## Lifecycle
 
