@@ -1,0 +1,27 @@
+{
+  "name": "example-express-chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
+    "start": "node --env-file-if-exists=.env dist/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@chat-adapter/slack": "workspace:*",
+    "@chat-adapter/state-memory": "workspace:*",
+    "@chat-adapter/web": "workspace:*",
+    "chat": "workspace:*",
+    "express": "^5.2.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^25.9.2",
+    "tsx": "^4.22.3",
+    "typescript": "^5.9.3",
+    "vitest": "^5.0.3"
+  }
+}
