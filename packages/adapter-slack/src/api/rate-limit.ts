@@ -101,7 +101,7 @@ export interface SlackRateLimitTracker {
     tokenScope: string,
     options?: {
       allowRecovery?: boolean;
-      bypassCooldown?: boolean;
+      bypassCooldown?: boolean | (() => boolean | Promise<boolean>);
       signal?: AbortSignal;
     }
   ): Promise<SlackRateLimitGateResult>;
@@ -361,7 +361,12 @@ export function createSlackRateLimitTracker(
       }
       const signal = callOptions?.signal;
       signal?.throwIfAborted();
-      if (callOptions?.bypassCooldown) {
+      const bypassOption = callOptions?.bypassCooldown;
+      const bypass =
+        typeof bypassOption === "function"
+          ? await bypassOption()
+          : Boolean(bypassOption);
+      if (bypass) {
         return { action: "proceed", generation: active.generation };
       }
       const allowRecovery = callOptions?.allowRecovery ?? true;
@@ -545,16 +550,6 @@ export function createSlackApiFetch(
     const tokenScope = extractAuthorizationScope(target, init);
     const callerSignals = collectCallerSignals(target, init);
     const combinedSignal = combineSignals(callerSignals);
-    const bypassCooldown =
-      method === AGENTS_SESSIONS_SET_STATUS
-        ? await shouldBypassCooldownForRequest(
-            method,
-            target,
-            init,
-            combinedSignal?.signal,
-            timeoutMs
-          )
-        : false;
     let attempt = 0;
     let callGeneration = 0;
     let releaseReservation = noop;
@@ -562,7 +557,17 @@ export function createSlackApiFetch(
     try {
       if (method !== undefined && tokenScope !== undefined) {
         const gate = await tracker.beforeCall(method, tokenScope, {
-          bypassCooldown,
+          bypassCooldown:
+            method === AGENTS_SESSIONS_SET_STATUS
+              ? () =>
+                  shouldBypassCooldownForRequest(
+                    method,
+                    target,
+                    init,
+                    combinedSignal?.signal,
+                    timeoutMs
+                  )
+              : false,
           signal: combinedSignal?.signal,
         });
         if (gate.action === "reject") {
@@ -575,13 +580,25 @@ export function createSlackApiFetch(
         }
       }
 
+      const bodyReplayable = isBodyReplayable(target, init);
       const mayRetry =
+        bodyReplayable &&
         attempt < MAX_SLACK_RATE_LIMIT_RETRIES &&
         (method === undefined || !tracker.isTransientStatusMethod(method));
       let retryRequest: Request | undefined;
-      if (mayRetry && target instanceof Request && !target.bodyUsed) {
+      if (
+        mayRetry &&
+        target instanceof Request &&
+        init?.body === undefined &&
+        !target.bodyUsed
+      ) {
         retryRequest = target.clone();
       }
+      const canReplayRequest =
+        bodyReplayable &&
+        (!(target instanceof Request) ||
+          init?.body !== undefined ||
+          retryRequest !== undefined);
 
       try {
         for (; ; attempt += 1) {
@@ -630,6 +647,7 @@ export function createSlackApiFetch(
                   generation: callGeneration,
                   release: noop,
                   retry:
+                    canReplayRequest &&
                     attempt < MAX_SLACK_RATE_LIMIT_RETRIES &&
                     retryAfterMs <=
                       (options.maxRetryAfterMs ??
@@ -638,6 +656,7 @@ export function createSlackApiFetch(
                   waitMs: retryAfterMs,
                 }
               : tracker.onRateLimit(method, tokenScope ?? "", retryAfterMs, {
+                  allowRetry: canReplayRequest,
                   attempt,
                 });
 
@@ -675,6 +694,42 @@ export function createSlackApiFetch(
       combinedSignal?.cleanup();
     }
   };
+}
+
+function isBodyReplayable(
+  target: Parameters<SlackFetch>[0],
+  init: Parameters<SlackFetch>[1]
+): boolean {
+  const initBody = init?.body;
+  if (initBody !== undefined && initBody !== null) {
+    if (
+      typeof ReadableStream !== "undefined" &&
+      initBody instanceof ReadableStream
+    ) {
+      return false;
+    }
+    if (typeof initBody === "object") {
+      if (
+        "getReader" in initBody &&
+        typeof (initBody as { getReader?: unknown }).getReader === "function"
+      ) {
+        return false;
+      }
+      if (
+        Symbol.asyncIterator in initBody &&
+        typeof (initBody as { [Symbol.asyncIterator]?: unknown })[
+          Symbol.asyncIterator
+        ] === "function"
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (target instanceof Request) {
+    return !target.bodyUsed;
+  }
+  return true;
 }
 
 function parseUrl(input: string): URL | null {
@@ -754,6 +809,7 @@ async function extractStatusField(
     return parseStatusFromString(body);
   }
   if (target instanceof Request && !target.bodyUsed) {
+    signal?.throwIfAborted();
     const clone = target.clone();
     if (clone.body === null) {
       return undefined;
@@ -776,7 +832,9 @@ async function readStreamTextWithDeadline(
   maxBytes: number
 ): Promise<string | undefined> {
   if (signal?.aborted) {
-    await stream.cancel(signal.reason).catch(noop);
+    // Do not await cancelling one branch of a Request.clone() tee: it cannot
+    // settle until the original Request body is also consumed or cancelled.
+    stream.cancel(signal.reason).catch(noop);
     throw signal.reason;
   }
   const reader = stream.getReader();
@@ -816,7 +874,9 @@ async function readStreamTextWithDeadline(
       }
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
-        await reader.cancel().catch(noop);
+        // Fire-and-forget cancellation of the cloned tee branch so the caller
+        // does not deadlock waiting for the original Request to be consumed.
+        reader.cancel().catch(noop);
         return undefined;
       }
       text += decoder.decode(value, { stream: true });
@@ -1092,10 +1152,7 @@ export async function waitUntilTimestamp(
   }
 }
 
-export function waitWithSignal(
-  ms: number,
-  signal?: AbortSignal
-): Promise<void> {
+function waitWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) {
     return Promise.resolve();
   }

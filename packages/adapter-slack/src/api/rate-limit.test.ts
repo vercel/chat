@@ -796,7 +796,7 @@ describe("Slack API transport rate-limit and timeout handling", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("honors timeout and cancellation when inspecting a stalled streaming agents.sessions.setStatus Request body", async () => {
+  it("honors timeout, abort, large bodies, and signal cleanup when inspecting agents.sessions.setStatus Request bodies during cooldown", async () => {
     vi.useFakeTimers();
     const stalledBody = () =>
       new ReadableStream<Uint8Array>({
@@ -804,9 +804,28 @@ describe("Slack API transport rate-limit and timeout handling", () => {
           // Never enqueues or closes.
         },
       });
-    const fetchMock = vi.fn<typeof globalThis.fetch>();
+    const fetchMock = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response("", { headers: { "retry-after": "15" }, status: 429 })
+      );
     const wrapped = createSlackApiFetch({ fetch: fetchMock, timeoutMs: 25 });
 
+    // Establish an active cooldown on agents.sessions.setStatus first.
+    await expect(
+      callSlackApi(
+        "agents.sessions.setStatus",
+        { channel_id: "C01", status: "processing", thread_ts: "1.0" },
+        { fetch: wrapped, token: "xoxb-stream" }
+      )
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+
+    // 1. Stalled streaming Request times out and cleans up reusable init.signal listeners.
+    const reusableController = new AbortController();
+    const removeSpy = vi.spyOn(
+      reusableController.signal,
+      "removeEventListener"
+    );
     const timedOutReq = new Request(
       "https://slack.com/api/agents.sessions.setStatus",
       {
@@ -817,13 +836,17 @@ describe("Slack API transport rate-limit and timeout handling", () => {
         method: "POST",
       }
     );
-    const pendingTimeout = wrapped(timedOutReq);
+    const pendingTimeout = wrapped(timedOutReq, {
+      signal: reusableController.signal,
+    });
     const timeoutAssertion = expect(pendingTimeout).rejects.toMatchObject({
       name: "TimeoutError",
     });
     await vi.advanceTimersByTimeAsync(25);
     await timeoutAssertion;
+    expect(removeSpy).toHaveBeenCalledWith("abort", expect.any(Function));
 
+    // 2. Stalled streaming Request aborts via Request.signal.
     const ac = new AbortController();
     const abortedReq = new Request(
       "https://slack.com/api/agents.sessions.setStatus",
@@ -839,29 +862,113 @@ describe("Slack API transport rate-limit and timeout handling", () => {
     const pendingAbort = wrapped(abortedReq);
     ac.abort(new Error("stream-body-aborted"));
     await expect(pendingAbort).rejects.toThrow("stream-body-aborted");
-    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 3. Already-aborted Request rejects immediately without hanging on tee cancellation.
+    const preAborted = new AbortController();
+    preAborted.abort(new Error("already-aborted"));
+    const preAbortedReq = new Request(
+      "https://slack.com/api/agents.sessions.setStatus",
+      {
+        body: "channel_id=C01&status=active",
+        headers: { authorization: "Bearer xoxb-stream" },
+        method: "POST",
+        signal: preAborted.signal,
+      }
+    );
+    await expect(wrapped(preAbortedReq)).rejects.toThrow("already-aborted");
+
+    // 4. Request exceeding the 64 KiB inspection cap does not hang on tee cancellation.
+    const largeReq = new Request(
+      "https://slack.com/api/agents.sessions.setStatus",
+      {
+        body: `channel_id=C01&status=processing&pad=${"x".repeat(70 * 1024)}`,
+        headers: { authorization: "Bearer xoxb-stream" },
+        method: "POST",
+      }
+    );
+    const largeRes = await wrapped(largeReq);
+    expect(largeRes.status).toBe(429);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry non-replayable ReadableStream init.body on HTTP 429", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      if (init?.body instanceof ReadableStream) {
+        const reader = init.body.getReader();
+        while (!(await reader.read()).done) {
+          // Consume stream to mirror native fetch behavior.
+        }
+      }
+      return new Response("", {
+        headers: { "retry-after": "1" },
+        status: 429,
+      });
+    });
+    const wrapped = createSlackApiFetch({ fetch: fetchMock });
+
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("channel=C01&text=hi"));
+        controller.close();
+      },
+    });
+    const response = await wrapped("https://slack.com/api/chat.postMessage", {
+      body,
+      // @ts-expect-error Node fetch supports duplex for streaming request bodies
+      duplex: "half",
+      headers: { authorization: "Bearer xoxb-stream-init" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(429);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await expect(response.json()).resolves.toEqual({
+      error: "ratelimited",
+      ok: false,
+    });
   });
 
   it("waits through early timer wakeups instead of spuriously rejecting recovery probes", async () => {
-    vi.useRealTimers();
-    const tracker = createSlackRateLimitTracker({ maxReadRetryAfterMs: 500 });
-    for (let i = 0; i < 20; i += 1) {
-      tracker.clear();
+    let now = 1_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const delays: number[] = [];
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: () => void,
+      ms?: number
+    ) => {
+      const delay = Number(ms ?? 0);
+      delays.push(delay);
+      // First wakeup arrives 1 ms early; second finishes the remaining 1 ms.
+      now += delays.length === 1 ? Math.max(0, delay - 1) : delay;
+      queueMicrotask(callback);
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+
+    try {
+      const tracker = createSlackRateLimitTracker({ maxReadRetryAfterMs: 500 });
       const decision = tracker.onRateLimit(
         "conversations.info",
-        `xoxb-wake-${i}`,
-        10,
+        "xoxb-early-wake",
+        50,
         { allowRetry: false }
       );
       expect(decision.retry).toBe(false);
+      expect(decision.until).toBe(1_050);
+
       const gate = await tracker.beforeCall(
         "conversations.info",
-        `xoxb-wake-${i}`
+        "xoxb-early-wake"
       );
       expect(gate.action).toBe("probe");
+      expect(delays).toEqual([50, 1]);
+      expect(now).toBeGreaterThanOrEqual(decision.until);
       if (gate.action === "probe") {
         gate.release();
       }
+    } finally {
+      timeoutSpy.mockRestore();
+      nowSpy.mockRestore();
     }
   });
 });
