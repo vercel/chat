@@ -118,10 +118,20 @@ import { selectedOptionValues } from "./webhook/utils";
 // Enterprise Grid users can have W-prefixed IDs anywhere a U-prefixed ID appears
 const SLACK_USER_ID_EXACT_PATTERN = /^[UW][A-Z0-9]+$/;
 
-/** A mention name, then each shorter name cut before a `.` or `-`. */
+// Each candidate costs one state read, so cap the fallbacks per mention.
+const MAX_MENTION_NAME_FALLBACKS = 2;
+
+/**
+ * A mention name, then up to `MAX_MENTION_NAME_FALLBACKS` shorter names cut
+ * before a trailing `.` or `-` (`jane-san` → `jane`).
+ */
 function mentionNameCandidates(name: string): string[] {
   const candidates = [name];
-  for (let index = name.length - 1; index > 0; index -= 1) {
+  for (
+    let index = name.length - 1;
+    index > 0 && candidates.length <= MAX_MENTION_NAME_FALLBACKS;
+    index -= 1
+  ) {
     if (name[index] === "." || name[index] === "-") {
       candidates.push(name.slice(0, index));
     }
