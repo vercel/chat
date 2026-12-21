@@ -117,6 +117,17 @@ import { selectedOptionValues } from "./webhook/utils";
 
 // Enterprise Grid users can have W-prefixed IDs anywhere a U-prefixed ID appears
 const SLACK_USER_ID_EXACT_PATTERN = /^[UW][A-Z0-9]+$/;
+
+/** A mention name, then each shorter name cut before a `.` or `-`. */
+function mentionNameCandidates(name: string): string[] {
+  const candidates = [name];
+  for (let index = name.length - 1; index > 0; index -= 1) {
+    if (name[index] === "." || name[index] === "-") {
+      candidates.push(name.slice(0, index));
+    }
+  }
+  return candidates;
+}
 const SLACK_WORKSPACE_ID_PATTERN = /^T[A-Z0-9]+$/;
 const SLACK_RESPONSE_URL_HOSTS = new Set([
   "hooks.slack-gov.com",
@@ -5751,8 +5762,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       if (SLACK_USER_ID_EXACT_PATTERN.test(name)) {
         return mention;
       }
-      if (!mentions.has(name.toLowerCase())) {
-        mentions.set(name.toLowerCase(), []);
+      for (const candidate of mentionNameCandidates(name)) {
+        if (!mentions.has(candidate.toLowerCase())) {
+          mentions.set(candidate.toLowerCase(), []);
+        }
       }
       return mention;
     });
@@ -5788,19 +5801,25 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         return mention;
       }
 
-      const userIds = mentions.get(name.toLowerCase());
-      if (!userIds || userIds.length === 0) {
-        return mention;
-      }
-      if (userIds.length === 1) {
-        return `<@${userIds[0]}>`;
-      }
-      // Disambiguate using thread participants
-      if (participants) {
-        const inThread = userIds.filter((id) => participants.has(id));
-        if (inThread.length === 1) {
-          return `<@${inThread[0]}>`;
+      // Prefer the full name, then the name before a trailing `.`/`-` suffix,
+      // so `@jane-san` still resolves when only `jane` is known.
+      for (const candidate of mentionNameCandidates(name)) {
+        const userIds = mentions.get(candidate.toLowerCase());
+        if (!userIds || userIds.length === 0) {
+          continue;
         }
+        const suffix = name.slice(candidate.length);
+        if (userIds.length === 1) {
+          return `<@${userIds[0]}>${suffix}`;
+        }
+        // Disambiguate using thread participants
+        if (participants) {
+          const inThread = userIds.filter((id) => participants.has(id));
+          if (inThread.length === 1) {
+            return `<@${inThread[0]}>${suffix}`;
+          }
+        }
+        return mention;
       }
       return mention;
     });

@@ -424,6 +424,12 @@ export class SlackFormatConverter extends BaseFormatConverter {
   }
 }
 
+const SLACK_USER_ID_PATTERN = /^[UW][A-Z0-9]+$/;
+
+// Slack only renders `<@…>` for user IDs. A bare `@name` that was not
+// resolved to an ID stays as text instead of becoming a broken `<@name>`.
 function linkBareMentionNames(text: string): string {
-  return replaceBareMentions(text, (_mention, name) => `<@${name}>`);
+  return replaceBareMentions(text, (mention, name) =>
+    SLACK_USER_ID_PATTERN.test(name) ? `<@${name}>` : mention
+  );
 }
