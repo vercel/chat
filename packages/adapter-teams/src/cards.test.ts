@@ -1462,6 +1462,43 @@ describe("cardToAdaptiveCard with TextInput", () => {
 });
 
 describe("portable section layouts", () => {
+  it.each([
+    ["SDK", cardToAdaptiveCard],
+    ["primitives", primitivesCardToAdaptiveCard],
+  ] as const)("%s preserves button order before native columns and fallback", (_, render) => {
+    const row = (id: string) => Actions([Button({ id, label: id })]);
+    const columns = [Section([row("A2")]), Section([row("A3")])];
+    const renderColumns = (children: typeof columns) =>
+      render(
+        Card({
+          children: [row("A1"), Section(children, { layout: "columns" })],
+        })
+      );
+    const submit = (actionId: string) => ({ data: { actionId } });
+    const actionSet = (id: string) => ({
+      type: "ActionSet",
+      actions: [submit(id)],
+    });
+
+    const native = renderColumns(columns);
+    expect(native.actions ?? []).toEqual([]);
+    expect(native.body).toMatchObject([
+      actionSet("A1"),
+      {
+        type: "ColumnSet",
+        columns: [{ items: [actionSet("A2")] }, { items: [actionSet("A3")] }],
+      },
+    ]);
+
+    const fallback = renderColumns([...columns, Section([])]);
+    expect(fallback.body).toEqual([]);
+    expect(fallback.actions).toMatchObject([
+      submit("A1"),
+      submit("A2"),
+      submit("A3"),
+    ]);
+  });
+
   it("keeps buttons and input controls within their native column", () => {
     const card = Card({
       children: [
