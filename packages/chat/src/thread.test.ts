@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeCallbackValue } from "./callback-url";
 import { Actions, Button, Card, Text } from "./cards";
+import {
+  isPostableObject,
+  POSTABLE_OBJECT,
+  type PostableObject,
+} from "./index";
 import { jsx, jsxs } from "./jsx-runtime";
 import type { Message } from "./message";
 import {
@@ -172,6 +177,32 @@ describe("ThreadImpl", () => {
       });
     });
 
+    it("posts a custom object marked with the public symbol and binds the result", async () => {
+      const poll = {
+        $$typeof: POSTABLE_OBJECT,
+        kind: "poll",
+        getFallbackText: () => "Ship today?",
+        getPostData: () => ({ question: "Ship today?" }),
+        isSupported: () => false,
+        onPosted: vi.fn(),
+      } satisfies PostableObject;
+      expect(
+        isPostableObject({ ...poll, $$typeof: Symbol("chat.postable") })
+      ).toBe(false);
+      expect(await thread.post(poll)).toBe(poll);
+      expect(mockAdapter.postMessage).toHaveBeenCalledExactlyOnceWith(
+        thread.id,
+        "Ship today?"
+      );
+      expect(poll.onPosted).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          adapter: mockAdapter,
+          threadId: thread.id,
+          messageId: "msg-1",
+        })
+      );
+    });
+
     it("should post a string message", async () => {
       const result = await thread.post("Hello world");
 
@@ -197,6 +228,11 @@ describe("ThreadImpl", () => {
       const result = await thread.post({ markdown: "**bold** text" });
 
       expect(result.text).toBe("bold text");
+      expect(result.toMarkdown()).toBe("**bold** text\n");
+      const edited = await result.edit({
+        markdown: "[two](https://example.org)",
+      });
+      expect(edited.toMarkdown()).toBe("[two](https://example.org)\n");
     });
 
     it("should set correct author on sent message", async () => {
@@ -3361,6 +3397,7 @@ describe("ThreadImpl", () => {
 
       expect(sent.id).toBe("msg-1");
       expect(sent.text).toBe("Hello world");
+      expect(sent.toMarkdown()).toBe("Hello world\n");
       expect(sent.threadId).toBe(msg.threadId);
       expect(sent.author).toBe(msg.author);
       expect(sent.metadata).toBe(msg.metadata);

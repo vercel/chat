@@ -31,13 +31,14 @@ export {
   deriveChannelId,
   type SerializedChannel,
 } from "./channel";
-export { Chat } from "./chat";
+export { Chat, type WebhookHandler } from "./chat";
 export { fromFullStream } from "./from-full-stream";
 export {
   HistoryApiImpl,
   type PromptEntry,
   toPromptEntries,
 } from "./history";
+export { mentionsBot } from "./mention";
 export {
   Message,
   type MessageData,
@@ -65,7 +66,7 @@ export type {
   PostableObject,
   PostableObjectContext,
 } from "./postable-object";
-export { isPostableObject } from "./postable-object";
+export { isPostableObject, POSTABLE_OBJECT } from "./postable-object";
 export { reviver } from "./reviver";
 export { StreamingMarkdownRenderer } from "./streaming-markdown";
 export {

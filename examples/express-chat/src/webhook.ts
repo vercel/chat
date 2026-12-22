@@ -1,9 +1,8 @@
 import { pipeline } from "node:stream/promises";
+import type { WebhookHandler } from "chat";
 import type { RequestHandler } from "express";
 
-export function webhook(
-  handle: (request: Request) => Promise<Response>
-): RequestHandler {
+export function webhook(handle: WebhookHandler): RequestHandler {
   return async (req, res) => {
     const headers = new Headers();
     for (const [name, values] of Object.entries(req.headersDistinct)) {

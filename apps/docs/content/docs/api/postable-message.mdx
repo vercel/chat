@@ -17,7 +17,9 @@ type PostableMessage =
   | PostableObject;
 ```
 
-`PostableObject` covers `Plan` (mutable task lists) and `StreamingPlan` (streams with platform-specific options). Both are documented below.
+`Plan` (mutable task lists) and `StreamingPlan` (streams with platform-specific options) both implement `PostableObject`.
+
+If you implement `PostableObject` in your own class, import `POSTABLE_OBJECT` from `chat` and set `readonly $$typeof = POSTABLE_OBJECT` on the class. `thread.post()` and `channel.post()` use `isPostableObject()` to check for this symbol. Choose a `kind` other than `"stream"`, which the SDK reserves for `StreamingPlan`.
 
 ## String
 

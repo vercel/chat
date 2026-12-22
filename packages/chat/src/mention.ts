@@ -1,3 +1,26 @@
+import type { Message } from "./message";
+import type { MessageContext, Thread } from "./types";
+
+/**
+ * Match a mention in the latest message or any earlier message in this turn.
+ * Uses the mention flags Chat sets before running message filters.
+ *
+ * @example
+ * ```ts
+ * bot.onSubscribedMessage({ filter: mentionsBot }, handleMention);
+ * ```
+ */
+export function mentionsBot(
+  _thread: Thread<unknown>,
+  message: Message,
+  context?: MessageContext
+): boolean {
+  return (
+    message.isMention === true ||
+    context?.skipped.some((entry) => entry.isMention) === true
+  );
+}
+
 const REGEX_SPECIAL = /[.*+?^${}()|[\]\\]/g;
 
 function escapeRegex(value: string): string {

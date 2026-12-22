@@ -104,6 +104,8 @@ bot.onDirectMessage({ filter: hasText }, async (thread, message) => {
 
 `MessageFilter<TState>` takes `(thread: Thread<TState>, message: Message, context?: MessageContext)` and returns `boolean` or `Promise<boolean>`. The third argument is always the optional [message context](/docs/concurrency#messagecontext), even for DMs. Read the DM channel from `thread.channel` inside the filter.
 
+The built-in [`mentionsBot` filter](/docs/handling-events#handling-subscribed-messages) returns `true` if the latest message or any message in `context.skipped` has `isMention: true`. It checks only the normalized flags, not the message text.
+
 For examples of reusing filters, checking permissions, and reading thread state, see [Filtering messages](/docs/handling-events#filtering-messages).
 
 If your filter throws or rejects, Chat SDK propagates the error without calling the handler. The built-in [decision filters](/docs/ai/decision-filters) from `chat/ai` return `false` when the model call fails.
@@ -172,9 +174,13 @@ bot.onDirectMessage(async (thread, message, channel, context) => {
 
 Fires for new messages in subscribed threads, including @-mentions. DMs still route to `onDirectMessage` if you registered a direct message handler.
 
+To handle both mentions and other replies, call `mentionsBot` inside the handler:
+
 ```typescript
+import { mentionsBot } from "chat";
+
 bot.onSubscribedMessage(async (thread, message, context) => {
-  if (message.isMention || context?.skipped.some((m) => m.isMention)) {
+  if (mentionsBot(thread, message, context)) {
     await thread.post("Thanks for the mention!");
   } else {
     await thread.post(`Got: ${message.text}`);
@@ -708,6 +714,8 @@ Typed webhook handlers keyed by adapter name. Call them from your HTTP route han
 bot.webhooks.slack(request, { waitUntil });
 bot.webhooks.teams(request, { waitUntil });
 ```
+
+If you wrap an adapter's webhook handler, import the `WebhookHandler` type from `chat`. Its signature is `(request: Request, options?: WebhookOptions) => Promise<Response>`.
 
 ### getWebhook
 

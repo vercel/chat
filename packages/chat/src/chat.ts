@@ -237,7 +237,7 @@ interface SlashCommandPattern<TState = Record<string, unknown>> {
 /**
  * Type-safe webhook handler that is available for each adapter.
  */
-type WebhookHandler = (
+export type WebhookHandler = (
   request: Request,
   options?: WebhookOptions
 ) => Promise<Response>;
@@ -706,7 +706,7 @@ export class Chat<
    * Once a thread is subscribed (via `thread.subscribe()`), subsequent messages
    * including @-mentions go to `onSubscribedMessage` handlers instead.
    *
-   * To detect mentions in subscribed threads, check `message.isMention`:
+   * Use `mentionsBot` in subscribed threads to include mentions in `context.skipped`:
    *
    * @example
    * ```typescript
@@ -716,12 +716,9 @@ export class Chat<
    *   await thread.post("Hello! I'll be watching this thread.");
    * });
    *
-   * // Handle all messages in subscribed threads
-   * chat.onSubscribedMessage(async (thread, message) => {
-   *   if (message.isMention) {
-   *     // User @-mentioned us in a thread we're already watching
-   *     await thread.post("You mentioned me again!");
-   *   }
+   * // Handle mentions in subscribed threads
+   * chat.onSubscribedMessage({ filter: mentionsBot }, async (thread) => {
+   *   await thread.post("You mentioned me again!");
    * });
    * ```
    */

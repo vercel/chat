@@ -173,10 +173,10 @@ const ast = parseMarkdown("**Hello** world");
 
 ### stringifyMarkdown
 
-Convert an mdast AST back to a markdown string.
+Convert an mdast AST back to a Markdown string. For a `Message`, call [`message.toMarkdown()`](/docs/api/message#tomarkdown) to use the default options.
 
 ```typescript
-const md = stringifyMarkdown(ast); // "**Hello** world"
+const md = stringifyMarkdown(ast); // "**Hello** world\n"
 ```
 
 Pass `handlers` in the options to customize how individual mdast node types are
