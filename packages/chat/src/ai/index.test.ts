@@ -109,6 +109,90 @@ describe("createChatTools", () => {
     expect(names).not.toContain("deleteMessage");
   });
 
+  it("selects tools by name without changing approval or scope", async () => {
+    const threadId = "slack:C123:1234.5678";
+    const tools = createChatTools({
+      chat,
+      include: ["postMessage", "fetchMessages", "postMessage"],
+      overrides: { postMessage: { description: "Reply here" } },
+      scope: threadId,
+      strictScope: true,
+    });
+    expect(Object.keys(tools)).toEqual(["fetchMessages", "postMessage"]);
+    expect(tools.postMessage?.description).toBe("Reply here");
+    expect(tools.postMessage?.needsApproval).toBe(true);
+    await expect(
+      tools.postMessage?.execute?.(
+        { threadId: "slack:C123:999", message: "wrong thread" },
+        TOOL_OPTIONS
+      )
+    ).rejects.toThrow(OUT_OF_SCOPE_REGEX);
+    await tools.postMessage?.execute?.(
+      { threadId, message: "hello" },
+      TOOL_OPTIONS
+    );
+    expect(mockAdapter.postMessage).toHaveBeenCalledExactlyOnceWith(
+      threadId,
+      "hello"
+    );
+  });
+
+  it("never expands a preset with include and respects empty selections", () => {
+    const tools = createChatTools({
+      chat,
+      preset: "reader",
+      include: ["getUser", "deleteMessage"],
+      overrides: { deleteMessage: { needsApproval: false } },
+    });
+    expect(Object.keys(tools)).toEqual(["getUser"]);
+    expect(tools.getUser?.needsApproval).toBe(true);
+    expect(createChatTools({ chat, include: [] })).toEqual({});
+    expect(
+      createChatTools({ chat, preset: "reader", include: ["postMessage"] })
+    ).toEqual({});
+  });
+
+  it("excludes tools without requiring an include list", () => {
+    const tools = createChatTools({
+      chat,
+      preset: "messenger",
+      exclude: ["sendDirectMessage", "sendDirectMessage"],
+    });
+    expect(Object.keys(tools)).toEqual([
+      "fetchMessages",
+      "fetchThread",
+      "getChannelInfo",
+      "getUser",
+      "startTyping",
+      "postMessage",
+      "postChannelMessage",
+      "addReaction",
+      "removeReaction",
+    ]);
+    expect(Object.keys(createChatTools({ chat, exclude: [] }))).toEqual(
+      Object.keys(createChatTools({ chat }))
+    );
+  });
+
+  it("applies exclusions before reading approval settings or overrides", () => {
+    const tools = createChatTools({
+      chat,
+      include: ["fetchMessages", "postMessage"],
+      exclude: ["postMessage"],
+      requireApproval: {
+        get postMessage(): boolean {
+          throw new Error("Excluded tool was built");
+        },
+      },
+      overrides: {
+        get postMessage(): never {
+          throw new Error("Excluded override was read");
+        },
+      },
+    });
+    expect(Object.keys(tools)).toEqual(["fetchMessages"]);
+  });
+
   it("requires approval on every write tool and getUser by default", () => {
     const tools = createChatTools({ chat });
     // Every mutating tool must default to needsApproval: true so a misnamed

@@ -113,6 +113,11 @@ function toAiMessages(
 
 <TypeTable
   type={{
+    includeAttachments: {
+      description: 'Set to false to skip attachments without calling fetchData() or onUnsupportedAttachment.',
+      type: 'boolean',
+      default: 'true',
+    },
     includeNames: {
       description: 'Prefix user messages with [username]: for multi-user context.',
       type: 'boolean',
@@ -137,10 +142,10 @@ function toAiMessages(
 ## Behavior
 
 - Role mapping: messages with `author.isMe === true` become `"assistant"`, and all others become `"user"`.
-- Filtering: a message with no text is kept when it has links or attachments the converter can include, meaning images and text files with a working `fetchData()`. Messages with no text whose only attachments are unsupported (video, audio, other file types, or missing `fetchData()`) are removed.
+- Filtering: the converter drops messages with no text, links, or usable attachments before calling `transformMessage`.
 - Sorting: messages are sorted oldest first by `metadata.dateSent`.
 - Links: link metadata (URL, title, description, site name) is appended to the message content. Third-party title, description, and site-name fields are normalized, length-limited, escaped, and enclosed in an explicit untrusted-content fence. Embedded message links are labeled `[Embedded message: ...]`.
-- Attachments: images and text files (JSON, XML, YAML, and similar) are fetched with `fetchData()` and included as multipart content. When the message has no text, the `content` array contains only attachment parts, with no leading text part. Video and audio attachments trigger `onUnsupportedAttachment`.
+- Attachments: by default, the converter calls `fetchData()` for images and text files (JSON, XML, YAML, and similar) in user messages and includes them as multipart content. If the message has no text or links, the `content` array contains only attachment parts. Video and audio attachments trigger `onUnsupportedAttachment`.
 
 ## Return types
 
@@ -158,7 +163,7 @@ interface AiAssistantMessage {
 }
 ```
 
-User messages have multipart `content` when attachments are present:
+User messages have multipart `content` when the converter includes attachments:
 
 ```typescript
 type AiMessagePart = AiTextPart | AiImagePart | AiFilePart;
@@ -194,6 +199,19 @@ const history = await toAiMessages(messages, { includeNames: true });
 //  { role: "assistant", content: "Hi there!" },
 //  { role: "user", content: "[bob]: Thanks" }]
 ```
+
+### Skipping attachments
+
+Set `includeAttachments: false` to keep text and link previews without downloading files. You can still use `includeNames` to identify speakers:
+
+```typescript
+const history = await toAiMessages(messages, {
+  includeAttachments: false,
+  includeNames: true,
+});
+```
+
+The converter drops attachment-only messages and skips warnings for unsupported types. For each remaining message, `transformMessage` still receives the original `Message`, including its attachments, as the second argument.
 
 ### Transforming messages
 

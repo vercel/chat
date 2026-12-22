@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Message } from "../message";
 import { createTestMessage } from "../mock-adapter";
-import type { AiMessagePart } from "./messages";
+import type { AiMessage, AiMessagePart } from "./messages";
 import { toAiMessages } from "./messages";
 
 describe("toAiMessages", () => {
@@ -267,6 +268,58 @@ describe("toAiMessages", () => {
   // ===========================================================================
   // Attachment tests
   // ===========================================================================
+
+  it("can skip downloads and warnings before transforming text and links", async () => {
+    const fetchData = vi.fn(async () => Buffer.from("image"));
+    const onUnsupportedAttachment = vi.fn();
+    const message = createTestMessage("1", "Look", {
+      links: [{ url: "https://example.com" }],
+      attachments: [{ type: "image", fetchData }, { type: "video" }],
+    });
+    const transformMessage = vi.fn(
+      (input: AiMessage, _source: Message) => input
+    );
+    const result = await toAiMessages([message], {
+      includeAttachments: false,
+      includeNames: true,
+      onUnsupportedAttachment,
+      transformMessage,
+    });
+    const expected = {
+      role: "user",
+      content: "[testuser]: Look\n\nLinks:\nhttps://example.com",
+    };
+    expect(result).toEqual([expected]);
+    expect(transformMessage).toHaveBeenCalledExactlyOnceWith(expected, message);
+    expect(transformMessage.mock.calls[0][1]).toBe(message);
+    expect(fetchData).not.toHaveBeenCalled();
+    expect(onUnsupportedAttachment).not.toHaveBeenCalled();
+
+    const included = await toAiMessages([message], { onUnsupportedAttachment });
+    expect(fetchData).toHaveBeenCalledOnce();
+    expect(onUnsupportedAttachment).toHaveBeenCalledExactlyOnceWith(
+      message.attachments[1],
+      message
+    );
+    expect(included[0].content).toContainEqual(
+      expect.objectContaining({
+        type: "file",
+        data: "data:image/png;base64,aW1hZ2U=",
+      })
+    );
+  });
+
+  it("drops attachment-only messages when attachments are disabled", async () => {
+    const fetchData = vi.fn(async () => Buffer.from("notes"));
+    const file = createTestMessage("1", "", {
+      attachments: [{ type: "file", mimeType: "text/plain", fetchData }],
+    });
+    const result = await toAiMessages([file, createTestMessage("2", "kept")], {
+      includeAttachments: false,
+    });
+    expect(result).toEqual([{ role: "user", content: "kept" }]);
+    expect(fetchData).not.toHaveBeenCalled();
+  });
 
   it("includes image attachments as image parts", async () => {
     const messages = [

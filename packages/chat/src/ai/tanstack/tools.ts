@@ -4,7 +4,6 @@ import {
   applyOverrides,
   type ChatToolName,
   type ChatToolsBaseOptions,
-  createToolSpecFactories,
   selectToolSpecs,
 } from "../toolset";
 
@@ -125,13 +124,11 @@ function toTanStackTool<TInput, TOutput>(
  * })
  * ```
  */
-export function createTanStackTools({
-  overrides,
-  preset,
-  ...base
-}: TanStackChatToolsOptions): TanStackTool[] {
-  const factories = createToolSpecFactories(base, "createTanStackTools");
-  const specs = selectToolSpecs(factories, preset);
+export function createTanStackTools(
+  options: TanStackChatToolsOptions
+): TanStackTool[] {
+  const { overrides } = options;
+  const specs = selectToolSpecs(options, "createTanStackTools");
 
   const first = specs[0];
   if (first) {

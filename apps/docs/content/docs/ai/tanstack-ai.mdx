@@ -81,7 +81,7 @@ TanStack AI accepts an `AbortController`. Check [`thread.signal`](/docs/api/thre
 
 ### What gets converted
 
-To process an upload without sending the rest of the conversation, see [Analyze attachments with AI](/docs/files#analyze-attachments-with-ai).
+By default, `toTanStackMessages` processes attachments in user messages. To keep text and link previews without downloading files, use `toTanStackMessages(messages, { includeAttachments: false })`. To process an upload on its own, see [Analyze attachments with AI](/docs/files#analyze-attachments-with-ai).
 
 - Roles: messages authored by the bot (`author.isMe === true`) become `assistant`, and everything else becomes `user`. Messages are sorted oldest first by `metadata.dateSent`.
 - Text: `message.text` becomes string `content`. With `includeNames: true`, user messages are prefixed with `[username]: `.
@@ -103,8 +103,9 @@ function toTanStackMessages(
 
 | Option | Type | Description |
 |---|---|---|
+| `includeAttachments` | `boolean` | Defaults to `true`. Set to `false` to [skip attachments](/docs/ai/to-ai-messages#skipping-attachments) without calling `fetchData()` or `onUnsupportedAttachment`. The converter drops attachment-only messages. |
 | `includeNames` | `boolean` | Prefix user messages with `[username]: ` so the model can tell speakers apart. Defaults to `false`. |
-| `transformMessage` | `(message: TanStackMessage, source: Message) => TanStackMessage \| null \| Promise<TanStackMessage \| null>` | Runs after default processing for each message. Return the message, modified or as-is, to keep it, or `null` to drop it. |
+| `transformMessage` | `(message: TanStackMessage, source: Message) => TanStackMessage \| null \| Promise<TanStackMessage \| null>` | Receives each nonempty converted message and its original source, even when you skip attachments. Return the message, modified or as-is, to keep it, or `null` to drop it. |
 | `onUnsupportedAttachment` | `(attachment: Attachment, message: Message) => void` | Called for video and audio attachments. Defaults to `console.warn`. |
 
 ## Giving the agent tools
@@ -123,6 +124,7 @@ const stream = chat({
   tools: createTanStackTools({
     chat: bot,
     preset: "messenger",
+    include: ["fetchMessages", "addReaction"],
     requireApproval: false,
   }),
 });
@@ -134,6 +136,8 @@ const stream = chat({
 type TanStackChatToolsOptions = {
   chat: Chat;
   preset?: ChatToolPreset | ChatToolPreset[];
+  include?: readonly ChatToolName[];
+  exclude?: readonly ChatToolName[];
   requireApproval?: boolean | Partial<Record<ChatApprovalToolName, boolean>>;
   scope?: ReadScope | false;
   strictScope?: boolean;
@@ -144,7 +148,9 @@ type TanStackChatToolsOptions = {
 | Option | Description |
 |---|---|
 | `chat` | The `Chat` instance the tools dispatch operations against. Required. |
-| `preset` | Preset, or array of presets, restricting which tools are returned. Omit it to get every tool. |
+| `preset` | Combine tools from one or more [presets](#presets). Defaults to all tools. |
+| `include` | Keep only the [named tools](/docs/ai/ai-sdk-tools#cherry-picking-tools) from the combined presets, once each. Omit to keep the full selection. `include: []` returns no tools. |
+| `exclude` | Remove the named tools, even if they appear in `include`. Omitting `exclude` or passing `exclude: []` removes nothing. |
 | `requireApproval` | `true` (default), `false`, or per-tool overrides. Applies to every write tool and `getUser`. Read [Approval](#approval) before leaving this on. |
 | `scope` | Conversation the tools are confined to. Defaults to the conversation being handled. When no scope resolves, calls are rejected inside a handler and run with a warning outside one. Pass a `Thread`, `Channel`, raw id, or `false` for workspace-wide access. |
 | `strictScope` | `false` (default). Set it to `true` to tighten a thread `scope` to that thread alone. |
