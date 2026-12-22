@@ -61,13 +61,6 @@ describe("scaffold", () => {
     expect(fs.existsSync(path.join(projectDir, "src/lib/bot.ts"))).toBe(true);
     expect(fs.existsSync(path.join(projectDir, "next-env.d.ts"))).toBe(true);
     expect(fs.existsSync(path.join(projectDir, ".chat-sdk.json"))).toBe(true);
-    const route = fs.readFileSync(
-      path.join(projectDir, "src/app/api/webhooks/[platform]/route.ts"),
-      "utf-8"
-    );
-    expect(route).toContain("interface Context");
-    expect(route).toContain("params: Promise<{ platform: string }>");
-    expect(route).not.toContain("RouteContext");
     const packageJson = JSON.parse(
       fs.readFileSync(path.join(projectDir, "package.json"), "utf-8")
     );
@@ -76,6 +69,74 @@ describe("scaffold", () => {
       fs.readFileSync(path.join(projectDir, "tsconfig.json"), "utf-8")
     );
     expect(tsconfig.include).toContain(".next/dev/types/**/*.ts");
+  });
+
+  it("routes Next.js webhook requests and schedules the adapter's background work", async () => {
+    const config = makeConfig({ platformAdapters: [getAdapter("slack")] });
+    await scaffold(config, { force: false, quiet: true, yes: true });
+    const filename = path.join(
+      tmpDir,
+      config.name,
+      "src/app/api/webhooks/[platform]/route.ts"
+    );
+    const { outputText } = ts.transpileModule(
+      fs.readFileSync(filename, "utf8"),
+      {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+        },
+      }
+    );
+    const after = vi.fn();
+    const task = Promise.resolve("processed");
+    const response = new Response("challenge");
+    const slack = vi.fn(
+      (
+        _request: Request,
+        options: { waitUntil(task: Promise<unknown>): void }
+      ) => {
+        options.waitUntil(task);
+        return Promise.resolve(response);
+      }
+    );
+    const bot = {
+      webhooks: { slack },
+      getWebhook: (key: string) => (key === "slack" ? slack : undefined),
+    };
+    const modules = new Map<string, unknown>([
+      ["next/server", { after }],
+      ["@/lib/bot", { bot }],
+    ]);
+    type Route = (
+      request: Request,
+      context: { params: Promise<{ platform: string }> }
+    ) => Promise<Response>;
+    const routes = {} as { GET: Route; POST: Route };
+    runInNewContext(
+      outputText,
+      { exports: routes, Response, require: (id: string) => modules.get(id) },
+      { filename }
+    );
+
+    const request = new Request("https://example.com/api/webhooks/slack", {
+      method: "POST",
+    });
+    expect(
+      await routes.POST(request, {
+        params: Promise.resolve({ platform: "slack" }),
+      })
+    ).toBe(response);
+    expect(slack.mock.calls[0][0]).toBe(request);
+    expect(after).toHaveBeenCalledOnce();
+    expect(after.mock.calls[0][0]()).toBe(task);
+
+    const unknown = await routes.GET(
+      new Request("https://example.com/api/webhooks/constructor"),
+      { params: Promise.resolve({ platform: "constructor" }) }
+    );
+    expect(unknown.status).toBe(404);
+    expect(slack).toHaveBeenCalledOnce();
   });
 
   it("removes only owned Nuxt routes and resets Discord configuration on reruns", async () => {

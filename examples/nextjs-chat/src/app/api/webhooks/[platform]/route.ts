@@ -7,14 +7,10 @@ import {
 } from "@/lib/evlog";
 import { runChat } from "@/lib/logging";
 
-type Platform = keyof typeof bot.webhooks;
-
 function getWebhookHandler(platform: string) {
   const requestLog = getRequestLogger();
   requestLog.set({ route: "webhook" });
-  const handler = Object.hasOwn(bot.webhooks, platform)
-    ? bot.webhooks[platform as Platform]
-    : undefined;
+  const handler = bot.getWebhook(platform);
   if (!handler) {
     const code = "UNKNOWN_PLATFORM";
     requestLog.set({ errorCode: code });

@@ -401,7 +401,7 @@ export class Chat<
   /**
    * Type-safe webhook handlers keyed by adapter name.
    * @example
-   * chat.webhooks.slack(request, { backgroundTask: waitUntil });
+   * chat.webhooks.slack(request, { waitUntil });
    */
   readonly webhooks: Webhooks<TAdapters>;
 
@@ -513,7 +513,7 @@ export class Chat<
     });
 
     // Register adapters and create webhook handlers
-    const webhooks = {} as Record<string, WebhookHandler>;
+    const webhooks: [string, WebhookHandler][] = [];
     for (const [name, adapter] of Object.entries(config.adapters)) {
       this.adapters.set(name, adapter);
       if (
@@ -524,7 +524,7 @@ export class Chat<
         );
       }
       // Create webhook handler for each adapter
-      webhooks[name] = async (request: Request, options?: WebhookOptions) => {
+      const handler: WebhookHandler = async (request, options) => {
         // Initialize before the span starts: listeners that adapters start
         // during initialize() outlive this request and keep the context they
         // were started in.
@@ -547,8 +547,9 @@ export class Chat<
           (response) => ({ "http.response.status_code": response.status })
         );
       };
+      webhooks.push([name, handler]);
     }
-    this.webhooks = webhooks as Webhooks<TAdapters>;
+    this.webhooks = Object.fromEntries(webhooks) as Webhooks<TAdapters>;
 
     this.logger.debug("Chat instance created", {
       adapters: Object.keys(config.adapters),
@@ -1236,6 +1237,14 @@ export class Chat<
   onMemberJoinedChannel(handler: MemberJoinedChannelHandler): void {
     this.memberJoinedChannelHandlers.push(handler);
     this.logger.debug("Registered member joined channel handler");
+  }
+
+  /**
+   * Look up a webhook handler by its configured adapter key, for example
+   * from a route parameter. Returns `undefined` for unknown keys.
+   */
+  getWebhook(name: string): WebhookHandler | undefined {
+    return Object.hasOwn(this.webhooks, name) ? this.webhooks[name] : undefined;
   }
 
   /**
