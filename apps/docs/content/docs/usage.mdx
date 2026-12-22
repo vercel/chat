@@ -92,7 +92,7 @@ export const bot = new Chat({
 });
 ```
 
-Add a route for each additional adapter. For example, to receive Teams events:
+To share one dynamic route across adapters, use [`bot.getWebhook(platform)`](/docs/api/chat#getwebhook). You can also add a separate route for each adapter. For example, to receive Teams events:
 
 ```typescript title="app/api/webhooks/teams/route.ts" lineNumbers
 import { after } from "next/server";

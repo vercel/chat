@@ -94,7 +94,8 @@ bot.onSubscribedMessage(async (thread, message) => {
 | Property | Type | Description |
 |----------|------|-------------|
 | `type` | `string` | Attachment type (e.g., "image", "file") |
-| `url` | `string` (optional) | Public URL |
+| `data` | `Buffer \| Blob` (optional) | File contents, if already available |
+| `url` | `string` (optional) | File URL, which may require authentication |
 | `name` | `string` (optional) | Filename |
 | `mimeType` | `string` (optional) | MIME type |
 | `size` | `number` (optional) | File size in bytes |
@@ -102,6 +103,26 @@ bot.onSubscribedMessage(async (thread, message) => {
 | `height` | `number` (optional) | Image height |
 | `fetchData` | `() => Promise<Buffer \| ArrayBuffer>` (optional) | Download the file data |
 | `fetchMetadata` | `Record<string, string>` (optional) | Platform-specific IDs for reconstructing `fetchData` after serialization |
+
+## Forward an attachment
+
+Use `attachmentToFile` from `chat` to convert an incoming `Attachment` to a `FileUpload` for `files`. This handler sends the first attachment back to the sender as a file:
+
+```typescript title="lib/bot.ts" lineNumbers
+import { attachmentToFile } from "chat";
+
+bot.onDirectMessage(async (thread, message) => {
+  const [attachment] = message.attachments;
+  if (!attachment) return;
+
+  const file = await attachmentToFile(attachment);
+  await thread.post({ markdown: "Here's a copy:", files: [file] });
+});
+```
+
+The helper uses `data` if present. Otherwise, it calls the adapter's `fetchData()` and passes through any download error. It never fetches `url` directly. If the attachment has neither `data` nor `fetchData`, the promise rejects.
+
+The upload keeps the MIME type and uses `name` as its filename. A missing or blank name defaults to `"attachment"`.
 
 ## Analyze attachments with AI
 

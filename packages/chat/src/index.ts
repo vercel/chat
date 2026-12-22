@@ -25,6 +25,7 @@ export {
   /** @deprecated Import `toAiMessages` from `chat/ai` instead. */
   toAiMessages,
 } from "./ai/messages";
+export { attachmentToFile } from "./attachment";
 export {
   ChannelImpl,
   deriveChannelId,

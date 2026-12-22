@@ -709,6 +709,31 @@ bot.webhooks.slack(request, { waitUntil });
 bot.webhooks.teams(request, { waitUntil });
 ```
 
+### getWebhook
+
+Use `bot.getWebhook(platform)` when a route parameter selects the adapter. Pass the exact key from `adapters` in your `Chat` config. You get the same handler as `bot.webhooks.slack` for `"slack"`, or `undefined` if the key isn't registered.
+
+```typescript title="app/api/webhooks/[platform]/route.ts" lineNumbers
+import { after } from "next/server";
+import { bot } from "@/lib/bot";
+
+async function handleRequest(
+  request: Request,
+  { params }: { params: Promise<{ platform: string }> }
+) {
+  const { platform } = await params;
+  const handler = bot.getWebhook(platform);
+  if (!handler) {
+    return new Response("Unknown platform", { status: 404 });
+  }
+  return handler(request, { waitUntil: (task) => after(() => task) });
+}
+
+export { handleRequest as GET, handleRequest as POST };
+```
+
+This Next.js route forwards both `GET` verification requests and `POST` events. Looking up the handler doesn't initialize the bot. Calling it does.
+
 ### getAdapter
 
 Get a typed adapter instance by name.

@@ -39,13 +39,16 @@ function loadRoutes(
     headers: { "x-adapter": "test" },
   });
   const startGatewayListener = vi.fn().mockResolvedValue(response);
+  const webhooks = {
+    discord: vi.fn().mockResolvedValue(response),
+    web: vi.fn().mockResolvedValue(response),
+  };
+  const webhookHandlers = new Map(Object.entries(webhooks));
   const bot = {
     getAdapter: vi.fn(() => ({ startGatewayListener })),
+    getWebhook: vi.fn((platform: string) => webhookHandlers.get(platform)),
     initialize: vi.fn().mockResolvedValue(undefined),
-    webhooks: {
-      discord: vi.fn().mockResolvedValue(response),
-      web: vi.fn().mockResolvedValue(response),
-    },
+    webhooks,
   };
   const hooks = new Map<string, () => void>();
   const modules = new Map<string, unknown>([
@@ -199,6 +202,15 @@ describe.each(frameworks)("generated %s routes", (framework) => {
     expect(bot.webhooks.discord).not.toHaveBeenCalled();
     expect(bot.webhooks.web).not.toHaveBeenCalled();
   });
+
+  if (framework === "nuxt") {
+    it("rejects a missing platform before looking up a webhook", async () => {
+      const { bot, webhook } = routes();
+      const result = await webhook(webhookRequest("POST", ""));
+      expect(result.status).toBe(404);
+      expect(bot.getWebhook).not.toHaveBeenCalled();
+    });
+  }
 
   it("rejects unsupported webhook methods", async () => {
     const { bot, webhook } = routes();

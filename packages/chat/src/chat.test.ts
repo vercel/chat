@@ -199,9 +199,56 @@ describe("Chat", () => {
     expect(state.disconnect).toHaveBeenCalledTimes(1);
   });
 
-  it("should register webhook handlers", () => {
-    expect(chat.webhooks.slack).toBeDefined();
-    expect(typeof chat.webhooks.slack).toBe("function");
+  it("routes a dynamic webhook by configured key with the original request and options", async () => {
+    const discord = createMockAdapter("discord");
+    const bot = new Chat({
+      userName: "testbot",
+      adapters: { slack: createMockAdapter("slack"), support: discord },
+      state: createMockState(),
+      logger: mockLogger,
+    });
+    const request = new Request("https://example.com/webhooks/support");
+    const options = { waitUntil: vi.fn() };
+    const response = new Response("challenge", { status: 202 });
+    vi.mocked(discord.handleWebhook).mockResolvedValue(response);
+
+    expect(bot.getWebhook("discord")).toBeUndefined();
+    const handler = bot.getWebhook("support");
+    expect(handler).toBe(bot.webhooks.support);
+    expect(discord.initialize).not.toHaveBeenCalled();
+    expect(await handler?.(request, options)).toBe(response);
+    expect(discord.initialize).toHaveBeenCalledExactlyOnceWith(bot);
+    expect(discord.handleWebhook).toHaveBeenCalledExactlyOnceWith(
+      request,
+      options
+    );
+  });
+
+  it.each([
+    "unknown",
+    "Slack",
+    "constructor",
+    "toString",
+    "__proto__",
+  ])("does not route unregistered webhook key %s", (key) => {
+    expect(chat.getWebhook("slack")).toBe(chat.webhooks.slack);
+    expect(chat.getWebhook(key)).toBeUndefined();
+  });
+
+  it("routes an explicitly configured __proto__ key", async () => {
+    const adapter = createMockAdapter("slack");
+    const bot = new Chat({
+      userName: "testbot",
+      adapters: { ["__proto__"]: adapter },
+      state: createMockState(),
+      logger: mockLogger,
+    });
+    const request = new Request("https://example.com/webhooks/__proto__");
+    await bot.getWebhook("__proto__")?.(request);
+    expect(adapter.handleWebhook).toHaveBeenCalledExactlyOnceWith(
+      request,
+      undefined
+    );
   });
 
   it("should preserve null fallback streaming placeholder config", async () => {
