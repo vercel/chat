@@ -12,21 +12,25 @@ import {
   type ToTanStackMessagesOptions,
 } from "./tanstack";
 
+interface Selection {
+  exclude?: readonly ChatToolName[];
+  include?: readonly ChatToolName[];
+}
+
 declare const chat: Chat;
 
 it("accepts readonly tool names and rejects unrecognized names", () => {
-  const only = ["fetchMessages", "addReaction"] as const;
-  createChatTools({ chat, only });
-  createTanStackTools({ chat, only });
-  expectTypeOf<ChatToolsOptions["only"]>().toEqualTypeOf<
-    readonly ChatToolName[] | undefined
-  >();
-  expectTypeOf<TanStackChatToolsOptions["only"]>().toEqualTypeOf<
-    readonly ChatToolName[] | undefined
-  >();
-  expectTypeOf<readonly ["notAChatTool"]>().not.toMatchTypeOf<
-    ChatToolsOptions["only"]
-  >();
+  const include = ["fetchMessages", "addReaction"] as const;
+  const exclude = ["addReaction"] as const;
+  createChatTools({ chat, include, exclude });
+  createTanStackTools({ chat, include, exclude });
+  expectTypeOf<
+    Pick<ChatToolsOptions, keyof Selection>
+  >().toEqualTypeOf<Selection>();
+  expectTypeOf<
+    Pick<TanStackChatToolsOptions, keyof Selection>
+  >().toEqualTypeOf<Selection>();
+  expectTypeOf<"notAChatTool">().not.toMatchTypeOf<ChatToolName>();
 });
 
 it("makes attachment processing an optional boolean on both converters", () => {

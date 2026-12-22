@@ -125,11 +125,18 @@ describe("createTanStackTools", () => {
     expect(names).not.toContain("deleteMessage");
   });
 
-  it("intersects only with the union of presets in canonical order", () => {
+  it("narrows combined presets by name in canonical order", () => {
     const tools = createTanStackTools({
       chat,
       preset: ["reader", "messenger"],
-      only: ["postMessage", "listThreads", "deleteMessage", "listThreads"],
+      include: [
+        "postMessage",
+        "getUser",
+        "listThreads",
+        "deleteMessage",
+        "listThreads",
+      ],
+      exclude: ["getUser"],
       requireApproval: { postMessage: false },
     });
     expect(tools.map((tool) => tool.name)).toEqual([
@@ -137,17 +144,30 @@ describe("createTanStackTools", () => {
       "postMessage",
     ]);
     expect(tools[1].needsApproval).toBe(false);
-    expect(createTanStackTools({ chat, only: [] })).toEqual([]);
+    expect(createTanStackTools({ chat, include: [] })).toEqual([]);
   });
 
-  it("keeps both restrictions when options come from getters", () => {
+  it("removes excluded tools from the full set and lets exclude win on overlap", () => {
+    const tools = createTanStackTools({ chat, exclude: ["sendDirectMessage"] });
+    expect(tools.map((tool) => tool.name).sort()).toEqual(
+      ALL_TOOL_NAMES.filter((name) => name !== "sendDirectMessage").sort()
+    );
+    expect(
+      createTanStackTools({ chat, include: ["getUser"], exclude: ["getUser"] })
+    ).toEqual([]);
+  });
+
+  it("keeps all restrictions when options come from getters", () => {
     class Options {
       readonly chat = chat;
       get preset() {
         return "reader" as const;
       }
-      get only() {
-        return ["fetchMessages", "postMessage"] as const;
+      get include() {
+        return ["fetchMessages", "getUser", "postMessage"] as const;
+      }
+      get exclude() {
+        return ["getUser"] as const;
       }
     }
     const options = new Options();

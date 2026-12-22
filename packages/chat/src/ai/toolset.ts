@@ -145,14 +145,13 @@ const PRESET_TOOLS: Record<ChatToolPreset, ChatToolName[]> = {
 export interface ChatToolsBaseOptions {
   /** The Chat instance the tools dispatch operations against. */
   chat: ChatBinding;
-  /**
-   * Return only the named tools. With `preset`, keep only names in the
-   * selected presets. An empty list returns no tools.
-   */
-  only?: readonly ChatToolName[];
+  /** Remove these tools after applying `preset` and `include`. Exclusions win. */
+  exclude?: readonly ChatToolName[];
+  /** Keep only these tools from the selected presets. An empty list returns no tools. */
+  include?: readonly ChatToolName[];
   /**
    * Restrict the returned tools to a predefined preset.
-   * Defaults to `'moderator'` (all tools before applying `only`).
+   * Defaults to `'moderator'` (all tools before applying `include` and `exclude`).
    *
    * @example
    * ```ts
@@ -330,13 +329,16 @@ export function selectToolSpecs(
   caller: string
 ): [ChatToolName, ChatToolSpec][] {
   const factories = createToolSpecFactories(options, caller);
-  const { preset, only } = options;
+  const { preset, include, exclude } = options;
   const allowed = preset ? resolvePresetTools(preset) : null;
-  const selected = only === undefined ? null : new Set(only);
+  const included = include === undefined ? null : new Set(include);
+  const excluded = exclude === undefined ? null : new Set(exclude);
   return (Object.entries(factories) as [ChatToolName, () => ChatToolSpec][])
     .filter(
       ([name]) =>
-        (!allowed || allowed.has(name)) && (!selected || selected.has(name))
+        (!allowed || allowed.has(name)) &&
+        (!included || included.has(name)) &&
+        !excluded?.has(name)
     )
     .map(([name, build]) => [name, build()]);
 }

@@ -124,7 +124,7 @@ const stream = chat({
   tools: createTanStackTools({
     chat: bot,
     preset: "messenger",
-    only: ["fetchMessages", "addReaction"],
+    include: ["fetchMessages", "addReaction"],
     requireApproval: false,
   }),
 });
@@ -136,7 +136,8 @@ const stream = chat({
 type TanStackChatToolsOptions = {
   chat: Chat;
   preset?: ChatToolPreset | ChatToolPreset[];
-  only?: readonly ChatToolName[];
+  include?: readonly ChatToolName[];
+  exclude?: readonly ChatToolName[];
   requireApproval?: boolean | Partial<Record<ChatApprovalToolName, boolean>>;
   scope?: ReadScope | false;
   strictScope?: boolean;
@@ -148,7 +149,8 @@ type TanStackChatToolsOptions = {
 |---|---|
 | `chat` | The `Chat` instance the tools dispatch operations against. Required. |
 | `preset` | Combine tools from one or more [presets](#presets). Defaults to all tools. |
-| `only` | Keep only the [named tools](/docs/ai/ai-sdk-tools#cherry-picking-tools) from the combined presets, once each. Omit to keep the full selection. Pass `[]` to return no tools. |
+| `include` | Keep only the [named tools](/docs/ai/ai-sdk-tools#cherry-picking-tools) from the combined presets, once each. Omit to keep the full selection. `include: []` returns no tools. |
+| `exclude` | Remove the named tools, even if they appear in `include`. Omitting `exclude` or passing `exclude: []` removes nothing. |
 | `requireApproval` | `true` (default), `false`, or per-tool overrides. Applies to every write tool and `getUser`. Read [Approval](#approval) before leaving this on. |
 | `scope` | Conversation the tools are confined to. Defaults to the conversation being handled. When no scope resolves, calls are rejected inside a handler and run with a warning outside one. Pass a `Thread`, `Channel`, raw id, or `false` for workspace-wide access. |
 | `strictScope` | `false` (default). Set it to `true` to tighten a thread `scope` to that thread alone. |

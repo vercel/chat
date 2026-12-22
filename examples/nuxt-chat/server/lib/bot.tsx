@@ -518,7 +518,7 @@ bot.onAction("agent-demo", async (event) => {
 
   const tools = createChatTools({
     chat: bot,
-    only: ["fetchMessages", "addReaction", "postMessage"],
+    include: ["fetchMessages", "addReaction", "postMessage"],
     requireApproval: false,
   });
 

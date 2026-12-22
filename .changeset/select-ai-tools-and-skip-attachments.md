@@ -2,6 +2,6 @@
 "chat": minor
 ---
 
-Pass `only` to `createChatTools` or `createTanStackTools` to select tools by name. If you also pass `preset`, the result includes only tools in both selections.
+Use `include` and `exclude` with `createChatTools` or `createTanStackTools` to filter tools by name. `include` narrows the selected presets, and `exclude` removes tools even when they appear in `include`.
 
 Pass `includeAttachments: false` to `toAiMessages` or `toTanStackMessages` to keep text and links without downloading attachments.

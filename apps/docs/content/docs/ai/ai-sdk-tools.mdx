@@ -24,7 +24,7 @@ Write operations and arbitrary `getUser` profile lookups require user approval b
 
 ## Quick start
 
-Pass your `Chat` instance to the tool factory. This script uses `only` to limit the agent to posting in a channel and adding reactions. It disables approval for both tools so it can run unattended. Replace `slack:C0123ABC` in the scope and prompt with your test channel ID before running it.
+Pass your `Chat` instance to the tool factory. This script uses `include` to limit the agent to posting in a channel and adding reactions. It disables approval for both tools so it can run unattended. Replace `slack:C0123ABC` in the scope and prompt with your test channel ID before running it.
 
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">
@@ -50,7 +50,7 @@ const result = await generateText({
   stopWhen: stepCountIs(3),
   tools: createChatTools({
     chat,
-    only: ["postChannelMessage", "addReaction"],
+    include: ["postChannelMessage", "addReaction"],
     scope: "slack:C0123ABC",
     requireApproval: false,
   }),
@@ -80,7 +80,7 @@ const result = await chat({
   stream: false,
   tools: createTanStackTools({
     chat: bot,
-    only: ["postChannelMessage", "addReaction"],
+    include: ["postChannelMessage", "addReaction"],
     scope: "slack:C0123ABC",
     requireApproval: false,
   }),
@@ -253,17 +253,19 @@ Conversation-scoped read tools (`fetchMessages`, `fetchThread`, `getChannelInfo`
 
 ## Cherry-picking tools
 
-Pass `only` to `createChatTools` or `createTanStackTools` to select tools by name. If you also pass `preset`, the SDK combines the presets first, then keeps only the names in your list. For example, this returns `fetchMessages` but not `postMessage`, because `reader` excludes writes:
+Use `include` to select tools by name or `exclude` to remove specific tools. This example gives the agent every `messenger` tool except `sendDirectMessage`:
 
 ```typescript
 const tools = createChatTools({
   chat,
-  preset: "reader",
-  only: ["fetchMessages", "postMessage"],
+  preset: "messenger",
+  exclude: ["sendDirectMessage"],
 });
 ```
 
-The selected tools keep their scope, approval settings, and overrides.
+`createChatTools` and `createTanStackTools` combine the selected presets before applying `include`. This list can only narrow the selection, so `preset: "reader"` with `include: ["postMessage"]` returns no tools.
+
+Both factories apply `exclude` last, so it takes precedence when a tool appears in both lists. Each remaining tool appears once and keeps its scope, approval settings, and overrides.
 
 If you prefer to build the AI SDK toolset yourself, call the standalone factory for each tool:
 
@@ -381,7 +383,8 @@ type ChatToolsOptions = {
   chat: Chat;
   requireApproval?: boolean | Partial<Record<ChatApprovalToolName, boolean>>;
   preset?: ChatToolPreset | ChatToolPreset[];
-  only?: readonly ChatToolName[];
+  include?: readonly ChatToolName[];
+  exclude?: readonly ChatToolName[];
   overrides?: Partial<Record<ChatToolName, ToolOverrides>>;
   scope?: ReadScope | false;
   strictScope?: boolean;
@@ -395,7 +398,8 @@ type ReadScope = string | { id: string };
 |---|---|
 | `chat` | The `Chat` instance the tools dispatch operations against. Required. |
 | `preset` | Combine tools from one or more [presets](#presets). Defaults to all tools. |
-| `only` | Keep only the [named tools](#available-tools) from the combined presets, once each. Omit to keep the full selection. Pass `[]` to return no tools. |
+| `include` | Keep only the [named tools](#available-tools) from the combined presets, once each. Omit to keep the full selection. `include: []` returns no tools. |
+| `exclude` | Remove the named tools, even if they appear in `include`. Omitting `exclude` or passing `exclude: []` removes nothing. |
 | `requireApproval` | `true` (default), `false`, or per-tool overrides. Applies to every write tool and `getUser`; other read tools and `startTyping` do not require approval. `startTyping` still enforces conversation scope. |
 | `overrides` | Per-tool customization of AI SDK `tool()` properties. Core properties such as `execute`, `inputSchema`, and `outputSchema` can't be overridden; see the full list above. |
 | `scope` | Conversation the tools are confined to (reads and writes targeting a thread or channel; `getUser` and `sendDirectMessage` are exempt and approval-gated instead). Defaults to the conversation being handled. When no scope resolves, calls are rejected inside a handler and run with a warning outside one. Pass a `Thread`, `Channel`, raw id, or `false` to reach every conversation the bot can see. Channel-level by default. |

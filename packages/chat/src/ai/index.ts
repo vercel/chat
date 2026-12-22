@@ -57,7 +57,7 @@ type ChatToolMap = {
  *
  * Write operations and arbitrary user profile lookups require approval by
  * default. Control this globally or per-tool via `requireApproval`. Use
- * `only` to select tools by name or `preset` to select a group.
+ * `preset` to select a group, then `include` or `exclude` to filter by name.
  *
  * Using TanStack AI instead? Import `createTanStackTools` from
  * `chat/ai/tanstack`; it exposes the same tools, options, and presets.

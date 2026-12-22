@@ -113,7 +113,7 @@ describe("createChatTools", () => {
     const threadId = "slack:C123:1234.5678";
     const tools = createChatTools({
       chat,
-      only: ["postMessage", "fetchMessages", "postMessage"],
+      include: ["postMessage", "fetchMessages", "postMessage"],
       overrides: { postMessage: { description: "Reply here" } },
       scope: threadId,
       strictScope: true,
@@ -137,19 +137,60 @@ describe("createChatTools", () => {
     );
   });
 
-  it("never expands a preset with only, including an empty list", () => {
+  it("never expands a preset with include and respects empty selections", () => {
     const tools = createChatTools({
       chat,
       preset: "reader",
-      only: ["getUser", "deleteMessage"],
+      include: ["getUser", "deleteMessage"],
       overrides: { deleteMessage: { needsApproval: false } },
     });
     expect(Object.keys(tools)).toEqual(["getUser"]);
     expect(tools.getUser?.needsApproval).toBe(true);
-    expect(createChatTools({ chat, only: [] })).toEqual({});
+    expect(createChatTools({ chat, include: [] })).toEqual({});
     expect(
-      createChatTools({ chat, preset: "reader", only: ["postMessage"] })
+      createChatTools({ chat, preset: "reader", include: ["postMessage"] })
     ).toEqual({});
+  });
+
+  it("excludes tools without requiring an include list", () => {
+    const tools = createChatTools({
+      chat,
+      preset: "messenger",
+      exclude: ["sendDirectMessage", "sendDirectMessage"],
+    });
+    expect(Object.keys(tools)).toEqual([
+      "fetchMessages",
+      "fetchThread",
+      "getChannelInfo",
+      "getUser",
+      "startTyping",
+      "postMessage",
+      "postChannelMessage",
+      "addReaction",
+      "removeReaction",
+    ]);
+    expect(Object.keys(createChatTools({ chat, exclude: [] }))).toEqual(
+      Object.keys(createChatTools({ chat }))
+    );
+  });
+
+  it("applies exclusions before reading approval settings or overrides", () => {
+    const tools = createChatTools({
+      chat,
+      include: ["fetchMessages", "postMessage"],
+      exclude: ["postMessage"],
+      requireApproval: {
+        get postMessage(): boolean {
+          throw new Error("Excluded tool was built");
+        },
+      },
+      overrides: {
+        get postMessage(): never {
+          throw new Error("Excluded override was read");
+        },
+      },
+    });
+    expect(Object.keys(tools)).toEqual(["fetchMessages"]);
   });
 
   it("requires approval on every write tool and getUser by default", () => {
