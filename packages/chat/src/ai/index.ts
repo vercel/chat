@@ -6,7 +6,6 @@ import {
   type ChatToolName,
   type ChatToolSpecFactories,
   type ChatToolsBaseOptions,
-  createToolSpecFactories,
   selectToolSpecs,
 } from "./toolset";
 
@@ -58,7 +57,7 @@ type ChatToolMap = {
  *
  * Write operations and arbitrary user profile lookups require approval by
  * default. Control this globally or per-tool via `requireApproval`. Use
- * `preset` to scope the toolset.
+ * `only` to select tools by name or `preset` to select a group.
  *
  * Using TanStack AI instead? Import `createTanStackTools` from
  * `chat/ai/tanstack`; it exposes the same tools, options, and presets.
@@ -92,14 +91,9 @@ type ChatToolMap = {
  * })
  * ```
  */
-export function createChatTools({
-  overrides,
-  preset,
-  ...base
-}: ChatToolsOptions) {
-  const factories = createToolSpecFactories(base, "createChatTools");
-
-  const entries = selectToolSpecs(factories, preset).map(
+export function createChatTools(options: ChatToolsOptions) {
+  const { overrides } = options;
+  const entries = selectToolSpecs(options, "createChatTools").map(
     ([name, spec]) =>
       [
         name,

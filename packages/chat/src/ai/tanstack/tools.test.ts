@@ -11,6 +11,7 @@ import {
   mockLogger,
 } from "../../mock-adapter";
 import type { Adapter, StateAdapter } from "../../types";
+import { createChatTools } from "../index";
 import type { ChatToolName } from "../toolset";
 import {
   createTanStackTools,
@@ -122,6 +123,38 @@ describe("createTanStackTools", () => {
     expect(names).toContain("listThreads");
     expect(names).toContain("postMessage");
     expect(names).not.toContain("deleteMessage");
+  });
+
+  it("intersects only with the union of presets in canonical order", () => {
+    const tools = createTanStackTools({
+      chat,
+      preset: ["reader", "messenger"],
+      only: ["postMessage", "listThreads", "deleteMessage", "listThreads"],
+      requireApproval: { postMessage: false },
+    });
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "listThreads",
+      "postMessage",
+    ]);
+    expect(tools[1].needsApproval).toBe(false);
+    expect(createTanStackTools({ chat, only: [] })).toEqual([]);
+  });
+
+  it("keeps both restrictions when options come from getters", () => {
+    class Options {
+      readonly chat = chat;
+      get preset() {
+        return "reader" as const;
+      }
+      get only() {
+        return ["fetchMessages", "postMessage"] as const;
+      }
+    }
+    const options = new Options();
+    expect(Object.keys(createChatTools(options))).toEqual(["fetchMessages"]);
+    expect(createTanStackTools(options).map((t) => t.name)).toEqual([
+      "fetchMessages",
+    ]);
   });
 
   it("marks write tools and getUser as needing approval by default", () => {

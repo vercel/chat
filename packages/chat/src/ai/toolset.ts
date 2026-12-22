@@ -146,8 +146,13 @@ export interface ChatToolsBaseOptions {
   /** The Chat instance the tools dispatch operations against. */
   chat: ChatBinding;
   /**
+   * Return only the named tools. With `preset`, keep only names in the
+   * selected presets. An empty list returns no tools.
+   */
+  only?: readonly ChatToolName[];
+  /**
    * Restrict the returned tools to a predefined preset.
-   * Omit to get all tools (same as `'moderator'`).
+   * Defaults to `'moderator'` (all tools before applying `only`).
    *
    * @example
    * ```ts
@@ -257,11 +262,11 @@ export function applyOverrides(
  * Build the lazy spec factories for every Chat SDK tool, wired with the
  * approval flags and scope guard derived from `options`.
  *
- * Each entry is built lazily so a preset filter skips both the approval
+ * Each entry is built lazily so filtering skips both the approval
  * lookup and the spec (and its zod schema) construction for tools the agent
  * will never see.
  */
-export function createToolSpecFactories(
+function createToolSpecFactories(
   {
     chat,
     requireApproval = true,
@@ -319,16 +324,19 @@ export function createToolSpecFactories(
 
 export type ChatToolSpecFactories = ReturnType<typeof createToolSpecFactories>;
 
-/**
- * Build the specs selected by `preset` (all tools when omitted), in the
- * canonical tool order.
- */
+/** Build only the selected specs, once each in canonical tool order. */
 export function selectToolSpecs(
-  factories: ChatToolSpecFactories,
-  preset: ChatToolPreset | ChatToolPreset[] | undefined
+  options: ChatToolsBaseOptions,
+  caller: string
 ): [ChatToolName, ChatToolSpec][] {
+  const factories = createToolSpecFactories(options, caller);
+  const { preset, only } = options;
   const allowed = preset ? resolvePresetTools(preset) : null;
+  const selected = only === undefined ? null : new Set(only);
   return (Object.entries(factories) as [ChatToolName, () => ChatToolSpec][])
-    .filter(([name]) => !allowed || allowed.has(name))
+    .filter(
+      ([name]) =>
+        (!allowed || allowed.has(name)) && (!selected || selected.has(name))
+    )
     .map(([name, build]) => [name, build()]);
 }

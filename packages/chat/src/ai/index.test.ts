@@ -109,6 +109,49 @@ describe("createChatTools", () => {
     expect(names).not.toContain("deleteMessage");
   });
 
+  it("selects tools by name without changing approval or scope", async () => {
+    const threadId = "slack:C123:1234.5678";
+    const tools = createChatTools({
+      chat,
+      only: ["postMessage", "fetchMessages", "postMessage"],
+      overrides: { postMessage: { description: "Reply here" } },
+      scope: threadId,
+      strictScope: true,
+    });
+    expect(Object.keys(tools)).toEqual(["fetchMessages", "postMessage"]);
+    expect(tools.postMessage?.description).toBe("Reply here");
+    expect(tools.postMessage?.needsApproval).toBe(true);
+    await expect(
+      tools.postMessage?.execute?.(
+        { threadId: "slack:C123:999", message: "wrong thread" },
+        TOOL_OPTIONS
+      )
+    ).rejects.toThrow(OUT_OF_SCOPE_REGEX);
+    await tools.postMessage?.execute?.(
+      { threadId, message: "hello" },
+      TOOL_OPTIONS
+    );
+    expect(mockAdapter.postMessage).toHaveBeenCalledExactlyOnceWith(
+      threadId,
+      "hello"
+    );
+  });
+
+  it("never expands a preset with only, including an empty list", () => {
+    const tools = createChatTools({
+      chat,
+      preset: "reader",
+      only: ["getUser", "deleteMessage"],
+      overrides: { deleteMessage: { needsApproval: false } },
+    });
+    expect(Object.keys(tools)).toEqual(["getUser"]);
+    expect(tools.getUser?.needsApproval).toBe(true);
+    expect(createChatTools({ chat, only: [] })).toEqual({});
+    expect(
+      createChatTools({ chat, preset: "reader", only: ["postMessage"] })
+    ).toEqual({});
+  });
+
   it("requires approval on every write tool and getUser by default", () => {
     const tools = createChatTools({ chat });
     // Every mutating tool must default to needsApproval: true so a misnamed

@@ -55,6 +55,8 @@ export interface TanStackAssistantMessage {
  * Options for converting messages to TanStack AI format.
  */
 export interface ToTanStackMessagesOptions {
+  /** Set to false to skip attachment downloads and warnings. Defaults to true. */
+  includeAttachments?: boolean;
   /** When true, prefixes user messages with "[username]: " for multi-user context */
   includeNames?: boolean;
   /**
@@ -163,6 +165,7 @@ export async function toTanStackMessages(
   messages: Message[],
   options?: ToTanStackMessagesOptions
 ): Promise<TanStackMessage[]> {
+  const includeAttachments = options?.includeAttachments ?? true;
   const includeNames = options?.includeNames ?? false;
   const transformMessage = options?.transformMessage;
   const onUnsupported =
@@ -177,7 +180,7 @@ export async function toTanStackMessages(
       let textContent = buildMessageText(msg, { includeNames, role });
 
       let tanStackMessage: TanStackMessage;
-      if (role === "user") {
+      if (role === "user" && includeAttachments) {
         const { imageParts, fileBlocks } = await collectUserAttachments(
           msg,
           onUnsupported
