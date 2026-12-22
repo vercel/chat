@@ -69,6 +69,10 @@ import { Message } from "chat";
   }}
 />
 
+## toMarkdown
+
+Use `message.toMarkdown()` instead of `message.text` to keep formatting such as links and emphasis. It returns the string from [`stringifyMarkdown(message.formatted)`](/docs/api/markdown#stringifymarkdown) without trimming any trailing newline.
+
 ## Author
 
 <TypeTable

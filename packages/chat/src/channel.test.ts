@@ -626,6 +626,7 @@ describe("ChannelImpl", () => {
       const result = await channel.post({ markdown: "**bold** text" });
 
       expect(result.text).toBe("bold text");
+      expect(result.toMarkdown()).toBe("**bold** text\n");
     });
 
     it("should handle AST message format", async () => {

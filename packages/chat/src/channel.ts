@@ -585,6 +585,8 @@ export class ChannelImpl<TState = Record<string, unknown>>
       attachments,
       links: [],
 
+      toMarkdown: Message.prototype.toMarkdown,
+
       toJSON() {
         return new Message(this).toJSON();
       },

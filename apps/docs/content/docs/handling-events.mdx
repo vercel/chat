@@ -70,14 +70,13 @@ bot.onNewMention(async (thread, message) => {
 
 If an `onDirectMessage` handler is registered, DM messages route there before subscription routing. Without a direct handler, subscribed DMs route to `onSubscribedMessage`.
 
-```typescript title="lib/bot.ts" lineNumbers
-bot.onSubscribedMessage(async (thread, message, context) => {
-  if (message.isMention || context?.skipped.some((m) => m.isMention)) {
-    await thread.post("You mentioned me!");
-    return;
-  }
+To reply only to mentions in a subscribed channel thread, pass `mentionsBot` as the [message filter](/docs/api/chat#message-filters). If the SDK groups `@bot` and `please help` into one batch, the first message triggers the handler even though the latest one doesn't mention the bot.
 
-  await thread.post(`Got your message: ${message.text}`);
+```typescript title="lib/bot.ts" lineNumbers
+import { mentionsBot } from "chat";
+
+bot.onSubscribedMessage({ filter: mentionsBot }, async (thread) => {
+  await thread.post("How can I help?");
 });
 ```
 

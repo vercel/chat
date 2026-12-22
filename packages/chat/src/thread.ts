@@ -1409,6 +1409,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
       attachments,
       replyTo,
 
+      toMarkdown: Message.prototype.toMarkdown,
+
       toJSON() {
         return new Message(this).toJSON();
       },
@@ -1471,6 +1473,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
       replyTo: message.replyTo,
       links: message.links,
       isMention: message.isMention,
+
+      toMarkdown: Message.prototype.toMarkdown,
 
       toJSON() {
         return message.toJSON();

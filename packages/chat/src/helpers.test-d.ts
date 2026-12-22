@@ -5,6 +5,7 @@ import type {
   attachmentToFile,
   Chat,
   FileUpload,
+  WebhookHandler,
   WebhookOptions,
 } from "./index";
 
@@ -16,8 +17,11 @@ it("requires a check for a dynamic webhook but not for a configured property", (
     request: Request,
     options?: WebhookOptions
   ) => Promise<Response>;
-  expectTypeOf(bot.getWebhook(platform)).toEqualTypeOf<Handler | undefined>();
-  expectTypeOf(bot.webhooks.slack).toEqualTypeOf<Handler>();
+  expectTypeOf<WebhookHandler>().toEqualTypeOf<Handler>();
+  expectTypeOf(bot.getWebhook(platform)).toEqualTypeOf<
+    WebhookHandler | undefined
+  >();
+  expectTypeOf(bot.webhooks.slack).toEqualTypeOf<WebhookHandler>();
   expectTypeOf<keyof typeof bot.webhooks>().toEqualTypeOf<"slack">();
 });
 
