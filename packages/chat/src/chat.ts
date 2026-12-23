@@ -2048,6 +2048,7 @@ export class Chat<
       id: event.channelId,
       adapter: event.adapter,
       stateAdapter: this._stateAdapter,
+      isDM: event.adapter.isDM?.(event.channelId) ?? false,
     });
     return runInConversation(event.channelId, () =>
       this.dispatchSlashCommand(event, channel, options)
@@ -2762,6 +2763,7 @@ export class Chat<
       id: channelId,
       adapter,
       stateAdapter: this._stateAdapter,
+      isDM: adapter.isDM?.(channelId) ?? false,
     });
   }
 
