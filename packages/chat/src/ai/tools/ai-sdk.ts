@@ -21,6 +21,7 @@ import {
   fetchMessagesSpec,
   fetchThreadSpec,
   getThreadParticipantsSpec,
+  isThreadSubscribedSpec,
   listThreadsSpec,
   startTypingSpec,
   subscribeThreadSpec,
@@ -115,6 +116,11 @@ export const getThreadParticipants = (
   chat: ChatBinding,
   options: ToolScopeOptions | ScopeGuard = {}
 ) => toAiTool(getThreadParticipantsSpec(chat, scopeGuard(chat, options)));
+
+export const isThreadSubscribed = (
+  chat: ChatBinding,
+  options: ToolScopeOptions | ScopeGuard = {}
+) => toAiTool(isThreadSubscribedSpec(chat, scopeGuard(chat, options)));
 
 export const getChannelInfo = (
   chat: ChatBinding,

@@ -14,6 +14,7 @@ import {
   fetchMessagesSpec,
   fetchThreadSpec,
   getThreadParticipantsSpec,
+  isThreadSubscribedSpec,
   listThreadsSpec,
   startTypingSpec,
   subscribeThreadSpec,
@@ -22,48 +23,39 @@ import {
 import { getUserSpec } from "./tools/users";
 import type { ChatBinding } from "./types";
 
-export type ChatToolName =
-  | "fetchMessages"
-  | "fetchChannelMessages"
-  | "fetchThread"
-  | "listThreads"
-  | "getThreadParticipants"
-  | "getChannelInfo"
-  | "getUser"
-  | "startTyping"
-  | "postMessage"
-  | "postChannelMessage"
-  | "sendDirectMessage"
-  | "editMessage"
-  | "deleteMessage"
-  | "addReaction"
-  | "removeReaction"
-  | "subscribeThread"
-  | "unsubscribeThread";
+const READ_TOOLS = [
+  "fetchMessages",
+  "fetchChannelMessages",
+  "fetchThread",
+  "listThreads",
+  "getThreadParticipants",
+  "isThreadSubscribed",
+  "getChannelInfo",
+  "getUser",
+] as const;
 
-/**
- * Names of every tool that mutates platform state.
- * These default to `needsApproval: true` and can be toggled via
- * `requireApproval` on `createChatTools` and `createTanStackTools`.
- */
-export type ChatWriteToolName =
-  | "postMessage"
-  | "postChannelMessage"
-  | "sendDirectMessage"
-  | "editMessage"
-  | "deleteMessage"
-  | "addReaction"
-  | "removeReaction"
-  | "subscribeThread"
-  | "unsubscribeThread";
+const WRITE_TOOLS = [
+  "postMessage",
+  "postChannelMessage",
+  "sendDirectMessage",
+  "editMessage",
+  "deleteMessage",
+  "addReaction",
+  "removeReaction",
+  "subscribeThread",
+  "unsubscribeThread",
+] as const;
 
-/**
- * Names of tools that require approval by default.
- *
- * This includes every write tool plus `getUser`, whose arbitrary user lookup
- * can expose profile details outside the active conversation.
- */
-export type ChatApprovalToolName = ChatWriteToolName | "getUser";
+const ALL_TOOLS = [...READ_TOOLS, "startTyping", ...WRITE_TOOLS] as const;
+const APPROVAL_TOOLS = [...WRITE_TOOLS, "getUser"] as const;
+
+export type ChatToolName = (typeof ALL_TOOLS)[number];
+
+/** Names of every tool that mutates platform state. */
+export type ChatWriteToolName = (typeof WRITE_TOOLS)[number];
+
+/** Write tools and arbitrary user profile lookups require approval by default. */
+export type ChatApprovalToolName = (typeof APPROVAL_TOOLS)[number];
 
 /**
  * Whether sensitive operations require user approval.
@@ -95,16 +87,8 @@ export type ApprovalConfig =
  */
 export type ChatToolPreset = "reader" | "messenger" | "moderator";
 
-const PRESET_TOOLS: Record<ChatToolPreset, ChatToolName[]> = {
-  reader: [
-    "fetchMessages",
-    "fetchChannelMessages",
-    "fetchThread",
-    "listThreads",
-    "getThreadParticipants",
-    "getChannelInfo",
-    "getUser",
-  ],
+const PRESET_TOOLS: Record<ChatToolPreset, readonly ChatToolName[]> = {
+  reader: READ_TOOLS,
   messenger: [
     "fetchMessages",
     "fetchThread",
@@ -117,34 +101,11 @@ const PRESET_TOOLS: Record<ChatToolPreset, ChatToolName[]> = {
     "removeReaction",
     "startTyping",
   ],
-  moderator: [
-    "fetchMessages",
-    "fetchChannelMessages",
-    "fetchThread",
-    "listThreads",
-    "getThreadParticipants",
-    "getChannelInfo",
-    "getUser",
-    "postMessage",
-    "postChannelMessage",
-    "sendDirectMessage",
-    "editMessage",
-    "deleteMessage",
-    "addReaction",
-    "removeReaction",
-    "subscribeThread",
-    "unsubscribeThread",
-    "startTyping",
-  ],
+  moderator: ALL_TOOLS,
 };
 
-/**
- * Options shared by every framework-specific tool factory
- * (`createChatTools`, `createTanStackTools`).
- */
-export interface ChatToolsBaseOptions {
-  /** The Chat instance the tools dispatch operations against. */
-  chat: ChatBinding;
+/** Select tools by preset and name without creating a Chat instance. */
+export interface ListChatToolsOptions {
   /** Remove these tools after applying `preset` and `include`. Exclusions win. */
   exclude?: readonly ChatToolName[];
   /** Keep only these tools from the selected presets. An empty list returns no tools. */
@@ -155,11 +116,23 @@ export interface ChatToolsBaseOptions {
    *
    * @example
    * ```ts
-   * createChatTools({ chat, preset: 'reader' })
-   * createChatTools({ chat, preset: ['reader', 'messenger'] })
+   * listChatTools({ preset: 'reader' })
+   * listChatTools({ preset: ['reader', 'messenger'] })
    * ```
    */
   preset?: ChatToolPreset | ChatToolPreset[];
+}
+
+/** A tool's approval policy before any application overrides. */
+export interface ChatToolInfo {
+  name: ChatToolName;
+  needsApprovalByDefault: boolean;
+}
+
+/** Options shared by createChatTools and createTanStackTools. */
+export interface ChatToolsBaseOptions extends ListChatToolsOptions {
+  /** The Chat instance the tools dispatch operations against. */
+  chat: ChatBinding;
   /**
    * Whether sensitive operations require user approval before executing.
    * Defaults to `true` for all write tools and `getUser`.
@@ -298,6 +271,7 @@ function createToolSpecFactories(
     fetchThread: () => fetchThreadSpec(chat, guard),
     listThreads: () => listThreadsSpec(chat, guard),
     getThreadParticipants: () => getThreadParticipantsSpec(chat, guard),
+    isThreadSubscribed: () => isThreadSubscribedSpec(chat, guard),
     getChannelInfo: () => getChannelInfoSpec(chat, guard),
     getUser: () => getUserSpec(chat, approval("getUser").needsApproval),
     startTyping: () => startTypingSpec(chat, guard),
@@ -323,22 +297,40 @@ function createToolSpecFactories(
 
 export type ChatToolSpecFactories = ReturnType<typeof createToolSpecFactories>;
 
+function selectToolNames({
+  preset,
+  include,
+  exclude,
+}: ListChatToolsOptions): ChatToolName[] {
+  const allowed = preset ? resolvePresetTools(preset) : null;
+  const included = include === undefined ? null : new Set(include);
+  const excluded = exclude === undefined ? null : new Set(exclude);
+  return ALL_TOOLS.filter(
+    (name) =>
+      (!allowed || allowed.has(name)) &&
+      (!included || included.has(name)) &&
+      !excluded?.has(name)
+  );
+}
+
+/**
+ * Preview the tools selected by either SDK without a Chat instance.
+ * Reports built-in approval defaults, before `requireApproval` or `overrides`.
+ */
+export function listChatTools(
+  options: ListChatToolsOptions = {}
+): ChatToolInfo[] {
+  return selectToolNames(options).map((name) => ({
+    name,
+    needsApprovalByDefault: APPROVAL_TOOLS.some((tool) => tool === name),
+  }));
+}
+
 /** Build only the selected specs, once each in canonical tool order. */
 export function selectToolSpecs(
   options: ChatToolsBaseOptions,
   caller: string
 ): [ChatToolName, ChatToolSpec][] {
   const factories = createToolSpecFactories(options, caller);
-  const { preset, include, exclude } = options;
-  const allowed = preset ? resolvePresetTools(preset) : null;
-  const included = include === undefined ? null : new Set(include);
-  const excluded = exclude === undefined ? null : new Set(exclude);
-  return (Object.entries(factories) as [ChatToolName, () => ChatToolSpec][])
-    .filter(
-      ([name]) =>
-        (!allowed || allowed.has(name)) &&
-        (!included || included.has(name)) &&
-        !excluded?.has(name)
-    )
-    .map(([name, build]) => [name, build()]);
+  return selectToolNames(options).map((name) => [name, factories[name]()]);
 }

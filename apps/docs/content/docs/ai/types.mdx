@@ -25,6 +25,8 @@ import type {
   DecisionFilter,
   ChatBinding,
   ChatTools,
+  ChatToolInfo,
+  ListChatToolsOptions,
   ChatToolName,
   ChatToolPreset,
   ChatWriteToolName,
@@ -177,6 +179,23 @@ type ChatTools = ReturnType<typeof createChatTools>;
 
 Alias for the object returned by `createChatTools`. Use it to type a wrapper or pass the toolset around.
 
+### ListChatToolsOptions and ChatToolInfo
+
+[`listChatTools`](/docs/ai/ai-sdk-tools#preview-a-tool-selection) accepts `ListChatToolsOptions` and returns `ChatToolInfo[]`. Both AI entry points export these types.
+
+```typescript
+interface ListChatToolsOptions {
+  preset?: ChatToolPreset | ChatToolPreset[];
+  include?: readonly ChatToolName[];
+  exclude?: readonly ChatToolName[];
+}
+
+interface ChatToolInfo {
+  name: ChatToolName;
+  needsApprovalByDefault: boolean;
+}
+```
+
 ### ChatToolPreset
 
 ```typescript
@@ -194,6 +213,7 @@ type ChatToolName =
   | "fetchThread"
   | "listThreads"
   | "getThreadParticipants"
+  | "isThreadSubscribed"
   | "getChannelInfo"
   | "getUser"
   | "startTyping"
@@ -323,4 +343,4 @@ import type {
 | `TanStackToolOverrides` | The subset of `TanStackTool` that `createTanStackTools({ overrides })` lets you change: `description`, `needsApproval`, `metadata`, `lazy`. |
 | `TanStackChatToolsOptions` | Options for `createTanStackTools`: `chat`, `preset`, `include`, `exclude`, `requireApproval`, `scope`, `strictScope`, `overrides`. |
 
-`ChatToolName`, `ChatToolPreset`, `ChatWriteToolName`, `ChatApprovalToolName`, `ApprovalConfig`, `ReadScope`, and `ChatBinding` are re-exported from `chat/ai/tanstack` unchanged. Their definitions are in [Tools](#tools) above, and `ReadScope` is described in the [`createChatTools` API](/docs/ai/ai-sdk-tools#api). The TanStack-specific shapes are defined in full on the [TanStack AI](/docs/ai/tanstack-ai#types) page.
+`ChatToolName`, `ChatToolInfo`, `ListChatToolsOptions`, `ChatToolPreset`, `ChatWriteToolName`, `ChatApprovalToolName`, `ApprovalConfig`, `ReadScope`, and `ChatBinding` are re-exported from `chat/ai/tanstack` unchanged. Their definitions are in [Tools](#tools) above, and `ReadScope` is described in the [`createChatTools` API](/docs/ai/ai-sdk-tools#api). The TanStack-specific shapes are defined in full on the [TanStack AI](/docs/ai/tanstack-ai#types) page.

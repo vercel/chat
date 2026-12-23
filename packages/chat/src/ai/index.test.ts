@@ -8,7 +8,12 @@ import {
   mockLogger,
 } from "../mock-adapter";
 import type { Adapter, StateAdapter } from "../types";
-import { createChatTools, getUser, type ToolOverrides } from "./index";
+import {
+  createChatTools,
+  getUser,
+  listChatTools,
+  type ToolOverrides,
+} from "./index";
 
 const REQUIRES_CHAT_INSTANCE_REGEX = /requires a `chat` instance/;
 const NO_LIST_THREADS_REGEX = /does not implement listThreads/;
@@ -46,27 +51,28 @@ describe("createChatTools", () => {
 
   it("returns the full toolset when no preset is supplied", () => {
     const tools = createChatTools({ chat });
-    expect(Object.keys(tools).sort()).toEqual(
-      [
-        "addReaction",
-        "deleteMessage",
-        "editMessage",
-        "fetchChannelMessages",
-        "fetchMessages",
-        "fetchThread",
-        "getChannelInfo",
-        "getThreadParticipants",
-        "getUser",
-        "listThreads",
-        "postChannelMessage",
-        "postMessage",
-        "removeReaction",
-        "sendDirectMessage",
-        "startTyping",
-        "subscribeThread",
-        "unsubscribeThread",
-      ].sort()
-    );
+    const names = [
+      "fetchMessages",
+      "fetchChannelMessages",
+      "fetchThread",
+      "listThreads",
+      "getThreadParticipants",
+      "isThreadSubscribed",
+      "getChannelInfo",
+      "getUser",
+      "startTyping",
+      "postMessage",
+      "postChannelMessage",
+      "sendDirectMessage",
+      "editMessage",
+      "deleteMessage",
+      "addReaction",
+      "removeReaction",
+      "subscribeThread",
+      "unsubscribeThread",
+    ];
+    expect(Object.keys(tools)).toEqual(names);
+    expect(listChatTools().map((tool) => tool.name)).toEqual(names);
   });
 
   it("requires a chat instance", () => {
@@ -89,6 +95,7 @@ describe("createChatTools", () => {
         "getChannelInfo",
         "getThreadParticipants",
         "getUser",
+        "isThreadSubscribed",
         "listThreads",
       ].sort()
     );
@@ -213,6 +220,7 @@ describe("createChatTools", () => {
     expect(tools.fetchThread?.needsApproval).toBeUndefined();
     expect(tools.listThreads?.needsApproval).toBeUndefined();
     expect(tools.getThreadParticipants?.needsApproval).toBeUndefined();
+    expect(tools.isThreadSubscribed?.needsApproval).toBeUndefined();
     expect(tools.getChannelInfo?.needsApproval).toBeUndefined();
     // Typing indicator is harmless and never gated
     expect(tools.startTyping?.needsApproval).toBeUndefined();
@@ -416,17 +424,26 @@ describe("createChatTools", () => {
     expect(result).toMatchObject({ deleted: true });
   });
 
-  it("subscribeThread persists the subscription", async () => {
+  it("isThreadSubscribed reports changes without writing state", async () => {
+    const threadId = "slack:C123:1234.5678";
     const tools = createChatTools({
       chat,
-      scope: "slack:C123",
+      preset: "moderator",
+      scope: threadId,
       requireApproval: false,
     });
-    await tools.subscribeThread?.execute?.(
-      { threadId: "slack:C123:1234.5678" },
-      TOOL_OPTIONS
-    );
-    expect(await mockState.isSubscribed("slack:C123:1234.5678")).toBe(true);
+    const read = () =>
+      tools.isThreadSubscribed?.execute?.({ threadId }, TOOL_OPTIONS);
+
+    await expect(read()).resolves.toEqual({ threadId, subscribed: false });
+    await tools.subscribeThread?.execute?.({ threadId }, TOOL_OPTIONS);
+    expect(await mockState.isSubscribed(threadId)).toBe(true);
+    await expect(read()).resolves.toEqual({ threadId, subscribed: true });
+    await tools.unsubscribeThread?.execute?.({ threadId }, TOOL_OPTIONS);
+    await expect(read()).resolves.toEqual({ threadId, subscribed: false });
+
+    expect(mockState.subscribe).toHaveBeenCalledExactlyOnceWith(threadId);
+    expect(mockState.unsubscribe).toHaveBeenCalledExactlyOnceWith(threadId);
   });
 
   it("startTyping dispatches via the adapter's startTyping", async () => {
@@ -488,6 +505,26 @@ describe("createChatTools", () => {
         )
       ).rejects.toThrow(OUT_OF_SCOPE_REGEX);
       expect(mockAdapter.fetchMessages).not.toHaveBeenCalled();
+    });
+
+    it("checks scope before reading a thread subscription", async () => {
+      const tools = createChatTools({
+        chat,
+        preset: "reader",
+        scope: CALLER_THREAD,
+      });
+      const read = (threadId: string) =>
+        tools.isThreadSubscribed?.execute?.({ threadId }, TOOL_OPTIONS);
+      const sibling = "slack:C123:9999.0000";
+      await mockState.subscribe(sibling);
+
+      await expect(read(OTHER_THREAD)).rejects.toThrow(OUT_OF_SCOPE_REGEX);
+      expect(mockState.isSubscribed).not.toHaveBeenCalled();
+      await expect(read(sibling)).resolves.toEqual({
+        threadId: sibling,
+        subscribed: true,
+      });
+      expect(mockState.isSubscribed).toHaveBeenCalledExactlyOnceWith(sibling);
     });
 
     it("allows a sibling thread in the scoped channel by default", async () => {
@@ -1257,7 +1294,7 @@ describe("createChatTools", () => {
       id: "slack:C123:1234.5678",
       channelId: "C123",
       channelName: "#general",
-      channelVisibility: "public",
+      channelVisibility: "workspace",
       isDM: false,
       metadata: {},
     });
@@ -1270,7 +1307,7 @@ describe("createChatTools", () => {
       id: "slack:C123:1234.5678",
       channelId: "C123",
       channelName: "#general",
-      channelVisibility: "public",
+      channelVisibility: "workspace",
       isDM: false,
     });
   });
@@ -1332,7 +1369,10 @@ describe("createChatTools", () => {
     (mockAdapter as { listThreads?: unknown }).listThreads = undefined;
     const tools = createChatTools({ chat, scope: "slack:C123" });
     await expect(
-      tools.listThreads?.execute?.({ channelId: "slack:C123" }, TOOL_OPTIONS)
+      tools.listThreads?.execute?.(
+        { channelId: "slack:C123", limit: 10 },
+        TOOL_OPTIONS
+      )
     ).rejects.toThrow(NO_LIST_THREADS_REGEX);
   });
 

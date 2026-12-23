@@ -125,9 +125,28 @@ If you omit `preset`, the SDK starts with every tool, the same as `"moderator"`.
 
 | Preset | Tools included |
 |---|---|
-| `reader` | `fetchMessages`, `fetchChannelMessages`, `fetchThread`, `listThreads`, `getThreadParticipants`, `getChannelInfo`, `getUser` |
+| `reader` | `fetchMessages`, `fetchChannelMessages`, `fetchThread`, `listThreads`, `getThreadParticipants`, `isThreadSubscribed`, `getChannelInfo`, `getUser` |
 | `messenger` | `fetchMessages`, `fetchThread`, `getChannelInfo`, `getUser`, `postMessage`, `postChannelMessage`, `sendDirectMessage`, `addReaction`, `removeReaction`, `startTyping` |
 | `moderator` | All read tools plus `postMessage`, `postChannelMessage`, `sendDirectMessage`, `editMessage`, `deleteMessage`, `addReaction`, `removeReaction`, `subscribeThread`, `unsubscribeThread`, `startTyping` |
+
+### Preview a tool selection
+
+Use `listChatTools` from `chat/ai` or `chat/ai/tanstack` to check which tools a preset includes without creating a `Chat` instance. It accepts the same `preset`, `include`, and `exclude` options as both factories. Omit the options to list every tool.
+
+```typescript
+import { listChatTools } from "chat/ai";
+
+const tools = listChatTools({
+  preset: "reader",
+  include: ["isThreadSubscribed", "getUser"],
+});
+// [
+//   { name: "isThreadSubscribed", needsApprovalByDefault: false },
+//   { name: "getUser", needsApprovalByDefault: true },
+// ]
+```
+
+The list follows the factories' tool order. `needsApprovalByDefault` reports the built-in policy before you apply `requireApproval` or `overrides`. It doesn't check your bot's platform permissions.
 
 ## Limiting what the agent can reach
 
@@ -350,6 +369,7 @@ Thread and channel ids use the full Chat SDK form: `slack:C123ABC:1234567890.123
 | `fetchThread` | Fetch metadata for a thread (channel id, visibility, DM status) |
 | `listThreads` | List recent threads in a channel with their root message |
 | `getThreadParticipants` | Return the unique non-bot participants in a thread |
+| `isThreadSubscribed` | Check whether the bot follows a thread. Takes `{ threadId }` and returns `{ threadId, subscribed }` without changing the subscription. |
 | `getChannelInfo` | Fetch channel metadata (name, member count, visibility) |
 | `getUser` | Look up a user's profile by id |
 
