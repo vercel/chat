@@ -3155,6 +3155,35 @@ describe("Chat", () => {
 
       expect(mockAdapter.isDM).toHaveBeenCalledWith("slack:C123:1234.5678");
     });
+
+    it("should set isDM on the channel from chat.channel()", () => {
+      expect(chat.channel("slack:D123").isDM).toBe(true);
+      expect(chat.channel("slack:C123").isDM).toBe(false);
+    });
+
+    it("should set isDM on the slash command event channel", async () => {
+      const handler = vi.fn().mockResolvedValue(undefined);
+      chat.onSlashCommand(handler);
+
+      chat.processSlashCommand({
+        command: "/help",
+        text: "",
+        user: {
+          userId: "U123",
+          userName: "user",
+          fullName: "Test User",
+          isBot: false,
+          isMe: false,
+        },
+        adapter: mockAdapter,
+        raw: { channel_id: "D456" },
+        channelId: "slack:D456",
+      });
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(handler).toHaveBeenCalled();
+      expect(handler.mock.calls[0][0].channel.isDM).toBe(true);
+    });
   });
 
   describe("Slash Commands", () => {
