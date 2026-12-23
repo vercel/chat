@@ -1056,64 +1056,73 @@ describe("Slack API transport rate-limit and timeout handling", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("does not sleep for an extended cooldown written while cancelling a short-429 response body", async () => {
+  it("does not hang on cloned 429 responses during retry or non-JSON normalization", async () => {
     vi.useFakeTimers();
-    let resolveCancel!: () => void;
-    let resolveSecond!: (response: Response) => void;
-    let notifyCancelStarted!: () => void;
-    const cancelStarted = new Promise<void>((resolve) => {
-      notifyCancelStarted = resolve;
+    const unreadRetryOriginal = new Response("rate limited", {
+      headers: { "content-type": "text/plain", "retry-after": "1" },
+      status: 429,
     });
-    const slowCancelBody = new ReadableStream<Uint8Array>({
-      cancel() {
-        notifyCancelStarted();
-        return new Promise<void>((resolve) => {
-          resolveCancel = resolve;
-        });
-      },
+    const unreadNormOriginal = new Response("rate limited", {
+      headers: { "content-type": "text/plain", "retry-after": "30" },
+      status: 429,
     });
     const fetchMock = vi
       .fn<typeof globalThis.fetch>()
-      .mockResolvedValueOnce(
-        new Response(slowCancelBody, {
-          headers: { "retry-after": "2" },
-          status: 429,
-        })
+      .mockResolvedValueOnce(unreadRetryOriginal.clone())
+      .mockResolvedValueOnce(Response.json({ ok: true, user: { id: "U01" } }))
+      .mockResolvedValueOnce(unreadNormOriginal.clone());
+    const wrapped = createSlackApiFetch({ fetch: fetchMock, timeoutMs: 500 });
+
+    const retryPromise = callSlackApi(
+      "users.info",
+      { user: "U01" },
+      { fetch: wrapped, token: "xoxb-cloned-429" }
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(retryPromise).resolves.toEqual({
+      ok: true,
+      user: { id: "U01" },
+    });
+
+    await expect(
+      callSlackApi(
+        "conversations.info",
+        { channel: "C01" },
+        { fetch: wrapped, token: "xoxb-cloned-429" }
       )
-      .mockReturnValueOnce(
-        new Promise<Response>((resolve) => {
-          resolveSecond = resolve;
-        })
-      );
-    const wrapped = createSlackApiFetch({ fetch: fetchMock });
-
-    const first = callSlackApi(
-      "conversations.info",
-      { channel: "C01" },
-      { fetch: wrapped, token: "xoxb-cancel-race" }
-    );
-    const second = callSlackApi(
-      "conversations.info",
-      { channel: "C02" },
-      { fetch: wrapped, token: "xoxb-cancel-race" }
-    );
-    await cancelStarted;
-
-    resolveSecond(
-      new Response("", { headers: { "retry-after": "30" }, status: 429 })
-    );
-    await expect(second).rejects.toMatchObject({
+    ).rejects.toMatchObject({
       name: "SlackApiError",
       retryAfter: 30,
       status: 429,
     });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 
-    resolveCancel();
-    await expect(first).rejects.toMatchObject({
-      name: "SlackApiError",
-      retryAfter: 30,
-      status: 429,
+  it("honors Retry-After when tracker maxCooldownMs is shorter than Retry-After", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response("", { headers: { "retry-after": "1" }, status: 429 })
+      )
+      .mockResolvedValueOnce(Response.json({ ok: true, user: { id: "U01" } }));
+    const tracker = createSlackRateLimitTracker({ maxCooldownMs: 100 });
+    const wrapped = createSlackApiFetch({
+      fetch: fetchMock,
+      rateLimitTracker: tracker,
     });
+
+    const pending = callSlackApi(
+      "users.info",
+      { user: "U01" },
+      { fetch: wrapped, token: "xoxb-capped-cooldown" }
+    );
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toEqual({ ok: true, user: { id: "U01" } });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 

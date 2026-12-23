@@ -499,9 +499,7 @@ export function createSlackRateLimitTracker(
                 releaseEntryReservation(stored, owner);
               },
         retry: willRetry,
-        until: bypassCooldown
-          ? now + retryAfterMs
-          : (stored?.until ?? now + waitMs),
+        until: now + waitMs,
         waitMs,
       };
     },
@@ -668,19 +666,9 @@ export function createSlackApiFetch(
         if (decision.retry) {
           callGeneration = decision.generation;
           releaseReservation = decision.release;
-          await response.body?.cancel();
-          if (!isTerminal && method !== undefined && tokenScope !== undefined) {
-            const afterCancel = tracker.beforeRetry(method, tokenScope, {
-              expectedUntil: decision.until,
-            });
-            if (afterCancel.action === "reject") {
-              releaseReservation();
-              return syntheticRateLimitedResponse(
-                afterCancel.retryAfterSeconds
-              );
-            }
-            callGeneration = afterCancel.generation;
-          }
+          // Fire-and-forget cancellation so a cloned/teed Response whose other
+          // branch remains unread never deadlocks retry handling.
+          response.body?.cancel().catch(noop);
           try {
             await waitUntilTimestamp(decision.until, combinedSignal?.signal);
           } catch (error) {
@@ -1092,14 +1080,12 @@ function syntheticRateLimitedResponse(retryAfterSeconds: number): Response {
   );
 }
 
-async function normalizeRateLimitedResponse(
-  response: Response
-): Promise<Response> {
+function normalizeRateLimitedResponse(response: Response): Response {
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
   if (contentType.includes("json")) {
     return response;
   }
-  await response.body?.cancel();
+  response.body?.cancel().catch(noop);
   const headers = new Headers(response.headers);
   headers.delete("content-length");
   headers.delete("content-encoding");
@@ -1245,10 +1231,10 @@ async function fetchWithDeadline(
         }
       }
     },
-    async cancel(reason) {
+    cancel(reason) {
       streamClosed = true;
       cleanup();
-      await reader.cancel(reason).catch(noop);
+      reader.cancel(reason).catch(noop);
     },
   });
 
