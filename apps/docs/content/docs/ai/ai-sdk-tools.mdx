@@ -121,7 +121,7 @@ Presets compose. Pass an array to combine them:
 createChatTools({ chat, preset: ["reader", "messenger"] });
 ```
 
-If you omit `preset`, the SDK starts with every tool, the same as `"moderator"`.
+If you omit `preset`, the SDK starts with every tool in the catalog, the same as `"moderator"`.
 
 | Preset | Tools included |
 |---|---|
@@ -320,6 +320,67 @@ const tools = {
 ```
 
 Pass `scope: false` only when workspace-wide access is intended. `getUser` and `sendDirectMessage` target user ids, so they take no scope and stay gated by approval. Passing a guard function as the second argument of a read factory, or as `guard` on a write factory, still works but is deprecated in favor of `scope`.
+
+## Skipping a reply
+
+Use `createSkipReply()` when an agent can finish work without replying. For example, it can check a job's status and stay quiet if nothing changed. If you can decide before running the handler, use a [message filter](/docs/ai/decision-filters) instead.
+
+Create a fresh helper for each model run inside your [configured bot](/docs/usage) handler. Add its `skipReply` tool and loop hook together. No [preset](#presets) includes this tool, so `listChatTools()` doesn't list it.
+
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
+```typescript title="lib/bot.ts" lineNumbers
+import { generateText, stepCountIs } from "ai";
+import { createSkipReply } from "chat/ai";
+
+bot.onSubscribedMessage(async (thread, message) => {
+  const reply = createSkipReply();
+  const result = await generateText({
+    model: "openai/gpt-6-astra",
+    abortSignal: thread.signal,
+    system: "Answer questions. For acknowledgments, call skipReply instead.",
+    prompt: message.text,
+    tools: { skipReply: reply.tool },
+    stopWhen: [stepCountIs(5), reply.stopWhen],
+  });
+  await reply.post(thread, result);
+});
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript title="lib/bot.ts" lineNumbers
+import { chat } from "@tanstack/ai";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+import { createSkipReply } from "chat/ai/tanstack";
+
+bot.onSubscribedMessage(async (thread, message) => {
+  const reply = createSkipReply();
+  const result = await chat({
+    adapter: vercelGatewayText("openai/gpt-6-astra"),
+    threadId: thread.id,
+    stream: false,
+    systemPrompts: ["Answer questions. For acknowledgments, call skipReply instead."],
+    messages: [{ role: "user", content: message.text }],
+    tools: [reply.tool],
+    middleware: [reply.middleware],
+  });
+  await reply.post(thread, result);
+});
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+When the model calls `skipReply` with `{}`, the tool sets `reply.skipped` to `true` and returns `{ skipped: true }`. The loop hook stops the next model call. Keep your step limit alongside `reply.stopWhen` in the AI SDK. In TanStack AI, append `reply.middleware` to your existing middleware.
+
+`reply.post(thread, result)` waits for a string, an object with a `text` string, or a promise of either. It returns `null` without posting if the tool ran, the thread was canceled, or the text is blank. Otherwise it posts the text once as AI-generated Markdown and returns the sent message. Generation and delivery errors propagate.
+
+Wait for the result before sending anything. Passing a live stream to `thread.post()` can send text or a placeholder before the model decides to skip. The tool can't retract a message, cancel other tools in the same step, or undo work they've done.
+
+On the [Web adapter](/adapters/official/web), a skipped turn still opens and closes the response stream. If your UI renders empty assistant messages, hide entries with no parts.
 
 ## Tool overrides
 

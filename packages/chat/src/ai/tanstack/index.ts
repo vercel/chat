@@ -21,6 +21,7 @@ export {
   toTanStackMessages,
 } from "./messages";
 export {
+  createSkipReply,
   createTanStackTools,
   type TanStackChatToolsOptions,
   type TanStackTool,
