@@ -503,4 +503,29 @@ describe("Slack rate limits through the installed WebClient", () => {
     });
     expect(methods()).toEqual(["conversations.info"]);
   });
+
+  it("retries terminal agents.sessions.setStatus transitions once on bounded 429s", async () => {
+    let statusCalls = 0;
+    const { adapter, methods } = await slackReplying(
+      (method) => {
+        if (method === "agents.sessions.setStatus") {
+          statusCalls += 1;
+          if (statusCalls === 1) {
+            return limited("1");
+          }
+          return { status: 200, body: { ok: true } };
+        }
+        return { status: 200, body: { ok: true } };
+      },
+      { retryConfig: undefined }
+    );
+
+    await expect(
+      adapter.setSessionStatus("C123", "1234.000", "active")
+    ).resolves.toBeUndefined();
+    expect(methods()).toEqual([
+      "agents.sessions.setStatus",
+      "agents.sessions.setStatus",
+    ]);
+  });
 });

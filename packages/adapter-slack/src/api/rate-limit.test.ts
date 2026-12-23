@@ -1033,4 +1033,139 @@ describe("Slack API transport rate-limit and timeout handling", () => {
       nowSpy.mockRestore();
     }
   });
+
+  it("retries terminal agents.sessions.setStatus writes once on bounded 429s", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response("", { headers: { "retry-after": "2" }, status: 429 })
+      )
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const wrapped = createSlackApiFetch({ fetch: fetchMock });
+
+    const activePromise = callSlackApi(
+      "agents.sessions.setStatus",
+      { channel_id: "C01", status: "active", thread_ts: "1.0" },
+      { fetch: wrapped, token: "xoxb-terminal-retry" }
+    );
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(activePromise).resolves.toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not sleep for an extended cooldown written while cancelling a short-429 response body", async () => {
+    vi.useFakeTimers();
+    let resolveCancel!: () => void;
+    let resolveSecond!: (response: Response) => void;
+    let notifyCancelStarted!: () => void;
+    const cancelStarted = new Promise<void>((resolve) => {
+      notifyCancelStarted = resolve;
+    });
+    const slowCancelBody = new ReadableStream<Uint8Array>({
+      cancel() {
+        notifyCancelStarted();
+        return new Promise<void>((resolve) => {
+          resolveCancel = resolve;
+        });
+      },
+    });
+    const fetchMock = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response(slowCancelBody, {
+          headers: { "retry-after": "2" },
+          status: 429,
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise<Response>((resolve) => {
+          resolveSecond = resolve;
+        })
+      );
+    const wrapped = createSlackApiFetch({ fetch: fetchMock });
+
+    const first = callSlackApi(
+      "conversations.info",
+      { channel: "C01" },
+      { fetch: wrapped, token: "xoxb-cancel-race" }
+    );
+    const second = callSlackApi(
+      "conversations.info",
+      { channel: "C02" },
+      { fetch: wrapped, token: "xoxb-cancel-race" }
+    );
+    await cancelStarted;
+
+    resolveSecond(
+      new Response("", { headers: { "retry-after": "30" }, status: 429 })
+    );
+    await expect(second).rejects.toMatchObject({
+      name: "SlackApiError",
+      retryAfter: 30,
+      status: 429,
+    });
+
+    resolveCancel();
+    await expect(first).rejects.toMatchObject({
+      name: "SlackApiError",
+      retryAfter: 30,
+      status: 429,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("revalidates cooldown state after an async bypassCooldown callback resolves in beforeCall", async () => {
+    vi.useFakeTimers();
+    const tracker = createSlackRateLimitTracker({ maxReadRetryAfterMs: 3_000 });
+    tracker.onRateLimit("conversations.info", "xoxb-revalidate", 2_000, {
+      allowRetry: false,
+    });
+
+    let resolveBypass!: (value: boolean) => void;
+    const gatePromise = tracker.beforeCall(
+      "conversations.info",
+      "xoxb-revalidate",
+      {
+        bypassCooldown: () =>
+          new Promise<boolean>((resolve) => {
+            resolveBypass = resolve;
+          }),
+      }
+    );
+
+    // Cooldown extends beyond the 3s read window while bypassCooldown awaits.
+    tracker.onRateLimit("conversations.info", "xoxb-revalidate", 30_000, {
+      allowRetry: false,
+    });
+    resolveBypass(false);
+
+    await expect(gatePromise).resolves.toMatchObject({
+      action: "reject",
+      retryAfterSeconds: 30,
+    });
+
+    // If cooldown expires while bypassCooldown awaits, the caller proceeds.
+    tracker.clear();
+    tracker.onRateLimit("conversations.info", "xoxb-revalidate", 1_000, {
+      allowRetry: false,
+    });
+    let resolveExpiredBypass!: (value: boolean) => void;
+    const expiredGatePromise = tracker.beforeCall(
+      "conversations.info",
+      "xoxb-revalidate",
+      {
+        bypassCooldown: () =>
+          new Promise<boolean>((resolve) => {
+            resolveExpiredBypass = resolve;
+          }),
+      }
+    );
+    await vi.advanceTimersByTimeAsync(1_500);
+    resolveExpiredBypass(false);
+    await expect(expiredGatePromise).resolves.toMatchObject({
+      action: "proceed",
+    });
+  });
 });

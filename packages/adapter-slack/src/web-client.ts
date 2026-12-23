@@ -174,7 +174,7 @@ export class CoordinatedSlackWebClient extends WebClient {
           method,
           tokenScope,
           retryAfterMs,
-          { allowRetry, attempt }
+          { allowRetry, attempt, bypassCooldown }
         );
         if (!decision.retry) {
           throw error;
@@ -187,14 +187,20 @@ export class CoordinatedSlackWebClient extends WebClient {
           releaseReservation();
           throw waitError;
         }
-        const recheck = this.rateLimitTracker.beforeRetry(method, tokenScope, {
-          expectedUntil: decision.until,
-        });
-        if (recheck.action === "reject") {
-          releaseReservation();
-          throw createRateLimitedError(recheck.retryAfterSeconds);
+        if (!bypassCooldown) {
+          const recheck = this.rateLimitTracker.beforeRetry(
+            method,
+            tokenScope,
+            {
+              expectedUntil: decision.until,
+            }
+          );
+          if (recheck.action === "reject") {
+            releaseReservation();
+            throw createRateLimitedError(recheck.retryAfterSeconds);
+          }
+          callGeneration = recheck.generation;
         }
-        callGeneration = recheck.generation;
       }
     }
   }

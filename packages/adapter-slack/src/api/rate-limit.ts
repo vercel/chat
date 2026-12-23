@@ -132,6 +132,7 @@ export interface SlackRateLimitTracker {
     options?: {
       allowRetry?: boolean;
       attempt?: number;
+      bypassCooldown?: boolean;
     }
   ): SlackRateLimitDecision;
   /**
@@ -330,10 +331,14 @@ export function createSlackRateLimitTracker(
   function canRetryRateLimit(
     method: string,
     attempt: number,
-    retryAfterMs: number
+    retryAfterMs: number,
+    bypassCooldown: boolean
   ): boolean {
     if (attempt >= MAX_SLACK_RATE_LIMIT_RETRIES) {
       return false;
+    }
+    if (bypassCooldown) {
+      return retryAfterMs <= maxRetryAfterMs;
     }
     if (SLACK_TRANSIENT_STATUS_METHODS.has(method)) {
       return false;
@@ -354,8 +359,8 @@ export function createSlackRateLimitTracker(
       if (active === undefined) {
         return { action: "proceed", generation: nextGeneration };
       }
-      const remainingMs = active.until - Date.now();
-      if (remainingMs <= 0) {
+      const initialRemainingMs = active.until - Date.now();
+      if (initialRemainingMs <= 0) {
         cooldowns.delete(key);
         return { action: "proceed", generation: nextGeneration };
       }
@@ -366,14 +371,24 @@ export function createSlackRateLimitTracker(
         typeof bypassOption === "function"
           ? await bypassOption()
           : Boolean(bypassOption);
+      signal?.throwIfAborted();
+      const current = cooldowns.get(key);
+      const remainingMs =
+        current === undefined ? 0 : current.until - Date.now();
+      if (current === undefined || remainingMs <= 0) {
+        if (current !== undefined) {
+          cooldowns.delete(key);
+        }
+        return { action: "proceed", generation: nextGeneration };
+      }
       if (bypass) {
-        return { action: "proceed", generation: active.generation };
+        return { action: "proceed", generation: current.generation };
       }
       const allowRecovery = callOptions?.allowRecovery ?? true;
       if (
         !allowRecovery ||
         NO_COOLDOWN_RECOVERY_METHODS.has(method) ||
-        active.reservedBy !== undefined ||
+        current.reservedBy !== undefined ||
         remainingMs > maxReadRetryAfterMs
       ) {
         return {
@@ -383,12 +398,12 @@ export function createSlackRateLimitTracker(
         };
       }
       const owner = Symbol("probe");
-      const expectedUntil = active.until;
-      active.reservedBy = owner;
+      const expectedUntil = current.until;
+      current.reservedBy = owner;
       try {
         await waitUntilTimestamp(expectedUntil, signal);
       } catch (error) {
-        releaseEntryReservation(active, owner);
+        releaseEntryReservation(current, owner);
         throw error;
       }
       // Recheck after sleeping in case another concurrent 429 extended the
@@ -410,10 +425,10 @@ export function createSlackRateLimitTracker(
       }
       return {
         action: "probe",
-        generation: latest?.generation ?? active.generation,
+        generation: latest?.generation ?? current.generation,
         release: () => {
-          releaseEntryReservation(active, owner);
-          if (latest !== undefined && latest !== active) {
+          releaseEntryReservation(current, owner);
+          if (latest !== undefined && latest !== current) {
             releaseEntryReservation(latest, owner);
           }
         },
@@ -460,18 +475,19 @@ export function createSlackRateLimitTracker(
       const now = Date.now();
       const attempt = callOptions?.attempt ?? 0;
       const allowRetry = callOptions?.allowRetry ?? true;
+      const bypassCooldown = callOptions?.bypassCooldown ?? false;
       const key = keyFor(method, tokenScope);
       const willRetry =
         allowRetry &&
-        canRetryRateLimit(method, attempt, retryAfterMs) &&
-        shouldRetrySharedCooldown(key, retryAfterMs, now);
-      const owner = willRetry ? Symbol("retry") : undefined;
+        canRetryRateLimit(method, attempt, retryAfterMs, bypassCooldown) &&
+        (bypassCooldown || shouldRetrySharedCooldown(key, retryAfterMs, now));
+      const owner = willRetry && !bypassCooldown ? Symbol("retry") : undefined;
       const stored =
         key === undefined
           ? undefined
           : recordCooldown(key, retryAfterMs, owner, now);
       const waitMs =
-        stored === undefined
+        bypassCooldown || stored === undefined
           ? retryAfterMs
           : Math.max(retryAfterMs, stored.until - now);
       return {
@@ -483,7 +499,9 @@ export function createSlackRateLimitTracker(
                 releaseEntryReservation(stored, owner);
               },
         retry: willRetry,
-        until: stored?.until ?? now + waitMs,
+        until: bypassCooldown
+          ? now + retryAfterMs
+          : (stored?.until ?? now + waitMs),
         waitMs,
       };
     },
@@ -553,20 +571,31 @@ export function createSlackApiFetch(
     let attempt = 0;
     let callGeneration = 0;
     let releaseReservation = noop;
+    let terminalSessionStatus: boolean | undefined;
+
+    const resolveTerminalSessionStatus = async (): Promise<boolean> => {
+      if (terminalSessionStatus !== undefined) {
+        return terminalSessionStatus;
+      }
+      terminalSessionStatus =
+        method === AGENTS_SESSIONS_SET_STATUS
+          ? await shouldBypassCooldownForRequest(
+              method,
+              target,
+              init,
+              combinedSignal?.signal,
+              timeoutMs
+            )
+          : false;
+      return terminalSessionStatus;
+    };
 
     try {
       if (method !== undefined && tokenScope !== undefined) {
         const gate = await tracker.beforeCall(method, tokenScope, {
           bypassCooldown:
             method === AGENTS_SESSIONS_SET_STATUS
-              ? () =>
-                  shouldBypassCooldownForRequest(
-                    method,
-                    target,
-                    init,
-                    combinedSignal?.signal,
-                    timeoutMs
-                  )
+              ? resolveTerminalSessionStatus
               : false,
           signal: combinedSignal?.signal,
         });
@@ -609,6 +638,10 @@ export function createSlackApiFetch(
 
         releaseReservation();
         releaseReservation = noop;
+        const isTerminal =
+          canReplayRequest && method === AGENTS_SESSIONS_SET_STATUS
+            ? await resolveTerminalSessionStatus()
+            : false;
         const retryAfterMs = parseSlackRetryAfterMs(
           response.headers.get("retry-after")
         );
@@ -629,19 +662,32 @@ export function createSlackApiFetch(
             : tracker.onRateLimit(method, tokenScope ?? "", retryAfterMs, {
                 allowRetry: canReplayRequest,
                 attempt,
+                bypassCooldown: isTerminal,
               });
 
         if (decision.retry) {
           callGeneration = decision.generation;
           releaseReservation = decision.release;
           await response.body?.cancel();
+          if (!isTerminal && method !== undefined && tokenScope !== undefined) {
+            const afterCancel = tracker.beforeRetry(method, tokenScope, {
+              expectedUntil: decision.until,
+            });
+            if (afterCancel.action === "reject") {
+              releaseReservation();
+              return syntheticRateLimitedResponse(
+                afterCancel.retryAfterSeconds
+              );
+            }
+            callGeneration = afterCancel.generation;
+          }
           try {
             await waitUntilTimestamp(decision.until, combinedSignal?.signal);
           } catch (error) {
             releaseReservation();
             throw error;
           }
-          if (method !== undefined && tokenScope !== undefined) {
+          if (!isTerminal && method !== undefined && tokenScope !== undefined) {
             const recheck = tracker.beforeRetry(method, tokenScope, {
               expectedUntil: decision.until,
             });
