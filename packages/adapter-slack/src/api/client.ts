@@ -162,14 +162,28 @@ export async function callSlackApi<
       ? parseSlackRetryAfterSeconds(response.headers.get("retry-after"))
       : undefined;
   let payload: TResponse | undefined;
-  try {
-    payload = (await response.json()) as TResponse;
-  } catch (error) {
-    if (response.ok) {
-      throw error;
+  if (typeof response.text === "function") {
+    const text = await response.text();
+    try {
+      payload = JSON.parse(text) as TResponse;
+    } catch (error) {
+      if (response.ok) {
+        throw error;
+      }
+      if (response.status === 429) {
+        payload = { error: "ratelimited", ok: false } as TResponse;
+      }
     }
-    if (response.status === 429) {
-      payload = { error: "ratelimited", ok: false } as TResponse;
+  } else {
+    try {
+      payload = (await response.json()) as TResponse;
+    } catch (error) {
+      if (response.ok || !(error instanceof SyntaxError)) {
+        throw error;
+      }
+      if (response.status === 429) {
+        payload = { error: "ratelimited", ok: false } as TResponse;
+      }
     }
   }
   if (!response.ok) {

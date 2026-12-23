@@ -823,6 +823,21 @@ function extractContentType(
   return headers.get("content-type") ?? undefined;
 }
 
+function decodeBodyBytes(
+  bytes: Uint8Array,
+  maxBytes: number
+): string | undefined {
+  if (bytes.byteLength > maxBytes) {
+    return undefined;
+  }
+  const view =
+    typeof SharedArrayBuffer !== "undefined" &&
+    bytes.buffer instanceof SharedArrayBuffer
+      ? bytes.slice()
+      : bytes;
+  return new TextDecoder().decode(view);
+}
+
 async function extractStatusField(
   target: Parameters<SlackFetch>[0],
   init: Parameters<SlackFetch>[1],
@@ -840,6 +855,39 @@ async function extractStatusField(
   const contentType = extractContentType(target, init);
   if (typeof body === "string") {
     return parseStatusFromString(body, contentType);
+  }
+  if (body instanceof ArrayBuffer) {
+    const text = decodeBodyBytes(
+      new Uint8Array(body),
+      MAX_STATUS_INSPECT_BYTES
+    );
+    return text === undefined
+      ? undefined
+      : parseStatusFromString(text, contentType);
+  }
+  if (ArrayBuffer.isView(body)) {
+    const text = decodeBodyBytes(
+      new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
+      MAX_STATUS_INSPECT_BYTES
+    );
+    return text === undefined
+      ? undefined
+      : parseStatusFromString(text, contentType);
+  }
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    if (body.size > MAX_STATUS_INSPECT_BYTES) {
+      return undefined;
+    }
+    signal?.throwIfAborted();
+    const text = await readStreamTextWithDeadline(
+      body.stream(),
+      signal,
+      timeoutMs,
+      MAX_STATUS_INSPECT_BYTES
+    );
+    return text === undefined
+      ? undefined
+      : parseStatusFromString(text, contentType ?? (body.type || undefined));
   }
   if (target instanceof Request && !target.bodyUsed) {
     signal?.throwIfAborted();

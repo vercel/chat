@@ -528,4 +528,52 @@ describe("Slack rate limits through the installed WebClient", () => {
       "agents.sessions.setStatus",
     ]);
   });
+
+  it("rechecks cooldowns when queued WebClient read and status requests dispatch under maxRequestConcurrency: 1", async () => {
+    const { adapter, methods } = await slackReplying(
+      (method) => {
+        if (
+          method === "users.info" ||
+          method === "assistant.threads.setStatus"
+        ) {
+          return limited("30");
+        }
+        return { status: 200, body: { ok: true } };
+      },
+      { maxRequestConcurrency: 1, retryConfig: undefined }
+    );
+
+    const readResults = await Promise.allSettled([
+      adapter.webClient.users.info({ user: "U1" }),
+      adapter.webClient.users.info({ user: "U2" }),
+      adapter.webClient.users.info({ user: "U3" }),
+      adapter.webClient.users.info({ user: "U4" }),
+    ]);
+    expect(readResults.every((r) => r.status === "rejected")).toBe(true);
+    for (const r of readResults) {
+      if (r.status === "rejected") {
+        expect(r.reason).toMatchObject({
+          code: "slack_webapi_rate_limited_error",
+        });
+      }
+    }
+
+    const statusResults = await Promise.allSettled([
+      adapter.setAssistantStatus("C123", "1234.000", "Step 1"),
+      adapter.setAssistantStatus("C123", "1234.000", "Step 2"),
+      adapter.setAssistantStatus("C123", "1234.000", "Step 3"),
+      adapter.setAssistantStatus("C123", "1234.000", "Step 4"),
+    ]);
+    expect(statusResults.every((r) => r.status === "rejected")).toBe(true);
+    for (const r of statusResults) {
+      if (r.status === "rejected") {
+        expect(r.reason).toMatchObject({
+          adapter: "slack",
+          code: "RATE_LIMITED",
+        });
+      }
+    }
+
+    expect(methods()).toEqual(["users.info", "assistant.threads.setStatus"]);
+  });
 });

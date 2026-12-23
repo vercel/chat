@@ -51,6 +51,57 @@ function isRateLimitedError(error: unknown): error is WebAPIRateLimitedError {
   );
 }
 
+const DEFAULT_MAX_REQUEST_CONCURRENCY = 100;
+
+class ConcurrencyGate {
+  private active = 0;
+  private readonly maxConcurrency: number;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(maxConcurrency: number | undefined) {
+    this.maxConcurrency =
+      maxConcurrency !== undefined &&
+      Number.isFinite(maxConcurrency) &&
+      maxConcurrency >= 1
+        ? Math.floor(maxConcurrency)
+        : DEFAULT_MAX_REQUEST_CONCURRENCY;
+  }
+
+  acquire(): Promise<{ release: () => void; waited: boolean }> {
+    if (this.active < this.maxConcurrency) {
+      this.active += 1;
+      return Promise.resolve({
+        release: this.createRelease(),
+        waited: false,
+      });
+    }
+    return new Promise((resolve) => {
+      this.waiters.push(() => {
+        resolve({
+          release: this.createRelease(),
+          waited: true,
+        });
+      });
+    });
+  }
+
+  private createRelease(): () => void {
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      const next = this.waiters.shift();
+      if (next !== undefined) {
+        next();
+      } else {
+        this.active -= 1;
+      }
+    };
+  }
+}
+
 /**
  * `WebClient` subclass that routes transient status writes and workspace-scoped
  * read methods through companion `rejectRateLimitedCalls: true` clients
@@ -67,7 +118,10 @@ function isRateLimitedError(error: unknown): error is WebAPIRateLimitedError {
  * - Transient status writes use `retryConfig: { retries: 0 }` so disposable
  *   typing updates never stall delivery; terminal `agents.sessions.setStatus`
  *   lifecycle transitions (such as `"active"` or `"suspended"`) bypass local
- *   cooldown suppression so completed sessions are not left in `"processing"`.
+ *   cooldown suppression and keep a single bounded 429 retry so completed
+ *   sessions are not left in `"processing"`.
+ * - Companion concurrency gates mirror `maxRequestConcurrency` so queued calls
+ *   recheck active cooldowns before dispatching to Slack.
  * - Per-channel write methods (such as `chat.postMessage`, `chat.update`, and
  *   `chat.delete`) continue through `super.apiCall` unchanged.
  */
@@ -75,7 +129,9 @@ export class CoordinatedSlackWebClient extends WebClient {
   private readonly allowRateLimitRetry: boolean;
   private readonly rateLimitTracker: SlackRateLimitTracker;
   private readonly readClient: WebClient;
+  private readonly readGate: ConcurrencyGate;
   private readonly statusClient: WebClient;
+  private readonly statusGate: ConcurrencyGate;
 
   constructor(
     token: string | undefined,
@@ -87,6 +143,8 @@ export class CoordinatedSlackWebClient extends WebClient {
     this.rateLimitTracker = rateLimitTracker;
     this.allowRateLimitRetry =
       !options?.rejectRateLimitedCalls && options?.retryConfig?.retries !== 0;
+    this.readGate = new ConcurrencyGate(options?.maxRequestConcurrency);
+    this.statusGate = new ConcurrencyGate(options?.maxRequestConcurrency);
 
     // Preserves caller retryConfig for non-429 failures while aborting 429s
     // immediately so the primary client's requestQueue is never paused.
@@ -129,13 +187,13 @@ export class CoordinatedSlackWebClient extends WebClient {
     // Terminal agents.sessions.setStatus transitions ("active", "suspended")
     // use readClient so caller retryConfig still recovers transient 5xx/socket
     // errors while 429s still abort immediately without pausing the main queue.
-    const targetClient =
-      isTransientStatus && !bypassCooldown
-        ? this.statusClient
-        : this.readClient;
+    const useStatusClient = isTransientStatus && !bypassCooldown;
+    const targetClient = useStatusClient ? this.statusClient : this.readClient;
+    const targetGate = useStatusClient ? this.statusGate : this.readGate;
     const allowRetry = this.allowRateLimitRetry;
     let attempt = 0;
     let callGeneration = 0;
+    let expectedUntil: number | undefined;
     let releaseReservation = () => {
       // No reservation to release.
     };
@@ -153,54 +211,111 @@ export class CoordinatedSlackWebClient extends WebClient {
       releaseReservation = gate.release;
     }
 
-    for (; ; attempt += 1) {
+    while (true) {
+      const slot = await targetGate.acquire();
+      let slotReleased = false;
+      const releaseSlot = () => {
+        if (!slotReleased) {
+          slotReleased = true;
+          slot.release();
+        }
+      };
+
       try {
-        const result = await targetClient.apiCall(method, options);
+        if (slot.waited && !bypassCooldown) {
+          const recheck = this.rateLimitTracker.beforeRetry(
+            method,
+            tokenScope,
+            expectedUntil === undefined ? undefined : { expectedUntil }
+          );
+          if (recheck.action === "reject") {
+            releaseSlot();
+            if (attempt > 0) {
+              releaseReservation();
+              throw createRateLimitedError(recheck.retryAfterSeconds);
+            }
+            const queuedGate = await this.rateLimitTracker.beforeCall(
+              method,
+              tokenScope,
+              {
+                allowRecovery: allowRetry,
+                bypassCooldown,
+              }
+            );
+            if (queuedGate.action === "reject") {
+              throw createRateLimitedError(queuedGate.retryAfterSeconds);
+            }
+            callGeneration = queuedGate.generation;
+            if (queuedGate.action === "probe") {
+              attempt = 1;
+              releaseReservation = queuedGate.release;
+            }
+            continue;
+          }
+          callGeneration = recheck.generation;
+        }
+
+        let result: WebAPICallResult;
+        try {
+          result = await targetClient.apiCall(method, options);
+        } catch (error) {
+          releaseReservation();
+          releaseReservation = () => {
+            // Reservation released.
+          };
+          if (!isRateLimitedError(error)) {
+            releaseSlot();
+            throw error;
+          }
+          const retryAfterMs = Math.max(
+            0,
+            Math.round(error.retryAfter * 1_000)
+          );
+          const decision = this.rateLimitTracker.onRateLimit(
+            method,
+            tokenScope,
+            retryAfterMs,
+            { allowRetry, attempt, bypassCooldown }
+          );
+          // Record the cooldown before releasing the concurrency slot so the
+          // next queued caller sees it immediately instead of dispatching.
+          releaseSlot();
+          if (!decision.retry) {
+            throw error;
+          }
+          callGeneration = decision.generation;
+          expectedUntil = decision.until;
+          releaseReservation = decision.release;
+          try {
+            await waitUntilTimestamp(decision.until);
+          } catch (waitError) {
+            releaseReservation();
+            throw waitError;
+          }
+          if (!bypassCooldown) {
+            const postSleep = this.rateLimitTracker.beforeRetry(
+              method,
+              tokenScope,
+              { expectedUntil: decision.until }
+            );
+            if (postSleep.action === "reject") {
+              releaseReservation();
+              throw createRateLimitedError(postSleep.retryAfterSeconds);
+            }
+            callGeneration = postSleep.generation;
+          }
+          attempt += 1;
+          continue;
+        }
+
         releaseReservation();
         this.rateLimitTracker.onSuccess(method, tokenScope, {
           generation: callGeneration,
         });
+        releaseSlot();
         return result;
-      } catch (error) {
-        releaseReservation();
-        releaseReservation = () => {
-          // Reservation released.
-        };
-        if (!isRateLimitedError(error)) {
-          throw error;
-        }
-        const retryAfterMs = Math.max(0, Math.round(error.retryAfter * 1_000));
-        const decision = this.rateLimitTracker.onRateLimit(
-          method,
-          tokenScope,
-          retryAfterMs,
-          { allowRetry, attempt, bypassCooldown }
-        );
-        if (!decision.retry) {
-          throw error;
-        }
-        callGeneration = decision.generation;
-        releaseReservation = decision.release;
-        try {
-          await waitUntilTimestamp(decision.until);
-        } catch (waitError) {
-          releaseReservation();
-          throw waitError;
-        }
-        if (!bypassCooldown) {
-          const recheck = this.rateLimitTracker.beforeRetry(
-            method,
-            tokenScope,
-            {
-              expectedUntil: decision.until,
-            }
-          );
-          if (recheck.action === "reject") {
-            releaseReservation();
-            throw createRateLimitedError(recheck.retryAfterSeconds);
-          }
-          callGeneration = recheck.generation;
-        }
+      } finally {
+        releaseSlot();
       }
     }
   }

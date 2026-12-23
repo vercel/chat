@@ -364,16 +364,17 @@ describe("Slack API transport rate-limit and timeout handling", () => {
     await vi.advanceTimersByTimeAsync(500);
     await assertion;
 
-    const plain429 = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
-      new Response("rate limited", {
-        headers: {
-          "content-encoding": "gzip",
-          "content-length": "12",
-          "content-type": "text/plain",
-          "retry-after": "12",
-        },
-        status: 429,
-      })
+    const plain429 = vi.fn<typeof globalThis.fetch>().mockImplementation(
+      async () =>
+        new Response("rate limited", {
+          headers: {
+            "content-encoding": "gzip",
+            "content-length": "12",
+            "content-type": "text/plain",
+            "retry-after": "12",
+          },
+          status: 429,
+        })
     );
     const normalized = await createSlackApiFetch({
       fetch: plain429,
@@ -1167,5 +1168,149 @@ describe("Slack API transport rate-limit and timeout handling", () => {
     await expect(expiredGatePromise).resolves.toMatchObject({
       action: "proceed",
     });
+  });
+
+  it("recognizes terminal agents.sessions.setStatus bodies encoded as Uint8Array, Buffer, ArrayBuffer, and Blob", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response("", { headers: { "retry-after": "15" }, status: 429 })
+      )
+      .mockResolvedValue(Response.json({ ok: true }));
+    const wrapped = createSlackApiFetch({ fetch: fetchMock });
+
+    await expect(
+      callSlackApi(
+        "agents.sessions.setStatus",
+        { channel_id: "C01", status: "processing", thread_ts: "1.0" },
+        { fetch: wrapped, token: "xoxb-bytes" }
+      )
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+
+    const encoder = new TextEncoder();
+    // Byte-encoded processing update stays suppressed during cooldown.
+    const suppressedRes = await wrapped(
+      "https://slack.com/api/agents.sessions.setStatus",
+      {
+        body: encoder.encode(
+          JSON.stringify({ channel_id: "C01", status: "processing" })
+        ),
+        headers: {
+          authorization: "Bearer xoxb-bytes",
+          "content-type": "application/json",
+        },
+        method: "POST",
+      }
+    );
+    expect(suppressedRes.status).toBe(429);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const activeJson = JSON.stringify({ channel_id: "C01", status: "active" });
+    const bytes = encoder.encode(activeJson);
+    const bodies: Array<{ body: BodyInit; contentType?: string }> = [
+      { body: bytes, contentType: "application/json" },
+      { body: Buffer.from(activeJson), contentType: "application/json" },
+      {
+        body: bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength
+        ),
+        contentType: "application/json",
+      },
+      { body: new Blob([activeJson], { type: "application/json" }) },
+    ];
+
+    let expectedFetches = 1;
+    for (const entry of bodies) {
+      // Advance past any active cooldown, then establish a fresh cooldown before each variant.
+      await vi.advanceTimersByTimeAsync(15_000);
+      fetchMock.mockResolvedValueOnce(
+        new Response("", { headers: { "retry-after": "15" }, status: 429 })
+      );
+      await expect(
+        callSlackApi(
+          "agents.sessions.setStatus",
+          { channel_id: "C01", status: "processing", thread_ts: "1.0" },
+          { fetch: wrapped, token: "xoxb-bytes" }
+        )
+      ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+      expectedFetches += 1;
+
+      const headers: Record<string, string> = {
+        authorization: "Bearer xoxb-bytes",
+      };
+      if (entry.contentType !== undefined) {
+        headers["content-type"] = entry.contentType;
+      }
+      const res = await wrapped(
+        "https://slack.com/api/agents.sessions.setStatus",
+        {
+          body: entry.body,
+          headers,
+          method: "POST",
+        }
+      );
+      expectedFetches += 1;
+      expect(res.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(expectedFetches);
+    }
+  });
+
+  it("preserves AbortError and TimeoutError when reading unsuccessful response bodies in callSlackApi", async () => {
+    vi.useFakeTimers();
+
+    const abortingBodyFetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(
+                new DOMException("The operation was aborted.", "AbortError")
+              );
+            },
+          }),
+          { headers: { "content-type": "application/json" }, status: 503 }
+        )
+      );
+    await expect(
+      callSlackApi(
+        "chat.postMessage",
+        { channel: "C01", text: "hi" },
+        { fetch: abortingBodyFetch, token: "xoxb-abort-body" }
+      )
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    const stalled429Fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start() {
+            // Never enqueues or closes.
+          },
+        }),
+        {
+          headers: {
+            "content-type": "application/json",
+            "retry-after": "30",
+          },
+          status: 429,
+        }
+      )
+    );
+    const wrapped = createSlackApiFetch({
+      fetch: stalled429Fetch,
+      timeoutMs: 100,
+    });
+    const pending = callSlackApi(
+      "chat.postMessage",
+      { channel: "C01", text: "hi" },
+      { fetch: wrapped, token: "xoxb-timeout-429" }
+    );
+    const assertion = expect(pending).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await assertion;
   });
 });
