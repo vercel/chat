@@ -23,8 +23,7 @@ export default defineConfig({
       enabled: true,
       include: [
         "src/**/*.test-d.ts",
-        "src/ai/tanstack/*.test.ts",
-        "src/ai/decide.test.ts",
+        "src/ai/**/*.test.ts",
         "src/message-filter.test.ts",
       ],
       tsconfig: "./tsconfig.typecheck.json",

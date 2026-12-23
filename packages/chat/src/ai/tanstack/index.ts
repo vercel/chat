@@ -1,10 +1,13 @@
 export type { ReadScope } from "../scope";
-export type {
-  ApprovalConfig,
-  ChatApprovalToolName,
-  ChatToolName,
-  ChatToolPreset,
-  ChatWriteToolName,
+export {
+  type ApprovalConfig,
+  type ChatApprovalToolName,
+  type ChatToolInfo,
+  type ChatToolName,
+  type ChatToolPreset,
+  type ChatWriteToolName,
+  type ListChatToolsOptions,
+  listChatTools,
 } from "../toolset";
 export type { ChatBinding } from "../types";
 export {

@@ -937,7 +937,7 @@ describe("toAiMessages", () => {
     ];
 
     const transform = vi.fn(
-      (aiMessage: import("./messages").AiMessage) => aiMessage
+      (aiMessage: AiMessage, _source: Message) => aiMessage
     );
 
     await toAiMessages(messages, { transformMessage: transform });

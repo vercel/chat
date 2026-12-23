@@ -35,6 +35,7 @@ const ALL_TOOL_NAMES: ChatToolName[] = [
   "getChannelInfo",
   "getThreadParticipants",
   "getUser",
+  "isThreadSubscribed",
   "listThreads",
   "postChannelMessage",
   "postMessage",
@@ -110,6 +111,7 @@ describe("createTanStackTools", () => {
       "getChannelInfo",
       "getThreadParticipants",
       "getUser",
+      "isThreadSubscribed",
       "listThreads",
     ]);
   });
@@ -187,6 +189,7 @@ describe("createTanStackTools", () => {
       "fetchMessages",
       "fetchThread",
       "getChannelInfo",
+      "isThreadSubscribed",
       "startTyping",
     ]) {
       expect(tools[name]).not.toHaveProperty("needsApproval");
@@ -289,6 +292,17 @@ describe("createTanStackTools", () => {
     expect(result).toMatchObject({ messageId: "msg-1" });
   });
 
+  it("reads the bot's subscription in the active conversation", async () => {
+    const threadId = "slack:C123:1234.5678";
+    const tools = byName(createTanStackTools({ chat, preset: "reader" }));
+    await mockState.subscribe(threadId);
+    await expect(
+      runInConversation(threadId, () =>
+        tools.isThreadSubscribed?.execute({ threadId })
+      )
+    ).resolves.toEqual({ threadId, subscribed: true });
+  });
+
   it("blocks reading a thread outside the scoped channel", async () => {
     const tools = byName(
       createTanStackTools({ chat, scope: "slack:C123:1234.5678" })
@@ -316,6 +330,7 @@ describe("createTanStackTools", () => {
     ["fetchThread", { threadId: "slack:C123:1234.5678" }],
     ["listThreads", { channelId: "slack:C123", limit: 1 }],
     ["getThreadParticipants", { threadId: "slack:C123:1234.5678" }],
+    ["isThreadSubscribed", { threadId: "slack:C123:1234.5678" }],
     ["getChannelInfo", { channelId: "slack:C123" }],
     ["startTyping", { threadId: "slack:C123:1234.5678" }],
     ["postMessage", { threadId: "slack:C123:1234.5678", message: "hello" }],
@@ -365,6 +380,7 @@ describe("createTanStackTools", () => {
     expect(mockAdapter.addReaction).not.toHaveBeenCalled();
     expect(mockAdapter.removeReaction).not.toHaveBeenCalled();
     expect(mockAdapter.startTyping).not.toHaveBeenCalled();
+    expect(mockState.isSubscribed).not.toHaveBeenCalled();
     expect(mockState.subscribe).not.toHaveBeenCalled();
     expect(mockState.unsubscribe).not.toHaveBeenCalled();
   });
