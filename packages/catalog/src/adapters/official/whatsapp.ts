@@ -29,7 +29,7 @@ export const whatsapp = {
     buttons: { status: "yes", label: "Interactive replies" },
     linkButtons: { status: "partial", label: "Single CTA URL" },
     selectMenus: "no",
-    tables: "no",
+    tables: { status: "partial", label: "ASCII" },
     fields: { status: "partial", label: "Formatted text" },
     imagesInCards: "yes",
     modals: "no",
