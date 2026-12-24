@@ -80,7 +80,7 @@ export const rizamo = {
   packageName: "@rizamo/chat-sdk-adapter",
   peerDeps: [],
   readme:
-    "https://github.com/rizamohq/rizamo-chat-sdk-adapter/tree/2437c665510a3174d4441041fd8db9b8d8ef276a",
+    "https://github.com/rizamohq/rizamo-chat-sdk-adapter/tree/61bb65a01888e821c5cd01d43ea6b3c196f8ea32",
   slug: "rizamo",
   type: "platform",
 } as const satisfies CatalogAdapter;
