@@ -314,6 +314,9 @@ export const CLI_SCAFFOLD_SPEC = {
   zernio: {
     invocation: { kind: "zero-arg" },
   },
+  zumpo: {
+    invocation: { kind: "zero-arg" },
+  },
 } as const satisfies Record<AdapterSlug, CliScaffoldSpec>;
 
 /**
