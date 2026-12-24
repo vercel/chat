@@ -55,7 +55,7 @@ export const postilon = {
   packageName: "@postilon/chat-sdk-adapter",
   peerDeps: [],
   readme:
-    "https://github.com/postilon/postilon-chat-sdk/tree/36c2c166a828f93f6fe4dcf5828699bd5b21ebd6",
+    "https://github.com/postilon/postilon-chat-sdk/tree/5abd91e80eaff5581daf19e6ab0b17bf91f20ade",
   slug: "postilon",
   type: "platform",
 } as const satisfies CatalogAdapter;
