@@ -4,7 +4,7 @@ import type { CatalogAdapter } from "../../types";
 export const adeli = {
   author: "Adeli",
   description:
-    "Instagram, Facebook, and WhatsApp DMs, and Instagram and TikTok comments, through one Adeli API key. Users connect their accounts in the Adeli dashboard, so the bot needs no Meta app, App Review, or TikTok developer access.",
+    "Instagram, Facebook, and WhatsApp DMs, and Instagram and TikTok comments, through the Adeli API. Accounts connect in the Adeli dashboard and authenticate through an Adeli API key.",
   env: {
     config: ["userName", "webhookToleranceSeconds", "fetch", "logger"],
     notes:

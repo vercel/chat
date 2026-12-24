@@ -4,7 +4,7 @@ description: Comments on Instagram, Facebook, TikTok, Threads, LinkedIn, YouTube
 packageName: "@rizamo/chat-sdk-adapter"
 slug: rizamo
 type: platform
-tagline: Answer comments, messages, and Google Business Profile reviews on the social accounts connected to Rizamo, with one API key and one webhook instead of a developer app on each network.
+tagline: Answer comments, messages, and Google Business Profile reviews on social accounts connected to Rizamo, using a Rizamo API key and signed webhooks.
 community: true
 vendorOfficial: true
 author: Rizamo
@@ -66,7 +66,7 @@ export async function POST(request: Request): Promise<Response> {
 
 ## Platform setup
 
-The social accounts connect in Rizamo, so the bot needs no Meta, TikTok, LinkedIn, or Google developer app of its own.
+Connect the social accounts you want the bot to handle in Rizamo, then create an API key and webhook endpoint.
 
 1. In Rizamo, open **Developers** and create an API key with the `inbox:read` and `inbox:write` scopes. Add `accounts:read` if the bot calls `fetchChannelInfo`, and `posts:read` if it reads `message.subject`. Set the key as `RIZAMO_API_KEY`.
 2. Open the **Webhooks** tab and add an endpoint at your deployed `/api/webhooks/rizamo` route. Subscribe to `comment.received` and `message.received`. Both starter bots automatically post a public reply to each new Google review they receive. Before adding `review.received` and `review.updated`, route reviews to a person for approval or obtain the business's [specific, express consent to automated replies](https://developers.google.com/my-business/content/policies?hl=en).

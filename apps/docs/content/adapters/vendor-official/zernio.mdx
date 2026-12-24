@@ -1,10 +1,10 @@
 ---
 title: Zernio
-description: Multi-platform messaging adapter for Chat SDK. Build bots that work across Instagram, Facebook, Twitter/X, Telegram, WhatsApp, Bluesky, and Reddit through a single integration.
+description: Multi-platform messaging adapter for Chat SDK backed by Zernio. Connects bots to Instagram, Facebook, X (Twitter), Telegram, WhatsApp, Bluesky, and Reddit through the Zernio API.
 packageName: "@zernio/chat-sdk-adapter"
 slug: zernio
 type: platform
-tagline: Reach Instagram, Facebook, Twitter/X, Telegram, WhatsApp, Bluesky, and Reddit through Zernio with one adapter, without managing each platform's developer program, app review, or token rotation.
+tagline: Connect a Chat SDK bot to Instagram, Facebook, X (Twitter), Telegram, WhatsApp, Bluesky, and Reddit through Zernio, using one API key and signed webhooks.
 community: true
 vendorOfficial: true
 author: Zernio
@@ -60,11 +60,11 @@ export async function POST(request: Request) {
 
 ## Platform setup
 
-Even with native Chat SDK adapters for each platform, shipping a multi-platform bot still means applying to Meta's developer program, going through App Review, getting WhatsApp Business verification, applying for X elevated access, and managing token rotation across all of them. With Zernio, users connect their own accounts in the Zernio dashboard and you use one API key.
+Users connect their social accounts in the Zernio dashboard, and the adapter authenticates outbound requests with a Zernio API key.
 
 ### Get a Zernio API key
 
-Sign up at [zernio.com](https://zernio.com) and create an API key from the dashboard with **read-write** permissions.
+Create a Zernio account at [zernio.com](https://zernio.com) and generate an API key from the dashboard with **read-write** permissions.
 
 ### Connect social accounts
 
