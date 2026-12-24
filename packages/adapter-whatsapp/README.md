@@ -170,6 +170,7 @@ export async function POST(request: Request) {
 | Link buttons | Partial (single link button becomes a native CTA URL message) |
 | Button title limit | 20 characters (longer titles are truncated) |
 | List messages | No (list replies are received) |
+| Tables and charts | ASCII tables in code blocks |
 | Text fallback | Yes (for cards without reply buttons or a single link button) |
 
 ### Conversations
@@ -237,8 +238,9 @@ Card elements are automatically converted to WhatsApp interactive messages:
 
 - **Reply buttons**: a card with buttons renders as WhatsApp reply buttons. Titles longer than 20 characters are truncated.
 - **More than 3 buttons**: only the first 3 are sent. Extra buttons are dropped.
-- **Body text**: truncated to 1024 characters.
+- **Body text**: limited to 1024 characters. When a card with reply buttons is longer, its tables and charts lose rows from the end first, marked with `…`. If the remaining text is still too long, it is truncated.
 - **No buttons**: the card is sent as formatted text, unless it qualifies as a CTA URL message.
+- **Tables, charts, and inline links**: tables and charts render as ASCII tables in code blocks. Inline links render as `Label: url`.
 
 When a card with reply buttons also contains link buttons, each link button is appended to the interactive message body as a `Label: url` line, since WhatsApp reply buttons cannot open URLs.
 

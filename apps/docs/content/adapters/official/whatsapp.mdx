@@ -167,8 +167,9 @@ The adapter converts card elements to WhatsApp interactive messages:
 
 - A card with buttons renders as WhatsApp reply buttons. Titles longer than 20 characters are truncated.
 - Only the first 3 buttons are sent. Extra buttons are dropped.
-- Body text is truncated to 1024 characters.
+- Body text is limited to 1024 characters. When a card with reply buttons is longer, its tables and charts lose rows from the end first, marked with `…`. If the remaining text is still too long, it is truncated.
 - A card without buttons is sent as formatted text, unless it qualifies as a CTA URL message.
+- Tables and charts render as ASCII tables in code blocks. Inline links render as `Label: url`.
 
 WhatsApp reply buttons cannot open URLs, so when a card with reply buttons also contains link buttons, each link button is appended to the interactive message body as a `Label: url` line.
 
@@ -180,7 +181,7 @@ A card whose only interactive element is a single `LinkButton` is sent as a nati
 
 - The `LinkButton` is the card's only action across every actions row, including rows nested in sections. Reply buttons, selects, radio selects, or a second populated actions row keep the text fallback.
 - The URL starts with `http://` or `https://` and the label is non-empty. Other schemes (`mailto:`, `tel:`, relative paths) keep the text fallback because the Cloud API rejects them.
-- The card has no header `imageUrl` and no image, table, chart, or inline link children. The interactive body cannot carry those, so such cards keep the text fallback to avoid losing content. Text, fields, sections, and dividers are fine.
+- The card has no header `imageUrl` and no image, table, chart, or inline link children. An interactive body leaves out images and can shorten tables and charts, so such cards keep the text fallback to avoid losing content. Text, fields, sections, and dividers are fine.
 - The post has no `files` or `attachments`. When media accompanies the card, the adapter keeps the single captioned media send.
 
 The button label is truncated to 20 characters, the header (card title) to 60, and the body to 1024. Cards that do not match these rules fall back to formatted text, where link buttons render as `Label: url`.

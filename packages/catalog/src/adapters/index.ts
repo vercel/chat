@@ -53,6 +53,7 @@ import { novu } from "./vendor-official/novu";
 import { photon } from "./vendor-official/photon";
 import { postilon } from "./vendor-official/postilon";
 import { resend } from "./vendor-official/resend";
+import { rizamo } from "./vendor-official/rizamo";
 import { sendblue } from "./vendor-official/sendblue";
 import { velt } from "./vendor-official/velt";
 import { wati } from "./vendor-official/wati";
@@ -104,6 +105,7 @@ export const ADAPTERS = {
   wayza,
   hibira,
   wati,
+  rizamo,
   postilon,
 } as const satisfies Record<string, CatalogAdapter>;
 

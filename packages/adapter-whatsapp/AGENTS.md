@@ -243,9 +243,9 @@ chunk carries the reply context and the last message ID is returned.
   a non-empty label and an `http://` or `https://` URL. Promotion
   is skipped when the card has a header `imageUrl` or any image,
   table, chart, or inline link children (the interactive body
-  cannot carry them), or when the post includes files or
-  attachments (the captioned media send wins). Text, fields,
-  sections, and dividers are fine.
+  leaves out images and can shorten tables and charts), or when the
+  post includes files or attachments (the captioned media send
+  wins). Text, fields, sections, and dividers are fine.
 - **Text** otherwise, built by `cardToWhatsAppText`, where link
   buttons render as `Label: url` and reply buttons as `[Label]`.
 
@@ -253,6 +253,13 @@ Limits, applied by truncating with `truncateWithEllipsis`: 20
 characters for a button title or CTA `display_text`, 60 for the
 header, and 1024 for the body. `cards.ts` never throws for a card
 that exceeds them.
+
+Tables and charts render as ASCII tables in code blocks, in both the
+text fallback and the reply button body. In the body they get only the
+space the other text leaves. `renderAscii` drops rows from the end to
+fit and always closes the code block, so a long table can't push out
+the question or the link button URLs. Card images and `TextInput` are
+left out of the body.
 
 The adapter does not build list messages. The `list` interactive
 shape exists only as a type, and inbound `list_reply` events are

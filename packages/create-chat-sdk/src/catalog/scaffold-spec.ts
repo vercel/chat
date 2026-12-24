@@ -257,6 +257,9 @@ export const CLI_SCAFFOLD_SPEC = {
     connectProperties: resendProperties,
     invocation: { kind: "object", properties: resendProperties },
   },
+  rizamo: {
+    invocation: { kind: "zero-arg" },
+  },
   sendblue: {
     invocation: { kind: "zero-arg" },
   },

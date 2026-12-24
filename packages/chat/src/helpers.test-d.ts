@@ -3,8 +3,15 @@ import type {
   Adapter,
   Attachment,
   attachmentToFile,
+  Chart,
+  ChartComponent,
+  ChartProps,
   Chat,
   FileUpload,
+  StringifyOptions,
+  stringifyMarkdown,
+  Table,
+  TableProps,
   WebhookHandler,
   WebhookOptions,
 } from "./index";
@@ -29,4 +36,16 @@ it("converts any attachment to an upload for files", () => {
   expectTypeOf<typeof attachmentToFile>().toEqualTypeOf<
     (attachment: Attachment) => Promise<FileUpload>
   >();
+});
+
+it("exports the options type that stringifyMarkdown accepts", () => {
+  expectTypeOf<Parameters<typeof stringifyMarkdown>[1]>().toEqualTypeOf<
+    StringifyOptions | undefined
+  >();
+});
+
+it("exports the types of the Chart and Table components", () => {
+  expectTypeOf<typeof Chart>().toEqualTypeOf<ChartComponent>();
+  expectTypeOf<Parameters<typeof Chart>[0]>().toEqualTypeOf<ChartProps>();
+  expectTypeOf<Parameters<typeof Table>[0]>().toEqualTypeOf<TableProps>();
 });
