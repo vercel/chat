@@ -172,8 +172,10 @@ export async function markDone(threadId: string) {
 `rizamo.client` is a client from the [`rizamo`](https://www.npmjs.com/package/rizamo) SDK for the rest of the API, such as listing open threads:
 
 ```typescript title="lib/bot.ts"
-const { data } = await rizamo.client.inbox.list({ status: "open" });
-const open = data.map((t) => bot.thread(rizamo.threadIdFor(t)));
+export async function listOpenThreads() {
+  const { data } = await rizamo.client.inbox.list({ status: "open" });
+  return data.map((t) => bot.thread(rizamo.threadIdFor(t)));
+}
 ```
 
 ## Error handling
