@@ -51,6 +51,7 @@ import { liveblocks } from "./vendor-official/liveblocks";
 import { matrix } from "./vendor-official/matrix";
 import { novu } from "./vendor-official/novu";
 import { photon } from "./vendor-official/photon";
+import { postilon } from "./vendor-official/postilon";
 import { resend } from "./vendor-official/resend";
 import { sendblue } from "./vendor-official/sendblue";
 import { velt } from "./vendor-official/velt";
@@ -103,6 +104,7 @@ export const ADAPTERS = {
   wayza,
   hibira,
   wati,
+  postilon,
 } as const satisfies Record<string, CatalogAdapter>;
 
 /**
