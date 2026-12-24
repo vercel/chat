@@ -1,17 +1,19 @@
 import type { InferToolInput, InferToolOutput } from "ai";
 import { expectTypeOf, it } from "vitest";
-import type { Chat } from "../index";
+import type { Chat, SentMessage } from "../index";
 import {
   type ChatToolInfo,
   type ChatToolName,
   type ChatToolsOptions,
   createChatTools,
+  createSkipReply,
   isThreadSubscribed,
   type ListChatToolsOptions,
   listChatTools,
   type ToAiMessagesOptions,
 } from "./index";
 import {
+  createSkipReply as createTanStackSkipReply,
   createTanStackTools,
   listChatTools as listTanStackTools,
   type TanStackChatToolsOptions,
@@ -70,4 +72,24 @@ it("previews only selection options and preserves the subscription tool types", 
     threadId: string;
     subscribed: boolean;
   }>();
+});
+
+it("keeps skipReply opt-in and accepts completed text, not live streams", () => {
+  const reply = createSkipReply();
+  const tanstack = createTanStackSkipReply();
+  expectTypeOf<"skipReply">().not.toMatchTypeOf<ChatToolName>();
+  expectTypeOf<InferToolInput<typeof reply.tool>>().toEqualTypeOf<
+    Record<string, never>
+  >();
+  expectTypeOf<InferToolOutput<typeof reply.tool>>().toEqualTypeOf<{
+    skipped: true;
+  }>();
+  expectTypeOf(reply.post).toEqualTypeOf<typeof tanstack.post>();
+  expectTypeOf<AsyncIterable<string>>().not.toMatchTypeOf<
+    Parameters<typeof reply.post>[1]
+  >();
+  const thread = chat.thread("slack:C123:1");
+  expectTypeOf(reply.post(thread, Promise.resolve("ok"))).toEqualTypeOf<
+    Promise<SentMessage | null>
+  >();
 });

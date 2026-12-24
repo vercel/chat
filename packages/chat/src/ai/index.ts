@@ -1,4 +1,5 @@
 import type { Tool } from "ai";
+import { createSkipReplyControl } from "./skip-reply";
 import { type ToolOverrides, toAiTool } from "./tools/ai-sdk";
 import type { ChatToolSpec } from "./tools/spec";
 import {
@@ -106,6 +107,17 @@ export function createChatTools(options: ChatToolsOptions) {
   );
 
   return Object.fromEntries(entries) as Partial<ChatToolMap>;
+}
+
+/**
+ * Create one `skipReply` tool per model run. Register `tool` as `skipReply`,
+ * add `stopWhen` alongside your step limit, and pass final text to `post`.
+ */
+export function createSkipReply() {
+  return createSkipReplyControl((spec, isSkipped) => ({
+    tool: toAiTool(spec),
+    stopWhen: isSkipped,
+  }));
 }
 
 /** The shape of the object returned by {@link createChatTools}. */

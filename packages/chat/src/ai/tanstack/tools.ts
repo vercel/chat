@@ -1,4 +1,5 @@
 import type { ZodType } from "zod";
+import { createSkipReplyControl } from "../skip-reply";
 import type { ChatToolSpec } from "../tools/spec";
 import {
   applyOverrides,
@@ -67,13 +68,13 @@ const PROTECTED_TOOL_FIELDS = new Set<string>([
  * from 4.2 onward; older versions make TanStack throw at conversion time with
  * a less direct message, so fail early here instead.
  */
-function assertStandardJsonSchema(schema: unknown): void {
+function assertStandardJsonSchema(schema: unknown, caller: string): void {
   const standard = (
     schema as { "~standard"?: { jsonSchema?: { input?: unknown } } } | null
   )?.["~standard"];
   if (typeof standard?.jsonSchema?.input !== "function") {
     throw new Error(
-      "createTanStackTools requires zod 4.2 or newer: TanStack AI converts tool input schemas through the Standard JSON Schema interface (`~standard.jsonSchema`), which the installed zod version does not implement."
+      `${caller} requires zod 4.2 or newer: TanStack AI converts tool input schemas through the Standard JSON Schema interface (\`~standard.jsonSchema\`), which the installed zod version does not implement.`
     );
   }
 }
@@ -132,7 +133,7 @@ export function createTanStackTools(
 
   const first = specs[0];
   if (first) {
-    assertStandardJsonSchema(first[1].inputSchema);
+    assertStandardJsonSchema(first[1].inputSchema, "createTanStackTools");
   }
 
   return specs.map(
@@ -143,4 +144,18 @@ export function createTanStackTools(
         PROTECTED_TOOL_FIELDS
       ) as unknown as TanStackTool
   );
+}
+
+/**
+ * Create one `skipReply` tool per model run. Add `tool` and `middleware` to
+ * the corresponding TanStack AI arrays and pass the final text to `post`.
+ */
+export function createSkipReply() {
+  return createSkipReplyControl((spec, isSkipped) => {
+    assertStandardJsonSchema(spec.inputSchema, "createSkipReply");
+    return {
+      tool: toTanStackTool(spec),
+      middleware: { onShouldContinue: () => !isSkipped() },
+    };
+  });
 }

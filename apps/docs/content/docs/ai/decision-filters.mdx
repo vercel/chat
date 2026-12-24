@@ -12,6 +12,8 @@ related:
 
 When your bot subscribes to a thread, it can receive replies meant for someone else. Use `decide.shouldRespond()` from `chat/ai` to skip the reply handler for side conversations and acknowledgments.
 
+An agent that needs to run tools before deciding whether to reply can use [`createSkipReply`](/docs/ai/ai-sdk-tools#skipping-a-reply) inside the handler.
+
 If you can express the rule in code, use a [custom message filter](/docs/handling-events#filtering-messages) instead. Checks like matching a channel ID or looking up a sender's permissions don't need a model.
 
 ## Set up the decision model
