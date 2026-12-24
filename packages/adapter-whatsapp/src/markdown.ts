@@ -20,6 +20,7 @@ import {
   isTableNode,
   parseMarkdown,
   type Root,
+  type StringifyOptions,
   type Strong,
   stringifyMarkdown,
   type Text,
@@ -27,9 +28,7 @@ import {
   walkAst,
 } from "chat";
 
-type Handlers = NonNullable<
-  NonNullable<Parameters<typeof stringifyMarkdown>[1]>["handlers"]
->;
+type Handlers = NonNullable<StringifyOptions["handlers"]>;
 type HandleArgs = Parameters<NonNullable<Handlers["text"]>>;
 type State = HandleArgs[2];
 type Info = HandleArgs[3];

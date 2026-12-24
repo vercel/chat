@@ -179,6 +179,34 @@ Convert an mdast AST back to a Markdown string. For a `Message`, call [`message.
 const md = stringifyMarkdown(ast); // "**Hello** world\n"
 ```
 
+Pass options as the second argument to change how the AST is serialized. To define them outside the call, import the `StringifyOptions` type:
+
+```typescript
+import { stringifyMarkdown, type StringifyOptions } from "chat";
+
+const options: StringifyOptions = { bullet: "-", emphasis: "_" };
+const md = stringifyMarkdown(ast, options);
+```
+
+<TypeTable
+  type={{
+    bullet: {
+      description: 'Marker for unordered list items.',
+      type: '"*" | "-" | "+"',
+      default: '"*"',
+    },
+    emphasis: {
+      description: 'Marker for emphasized text.',
+      type: '"*" | "_"',
+      default: '"*"',
+    },
+    handlers: {
+      description: 'Custom serializers keyed by mdast node type.',
+      type: 'StringifyOptions["handlers"]',
+    },
+  }}
+/>
+
 Pass `handlers` in the options to customize how individual mdast node types are
 serialized, for example when rendering a platform-specific Markdown dialect:
 
