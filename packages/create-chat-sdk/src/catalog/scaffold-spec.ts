@@ -235,6 +235,20 @@ export const CLI_SCAFFOLD_SPEC = {
     invocation: { kind: "zero-arg" },
     stateHint: "production - PostgreSQL",
   },
+  postilon: {
+    invocation: {
+      kind: "object",
+      properties: [
+        {
+          key: "fromAddress",
+          value: placeholder(
+            '"bot@reply.example.com"',
+            "Replace with an address on your Postilon inbound domain."
+          ),
+        },
+      ],
+    },
+  },
   redis: {
     invocation: { kind: "zero-arg" },
     stateHint: "production - node-redis driver",

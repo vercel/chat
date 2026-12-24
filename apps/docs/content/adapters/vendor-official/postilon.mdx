@@ -1,0 +1,202 @@
+---
+title: Postilon
+description: Email adapter for Chat SDK built on Postilon. Receive email through signed webhooks and answer in the same conversation, with HTML cards, attachments, and scheduled messages.
+packageName: "@postilon/chat-sdk-adapter"
+slug: postilon
+type: platform
+tagline: Email adapter for Chat SDK built on the Postilon API, with threaded replies, HTML cards, attachments, and scheduled messages.
+community: true
+vendorOfficial: true
+author: Postilon
+mdxBody: true
+---
+
+## Create a new bot
+
+Scaffold a Next.js bot with the Postilon adapter using [`create-chat-sdk`](/docs/create-chat-sdk):
+
+<CreateChatSdk adapters="postilon memory" />
+
+The generated app uses the [Memory state adapter](/adapters/official/memory) for local development. To add the adapter to an existing app, start at [Install](#install).
+
+## Install
+
+<PackageInstall package="@postilon/chat-sdk-adapter chat @chat-adapter/state-memory" />
+
+## Quick start
+
+```typescript title="lib/bot.ts" lineNumbers
+import { Chat } from "chat";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { createPostilonAdapter } from "@postilon/chat-sdk-adapter";
+
+export const bot = new Chat({
+  userName: "acme",
+  adapters: {
+    postilon: createPostilonAdapter({
+      fromAddress: "support@reply.acme.com",
+      fromName: "Acme Support",
+    }),
+  },
+  state: createMemoryState(),
+});
+
+// The first email of a conversation.
+bot.onNewMention(async (thread, message) => {
+  await thread.subscribe();
+  await thread.post({
+    markdown: `Hi ${message.author.fullName}, we are **looking into it**.`,
+  });
+});
+
+// Every email after it.
+bot.onSubscribedMessage(async (thread, message) => {
+  await thread.post(`You wrote: ${message.text}`);
+});
+```
+
+The adapter reads `POSTILON_API_KEY` and `POSTILON_WEBHOOK_SECRET` from the environment. It keeps conversations in the state adapter, so use one that outlives a restart in production, such as [Redis](/adapters/official/redis) or [PostgreSQL](/adapters/official/postgres).
+
+Then create the webhook route:
+
+```typescript title="app/api/webhooks/postilon/route.ts" lineNumbers
+import { after } from "next/server";
+import { bot } from "@/lib/bot";
+
+export async function POST(request: Request): Promise<Response> {
+  return bot.webhooks.postilon(request, {
+    waitUntil: (task) => after(() => task),
+  });
+}
+```
+
+## Platform setup
+
+1. In Postilon, [verify a domain](https://postilon.com/docs/domains) and [turn on inbound email](https://postilon.com/docs/inbound) for it or for a subdomain, such as `reply.acme.com`. Use any address on it as `fromAddress`.
+2. Under **API Keys**, create a live key with full access and set it as `POSTILON_API_KEY`.
+3. Add a [webhook](https://postilon.com/docs/webhooks) for `email.received` that points to your deployed `/api/webhooks/postilon` route, and set its signing secret as `POSTILON_WEBHOOK_SECRET`.
+
+## Configuration
+
+<TypeTable
+  type={{
+    fromAddress: {
+      type: "string",
+      required: true,
+      description: "Address of the bot, on an inbound domain of your workspace. The adapter handles email sent to this address and sends from it.",
+    },
+    fromName: {
+      type: "string",
+      description: "Display name of the sender.",
+    },
+    apiKey: {
+      type: "string | (() => string | Promise<string>)",
+      description: "Live API key with full access, resolved on every API request. Falls back to `POSTILON_API_KEY`.",
+    },
+    webhookSecret: {
+      type: "string | (() => string | Promise<string>)",
+      description: "Signing secret of the webhook, resolved on every webhook. Falls back to `POSTILON_WEBHOOK_SECRET`.",
+    },
+    baseUrl: {
+      type: "string",
+      default: "\"https://api.postilon.com\"",
+      description: "Postilon API URL.",
+    },
+    logger: {
+      type: "Logger",
+      description: "Chat SDK-compatible logger. Defaults to the logger of the Chat instance.",
+    },
+  }}
+/>
+
+### Environment variables
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `POSTILON_API_KEY` | Yes, unless `apiKey` is passed | Live API key with full access |
+| `POSTILON_WEBHOOK_SECRET` | Yes, unless `webhookSecret` is passed | Webhook signing secret |
+
+## Webhooks
+
+The adapter handles `email.received` events and ignores other event types. It verifies the `X-Postilon-Signature` header with `webhookSecret` and returns `401` when verification fails.
+
+These emails reach your handlers:
+
+- Email to `fromAddress`, including tagged addresses such as `support+billing@reply.acme.com`. Email to other addresses on the domain is ignored.
+- Email that Postilon doesn't mark as [spam](https://postilon.com/docs/inbound#spam-and-authentication). Email that fails DMARC when the sender's domain policy is `quarantine` or `reject` counts as spam.
+- Email written by a person. The adapter skips messages with an automatic `Auto-Submitted` or `Precedence` header, such as out-of-office replies and mailing lists, and marks its own emails as `Auto-Submitted`.
+
+A sender address can be forged. Don't treat it as proof of identity before a privileged action. `message.raw` holds the received email with its `spf`, `dkim`, and `dmarc` results.
+
+## Threading
+
+The adapter groups emails into threads with the `Message-ID`, `In-Reply-To`, and `References` headers. The bot answers the person who wrote, at their `Reply-To` address when there is one, and leaves out people in copy. When someone in copy replies, they get a thread of their own.
+
+A thread is remembered for 90 days after its last email. A reply after that starts a new thread.
+
+## Sending email proactively
+
+`openDM` creates a thread for an address. The first message you post to it sends the first email:
+
+```typescript
+import type { PostilonAdapter } from "@postilon/chat-sdk-adapter";
+
+await bot.initialize();
+const postilon = bot.getAdapter("postilon") as PostilonAdapter;
+const threadId = await postilon.openDM("jane@example.com", {
+  subject: "Your trial",
+});
+await bot.thread(threadId).post("Your trial ends tomorrow. Any questions?");
+```
+
+Without a `subject`, the adapter uses the title of the first message's card, the first line of a text or Markdown message, or `fromName` (falling back to `fromAddress`). Replies go to `onDirectMessage`. Without an `onDirectMessage` handler, replies go to `onSubscribedMessage` if you subscribe the thread first, or `onNewMention` otherwise.
+
+## Cards
+
+[Cards](/docs/cards) are sent as HTML email with a plain-text part. Text, images, fields, tables, links, and link buttons are supported. Email can't call back to your bot, so buttons and select menus are left out.
+
+## Attachments
+
+Files in a posted message are attached to the email. Inbound attachments are on `message.attachments`, and `fetchData()` downloads them through the Postilon API:
+
+```typescript
+bot.onNewMention(async (thread, message) => {
+  for (const file of message.attachments) {
+    const data = await file.fetchData?.();
+    await thread.post(`${file.name}: ${data?.byteLength ?? 0} bytes`);
+  }
+});
+```
+
+## Scheduled messages
+
+`thread.schedule()` schedules an email up to 30 days ahead. Call `cancel()` on the result to stop it before it is sent.
+
+## Message history
+
+Postilon's inbound API has no endpoint that lists a conversation, so `adapter.fetchMessages()` returns an empty list. Chat SDK keeps thread history in the state adapter (up to 100 messages for 7 days by default, configurable with [`history.thread`](/docs/history)), and `thread.messages` reads it from there.
+
+## Thread IDs
+
+Thread IDs take the form `postilon:{address}:{conversation}`, where the address of the other person is encoded as base64url. For example:
+
+```text
+postilon:amFuZUBleGFtcGxlLmNvbQ:67adb88d4d716d81ac8c137668a0b235
+```
+
+## Limitations
+
+- Email can't be changed after it is sent, so `editMessage`, `deleteMessage`, `addReaction`, and `removeReaction` throw `NotImplementedError`.
+- Streamed responses are collected and sent as one email.
+- `startTyping` does nothing.
+- The adapter requires the Node.js runtime (20 or later). It doesn't run on Edge.
+
+## Feature support
+
+<FeatureSupport />
+
+## Resources
+
+- [Postilon docs for the adapter](https://postilon.com/docs/integrations#chat-sdk)
+- [GitHub](https://github.com/postilon/postilon-chat-sdk)
+- [npm](https://www.npmjs.com/package/@postilon/chat-sdk-adapter)
