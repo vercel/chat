@@ -123,7 +123,7 @@ The adapter handles `email.received` events and ignores other event types. It ve
 These emails reach your handlers:
 
 - Email to `fromAddress`, including tagged addresses such as `support+billing@reply.acme.com`. Email to other addresses on the domain is ignored.
-- Email that Postilon doesn't mark as [spam](https://postilon.com/docs/inbound#spam-and-authentication). Email that fails the DMARC policy of the sender's domain counts as spam.
+- Email that Postilon doesn't mark as [spam](https://postilon.com/docs/inbound#spam-and-authentication). Email that fails DMARC when the sender's domain policy is `quarantine` or `reject` counts as spam.
 - Email written by a person. The adapter skips messages with an automatic `Auto-Submitted` or `Precedence` header, such as out-of-office replies and mailing lists, and marks its own emails as `Auto-Submitted`.
 
 A sender address can be forged. Don't treat it as proof of identity before a privileged action. `message.raw` holds the received email with its `spf`, `dkim`, and `dmarc` results.
@@ -149,7 +149,7 @@ const threadId = await postilon.openDM("jane@example.com", {
 await bot.thread(threadId).post("Your trial ends tomorrow. Any questions?");
 ```
 
-Without a `subject`, the adapter uses the title of the first message's card or the message's first line. Replies go to `onDirectMessage`. When the bot has no such handler, they go to `onNewMention` or `onSubscribedMessage`.
+Without a `subject`, the adapter uses the title of the first message's card, the first line of a text or Markdown message, or `fromName` (falling back to `fromAddress`). Replies go to `onDirectMessage`. Without an `onDirectMessage` handler, replies go to `onSubscribedMessage` if you subscribe the thread first, or `onNewMention` otherwise.
 
 ## Cards
 
@@ -174,7 +174,7 @@ bot.onNewMention(async (thread, message) => {
 
 ## Message history
 
-Postilon has no endpoint that lists a conversation. Chat SDK keeps the thread history in the state adapter, and `thread.messages` reads it from there.
+Postilon's inbound API has no endpoint that lists a conversation, so `adapter.fetchMessages()` returns an empty list. Chat SDK keeps thread history in the state adapter (up to 100 messages for 7 days by default, configurable with [`history.thread`](/docs/history)), and `thread.messages` reads it from there.
 
 ## Thread IDs
 
