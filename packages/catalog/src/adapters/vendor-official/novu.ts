@@ -4,7 +4,7 @@ import type { CatalogAdapter } from "../../types";
 export const novu = {
   author: "Novu",
   description:
-    "Multi-channel agents with one-click channel setup, identity and multi-tenancy",
+    "Multi-channel adapter for Chat SDK backed by Novu. Connects bots to Slack, Microsoft Teams, WhatsApp, Telegram, and email while Novu manages channel credentials, subscriber identity, and delivery.",
   env: {
     optional: [
       urlEnv(

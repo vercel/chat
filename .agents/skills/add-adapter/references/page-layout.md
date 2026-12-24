@@ -47,7 +47,7 @@ Don't add a catch-all `## Advanced` section. Give each topic its own named secti
 
 ## Frontmatter prose
 
-`tagline` and `description` render in the page header, the adapter listing, and search results. Describe what the adapter connects to and what it supports, without hype such as "seamless", "powerful", or "out of the box". For vendor-official adapters, `description` must match the `@chat-adapter/catalog` entry exactly.
+`tagline`, `description`, and the page body render in the page header, the adapter directory, and search results. Describe what the adapter connects to and what it supports in neutral, factual terms. Do not include superlatives or exclusivity claims ("best", "only"), marketing hype ("seamless", "powerful", "one-click", "out of the box"), competitive pitches against official Chat SDK adapters or other vendors, free-trial or pricing CTAs, marketing homepage links, or overstated capabilities. For vendor-official adapters, `description` must match the `@chat-adapter/catalog` entry verbatim.
 
 ## Writing
 

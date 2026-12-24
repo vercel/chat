@@ -4,7 +4,7 @@ import type { CatalogAdapter } from "../../types";
 export const velt = {
   author: "Velt",
   description:
-    "Velt Comments adapter for bots that read, reply, mention, and start threads in anchored comments across documents, rich-text editors, canvases, PDFs, and video. Includes per-comment document context and an AI streaming-reply sample app.",
+    "Chat SDK adapter backed by Velt Comments. Read, reply, mention, and start threads in anchored comments across documents, rich-text editors, canvases, PDFs, and video, with per-comment document context.",
   env: {
     config: [
       "botUserId",

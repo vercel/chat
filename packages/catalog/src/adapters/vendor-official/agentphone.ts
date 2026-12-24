@@ -4,7 +4,7 @@ import type { CatalogAdapter } from "../../types";
 export const agentphone = {
   author: "AgentPhone",
   description:
-    "Unified SMS, MMS, iMessage, and voice adapter for Chat SDK with HMAC-verified webhooks, iMessage reactions, and voice call transcripts via AgentPhone.",
+    "SMS, MMS, iMessage, and voice adapter for Chat SDK backed by AgentPhone, with HMAC-verified webhooks, iMessage reactions, and inbound voice call transcripts.",
   env: {
     config: ["apiUrl", "userName"],
     optional: [
