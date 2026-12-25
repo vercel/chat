@@ -34,6 +34,7 @@ import {
   tableElementToAscii,
 } from "chat";
 import { staticSelectOptions } from "./blocks/controls";
+import { LIMITS } from "./blocks/limits";
 import type { SlackBlock } from "./event";
 import { escapeSlackText, markdownBoldToSlackMrkdwn } from "./format";
 
@@ -168,11 +169,11 @@ function convertChildToBlocks(
     case "divider":
       return [convertDividerToBlock(child)];
     case "actions":
-      return [convertActionsToBlock(child)];
+      return convertActionsToBlocks(child);
     case "section":
       return convertSectionToBlocks(child, state);
     case "fields":
-      return [convertFieldsToBlock(child)];
+      return convertFieldsToBlocks(child);
     case "link":
       return [convertLinkToBlock(child)];
     case "table":
@@ -266,7 +267,16 @@ type SlackActionElement =
   | SlackSelectElement
   | SlackRadioSelectElement;
 
-function convertActionsToBlock(element: ActionsElement): SlackBlock {
+/** Split items into groups that fit Slack's per-block item limit. */
+function chunkItems<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function convertActionsToBlocks(element: ActionsElement): SlackBlock[] {
   const elements: SlackActionElement[] = element.children.map((child) => {
     if (child.type === "link-button") {
       return convertLinkButtonToElement(child);
@@ -280,10 +290,10 @@ function convertActionsToBlock(element: ActionsElement): SlackBlock {
     return convertButtonToElement(child);
   });
 
-  return {
+  return chunkItems(elements, LIMITS.actionsElements).map((chunk) => ({
     type: "actions",
-    elements,
-  };
+    elements: chunk,
+  }));
 }
 
 const MAX_VISIBLE_TO_USER_IDS = 10;
@@ -750,7 +760,7 @@ function convertSectionToBlocks(
   return blocks;
 }
 
-export function convertFieldsToBlock(element: FieldsElement): SlackBlock {
+export function convertFieldsToBlocks(element: FieldsElement): SlackBlock[] {
   const fields: SlackTextObject[] = [];
 
   // Room for the `*` pair around the label and the newline
@@ -764,10 +774,10 @@ export function convertFieldsToBlock(element: FieldsElement): SlackBlock {
     fields.push({ type: "mrkdwn", text: `*${label}*\n${value}` });
   }
 
-  return {
+  return chunkItems(fields, LIMITS.fields).map((chunk) => ({
     type: "section",
-    fields,
-  };
+    fields: chunk,
+  }));
 }
 
 /**

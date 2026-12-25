@@ -3,6 +3,8 @@ import {
   Checkboxes,
   DateInput,
   ExternalSelect,
+  Field,
+  Fields,
   Modal,
   MultiSelect,
   NumberInput,
@@ -554,6 +556,29 @@ describe("modalToSlackView", () => {
     expect(view.blocks[0].type).toBe("input");
     expect(view.blocks[1].type).toBe("input");
     expect(view.blocks[2].type).toBe("input");
+  });
+
+  it("continues more than 10 fields in another section block", () => {
+    const view = modalToSlackView(
+      Modal({
+        callbackId: "review",
+        title: "Review",
+        children: [
+          Fields(
+            Array.from({ length: 11 }, (_, i) =>
+              Field({ label: `L${i}`, value: "v" })
+            )
+          ),
+          TextInput({ id: "note", label: "Note" }),
+        ],
+      })
+    );
+
+    expect(view.blocks).toMatchObject([
+      { type: "section", fields: { length: 10 } },
+      { type: "section", fields: [{ type: "mrkdwn", text: "*L10*\nv" }] },
+      { type: "input", block_id: "note" },
+    ]);
   });
 });
 

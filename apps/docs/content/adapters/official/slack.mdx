@@ -977,6 +977,10 @@ Forwarded events are authenticated using `socketForwardingSecret` (defaults to `
 
 Pass `thread.post({ card, fallbackText: "Preview ready" })` to set the text Slack uses for notifications and screen readers without changing the visible blocks. If you omit `fallbackText` or pass an empty string, the adapter generates the text from the card.
 
+## Large action and field groups
+
+Slack accepts up to [25 elements in an actions block](https://docs.slack.dev/reference/block-kit/blocks/actions-block/) and [10 fields in a section block](https://docs.slack.dev/reference/block-kit/blocks/section-block/). When an `Actions` or `Fields` group in a card is larger, the adapter continues it in additional blocks and keeps the original order. A `Fields` group in a modal splits the same way. Each additional block counts toward [Slack's limit of 50 blocks per message or 100 per modal](https://docs.slack.dev/reference/block-kit/blocks/).
+
 ## Select menus and modal labels
 
 For a `Select` with more than 10 options, the adapter sets [`show_search_input`](https://docs.slack.dev/reference/block-kit/block-elements/select-menu-element) so people can filter the list in Slack on desktop. Shorter lists use Slack's default. Slack's mobile apps ignore this setting.
