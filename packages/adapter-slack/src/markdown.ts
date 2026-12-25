@@ -34,6 +34,7 @@ import {
   stringifyMarkdown,
   type Text,
   tableToAscii,
+  walkAst,
 } from "chat";
 import { slackMrkdwnToMarkdown, unescapeSlackText } from "./format";
 
@@ -45,11 +46,52 @@ const USER_GROUP_TOKEN_PATTERN = /^!subteam\^([A-Z0-9_]+)(?:\|@?(.+))?$/;
 const LINK_SCHEME_PATTERN = /^(?:https?:\/\/|mailto:|tel:)/;
 const WEB_URL_PATTERN = /^https?:\/\/[^|]+$/;
 const BLANK_PATTERN = /[ \t]/;
+const IN_WORD_MARKER_PATTERN =
+  /(?<=[\p{L}\p{M}\p{N}])[*~](?=[\p{L}\p{M}\p{N}])/gu;
+// Unicode noncharacters, which Markdown treats like letters.
+const HELD_ASTERISK = "\uFDD0";
+const HELD_TILDE = "\uFDD1";
+// Prefix literal placeholders and the prefix itself with U+FDD2. Decode in
+// one pass so a restored literal is never mistaken for an inserted marker.
+const RESERVED_MARKER_PATTERN = /[\uFDD0-\uFDD2]/gu;
+const HELD_MARKER_PATTERN = /\uFDD2([\uFDD0-\uFDD2])|[\uFDD0\uFDD1]/gu;
 
 interface ControlToken {
   text: string;
   /** The destination the fallback links the text to, if any. */
   url?: string;
+}
+
+/**
+ * Parse markdown with every `*` and `~` inside a word (`2*3`) kept as text.
+ * Slack never formats from one, but CommonMark does. The markers are swapped
+ * out while parsing because a backslash escape would show up in code and URLs.
+ */
+function parseWithInWordMarkers(markdown: string): Root {
+  if (markdown.search(IN_WORD_MARKER_PATTERN) === -1) {
+    return parseMarkdown(markdown);
+  }
+  const held = markdown
+    .replace(RESERVED_MARKER_PATTERN, "\uFDD2$&")
+    .replace(IN_WORD_MARKER_PATTERN, (marker) =>
+      marker === "*" ? HELD_ASTERISK : HELD_TILDE
+    );
+  return walkAst(parseMarkdown(held), releaseMarkers);
+}
+
+function releaseMarkers(node: Content): Content {
+  for (const [key, value] of Object.entries(node)) {
+    if (typeof value === "string") {
+      Object.assign(node, {
+        [key]: value.replace(
+          HELD_MARKER_PATTERN,
+          (marker, literal: string | undefined) =>
+            literal ?? (marker === HELD_ASTERISK ? "*" : "~")
+        ),
+      });
+    }
+  }
+  return node;
 }
 
 /**
@@ -223,7 +265,7 @@ export class SlackFormatConverter extends BaseFormatConverter {
    * Parse Slack mrkdwn into an AST. Used for incoming `message` events.
    */
   toAst(mrkdwn: string): Root {
-    return parseMarkdown(slackMrkdwnToMarkdown(mrkdwn));
+    return parseWithInWordMarkers(slackMrkdwnToMarkdown(mrkdwn));
   }
 
   /**
