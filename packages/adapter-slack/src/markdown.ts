@@ -51,6 +51,10 @@ const IN_WORD_MARKER_PATTERN =
 // Unicode noncharacters, which Markdown treats like letters.
 const HELD_ASTERISK = "\uFDD0";
 const HELD_TILDE = "\uFDD1";
+// Prefix literal placeholders and the prefix itself with U+FDD2. Decode in
+// one pass so a restored literal is never mistaken for an inserted marker.
+const RESERVED_MARKER_PATTERN = /[\uFDD0-\uFDD2]/gu;
+const HELD_MARKER_PATTERN = /\uFDD2([\uFDD0-\uFDD2])|[\uFDD0\uFDD1]/gu;
 
 interface ControlToken {
   text: string;
@@ -64,18 +68,26 @@ interface ControlToken {
  * out while parsing because a backslash escape would show up in code and URLs.
  */
 function parseWithInWordMarkers(markdown: string): Root {
-  const held = markdown.replace(IN_WORD_MARKER_PATTERN, (marker) =>
-    marker === "*" ? HELD_ASTERISK : HELD_TILDE
-  );
-  const ast = parseMarkdown(held);
-  return held === markdown ? ast : walkAst(ast, releaseMarkers);
+  if (markdown.search(IN_WORD_MARKER_PATTERN) === -1) {
+    return parseMarkdown(markdown);
+  }
+  const held = markdown
+    .replace(RESERVED_MARKER_PATTERN, "\uFDD2$&")
+    .replace(IN_WORD_MARKER_PATTERN, (marker) =>
+      marker === "*" ? HELD_ASTERISK : HELD_TILDE
+    );
+  return walkAst(parseMarkdown(held), releaseMarkers);
 }
 
 function releaseMarkers(node: Content): Content {
   for (const [key, value] of Object.entries(node)) {
     if (typeof value === "string") {
       Object.assign(node, {
-        [key]: value.replaceAll(HELD_ASTERISK, "*").replaceAll(HELD_TILDE, "~"),
+        [key]: value.replace(
+          HELD_MARKER_PATTERN,
+          (marker, literal: string | undefined) =>
+            literal ?? (marker === HELD_ASTERISK ? "*" : "~")
+        ),
       });
     }
   }

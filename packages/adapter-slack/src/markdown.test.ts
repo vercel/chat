@@ -328,6 +328,24 @@ describe("SlackFormatConverter", () => {
       ]);
     });
 
+    it("preserves literal placeholder characters in text, code, and links", () => {
+      const literal = "\uFDD0\uFDD1\uFDD2\uFDD0\uFDD2\uFDD2";
+      const url = `https://example.com/${literal}/x*y`;
+      const ast = converter.toAst(
+        `a~b ${literal} \`${literal}\` <${url}|link>`
+      );
+
+      expect(ast.children[0]).toMatchObject({
+        type: "paragraph",
+        children: [
+          { type: "text", value: `a~b ${literal} ` },
+          { type: "inlineCode", value: literal },
+          { type: "text", value: " " },
+          { type: "link", url },
+        ],
+      });
+    });
+
     it("keeps in-word markers beside and inside bold", () => {
       expect(converter.toAst("2*3 and *bold x*y*").children).toMatchObject([
         {
