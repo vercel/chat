@@ -26,6 +26,7 @@ import {
 } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import updates from "../fixtures/updates.json";
+import { parseTelegramText } from "../test/tdlib";
 import { encodeTelegramCallbackData } from "./cards";
 import {
   applyTelegramEntities,
@@ -78,7 +79,39 @@ afterEach(() => {
   }
   vi.unstubAllGlobals();
   vi.useRealTimers();
+
+  // Check every formatted request, including attempts that the mock rejects
+  // and the adapter retries as plain text.
+  for (const [index, [, init]] of mockFetch.mock.calls.entries()) {
+    const body = init?.body;
+    if (typeof body === "string") {
+      checkMarkup(requestBody(index));
+    } else if (body instanceof FormData) {
+      checkMarkup(Object.fromEntries(body));
+      if (body.has("media")) {
+        for (const item of readMediaGroup(index)) {
+          checkMarkup(item);
+        }
+      }
+    }
+  }
 });
+
+function checkMarkup(payload: {
+  caption?: unknown;
+  parse_mode?: unknown;
+  text?: unknown;
+}) {
+  const mode = payload.parse_mode;
+  if (mode !== "MarkdownV2" && mode !== "HTML") {
+    return;
+  }
+  const text = payload.text ?? payload.caption;
+  if (typeof text !== "string") {
+    throw new Error(`Missing ${mode} text or caption`);
+  }
+  parseTelegramText(text, mode);
+}
 
 function telegramOk(result: unknown): Response {
   return new Response(JSON.stringify({ ok: true, result }), {
@@ -5665,7 +5698,9 @@ describe("TelegramAdapter", () => {
     // Inner special chars (here `#`) are escaped per MarkdownV2 rules.
     expect(sendMessageBody.parse_mode).toBe("MarkdownV2");
     expect(sendMessageBody.text).toContain("*Order \\#1234*");
-    expect(sendMessageBody.text).not.toContain("\\*");
+    expect(parseTelegramText(sendMessageBody.text).entities).toMatchObject([
+      { offset: 0, length: 11, type: { _: "textEntityTypeBold" } },
+    ]);
   });
 
   it("adds and removes reactions", async () => {
