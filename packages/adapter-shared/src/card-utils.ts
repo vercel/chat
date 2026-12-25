@@ -10,6 +10,7 @@ import type {
   ButtonElement,
   CardChild,
   CardElement,
+  ChartElement,
   TableElement,
 } from "chat";
 import {
@@ -205,13 +206,49 @@ function childToFallbackText(
         child.headers.map(convertText),
         child.rows.map((row) => row.map(convertText))
       );
+    case "chart":
+      return chartToFallbackText(child, convertText);
     case "divider":
       return "---";
     case "text_input":
       return convertText(child.label);
-    default:
-      return convertText(coreCardChildToFallbackText(child) ?? "");
+    default: {
+      const fallback = coreCardChildToFallbackText(child);
+      return fallback ? convertText(fallback) : null;
+    }
   }
+}
+
+function chartToFallbackText(
+  element: ChartElement,
+  convertText: (t: string) => string
+): string {
+  const title = convertText(element.title);
+  const { chart } = element;
+
+  if (chart.type === "pie") {
+    const table = tableElementToAscii(
+      ["Label", "Value"],
+      chart.segments.map((segment) => [
+        convertText(segment.label),
+        String(segment.value),
+      ])
+    );
+    return `${title}\n${table}`;
+  }
+
+  const headers = [
+    convertText(chart.xLabel ?? ""),
+    ...chart.series.map((series) => convertText(series.name)),
+  ];
+  const rows = chart.categories.map((category) => [
+    convertText(category),
+    ...chart.series.map((series) => {
+      const point = series.data.find((entry) => entry.label === category);
+      return point ? String(point.value) : "";
+    }),
+  ]);
+  return `${title}\n${tableElementToAscii(headers, rows)}`;
 }
 
 /**

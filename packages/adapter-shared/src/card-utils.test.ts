@@ -166,17 +166,50 @@ describe("cardToFallbackText", () => {
     );
   });
 
-  it("converts emoji in chart text", () => {
+  it("converts emoji in pie chart title and segment labels before aligning columns", () => {
     const card = Card({
       children: [
         Chart({
           title: "{{emoji:fire}} Builds",
-          chart: { type: "pie", segments: [{ label: "ok", value: 1 }] },
+          chart: {
+            type: "pie",
+            segments: [
+              { label: "{{emoji:fire}} ok", value: 1 },
+              { label: "fail", value: 2 },
+            ],
+          },
         }),
       ],
     });
     expect(cardToFallbackText(card, { platform: "slack" })).toBe(
-      ":fire: Builds\nLabel | Value\n------|------\nok    | 1"
+      ":fire: Builds\nLabel     | Value\n----------|------\n:fire: ok | 1\nfail      | 2"
+    );
+  });
+
+  it("converts emoji in series chart title, headers, and categories before aligning columns", () => {
+    const card = Card({
+      children: [
+        Chart({
+          title: "{{emoji:fire}} Runs",
+          chart: {
+            type: "bar",
+            xLabel: "{{emoji:wave}} Env",
+            categories: ["{{emoji:fire}} prod", "dev"],
+            series: [
+              {
+                name: "{{emoji:wave}} Ok",
+                data: [
+                  { label: "{{emoji:fire}} prod", value: 10 },
+                  { label: "dev", value: 2 },
+                ],
+              },
+            ],
+          },
+        }),
+      ],
+    });
+    expect(cardToFallbackText(card, { platform: "slack" })).toBe(
+      ":fire: Runs\n:wave: Env  | :wave: Ok\n------------|----------\n:fire: prod | 10\ndev         | 2"
     );
   });
 
