@@ -37,7 +37,6 @@ import {
   ConsoleLogger,
   convertEmojiPlaceholders,
   defaultEmojiResolver,
-  getEmoji,
   Message,
   MessageHistoryCache,
 } from "chat";
@@ -713,10 +712,10 @@ export class WhatsAppAdapter
       userWaId: user.userId,
     });
 
-    const rawEmoji = inbound.reaction.emoji;
-    // Empty emoji means reaction was removed
+    // Meta omits the emoji when a reaction is removed
+    const rawEmoji = inbound.reaction.emoji ?? "";
     const added = rawEmoji !== "";
-    const emojiValue = added ? getEmoji(rawEmoji) : getEmoji("");
+    const emojiValue = defaultEmojiResolver.fromGChat(rawEmoji);
 
     const author = this.author(user, contact);
 

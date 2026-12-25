@@ -10,7 +10,7 @@ import {
   threadIdContract,
   unsupportedMessageContract,
 } from "@chat-adapter/tests";
-import type { CardElement, Logger, Message } from "chat";
+import { type CardElement, getEmoji, type Logger, type Message } from "chat";
 import {
   afterEach,
   beforeEach,
@@ -1090,8 +1090,24 @@ describe("handleWebhook - POST message processing", () => {
     expect(mockChat.processReaction).toHaveBeenCalledWith(
       expect.objectContaining({
         added: true,
+        emoji: getEmoji("thumbs_up"),
         rawEmoji: "👍",
         messageId: "wamid.original",
+      }),
+      undefined
+    );
+  });
+
+  it("reports a reaction without an emoji as removed", async () => {
+    const adapter = createTestAdapter();
+    await adapter.initialize(mockChat);
+    await adapter.handleWebhook(webhook(events.reactionRemoved));
+    expect(mockChat.processReaction).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        added: false,
+        rawEmoji: "",
+        messageId: "wamid.original",
+        threadId: "whatsapp:123456789:15551234567",
       }),
       undefined
     );
