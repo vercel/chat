@@ -24,6 +24,36 @@ const config: NextConfig = {
         permanent: true,
       },
       {
+        source: "/docs/ai/ai-sdk-tools",
+        destination: "/docs/ai/tools",
+        permanent: true,
+      },
+      {
+        source: "/docs/ai/ai-sdk-tools.md",
+        destination: "/docs/ai/tools.md",
+        permanent: true,
+      },
+      {
+        source: "/docs/ai/ai-sdk-tools.mdx",
+        destination: "/docs/ai/tools.mdx",
+        permanent: true,
+      },
+      {
+        source: "/docs/ai/to-ai-messages",
+        destination: "/docs/ai/messages",
+        permanent: true,
+      },
+      {
+        source: "/docs/ai/to-ai-messages.md",
+        destination: "/docs/ai/messages.md",
+        permanent: true,
+      },
+      {
+        source: "/docs/ai/to-ai-messages.mdx",
+        destination: "/docs/ai/messages.mdx",
+        permanent: true,
+      },
+      {
         source: "/docs/tracing",
         destination: "/docs/observability/opentelemetry",
         permanent: true,

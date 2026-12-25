@@ -1,36 +1,39 @@
 ---
-title: Vercel Sandbox
-description: Keep a CSV in a workspace for one chat thread, run Python on it, and return a report without asking for another upload.
+title: Run code in a persistent Vercel Sandbox
+navTitle: Vercel Sandbox
+description: Keep a CSV in a persistent Vercel Sandbox per chat thread, run Python on it in a disposable fork, and return a report without asking for another upload.
 type: guide
 prerequisites:
   - /docs/usage
   - /adapters/official/slack
 related:
+  - /docs/ai
+  - /docs/ai/generative-ui
   - /docs/files
   - /docs/streaming
   - /docs/concurrency
   - /docs/api/thread
 ---
 
-Upload a CSV in a Slack DM, then reply in the same thread to ask questions about it. The bot keeps one [Vercel Sandbox](https://vercel.com/docs/sandbox/concepts/persistent-sandboxes) per thread. It stops the compute session between messages and saves the sandbox name in [thread state](/docs/api/thread#state). The CSV stays in the sandbox filesystem.
+Upload a CSV in a Slack DM, then ask follow-up questions in the same thread without re-uploading the file. The bot creates one [persistent Vercel Sandbox](https://vercel.com/docs/sandbox/concepts/persistent-sandboxes) per thread, stops the compute session between turns, and stores the sandbox name in [thread state](/docs/api/thread#state).
 
-The bot runs a fixed `summary` command in the saved workspace. For an `ask` request, it runs model-generated Python in a disposable copy. If the generated code changes or deletes the CSV, the next question still starts with the original file.
+A fixed `summary` command resumes the saved sandbox directly. An `ask` command runs model-generated Python inside a disposable fork so changes made by generated code never corrupt the original CSV.
 
 ## Set up the bot
 
-Use Node.js 24, a [Slack bot](/adapters/official/slack) installed in one workspace, and the [Redis state adapter](/adapters/official/redis). Add the [Sandbox SDK](https://vercel.com/docs/sandbox/sdk/javascript) to your bot project:
+Use Node.js 24, a [Slack bot](/adapters/official/slack) installed in one workspace, and the [Redis state adapter](/adapters/official/redis). Install the [Sandbox SDK](https://vercel.com/docs/sandbox/sdk/javascript) in your bot project:
 
 <PackageInstall package="@vercel/sandbox@5.4.1" />
 
-- In the [Slack app manifest](/adapters/official/slack#slack-app-manifest), enable [Agent messaging](/adapters/official/slack#agent-messaging-experience) with `agent_view`, subscribe to `message.im` and `agent_session_stopped`, and keep `assistant:write`, `im:history`, and `chat:write`. Add `files:read` and `files:write`, then reinstall the app.
-- Set `SLACK_ANALYST_ID` to your Slack user ID on the server. This example lets only that user create, query, or delete workspaces.
-- Follow the [Sandbox quickstart](https://vercel.com/docs/sandbox/quickstart) to link your Vercel project and pull credentials for local development. [Install the AI packages](/docs/ai) for one framework and configure [AI Gateway](/docs/ai/tanstack-ai#install) for `ask`.
+- In your [Slack app manifest](/adapters/official/slack#slack-app-manifest), enable [Agent messaging](/adapters/official/slack#agent-messaging-experience) with `agent_view`, subscribe to `message.im` and `agent_session_stopped`, keep `assistant:write`, `im:history`, and `chat:write`, add `files:read` and `files:write`, and reinstall the app.
+- Set `SLACK_ANALYST_ID` on the server to your Slack user ID. This handler allows only that user to create, query, or delete workspaces.
+- Follow the [Sandbox quickstart](https://vercel.com/docs/sandbox/quickstart) to link your Vercel project and pull local credentials. Complete [AI setup](/docs/ai#setup) for your chosen framework and AI Gateway credentials for `ask`.
 
-Sandbox compute, snapshot storage, and model calls can incur charges. Use a test CSV that you can share with the bot. The bot sends the question and the expected column names to the model. It never includes the CSV in the prompt.
+Sandbox compute, snapshot storage, and model calls can incur charges. Use a test CSV you are comfortable sharing with the bot. The bot sends only the user's question and expected column names to the model, never the CSV contents.
 
 ## Save the upload
 
-Combine the TypeScript blocks below in `lib/bot.ts`, choosing one framework tab. Keep your [webhook route](/docs/usage#webhook-routing) connected to the exported `bot`. With the [drop strategy](/docs/concurrency#drop-default), a second message that arrives while the thread is busy won't run. Wait for each reply before sending the next command.
+Combine the TypeScript blocks below in `lib/bot.ts`, picking one framework tab for `writeScript`. Keep your [webhook route](/docs/usage#webhook-routing) connected to the exported `bot`. Because the bot uses the [`drop` concurrency strategy](/docs/concurrency#drop-default), messages arriving while a turn is running are ignored; wait for each reply before sending the next command.
 
 ```typescript title="lib/bot.ts" lineNumbers
 import { createSlackAdapter } from "@chat-adapter/slack";
@@ -90,16 +93,18 @@ async function saveUpload(thread: Thread<State>, message: Message) {
     throw error;
   }
   if (!signal.aborted) {
-    await thread.post("Saved. Reply with `summary`, `ask Which item sold the most?`, or `reset`.");
+    await thread.post(
+      "Saved. Reply with `summary`, `ask Which item sold the most?`, or `reset`."
+    );
   }
 }
 ```
 
-[Download the attachment](/docs/files#receive-files) from the incoming message. Use a fixed path instead of the sender's filename. `stop()` saves the filesystem, not the running Python process. Wait for it to finish before another turn uses the snapshot.
+[Download the attachment](/docs/files#receive-files) from the incoming message and write it to a fixed path rather than the sender's filename. `stop()` snapshots the filesystem, not running processes; wait for it to finish before a later turn resumes or forks the workspace.
 
 ## Generate a script for a question
 
-Choose one implementation of `writeScript` for AI SDK 7 or TanStack AI 1.15. The bot asks the model for Python through AI Gateway. Run the returned code only in the disposable sandbox, never in the bot process.
+Choose one `writeScript` implementation for AI SDK 7 or TanStack AI. Execute the returned code only inside the disposable sandbox, never in the bot process.
 
 ```typescript title="lib/bot.ts" lineNumbers
 const instructions = `Return only Python source, without Markdown fences.
@@ -147,10 +152,15 @@ async function writeScript(question: string, signal: AbortSignal) {
       abortController,
       stream: false,
     });
-    return result.text;
+    return replyText(result);
   } finally {
     signal.removeEventListener("abort", stop);
   }
+}
+
+// Older versions of TanStack AI return a string instead of a ChatResult.
+function replyText(result: string | { text: string }) {
+  return typeof result === "string" ? result : result.text;
 }
 ```
   </CodeBlockTab>
@@ -158,7 +168,7 @@ async function writeScript(question: string, signal: AbortSignal) {
 
 ## Run the analysis and return a file
 
-`summary` [resumes the saved sandbox](https://vercel.com/docs/sandbox/examples/resume-a-long-lived-sandbox) by name. For `ask`, `Sandbox.fork()` starts a separate sandbox from the latest saved snapshot. The fork inherits the source configuration, so keep credentials out of both environments. The [deny-all network policy](https://vercel.com/docs/sandbox/concepts/firewall) blocks outbound connections, including DNS.
+`summary` [resumes the saved sandbox](https://vercel.com/docs/sandbox/examples/resume-a-long-lived-sandbox) by name. For `ask`, `Sandbox.fork()` creates an isolated sandbox from the latest snapshot. Forks inherit the source configuration, so keep credentials out of both environments. The [deny-all network policy](https://vercel.com/docs/sandbox/concepts/firewall) blocks all outbound network traffic, including DNS.
 
 ```typescript title="lib/bot.ts" lineNumbers
 const summary = `import csv
@@ -222,11 +232,11 @@ async function analyze(thread: Thread<State>, name: string, question: string) {
 }
 ```
 
-[Stream progress](/docs/streaming#custom-streams) from the bot rather than relaying raw logs. Detached mode lets you count stdout and stderr as they arrive and reject more than 64 KiB in total. Only stdout goes into the [file attachment](/docs/files#send-files). Treat the report as untrusted text, not a command or a verified result.
+[Stream progress updates](/docs/streaming#custom-streams) rather than relaying raw logs. Detached mode lets you bound combined stdout and stderr to 64 KiB as chunks arrive. Only stdout is attached as [`report.txt`](/docs/files#send-files). Treat the generated report as untrusted text, not a verified calculation.
 
 ## Route follow-ups and reset the workspace
 
-Read the saved name only from thread state. Check the owner before every operation, including deletion. A reset looks up the sandbox without starting a session and requests deletion of its unshared snapshots.
+Read the sandbox name only from thread state and verify ownership before every action, including deletion. A reset fetches the sandbox without resuming compute and deletes its unshared snapshots.
 
 ```typescript title="lib/bot.ts" lineNumbers
 bot.onDirectMessage(async (thread, message) => {
@@ -253,7 +263,9 @@ bot.onDirectMessage(async (thread, message) => {
         thread.signal.throwIfAborted();
         await box.delete({ deleteOrphanSnapshots: true });
       } catch (error) {
-        if (!(error instanceof APIError && error.response.status === 404)) throw error;
+        if (!(error instanceof APIError && error.response.status === 404)) {
+          throw error;
+        }
       }
       await thread.setState({ workspace: null });
       if (!thread.signal.aborted) {
@@ -264,11 +276,15 @@ bot.onDirectMessage(async (thread, message) => {
     } else if (question && question.length <= 1000) {
       await analyze(thread, workspace.name, question);
     } else {
-      await thread.post("Send summary, ask followed by up to 1,000 characters, or reset.");
+      await thread.post(
+        "Send summary, ask followed by up to 1,000 characters, or reset."
+      );
     }
   } catch {
     if (!thread.signal.aborted) {
-      await thread.post("Couldn't finish. Check the CSV or reset and upload again.");
+      await thread.post(
+        "Couldn't finish. Check the CSV or reset and upload again."
+      );
     }
   }
 });
@@ -276,7 +292,7 @@ bot.onDirectMessage(async (thread, message) => {
 
 ## Try it in Slack
 
-1. Save this as `sales.csv` and send it as a new DM to the bot:
+1. Save this file as `sales.csv` and upload it in a new DM to the bot:
 
    ```csv
    item,units
@@ -286,15 +302,15 @@ bot.onDirectMessage(async (thread, message) => {
    ```
 
 2. Reply in the **same thread** with `summary`. Open `report.txt` and check for `Total units: 20`.
-3. Reply with `ask Which item sold the most units?` The expected result is pencils with 15 units. Send `summary` as a new top-level DM. The bot should ask for a CSV instead of reading the first thread's file.
-4. Send `reset` in the original thread. A subsequent `summary` should ask for a new upload.
+3. Reply with `ask Which item sold the most units?` and check that the report identifies pencils with 15 units. Send `summary` as a new top-level DM; the bot should ask for a CSV rather than reading the first thread's file.
+4. Send `reset` in the original thread, then send `summary` again to confirm the workspace was removed.
 
 ## Manage lifetime and cost
 
-Each session has a 60-second timeout. Python gets 10 seconds per command. The 45-second analysis deadline applies to the model and Sandbox calls, not Slack delivery or cleanup. The bot passes cancellation to those calls but uses a separate cleanup path so a stop request doesn't interrupt `stop()` or `delete()`. Give your handler enough time to finish cleanup even when a user cancels.
+Each compute session has a 60-second timeout, Python commands time out after 10 seconds, and the 45-second analysis deadline covers model and Sandbox calls without interrupting Slack delivery or cleanup. Give your handler enough execution budget to finish `stop()` or `delete()` even when a user cancels.
 
-Stopping a persistent session creates a snapshot. This example keeps the latest snapshot for 24 hours. If it expires or the sandbox is missing, send `reset` and upload again. Vercel deletes orphan snapshots asynchronously.
+Stopping a persistent session creates a snapshot kept for 24 hours in this example. If a snapshot expires or the sandbox is removed, send `reset` and upload the file again. Vercel deletes orphan snapshots asynchronously.
 
-Thread state expires 30 days after the last write. In production, track workspace and fork names in a durable cleanup job so you can retry failed deletions and remove abandoned workspaces even after thread state expires.
+Thread state expires 30 days after the last write. In production, record workspace and fork names in durable storage so a scheduled job can retry failed deletions and remove abandoned sandboxes after thread state expires.
 
-For a single upload with no follow-ups, use a [fresh sandbox per message](https://vercel.com/docs/chat-sdk/integrations/sandbox) instead.
+For single-message uploads without follow-ups, use a [fresh sandbox per message](https://vercel.com/docs/chat-sdk/integrations/sandbox) instead.

@@ -32,7 +32,7 @@ These examples are not exhaustive. An attacker may be a legitimate platform user
 Chat SDK connects applications to messaging platforms; it does not provide a complete application authorization system. When assessing a report, distinguish the following boundaries:
 
 - **Event authenticity and user authorization.** Verifying an event establishes its source, not whether the sender may run an application's commands, access private data, or invoke privileged tools. Applications must enforce those permissions.
-- **Bot access and user access.** API calls use the bot's credentials. AI tool conversation scope is not a per-user membership check. See [tool scope and its limitations](https://chat-sdk.dev/docs/ai/ai-sdk-tools).
+- **Bot access and user access.** API calls use the bot's credentials. AI tool conversation scope is not a per-user membership check. See [tool scope and its limitations](https://chat-sdk.dev/docs/ai/tools#limiting-what-the-agent-can-reach).
 - **Approvals.** Applications must configure who may approve consequential actions. A genuine button click does not establish that the person is an authorized approver. See [approval permissions](https://chat-sdk.dev/docs/approvals#who-can-approve).
 - **Custom verification and transports.** Replacing webhook verification or a download transport transfers the responsibilities documented for that extension to application code. It does not remove the SDK's responsibility for the checks it still promises to enforce.
 - **AI behavior.** Messages and attachments remain untrusted input. Chat SDK does not guarantee that a model resists prompt injection. A model choosing an action within permissions deliberately granted to it is distinct from bypassing SDK-enforced scope or approval checks.

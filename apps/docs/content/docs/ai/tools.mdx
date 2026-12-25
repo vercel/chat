@@ -1,0 +1,425 @@
+---
+title: Tools
+description: Give an AI SDK or TanStack AI agent tools to read messages, post replies, send DMs, react, edit, delete, and manage subscriptions.
+type: guide
+prerequisites:
+  - /docs/usage
+related:
+  - /docs/ai
+  - /docs/ai/messages
+  - /docs/ai/types
+  - /docs/approvals
+  - /docs/streaming
+---
+
+`createChatTools` (from `chat/ai`) and `createTanStackTools` (from `chat/ai/tanstack`) expose Chat SDK operations as agent tools across every adapter registered on your `Chat` instance. Both factories share the same 18 tools, presets, `include` and `exclude` filters, conversation scoping, and approval defaults.
+
+Write tools and arbitrary `getUser` profile lookups require approval by default. Turn approval off globally or per tool when you want unattended execution.
+
+## Usage
+
+Complete [AI setup](/docs/ai#setup) and [configure Slack](/adapters/official/slack). This example uses the [in-memory state adapter](/adapters/official/memory), narrows the toolset with `include`, confines calls to one channel with `scope`, and disables approval so the script can run unattended. Replace `slack:C0123ABC` with your test channel ID before running it.
+
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
+```typescript title="lib/agent.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { generateText, stepCountIs } from "ai";
+import { Chat } from "chat";
+import { createChatTools } from "chat/ai";
+
+const bot = new Chat({
+  userName: "mybot",
+  adapters: { slack: createSlackAdapter() },
+  state: createMemoryState(),
+});
+
+const result = await generateText({
+  model: "openai/gpt-6-astra",
+  stopWhen: stepCountIs(3),
+  tools: createChatTools({
+    chat: bot,
+    include: ["postChannelMessage", "addReaction"],
+    scope: "slack:C0123ABC",
+    requireApproval: false,
+  }),
+  prompt:
+    "Post a friendly hello in slack:C0123ABC and react to it with a thumbs up.",
+});
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript title="lib/agent.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { chat } from "@tanstack/ai";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+import { Chat } from "chat";
+import { createTanStackTools } from "chat/ai/tanstack";
+
+const bot = new Chat({
+  userName: "mybot",
+  adapters: { slack: createSlackAdapter() },
+  state: createMemoryState(),
+});
+
+const result = await chat({
+  threadId: crypto.randomUUID(),
+  adapter: vercelGatewayText("openai/gpt-6-astra"),
+  stream: false,
+  tools: createTanStackTools({
+    chat: bot,
+    include: ["postChannelMessage", "addReaction"],
+    scope: "slack:C0123ABC",
+    requireApproval: false,
+  }),
+  messages: [
+    {
+      role: "user",
+      content:
+        "Post a friendly hello in slack:C0123ABC and react to it with a thumbs up.",
+    },
+  ],
+});
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+Each tool resolves the target adapter from the ID prefix (`slack:...`, `discord:...`, `gchat:...`), so one agent can operate across every platform registered on `bot`. To pass earlier thread messages as context, [convert thread history](/docs/ai/messages#usage).
+
+`createChatTools` returns an object keyed by tool name for AI SDK's `tools` option. `createTanStackTools` returns a `TanStackTool[]` array for `chat({ tools })` and requires Zod 4.2 or newer. See [TanStack AI](/docs/ai/tanstack-ai) for all framework differences.
+
+## Presets
+
+Pass `preset` to limit which tools the agent receives. Both `createChatTools` and `createTanStackTools` accept the same presets and compose arrays into their union. Omitting `preset` includes every tool, the same as `"moderator"`.
+
+```typescript
+// Read-only: fetch messages, threads, channel info, users
+createChatTools({ chat: bot, preset: "reader" });
+
+// Basic posting: core reads plus posting, DMs, reactions, and typing
+createChatTools({ chat: bot, preset: "messenger" });
+
+// Full management: all 18 tools including edit, delete, and subscriptions
+createChatTools({ chat: bot, preset: "moderator" });
+
+// Combine presets
+createChatTools({ chat: bot, preset: ["reader", "messenger"] });
+```
+
+| Preset | Tools included |
+|---|---|
+| `reader` | `fetchMessages`, `fetchChannelMessages`, `fetchThread`, `listThreads`, `getThreadParticipants`, `isThreadSubscribed`, `getChannelInfo`, `getUser` |
+| `messenger` | `fetchMessages`, `fetchThread`, `getChannelInfo`, `getUser`, `startTyping`, `postMessage`, `postChannelMessage`, `sendDirectMessage`, `addReaction`, `removeReaction` |
+| `moderator` | All 8 read tools, `startTyping`, and all 9 write tools (`postMessage`, `postChannelMessage`, `sendDirectMessage`, `editMessage`, `deleteMessage`, `addReaction`, `removeReaction`, `subscribeThread`, `unsubscribeThread`) |
+
+### Preview a tool selection
+
+Call `listChatTools` from `chat/ai` or `chat/ai/tanstack` to inspect which tools a combination of `preset`, `include`, and `exclude` selects without creating a `Chat` instance. Omit the options object to list all 18 tools.
+
+```typescript
+import { listChatTools } from "chat/ai";
+
+const tools = listChatTools({
+  preset: "reader",
+  include: ["isThreadSubscribed", "getUser"],
+});
+// [
+//   { name: "isThreadSubscribed", needsApprovalByDefault: false },
+//   { name: "getUser", needsApprovalByDefault: true },
+// ]
+```
+
+Results follow the factories' canonical tool order. `needsApprovalByDefault` reports the built-in policy before you apply `requireApproval` or `overrides`. It does not check your bot's platform permissions.
+
+## Limiting what the agent can reach
+
+Tools execute with your bot's platform credentials and accept thread or channel IDs chosen by the model. Because a bot often belongs to channels an end user cannot view, an agent handling untrusted input can be steered into reading private conversations or posting into unrelated channels.
+
+Pass `scope` with the conversation the agent is handling. Calls targeting a conversation outside that scope are rejected before the platform API is called. This applies to the 16 tools that target a thread or channel. `getUser` and `sendDirectMessage` target user IDs instead and rely on approval gating.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { generateText } from "ai";
+import { createChatTools } from "chat/ai";
+
+bot.onNewMention(async (thread, message) => {
+  const tools = createChatTools({
+    chat: bot,
+    preset: "reader",
+    scope: thread,
+  });
+
+  const result = await generateText({
+    model: "openai/gpt-6-astra",
+    tools,
+    abortSignal: thread.signal,
+    prompt: message.text,
+  });
+  await thread.post(result.text);
+});
+```
+
+`scope` accepts a `Thread`, a `Channel`, or a raw ID string. By default, scoping is channel-level: any call resolving to the same channel as the scoped conversation is allowed. Passing an empty string or `{ id: "" }` throws immediately when the factory runs.
+
+When you omit `scope` inside a message handler that has a conversation, Chat SDK reads the active conversation at call time so the common case needs no extra option:
+
+```typescript
+// Inside bot.onNewMention or another conversation handler:
+const tools = createChatTools({ chat: bot, preset: "reader" });
+```
+
+Pass `scope` explicitly whenever tools run outside a conversation handler, including background jobs, cron scripts, and workflow steps that resume an approval after the original webhook request has ended. Without an explicit `scope`, a resumed tool call runs outside any handler and loses its inherited scope.
+
+<Callout type="warn">
+  Inside a handler with no conversation, such as an App Home action, an options-load handler, or a modal opened outside a thread or channel, calls without `scope` are rejected before touching the platform. Outside any handler, calls without `scope` run workspace-wide and log a warning. Pass `scope` explicitly in both cases, and use `scope: false` only when workspace-wide access is intended.
+</Callout>
+
+A modal keeps its conversation context while open, clears it when closed, and expires it after 24 hours. On Slack, a pushed modal view shares context with the view beneath it, so closing or submitting the pushed view clears context for both.
+
+### What `scope` does not do
+
+`scope` confines calls using your bot's credentials, not a per-user permission check. Chat SDK does not query platform membership APIs to confirm that the requesting user can access every thread in the scoped channel.
+
+Within the scope you grant:
+
+- A thread scope still allows reading the parent channel and sibling threads, matching Slack's channel-membership model where anyone in a thread can see the surrounding channel.
+- A channel scope allows any thread in that channel, including independently permissioned threads on Discord or GitHub that the end user may not have access to.
+- `getUser` and `sendDirectMessage` are outside `scope` because they accept user IDs rather than conversation IDs. Keep approval enabled on both tools when handling untrusted input.
+
+### Tightening to a single thread
+
+Set `strictScope: true` to confine a thread scope to that exact thread, rejecting sibling threads and the parent channel. Enable it when the agent handles untrusted input on platforms with per-thread ACLs such as Discord or GitHub, where a channel represents an entire repository or parent container.
+
+```typescript
+const tools = createChatTools({
+  chat: bot,
+  preset: "reader",
+  scope: thread,
+  strictScope: true, // Rejects sibling threads and the parent channel
+});
+```
+
+`strictScope` has no effect on a channel scope. A channel scope continues to allow the channel itself and any thread inside it.
+
+## Approval control
+
+All 9 write tools and `getUser` default to `needsApproval: true`. The other 7 read tools and `startTyping` do not require approval. `getUser` is approval-gated because it accepts arbitrary user IDs and can look up profiles outside the current conversation.
+
+```typescript
+// Default: all write tools and getUser require approval
+createChatTools({ chat: bot });
+
+// Disable approval on every tool
+createChatTools({ chat: bot, requireApproval: false });
+
+// Per-tool policy: unspecified approval-gated tools stay true
+createChatTools({
+  chat: bot,
+  requireApproval: {
+    deleteMessage: true,
+    editMessage: true,
+    getUser: true,
+    sendDirectMessage: false,
+    postMessage: false,
+    addReaction: false,
+  },
+});
+```
+
+To collect approval inside the chat thread and resume the model after a reviewer clicks Approve or Deny, [post an approval card with Workflow SDK](/docs/approvals#approving-ai-tool-calls).
+
+<Callout>
+  With AI SDK, `createChatTools` marks a tool with `needsApproval: true` and your application confirms the call before execution. If you round-trip approvals through an untrusted client with `experimental_toolApprovalSecret`, use an `ai` release that includes the injective-payload signing fix ([vercel/ai#17493](https://github.com/vercel/ai/pull/17493)).
+</Callout>
+
+<Callout type="warn">
+  With TanStack AI, `needsApproval: true` pauses `chat()` with a `tool-approval` interrupt. Posting the stream directly to a thread does not collect that decision, so the run stops without executing the tool. See [TanStack AI tool approvals](/docs/ai/tanstack-ai#approval) and [Approving AI tool calls](/docs/approvals#approving-ai-tool-calls).
+</Callout>
+
+## Cherry-picking tools
+
+Use `include` to narrow the selected presets to specific tool names, and `exclude` to remove named tools. Both `createChatTools` and `createTanStackTools` combine `preset` first, intersect with `include`, and apply `exclude` last so `exclude` always wins.
+
+```typescript
+const tools = createChatTools({
+  chat: bot,
+  preset: "messenger",
+  exclude: ["sendDirectMessage"],
+});
+```
+
+`include` can only narrow the combined presets: passing `preset: "reader"` with `include: ["postMessage"]` returns an empty toolset, and `include: []` returns no tools.
+
+### Standalone AI SDK factories
+
+`chat/ai` also exports each tool as a standalone factory so you can assemble an AI SDK tool map directly (`chat/ai/tanstack` exposes tools only through `createTanStackTools`):
+
+```typescript title="lib/bot.ts" lineNumbers
+import { generateText } from "ai";
+import { addReaction, fetchMessages, postMessage } from "chat/ai";
+
+bot.onNewMention(async (thread, message) => {
+  const result = await generateText({
+    model: "openai/gpt-6-astra",
+    tools: {
+      fetchMessages: fetchMessages(bot),
+      postMessage: postMessage(bot, { needsApproval: false }),
+      addReaction: addReaction(bot, { needsApproval: false }),
+    },
+    abortSignal: thread.signal,
+    prompt: message.text,
+  });
+  await thread.post(result.text);
+});
+```
+
+Standalone factories follow the same conversation-scoping rules as `createChatTools`, with three signature forms:
+
+- **Conversation read factories and `startTyping`** accept `(chat, options?: ToolScopeOptions)`: `fetchMessages`, `fetchChannelMessages`, `fetchThread`, `listThreads`, `getThreadParticipants`, `isThreadSubscribed`, `getChannelInfo`, and `startTyping`.
+- **Conversation write factories** accept `(chat, options?: ToolOptions)` with `needsApproval` defaulting to `true`: `postMessage`, `postChannelMessage`, `editMessage`, `deleteMessage`, `addReaction`, `removeReaction`, `subscribeThread`, and `unsubscribeThread`.
+- **User-targeted factories:** `getUser(chat, needsApproval = true)` takes a positional boolean rather than an options object. `sendDirectMessage(chat, options?: ToolOptions)` accepts `needsApproval` and ignores scope options.
+
+Pass `scope` explicitly when calling standalone factories in background jobs:
+
+```typescript title="lib/jobs/digest.ts" lineNumbers
+import { fetchChannelMessages, postChannelMessage } from "chat/ai";
+
+const tools = {
+  fetchChannelMessages: fetchChannelMessages(bot, { scope: "slack:C123" }),
+  postChannelMessage: postChannelMessage(bot, {
+    scope: "slack:C123",
+    needsApproval: false,
+  }),
+};
+```
+
+Passing a guard function directly as the second argument to a read factory, or via `guard` on `ToolOptions`, still works for backwards compatibility and is deprecated in favor of `scope`.
+
+## Tool overrides
+
+Pass `overrides` keyed by tool name to customize tool metadata or hooks without changing the underlying implementation. Core fields (`execute`, `inputSchema`, `outputSchema`, plus `type`, `id`, `args`, `supportsDeferredResults` in AI SDK and `name` in TanStack AI) are protected and ignored if supplied.
+
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
+```typescript
+createChatTools({
+  chat: bot,
+  overrides: {
+    postMessage: {
+      description: "Reply in the active customer support thread.",
+      needsApproval: false,
+    },
+    deleteMessage: { needsApproval: true },
+  },
+});
+```
+
+Allowed `ToolOverrides` keys: `description`, `title`, `strict`, `inputExamples`, `metadata`, `needsApproval` (`boolean` or function), `providerOptions`, `onInputStart`, `onInputDelta`, `onInputAvailable`, and `toModelOutput`.
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript
+createTanStackTools({
+  chat: bot,
+  overrides: {
+    postMessage: {
+      description: "Reply in the active customer support thread.",
+      needsApproval: false,
+    },
+    deleteMessage: { needsApproval: true, lazy: true },
+  },
+});
+```
+
+Allowed `TanStackToolOverrides` keys: `description`, `needsApproval` (`boolean`), `metadata`, and `lazy`.
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+## Available tools
+
+Thread and channel IDs use the full Chat SDK format: `slack:C123ABC:1234567890.123456` for a thread and `slack:C123ABC` for a channel. User IDs are platform-native, such as `U123456` on Slack or `users/123` on Google Chat.
+
+### Reading
+
+| Tool | Description | Default approval |
+|---|---|---|
+| `fetchMessages` | Fetch paginated messages from a thread (`limit` 1 to 100, default `20`; `direction` defaults to `"backward"`). | None |
+| `fetchChannelMessages` | Fetch top-level messages in a channel, excluding thread replies (`limit` 1 to 100, default `20`; `direction` defaults to `"backward"`). | None |
+| `fetchThread` | Fetch thread metadata (channel ID, visibility, DM status). | None |
+| `listThreads` | List recent threads in a channel with their root message (`limit` 1 to 100, default `20`). | None |
+| `getThreadParticipants` | Return unique non-bot participants in a thread. | None |
+| `isThreadSubscribed` | Check whether the bot follows a thread. Takes `{ threadId }` and returns `{ threadId, subscribed }`. | None |
+| `getChannelInfo` | Fetch channel metadata (name, member count, visibility). | None |
+| `getUser` | Look up a user profile by platform-native ID. | Required |
+
+### Writing and indicators
+
+| Tool | Description | Default approval |
+|---|---|---|
+| `postMessage` | Post a reply in an existing thread. | Required |
+| `postChannelMessage` | Post a top-level message in a channel. | Required |
+| `sendDirectMessage` | Open a DM with a user and post a message. | Required |
+| `editMessage` | Edit a message previously posted by the bot. | Required |
+| `deleteMessage` | Delete a message previously posted by the bot. | Required |
+| `addReaction` | Add an emoji reaction to a message. | Required |
+| `removeReaction` | Remove a previously added emoji reaction. | Required |
+| `subscribeThread` | Subscribe the bot to future messages in a thread. | Required |
+| `unsubscribeThread` | Unsubscribe the bot from non-mention messages in a thread. | Required |
+| `startTyping` | Show a typing indicator in a scoped thread. | None |
+
+`postMessage`, `postChannelMessage`, `sendDirectMessage`, and `editMessage` accept a plain string, `{ markdown: string }`, or `{ raw: string }`. Object inputs are sent with `aiGenerated: true` so adapters with native AI labels, such as Microsoft Teams, display the label. Plain strings are sent unlabeled, so calling `editMessage` with a plain string removes an existing label.
+
+## API
+
+Both `createChatTools(options)` (returning `ChatTools`) and `createTanStackTools(options)` (returning `TanStackTool[]`) accept the same core options, differing only in the shape of `overrides`. See [AI SDK tool types](/docs/ai/types#tools) and [TanStack AI tool types](/docs/ai/types#tanstacktool-tanstacktooloverrides-and-tanstackchattoolsoptions) for every exported TypeScript definition.
+
+<TypeTable
+  type={{
+    chat: {
+      type: "ChatBinding",
+      required: true,
+      description: "Required. The Chat instance that tools dispatch platform operations against.",
+    },
+    preset: {
+      type: "ChatToolPreset | ChatToolPreset[]",
+      default: '"moderator"',
+      description: 'Defaults to all 18 tools ("moderator"). Pass "reader", "messenger", "moderator", or an array to combine presets.',
+    },
+    include: {
+      type: "readonly ChatToolName[]",
+      description: "Keep only the named tools from the combined presets, once each. Passing [] returns no tools.",
+    },
+    exclude: {
+      type: "readonly ChatToolName[]",
+      description: "Remove the named tools after presets and include are applied, even if a tool also appears in include.",
+    },
+    requireApproval: {
+      type: "ApprovalConfig",
+      default: "true",
+      description: "Defaults to true. Set false to disable approvals, or pass per-tool booleans for write tools and getUser (omitted keys default to true).",
+    },
+    scope: {
+      type: "ReadScope | false",
+      description: "Conversation to confine thread and channel tools to (a Thread, Channel, or raw ID). Defaults to the active handler conversation. Pass false only for intentional workspace-wide access.",
+    },
+    strictScope: {
+      type: "boolean",
+      default: "false",
+      description: "Defaults to false. Set true to restrict a thread scope to that exact thread, rejecting sibling threads and the parent channel. Channel scopes are unaffected.",
+    },
+    overrides: {
+      type: "Partial<Record<ChatToolName, ToolOverrides>> | Partial<Record<ChatToolName, TanStackToolOverrides>>",
+      description: "Per-tool overrides for allowed metadata and hook fields. Pass ToolOverrides to createChatTools or TanStackToolOverrides to createTanStackTools. Core execution and schema fields are protected.",
+    },
+  }}
+/>
+
+`listChatTools(options?: ListChatToolsOptions): ChatToolInfo[]` is exported from both `chat/ai` and `chat/ai/tanstack` and accepts `preset`, `include`, and `exclude`.
