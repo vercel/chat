@@ -15,7 +15,8 @@ import {
   text,
 } from "chat";
 
-const URL_PATTERN = /https?:\/\/[^\s<>"')\]]+/g;
+// Trailing sentence punctuation is not part of the URL.
+const URL_PATTERN = /https?:\/\/[^\s<>"')\]]*[^\s<>"')\].,;:!?]/g;
 // Inline nodes that render text. html is left out: parsed markdown only puts
 // it in a container as a block.
 const INLINE_NODE_TYPES = new Set([

@@ -201,13 +201,16 @@ function childToFallbackText(
         .filter(Boolean)
         .join("\n");
     case "table":
-      return tableElementToAscii(child.headers, child.rows);
+      return tableElementToAscii(
+        child.headers.map(convertText),
+        child.rows.map((row) => row.map(convertText))
+      );
     case "divider":
       return "---";
     case "text_input":
       return convertText(child.label);
     default:
-      return coreCardChildToFallbackText(child);
+      return convertText(coreCardChildToFallbackText(child) ?? "");
   }
 }
 
@@ -222,6 +225,8 @@ export function escapeTableCell(value: string): string {
     .replace(/\r\n|[\r\n]/g, " ");
 }
 
+const GFM_ALIGNMENT = { left: ":---", center: ":---:", right: "---:" } as const;
+
 /**
  * Render a TableElement as a GFM markdown table with properly escaped cells.
  * Shared by adapters that support native GFM table rendering (GitHub, Linear, Discord).
@@ -230,7 +235,11 @@ export function renderGfmTable(table: TableElement): string[] {
   const headers = table.headers.map(escapeTableCell);
   const lines: string[] = [];
   lines.push(`| ${headers.join(" | ")} |`);
-  lines.push(`| ${headers.map(() => "---").join(" | ")} |`);
+  const separators = headers.map((_, index) => {
+    const align = table.align?.[index];
+    return align ? GFM_ALIGNMENT[align] : "---";
+  });
+  lines.push(`| ${separators.join(" | ")} |`);
   for (const row of table.rows) {
     const cells = row.map(escapeTableCell);
     lines.push(`| ${cells.join(" | ")} |`);

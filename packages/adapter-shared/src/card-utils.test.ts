@@ -6,6 +6,7 @@ import {
   Button,
   Card,
   CardText,
+  Chart,
   Divider,
   Field,
   Fields,
@@ -148,6 +149,34 @@ describe("cardToFallbackText", () => {
     });
     expect(cardToFallbackText(card, { platform: "slack" })).toBe(
       ":memo: Notes"
+    );
+  });
+
+  it("converts emoji in table headers and cells before aligning columns", () => {
+    const card = Card({
+      children: [
+        Table({
+          headers: ["{{emoji:fire}} Job", "State"],
+          rows: [["build", "{{emoji:wave}} ok"]],
+        }),
+      ],
+    });
+    expect(cardToFallbackText(card, { platform: "slack" })).toBe(
+      ":fire: Job | State\n-----------|----------\nbuild      | :wave: ok"
+    );
+  });
+
+  it("converts emoji in chart text", () => {
+    const card = Card({
+      children: [
+        Chart({
+          title: "{{emoji:fire}} Builds",
+          chart: { type: "pie", segments: [{ label: "ok", value: 1 }] },
+        }),
+      ],
+    });
+    expect(cardToFallbackText(card, { platform: "slack" })).toBe(
+      ":fire: Builds\nLabel | Value\n------|------\nok    | 1"
     );
   });
 
@@ -334,6 +363,19 @@ describe("renderGfmTable", () => {
       "| --- | --- |",
       "| Alice | 30 |",
       "| Bob | 25 |",
+    ]);
+  });
+
+  it("writes column alignment and leaves unspecified columns at the default", () => {
+    const table = Table({
+      headers: ["Name", "State", "Time", "Notes"],
+      rows: [["api", "ok", "12", "none"]],
+      align: ["left", "center", "right"],
+    });
+    expect(renderGfmTable(table)).toEqual([
+      "| Name | State | Time | Notes |",
+      "| :--- | :---: | ---: | --- |",
+      "| api | ok | 12 | none |",
     ]);
   });
 
