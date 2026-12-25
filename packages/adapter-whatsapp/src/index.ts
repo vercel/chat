@@ -713,8 +713,8 @@ export class WhatsAppAdapter
       userWaId: user.userId,
     });
 
-    const rawEmoji = inbound.reaction.emoji;
-    // Empty emoji means reaction was removed
+    // Meta omits the emoji field when a reaction is removed.
+    const rawEmoji = inbound.reaction.emoji ?? "";
     const added = rawEmoji !== "";
     const emojiValue = added ? getEmoji(rawEmoji) : getEmoji("");
 

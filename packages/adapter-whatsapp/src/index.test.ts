@@ -1097,6 +1097,20 @@ describe("handleWebhook - POST message processing", () => {
     );
   });
 
+  it("routes a reaction removal (no emoji field) as added: false", async () => {
+    const adapter = createTestAdapter();
+    await adapter.initialize(mockChat);
+    await adapter.handleWebhook(webhook(events.reactionRemoved));
+    expect(mockChat.processReaction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        added: false,
+        rawEmoji: "",
+        messageId: "wamid.original",
+      }),
+      undefined
+    );
+  });
+
   it("uses a plain button ID as the action and value", async () => {
     const adapter = createTestAdapter();
     await adapter.initialize(mockChat);

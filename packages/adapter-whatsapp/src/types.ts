@@ -242,9 +242,9 @@ export interface WhatsAppInboundMessage {
     name?: string;
     url?: string;
   };
-  /** Reaction to a message */
+  /** Reaction to a message; `emoji` is omitted when the reaction is removed */
   reaction?: {
-    emoji: string;
+    emoji?: string;
     message_id: string;
   };
   /** Sticker message content */
