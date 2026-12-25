@@ -86,9 +86,18 @@ The examples across these docs route model calls through [Vercel AI Gateway](htt
 | [Message conversion](/docs/ai/messages) | `toAiMessages` and `toTanStackMessages` to convert Chat SDK [`Message[]`](/docs/api/message) into model history with role mapping, chronological sorting, link fencing, attachments, and custom transforms. |
 | [Decision filters](/docs/ai/decision-filters) | `decide` and its presets (`shouldRespond`, `shouldSubscribe`, `shouldUnsubscribe`) to choose when a bot replies, follows a thread, or stops listening. |
 | [TanStack AI](/docs/ai/tanstack-ai) | Framework differences between `chat/ai` and `chat/ai/tanstack`, `AbortController` bridging, tool-approval interrupts, and browser chat setup. |
+| [Types](/docs/ai/types) | Complete TypeScript reference for every type exported from `chat/ai` and `chat/ai/tanstack`. |
+
+### Guides
+
+| Guide | What you'll build |
+|---|---|
+| [Tool progress](/docs/ai/tool-progress) | Map AI SDK or TanStack AI tool events into `task_update` chunks with `StreamingPlan` for live step cards on Slack, Linear, and Web. |
+| [Ambient assistant](/docs/ai/ambient-assistant) | Combine `decide` filters, `burst` message batching, and scoped reader tools so a bot joins ongoing threads, skips side chatter, and unsubscribes when finished. |
+| [Durable agent](/docs/ai/durable-agent) | Hand off multi-step agent runs from a webhook into Workflow SDK with serialized `Thread` handles and live status updates. |
+| [MCP and Vercel Connect](/docs/ai/mcp-and-connect) | Authenticate Slack and an external MCP server with Vercel Connect, combine MCP tools with scoped Chat SDK tools, and handle per-user OAuth consent. |
 | [Generative UI](/docs/ai/generative-ui) | Stream a table or chart card into Slack at runtime with `@json-render/chat`. |
 | [Vercel Sandbox](/docs/ai/sandbox) | Keep an uploaded CSV in a persistent sandbox per thread and run model-generated Python in a disposable fork. |
-| [Types](/docs/ai/types) | Complete TypeScript reference for every type exported from `chat/ai` and `chat/ai/tanstack`. |
 
 ## Typical flow
 

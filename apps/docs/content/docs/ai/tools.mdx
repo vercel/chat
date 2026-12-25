@@ -231,7 +231,7 @@ createChatTools({
 });
 ```
 
-To collect approval inside the chat thread and resume the model after a reviewer clicks Approve or Deny, [post an approval card with Workflow SDK](/docs/approvals#approving-ai-tool-calls).
+To collect approval inside the chat thread and resume the model after a reviewer clicks **Approve** or **Deny**, [post an approval card with Workflow SDK](/docs/approvals#approving-ai-tool-calls).
 
 <Callout>
   With AI SDK, `createChatTools` marks a tool with `needsApproval: true` and your application confirms the call before execution. If you round-trip approvals through an untrusted client with `experimental_toolApprovalSecret`, use an `ai` release that includes the injective-payload signing fix ([vercel/ai#17493](https://github.com/vercel/ai/pull/17493)).
