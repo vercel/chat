@@ -166,6 +166,9 @@ export const CLI_SCAFFOLD_SPEC = {
   instagram: {
     invocation: { kind: "zero-arg" },
   },
+  jira: {
+    invocation: { kind: "zero-arg" },
+  },
   kapso: {
     invocation: {
       kind: "object",

@@ -1,0 +1,175 @@
+---
+title: Jira
+description: Answer mentions in Jira Cloud issue comments and follow replies. Each issue is a thread, and each project is a channel.
+packageName: "@atlassian/jira-chat-sdk-adapter"
+slug: jira
+type: platform
+tagline: Respond to mentions in Jira Cloud and post Markdown or cards as issue comments.
+community: true
+vendorOfficial: true
+author: Atlassian
+mdxBody: true
+---
+
+## Create a new bot
+
+Use [`create-chat-sdk`](/docs/create-chat-sdk) to create a Next.js bot with Jira and in-memory state:
+
+<CreateChatSdk adapters="jira memory" />
+
+For an existing app, start at [Install](#install).
+
+## Install
+
+<PackageInstall package="@atlassian/jira-chat-sdk-adapter chat @chat-adapter/shared @chat-adapter/state-memory" />
+
+## Quick start
+
+The adapter requires Node.js 20 or later, ES modules, and version 4.17 or later of both `chat` and `@chat-adapter/shared`. When someone mentions the bot in an issue comment, it subscribes to the thread and posts a reply.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { createJiraAdapter, createJiraChatLogger } from "@atlassian/jira-chat-sdk-adapter";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { Chat } from "chat";
+
+export const bot = new Chat({
+  userName: "jira-bot",
+  logger: createJiraChatLogger(),
+  adapters: { jira: createJiraAdapter() },
+  state: createMemoryState(),
+});
+
+bot.onNewMention(async (thread, message) => {
+  await thread.subscribe();
+  await thread.post(`Thanks ${thread.mentionUser(message.author.userId)}, I'm on it.`);
+});
+
+bot.onSubscribedMessage(async (thread, message) => {
+  await thread.post({ raw: `You said: ${message.text}` });
+});
+```
+
+Use `raw` when quoting comment text so it can't trigger new Jira mentions. `createJiraChatLogger()` filters comment text and author IDs from the SDK's structured logs.
+
+In production, use a persistent state adapter such as [Redis](/adapters/official/redis) so subscriptions and records of handled mentions survive restarts.
+
+In your Next.js webhook route, pass `waitUntil` so the bot can finish posting its reply after Jira receives the HTTP response:
+
+```typescript title="app/api/webhooks/jira/route.ts" lineNumbers
+import { after } from "next/server";
+import { bot } from "@/lib/bot";
+
+export async function POST(request: Request): Promise<Response> {
+  return bot.webhooks.jira(request, {
+    waitUntil: (task) => after(() => task),
+  });
+}
+```
+
+## Platform setup
+
+1. Create a dedicated bot account, preferably an [Atlassian service account](https://support.atlassian.com/user-management/docs/understand-service-accounts/). Grant **Browse projects** and **Add comments** in each project it serves. The adapter refuses to start if the account has **Administer Jira** or **Administer projects**.
+2. Create an API token with [the required scopes](https://github.com/atlassian/jira-chat-sdk-adapter#api-token-scopes). Set `JIRA_SITE`, `JIRA_EMAIL`, and `JIRA_API_TOKEN` in your app's environment.
+3. Choose a secret, set `JIRA_WEBHOOK_SECRET`, and deploy your bot. Ask a Jira admin to open **Settings** → **System** → **Webhooks** and create a webhook with the same secret and your deployed `/api/webhooks/jira` URL.
+4. Select **Comment created**. To handle mentions added by editing a comment, also select **Comment updated**.
+5. From a different account, mention the bot in an issue comment. You should see a reply on the same issue.
+
+## Configuration
+
+`createJiraAdapter()` reads the [environment variables](#environment-variables) below. Pass options to override them. The adapter resolves `email` and `apiToken` once per operation and `webhookSecret` once per incoming request.
+
+<TypeTable
+  type={{
+    site: {
+      type: "string",
+      description: "Jira site subdomain, hostname, URL, or Atlassian API gateway URL.",
+    },
+    cloudId: {
+      type: "string",
+      description: "Jira Cloud site ID. Skips the site lookup at startup.",
+    },
+    apiBaseUrl: {
+      type: "string",
+      description: "Overrides the API endpoint. The adapter appends /rest/api/3.",
+    },
+    email: {
+      type: "string | (() => string | Promise<string>)",
+      description: "Email address of the bot account.",
+    },
+    apiToken: {
+      type: "string | (() => string | Promise<string>)",
+      description: "API token for the bot account.",
+    },
+    webhookSecret: {
+      type: "string | (() => string | Promise<string>)",
+      description: "Secret used to verify Jira webhook signatures.",
+    },
+    botName: {
+      type: "string",
+      description: "Name the SDK matches in text mentions. Defaults to the account's display name.",
+    },
+    botAccountId: {
+      type: "string",
+      description: "If set, the token must belong to this Atlassian account.",
+    },
+    processEdits: {
+      type: "boolean",
+      default: "true",
+      description: "Handle a mention added by editing a comment.",
+    },
+    streaming: {
+      type: "boolean",
+      default: "false",
+      description: "Edit the reply as text arrives instead of posting one complete comment.",
+    },
+    logger: {
+      type: "Logger",
+      description: "Logger for adapter diagnostics. Defaults to the Chat instance's logger after initialization.",
+    },
+  }}
+/>
+
+### Environment variables
+
+If you call `createJiraAdapter()` without options, set the following variables:
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `JIRA_SITE` | Unless you set `JIRA_CLOUD_ID` or `JIRA_API_BASE_URL` | Jira site, such as `example.atlassian.net` |
+| `JIRA_EMAIL` | Yes | Bot account email |
+| `JIRA_API_TOKEN` | Yes | Bot account API token |
+| `JIRA_WEBHOOK_SECRET` | Yes | Secret from the Jira webhook |
+| `JIRA_CLOUD_ID` | No | Site ID for the Atlassian API gateway |
+| `JIRA_API_BASE_URL` | No | Custom API base URL without `/rest/api/3` |
+| `JIRA_BOT_NAME` | No | Bot name for text mentions. Falls back to `BOT_USERNAME`, then the account's display name |
+| `JIRA_BOT_ACCOUNT_ID` | No | Expected account ID for the bot |
+| `JIRA_STREAMING` | No | Set to `true` or `1` to stream replies through comment edits |
+
+## Webhooks
+
+The adapter verifies each webhook signature and reads the comment again with the bot's credentials before dispatching it. It ignores the bot's own comments and deleted comments. An edit that adds a mention counts as a new message, not a message update. The adapter tracks handled mentions for 30 days to avoid answering the same comment twice.
+
+## Restricted comments
+
+Reply through the `thread` your handler receives. It preserves the triggering comment's group or project role for replies, history, and subscriptions. Rebuilding a thread ID from the issue key would post the reply without those restrictions.
+
+## Cards
+
+The adapter converts Markdown and cards to Atlassian Document Format (ADF). It renders tables and fields in the comment, converts images and link buttons to links, and omits interactive buttons and select menus.
+
+## Streaming
+
+By default, the adapter collects a streamed response and posts one comment. For incremental updates, set `streaming: true` and grant **Edit own comments** in each project. Readers may need to refresh the issue to see the edits.
+
+## Thread IDs
+
+A project maps to a channel such as `jira:PROJ`. An unrestricted issue thread uses `jira:{issueKey}`, for example `jira:PROJ-42`. Each restricted audience has a separate thread on the same issue.
+
+## Feature support
+
+<FeatureSupport />
+
+## Resources
+
+- [Atlassian's Jira adapter announcement](https://www.atlassian.com/blog/jira/chat-sdk-adapter)
+- [Adapter source and setup guide](https://github.com/atlassian/jira-chat-sdk-adapter)
