@@ -822,6 +822,12 @@ importers:
       '@types/node':
         specifier: ^25.3.2
         version: 25.3.2
+      prebuilt-tdlib:
+        specifier: 0.1008072.0
+        version: 0.1008072.0
+      tdl:
+        specifier: 8.1.0
+        version: 8.1.0
       tsup:
         specifier: ^8.3.5
         version: 8.5.1(@swc/core@1.15.3(@swc/helpers@0.5.23))(jiti@2.7.0)(postcss@8.5.35)(tsx@4.22.3)(typescript@5.9.3)(yaml@2.9.0)
@@ -4261,6 +4267,48 @@ packages:
 
   '@poppinss/exception@1.2.3':
     resolution: {integrity: sha512-dCED+QRChTVatE9ibtoaxc+WkdzOSjYTKi/+uacHWIsfodVfpsueo3+DKpgU5Px8qXjgmXkSvhXvSCz3fnP9lw==}
+
+  '@prebuilt-tdlib/darwin-arm64@0.1008072.0':
+    resolution: {integrity: sha512-58ABTo389II7OnFUSDnGpu86nXKhH+c6uTYDS0aX2mrBGgO450UfZRuoZwi22qmxle4T8/KqY2LiT7Axjd4HUg==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@prebuilt-tdlib/darwin-x64@0.1008072.0':
+    resolution: {integrity: sha512-722sdEMIzpvuDaqmVTfm5lTSwzC5g/V3hvtmuG++pidcn8C6FGt0xDIbIN9l141wINLoAbGiNigQkSp4ysSwfA==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@prebuilt-tdlib/linux-arm64-glibc@0.1008072.0':
+    resolution: {integrity: sha512-JPioZZbhFMpun7VrSaLJWneDaKcguIT7t9CSqDK0702D7Wy78qFl/zbYAeuMwFbLVhRP55s4r5rckCpSVfKltw==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@prebuilt-tdlib/linux-arm64-musl@0.1008072.0':
+    resolution: {integrity: sha512-jWkv2+lsYH72MTi5rmR2RQ3ioRenosxAoc8jmUQkkS1vHCP/y5wvN62MR3CxQuTvXACeq+KXP63//0TBA91FKA==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@prebuilt-tdlib/linux-x64-glibc@0.1008072.0':
+    resolution: {integrity: sha512-hsbFa5ASedbfhtXHEBMgfavvUEJUlQ3wLq7gZYMAc3lb1W4VTCowb3NaEBJnLOZt20m1SHtAHZKxDdiwRm6u3Q==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@prebuilt-tdlib/linux-x64-musl@0.1008072.0':
+    resolution: {integrity: sha512-msH0uZDR0Aysp+noLO/6ETUYnyGVJ+TuRuktv1OEOp/igszvULbuVY2XeN1SDMmQkbAQNaTmmrPnABKt0W70Eg==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@prebuilt-tdlib/types@0.1008072.0':
+    resolution: {integrity: sha512-d1wVO9VF3CtiDCW7Fwa8xfDrTaGjZPOcDQeZ1GbSqYNpnt5HfBRoujd875JTh0T9Q+uDp8xcNbcft/O4DbHNgw==}
+
+  '@prebuilt-tdlib/win32-x64@0.1008072.0':
+    resolution: {integrity: sha512-+w/A+4wxkDUb0F6AZbqcV/pcQAdzyC6g1X605jMfr8xXS2AeN2Qz0MqIbzL7ZmRxdP8Vuqu8mOItSasn3SL4tA==}
+    cpu: [x64]
+    os: [win32]
 
   '@radix-ui/number@1.1.1':
     resolution: {integrity: sha512-MkKCwxlXTgz6CFoJx3pCwn07GKp36+aZyu/u2Ln2VrA5DcdyCZkASEDBTd8x5whTQQL5CiYf4prXKLcgQdv29g==}
@@ -12399,6 +12447,9 @@ packages:
     resolution: {integrity: sha512-dM0jVuXJPsDN6DvRpea484tCUaMiXWjuCn++HGTqUWzGDjv5tZkEZldAJ/UMlqRYGFrD/etByo4/xOuC/snX2A==}
     engines: {node: '>=20'}
 
+  prebuilt-tdlib@0.1008072.0:
+    resolution: {integrity: sha512-KEZpJv6YGOxcTQ09uvp4bzSJxPxVtVChSU/cgf41fD8VFtv05g8S8BsX8Df7ktgb0GkxokzJjC6DEZY4j2Ujew==}
+
   prettier@3.9.9:
     resolution: {integrity: sha512-Z/CJHIkdujO/OtN7nXUii0Rf3VT5SRuhjBA82Xvu2XhBUgX3nhP67T0LHceBdQLex7OOFGTox+Q5Yg8Jk2Qivg==}
     engines: {node: '>=14'}
@@ -13308,6 +13359,10 @@ packages:
   tar@7.5.19:
     resolution: {integrity: sha512-4LeEWl96twnS2Q7Bz4MGqgazLqO+hJN63GZxXoIqh1T3VweYD997gbU1ItNsQafqqXTXd5WFyFdReLtwvRBNiw==}
     engines: {node: '>=18'}
+
+  tdl@8.1.0:
+    resolution: {integrity: sha512-idpw60gjJdiJALQg0+6UbxtJTMxVhzZAgCO6QzL81gqBYCkEFjm9zM9HwTTQGeOaAavw4yRHymR68yUUiCoKrA==}
+    engines: {node: '>=16.14.0'}
 
   teex@1.0.1:
     resolution: {integrity: sha512-eYE6iEI62Ni1H8oIa7KlDU6uQBtqr4Eajni3wX7rpfXD8ysFx8z0+dri+KWEPWpBsxXfxu58x/0jvTVT1ekOSg==}
@@ -17184,6 +17239,30 @@ snapshots:
       supports-color: 10.2.2
 
   '@poppinss/exception@1.2.3': {}
+
+  '@prebuilt-tdlib/darwin-arm64@0.1008072.0':
+    optional: true
+
+  '@prebuilt-tdlib/darwin-x64@0.1008072.0':
+    optional: true
+
+  '@prebuilt-tdlib/linux-arm64-glibc@0.1008072.0':
+    optional: true
+
+  '@prebuilt-tdlib/linux-arm64-musl@0.1008072.0':
+    optional: true
+
+  '@prebuilt-tdlib/linux-x64-glibc@0.1008072.0':
+    optional: true
+
+  '@prebuilt-tdlib/linux-x64-musl@0.1008072.0':
+    optional: true
+
+  '@prebuilt-tdlib/types@0.1008072.0':
+    optional: true
+
+  '@prebuilt-tdlib/win32-x64@0.1008072.0':
+    optional: true
 
   '@radix-ui/number@1.1.1': {}
 
@@ -26730,6 +26809,17 @@ snapshots:
 
   powershell-utils@0.1.0: {}
 
+  prebuilt-tdlib@0.1008072.0:
+    optionalDependencies:
+      '@prebuilt-tdlib/darwin-arm64': 0.1008072.0
+      '@prebuilt-tdlib/darwin-x64': 0.1008072.0
+      '@prebuilt-tdlib/linux-arm64-glibc': 0.1008072.0
+      '@prebuilt-tdlib/linux-arm64-musl': 0.1008072.0
+      '@prebuilt-tdlib/linux-x64-glibc': 0.1008072.0
+      '@prebuilt-tdlib/linux-x64-musl': 0.1008072.0
+      '@prebuilt-tdlib/types': 0.1008072.0
+      '@prebuilt-tdlib/win32-x64': 0.1008072.0
+
   prettier@3.9.9: {}
 
   pretty-bytes@7.1.0: {}
@@ -28061,6 +28151,14 @@ snapshots:
       minipass: 7.1.3
       minizlib: 3.1.0
       yallist: 5.0.0
+
+  tdl@8.1.0:
+    dependencies:
+      debug: 4.4.3(supports-color@8.1.1)
+      node-addon-api: 7.1.1
+      node-gyp-build: 4.8.4
+    transitivePeerDependencies:
+      - supports-color
 
   teex@1.0.1:
     dependencies:

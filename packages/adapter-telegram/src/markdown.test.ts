@@ -4,6 +4,7 @@ import {
   renderPostableContract,
 } from "@chat-adapter/tests";
 import { describe, expect, it } from "vitest";
+import { parseTelegramText } from "../test/tdlib";
 import {
   endsWithOrphanBackslash,
   escapeMarkdownV2,
@@ -17,7 +18,7 @@ const TRAILING_TRIPLE_BACKTICK_PATTERN = /```\s*$/;
 const BASH_CODE_BLOCK_PATTERN = /```bash\n([\s\S]*?)\n```/;
 const ESCAPED_ELLIPSIS_PATTERN = /\\\.\\\.\\\.$/;
 
-// All 20 MarkdownV2 special characters per the Telegram Bot API spec.
+// MarkdownV2 reserved characters and the escape character.
 // Each must be escaped with a backslash when appearing in normal text.
 // https://core.telegram.org/bots/api#markdownv2-style
 const MARKDOWNV2_SPECIAL_CHARS = [
@@ -218,9 +219,14 @@ describe("TelegramFormatConverter", () => {
     });
 
     it("keeps a quoted blank line between blockquote paragraphs", () => {
-      expect(
-        converter.fromAst(converter.toAst("> first\n>\n> second\n> third"))
-      ).toBe(">first\n>\n>second\n>third");
+      const output = converter.fromMarkdown("> first\n>\n> second\n> third");
+      expect(output).toBe(">first\n>\n>second\n>third");
+      expect(parseTelegramText(output)).toMatchObject({
+        text: "first\n\nsecond\nthird",
+        entities: [
+          { offset: 0, length: 19, type: { _: "textEntityTypeBlockQuote" } },
+        ],
+      });
     });
 
     it("keeps a quoted blank line between a blockquote paragraph and a list", () => {
@@ -255,6 +261,24 @@ describe("TelegramFormatConverter", () => {
   });
 
   describe("fromAst — nested formatting", () => {
+    it("preserves pairs of reserved characters inside nested entities", () => {
+      for (const first of MARKDOWNV2_SPECIAL_CHARS) {
+        for (const second of MARKDOWNV2_SPECIAL_CHARS) {
+          const output = converter.fromMarkdown(
+            `🚀 **bold *a\\${first}\\${second}z***`
+          );
+          // Entity offsets count UTF-16 units, including both halves of 🚀.
+          expect(parseTelegramText(output), output).toMatchObject({
+            text: `🚀 bold a${first}${second}z`,
+            entities: [
+              { offset: 3, length: 9, type: { _: "textEntityTypeBold" } },
+              { offset: 8, length: 4, type: { _: "textEntityTypeItalic" } },
+            ],
+          });
+        }
+      }
+    });
+
     it("renders bold containing italic", () => {
       // Markdown: **bold _italic_** → MarkdownV2: *bold _italic_*
       const ast = converter.toAst("**bold _italic_**");
@@ -297,7 +321,10 @@ describe("TelegramFormatConverter", () => {
     it("escapes HTML input literally rather than interpreting it", () => {
       // Telegram MarkdownV2 has no HTML support; raw HTML must not crash.
       const output = converter.fromAst(converter.toAst("<b>hi</b>"));
-      expect(output).not.toContain("<b>");
+      expect(parseTelegramText(output)).toMatchObject({
+        text: "<b>hi</b>",
+        entities: [],
+      });
     });
   });
 
@@ -357,26 +384,21 @@ describe("TelegramFormatConverter", () => {
       expect(output).toContain("———");
     });
 
-    it("escapes every in-text MarkdownV2 special character outside code and link URLs", () => {
-      const output = converter.fromAst(converter.toAst(LLM_CORPUS));
-
-      // Strip code blocks and link URLs — inside those, different rules apply.
-      const withoutCodeBlocks = output.replace(/```[\s\S]*?```/g, "");
-      const withoutInlineCode = withoutCodeBlocks.replace(/`[^`]*`/g, "");
-      const withoutLinkUrls = withoutInlineCode.replace(/\]\([^)]*\)/g, "]()");
-
-      // For each special char other than the ones that carry markdown
-      // structure (* _ ~ [ ] ( ) > ` # whose positions we control), any
-      // occurrence in plain text must be preceded by a backslash.
-      const TEXT_ONLY_SPECIAL_CHARS = ["+", "=", "{", "}", ".", "!", "|"];
-      for (const char of TEXT_ONLY_SPECIAL_CHARS) {
-        const pattern = new RegExp(`(?<!\\\\)\\${char}`, "g");
-        const matches = withoutLinkUrls.match(pattern);
-        expect(
-          matches,
-          `Found unescaped ${char} in: ${JSON.stringify(withoutLinkUrls)}`
-        ).toBeNull();
-      }
+    it("keeps prices, punctuation, and the restaurant link when Telegram parses the itinerary", () => {
+      const parsed = parseTelegramText(converter.fromMarkdown(LLM_CORPUS));
+      expect(parsed.text).toContain(
+        "Price: $2,450 per person (all-inclusive)!"
+      );
+      expect(parsed.entities).toContainEqual(
+        expect.objectContaining({
+          offset: parsed.text.indexOf("La Mamounia"),
+          length: "La Mamounia".length,
+          type: {
+            _: "textEntityTypeTextUrl",
+            url: "https://www.mamounia.com/restaurants",
+          },
+        })
+      );
     });
 
     it("preserves code block contents verbatim (no over-escaping)", () => {
@@ -411,6 +433,25 @@ describe("TelegramFormatConverter", () => {
 });
 
 describe("truncateForTelegram", () => {
+  it.each([
+    ["**bold *nested***", "bold nested"],
+    ["[link](https://example.com/a(b))", "link"],
+    ["`a*b`", "a*b"],
+    ["```js\nfn()\n```", "fn()\n"],
+    ["!", "!"],
+  ])("keeps only complete %s markup at every cut", (markdown, visible) => {
+    const rendered = new TelegramFormatConverter().fromMarkdown(markdown);
+    const input = `start ${rendered} extra text`;
+    for (let cut = 0; cut <= rendered.length; cut++) {
+      const limit = "start ".length + cut + "\\.\\.\\.".length;
+      const output = truncateForTelegram(input, limit, "MarkdownV2");
+      const kept = cut === rendered.length ? visible : "";
+      expect(parseTelegramText(output).text, `cut at ${cut}`).toBe(
+        `start ${kept}...`
+      );
+    }
+  });
+
   it("returns text unchanged when under limit", () => {
     expect(truncateForTelegram("hello", 100, "plain")).toBe("hello");
   });
