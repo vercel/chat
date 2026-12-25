@@ -190,5 +190,44 @@
         ]
       }
     ]
+  },
+  "literalMarkers": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "123456789",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "contacts": [
+                {
+                  "profile": {
+                    "name": "Test User"
+                  },
+                  "wa_id": "15551234567"
+                }
+              ],
+              "messages": [
+                {
+                  "from": "15551234567",
+                  "id": "wamid.literal",
+                  "timestamp": "1700000004",
+                  "type": "text",
+                  "text": {
+                    "body": "*Total:* 5 * 3 and width*height, ~45 min or ~6"
+                  }
+                }
+              ]
+            },
+            "field": "messages"
+          }
+        ]
+      }
+    ]
   }
 }

@@ -220,6 +220,12 @@ WhatsApp uses a small set of formatting markers: `*bold*`, `_italic_`,
 - WhatsApp formatting → mdast. `toAst` runs `normalizeCodeFences`
   from `@chat-adapter/shared` first, so text after an opening fence
   is code and not an info string.
+  Markdown reads a single-marker pair as emphasis or strikethrough, so
+  `resolvePairs` corrects the parsed tree. A `*` or `~` pair becomes
+  bold or strikethrough when it is on one line and has the same
+  boundaries as `INLINE_PAIRS`. Otherwise its markers go back into the
+  text. Don't rewrite markers before parsing: that changes inline code
+  and links.
 
 The converter has no mention handling.
 

@@ -1,5 +1,5 @@
 import { renderPostableContract } from "@chat-adapter/tests";
-import { type Root, stringifyMarkdown } from "chat";
+import { type Root, stringifyMarkdown, toPlainText } from "chat";
 import { describe, expect, it, vi } from "vitest";
 import { WhatsAppFormatConverter } from "./markdown";
 
@@ -88,6 +88,93 @@ describe("WhatsAppFormatConverter", () => {
     it("should parse lists", () => {
       const ast = converter.toAst("- item 1\n- item 2\n- item 3");
       expect(ast.type).toBe("root");
+    });
+
+    it.each([
+      "5 * 3 and 4 * 2",
+      "open ~45 min, pace ~6 min",
+      "width*height and cost*count",
+      "a~b and c~d",
+      "2*3\n4*5",
+      "*terms apply\n5* hotel",
+    ])("keeps literal markers as typed in %j", (input) => {
+      expect(converter.toAst(input).children).toMatchObject([
+        { type: "paragraph", children: [{ type: "text", value: input }] },
+      ]);
+    });
+
+    it.each([
+      "https://x.co/a*b/c*d",
+      "https://x.co/~ann/~bob",
+      "https://x.co/*/a/*/b",
+    ])("keeps the address of %s", (url) => {
+      expect(converter.toAst(`see ${url}`).children).toMatchObject([
+        { children: [{ value: "see " }, { type: "link", url }] },
+      ]);
+    });
+
+    it.each([
+      "a*b*c",
+      "*args",
+      "~x~",
+      "a\n*b*",
+    ])("keeps markers inside inline code %j", (code) => {
+      expect(converter.toAst(`run \`${code}\``).children).toMatchObject([
+        {
+          children: [{ value: "run " }, { type: "inlineCode", value: code }],
+        },
+      ]);
+    });
+
+    it.each([
+      "```\nint *p = a*b*c;",
+      "    int *p = a*b*c;",
+    ])("keeps markers inside the code block %j", (input) => {
+      expect(converter.toAst(input).children).toMatchObject([
+        { type: "code", value: "int *p = a*b*c;" },
+      ]);
+    });
+
+    it.each([
+      ["*bold*", "strong", "bold"],
+      ["~gone~", "delete", "gone"],
+      ["(*bold*), ok", "strong", "bold"],
+      ["5 * 3 is *bold*", "strong", "bold"],
+      ["2*3 is ~gone~", "delete", "gone"],
+      ["*https://x.co/a*", "strong", "https://x.co/a"],
+      ["*2 * 3 = 6*", "strong", "2 * 3 = 6"],
+    ])("still converts the pair in %s", (input, type, value) => {
+      const [paragraph] = converter.toAst(input).children;
+      if (paragraph?.type !== "paragraph") {
+        throw new Error("Expected a paragraph");
+      }
+      const spans = paragraph.children.filter((node) => node.type !== "text");
+      expect(spans).toMatchObject([{ type }]);
+      expect(toPlainText({ type: "root", children: spans })).toBe(value);
+    });
+
+    it("converts nested pairs and pairs inside bullets", () => {
+      const ast = converter.toAst("* *bold ~gone~*\n* 2*3");
+      expect(ast.children).toMatchObject([
+        {
+          type: "list",
+          children: [
+            {
+              children: [
+                {
+                  children: [
+                    {
+                      type: "strong",
+                      children: [{ value: "bold " }, { type: "delete" }],
+                    },
+                  ],
+                },
+              ],
+            },
+            { children: [{ children: [{ type: "text", value: "2*3" }] }] },
+          ],
+        },
+      ]);
     });
   });
 
