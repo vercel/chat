@@ -60,7 +60,6 @@ import type {
 import {
   ConsoleLogger,
   defaultEmojiResolver,
-  getEmoji,
   isCardElement,
   Message,
 } from "chat";
@@ -1229,7 +1228,7 @@ export class XchatAdapter implements Adapter<XchatThreadId, XchatRawMessage> {
       this.messageIdBySequenceId.get(targetSequenceId) ?? targetSequenceId;
 
     const reactionEvent: Omit<ReactionEvent, "adapter" | "thread"> = {
-      emoji: getEmoji(rawEmoji),
+      emoji: defaultEmojiResolver.fromGChat(rawEmoji),
       rawEmoji,
       added,
       user,

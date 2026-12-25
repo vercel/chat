@@ -39,6 +39,45 @@
       }
     ]
   },
+  "reactionRemoved": {
+    "object": "whatsapp_business_account",
+    "entry": [
+      {
+        "id": "123456789",
+        "changes": [
+          {
+            "value": {
+              "messaging_product": "whatsapp",
+              "metadata": {
+                "display_phone_number": "15550000000",
+                "phone_number_id": "123456789"
+              },
+              "contacts": [
+                {
+                  "profile": {
+                    "name": "Test User"
+                  },
+                  "wa_id": "15551234567"
+                }
+              ],
+              "messages": [
+                {
+                  "from": "15551234567",
+                  "id": "wamid.reactionRemoved",
+                  "timestamp": "1700000003",
+                  "type": "reaction",
+                  "reaction": {
+                    "message_id": "wamid.original"
+                  }
+                }
+              ]
+            },
+            "field": "messages"
+          }
+        ]
+      }
+    ]
+  },
   "buttonReply": {
     "object": "whatsapp_business_account",
     "entry": [

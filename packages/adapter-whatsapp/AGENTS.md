@@ -164,8 +164,10 @@ thread ID unchanged. `openDM` encodes the user ID with the configured
        `decodeWhatsAppCallbackData`.
      - `button` (a template quick reply): `chat.processAction` with
        the button payload as the action ID.
-     - `reaction`: `chat.processReaction`. An empty emoji means the
-       reaction was removed.
+     - `reaction`: `chat.processReaction`. The Unicode emoji becomes a
+       normalized name such as `thumbs_up` through
+       `defaultEmojiResolver`. Meta omits `emoji` when the reaction was
+       removed, so `added` is `false` and `rawEmoji` is empty.
      - `system` (`user_changed_number`, `user_changed_user_id`):
        updates identity state, then skips dispatch.
      - Anything else is logged at debug level and ignored.
@@ -364,7 +366,8 @@ completes. There is no post-then-edit mode.
   message ID. `startTyping` also marks the latest inbound message as
   read, because the typing indicator is attached to that call. It
   warns and returns when the thread has no inbound message yet.
-- **Reactions.** Removing a reaction sends an empty emoji.
+- **Reactions.** `removeReaction` sends an empty emoji. An inbound
+  removal has no `emoji` field and doesn't say which emoji was removed.
 - **Stickers and voice notes** arrive as their own message types.
   PDFs arrive as `document`.
 - **Malformed payloads.** `handleWebhook` doesn't guard against a
