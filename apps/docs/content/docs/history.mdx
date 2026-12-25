@@ -92,7 +92,7 @@ Messages read back from the cache then have a `formatted` tree with a single tex
 
 ### Building LLM context
 
-Choose the user history handler below or the [thread history handler](#thread-history). Add one to the bot from [Setup](#setup), install [your framework's dependencies](/docs/ai), and set `AI_GATEWAY_API_KEY` for [AI Gateway](/docs/ai/tanstack-ai#install).
+Choose the user history handler below or the [thread history handler](#thread-history). Add one to the bot from [Setup](#setup), and complete [AI setup](/docs/ai#setup) for your framework dependencies and AI Gateway credentials.
 
 Filter by both `userKey` and `threadId` so a reply in a shared thread can't draw on the user's private conversations elsewhere. If your resolver can't identify the sender, answer the current message without reading or saving user history.
 
@@ -246,7 +246,7 @@ Telegram sets `persistThreadHistory: true` by default. If you pass `persistThrea
 
 To include everyone in a subscribed thread, use this handler instead of the [user history handler](#building-llm-context). It needs the same AI Gateway setup but no identity resolver.
 
-The `Map` keeps one message per ID and uses the incoming message even if history already includes it. Cached attachments lose `fetchData()`, so a [message converter](/docs/ai/to-ai-messages#usage) can skip a file-only message if you pass the cached copy. Both converters sort by send time, oldest first.
+The `Map` keeps one message per ID and uses the incoming message even if history already includes it. Cached attachments lose `fetchData()`, so a [message converter](/docs/ai/messages#usage) can skip a file-only message if you pass the cached copy. Both converters sort by send time, oldest first.
 
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">

@@ -1,41 +1,43 @@
 ---
 title: Types
-description: TypeScript types exported from the chat/ai subpath.
+description: Complete TypeScript type reference for the chat/ai and chat/ai/tanstack subpaths.
 type: reference
 related:
   - /docs/ai
-  - /docs/ai/ai-sdk-tools
+  - /docs/ai/tools
+  - /docs/ai/messages
   - /docs/ai/decision-filters
-  - /docs/ai/to-ai-messages
+  - /docs/ai/tanstack-ai
 ---
 
-Types exported from `chat/ai`. Importing from the subpath keeps the optional `ai` and `zod` peer dependencies out of bundles that don't use them.
+Import AI helper types from `chat/ai` or `chat/ai/tanstack` to keep the optional `ai` and `zod` peer dependencies out of bundles that don't use AI helpers.
 
 ```ts
 import type {
-  AiMessage,
-  AiUserMessage,
   AiAssistantMessage,
+  AiFilePart,
+  AiImagePart,
+  AiMessage,
   AiMessagePart,
   AiTextPart,
-  AiImagePart,
-  AiFilePart,
-  ToAiMessagesOptions,
-  DecideOptions,
-  DecisionFilter,
+  AiUserMessage,
+  ApprovalConfig,
+  ChatApprovalToolName,
   ChatBinding,
-  ChatTools,
   ChatToolInfo,
-  ListChatToolsOptions,
   ChatToolName,
   ChatToolPreset,
+  ChatTools,
+  ChatToolsOptions,
   ChatWriteToolName,
-  ChatApprovalToolName,
-  ApprovalConfig,
-  ToolOptions,
-  ToolScopeOptions,
-  ToolOverrides,
+  DecideOptions,
+  DecisionFilter,
+  ListChatToolsOptions,
   ReadScope,
+  ToAiMessagesOptions,
+  ToolOptions,
+  ToolOverrides,
+  ToolScopeOptions,
 } from "chat/ai";
 ```
 
@@ -43,18 +45,33 @@ import type {
 
 ### DecideOptions
 
-[`decide`](/docs/ai/decision-filters) accepts these options after the question. Pass them as the only argument to `decide.shouldRespond`, `decide.shouldSubscribe`, or `decide.shouldUnsubscribe`.
+Options accepted by [`decide`](/docs/ai/decision-filters) and all three built-in decision presets.
 
-| Option | Description |
+```typescript
+interface DecideOptions {
+  history?:
+    | false
+    | ((
+        thread: Thread<unknown>,
+        message: Message,
+        context?: MessageContext
+      ) => readonly Message[] | Promise<readonly Message[]>);
+  instructions?: string;
+  model?: DecisionModel;
+  onError?: (error: unknown) => void | Promise<void>;
+}
+```
+
+| Field | Description |
 |---|---|
-| `history` | Set to `false` for the current message only, or supply `(thread, message, context?) => readonly Message[]` (sync or async) to [select earlier messages](/docs/ai/decision-filters#choose-which-messages-to-include). The callback replaces both automatic thread history and grouped messages. Gmail uses only the current message by default. |
-| `instructions` | Additional criteria for the decision. Supplying instructions disables the `shouldRespond` shortcut for DMs and mentions. |
-| `model` | An AI SDK decision model instance or model ID. Defaults to `google/gemini-decision-2`. |
-| `onError` | A sync or async callback that receives the error (`unknown`) and replaces the default warning if fetching history or calling the model fails. |
+| `history` | Set `false` for the current message only, or provide a callback returning prior messages oldest first. Chat SDK filters the result to `thread.id`, slices before `message.id` if present, and keeps at most the last 7 messages. Defaults to `false` on adapters with `hasMixedThreadHistory: true` (including Gmail). |
+| `instructions` | Extra decision criteria appended to the prompt. Supplying `instructions` disables `shouldRespond`'s DM and mention shortcuts. |
+| `model` | An AI SDK decision model ID or instance (`DecisionModel` is inferred from `ai`'s `experimental_decide`). Defaults to `"google/gemini-decision-2"`. |
+| `onError` | Replaces the default console warning if fetching history or calling the model fails. Awaited; thrown errors propagate. |
 
 ### DecisionFilter
 
-The function returned by `decide` and its presets. Use it as a [message filter](/docs/api/chat#message-filters) or call it directly.
+The async filter function returned by `decide` and its presets. Pass it as a [message filter](/docs/api/chat#message-filters) or call it directly.
 
 ```typescript
 type DecisionFilter = (
@@ -66,70 +83,42 @@ type DecisionFilter = (
 
 ## Conversation messages
 
-Used by [`toAiMessages`](/docs/ai/to-ai-messages) and any agent prompt you build by hand. The shapes are structurally compatible with AI SDK's `ModelMessage`, so the result can be passed as `prompt` or `messages`.
+Used by [`toAiMessages`](/docs/ai/messages) and hand-built AI SDK prompts. Every shape is structurally assignable to AI SDK's `ModelMessage`.
 
 ### AiMessage
 
 ```typescript
 type AiMessage = AiUserMessage | AiAssistantMessage;
-```
 
-A single normalized turn in a conversation. AI SDK calls take an array of them.
-
-### AiUserMessage
-
-```typescript
 interface AiUserMessage {
   role: "user";
   content: string | AiMessagePart[];
 }
-```
 
-User content can be plain text, or a multipart array when attachments are present.
-
-### AiAssistantMessage
-
-```typescript
 interface AiAssistantMessage {
   role: "assistant";
   content: string;
 }
 ```
 
-Assistant turns are always plain strings. `toAiMessages` produces one for any message authored by the bot (`author.isMe === true`).
+`toAiMessages` maps `author.isMe === true` to `AiAssistantMessage` and all other messages to `AiUserMessage`. User messages use multipart `content` when supported attachments are included.
 
 ### AiMessagePart
 
 ```typescript
 type AiMessagePart = AiTextPart | AiImagePart | AiFilePart;
-```
 
-The discriminated union used inside multipart user messages.
-
-### AiTextPart
-
-```typescript
 interface AiTextPart {
   type: "text";
   text: string;
 }
-```
 
-### AiImagePart
-
-```typescript
 interface AiImagePart {
   type: "image";
   image: DataContent | URL;
   mediaType?: string;
 }
-```
 
-`DataContent` matches AI SDK's type: `string | Uint8Array | ArrayBuffer | Buffer`.
-
-### AiFilePart
-
-```typescript
 interface AiFilePart {
   type: "file";
   data: DataContent | URL;
@@ -138,7 +127,7 @@ interface AiFilePart {
 }
 ```
 
-`toAiMessages` emits image attachments and text-like attachments (JSON, XML, YAML, source files, and similar) as file parts.
+`DataContent` is an internal alias matching AI SDK's `string`, `Uint8Array`, `ArrayBuffer`, or `Buffer` (not exported from `chat/ai`). `toAiMessages` always emits `AiFilePart`; `AiImagePart` remains in `AiMessagePart` for manual prompts.
 
 ### ToAiMessagesOptions
 
@@ -157,11 +146,11 @@ interface ToAiMessagesOptions {
 }
 ```
 
-See [`toAiMessages`](/docs/ai/to-ai-messages) for behavior and examples.
+See [Message conversion](/docs/ai/messages) for defaults and examples.
 
 ## Tools
 
-Returned by [`createChatTools`](/docs/ai/ai-sdk-tools) and used to configure it.
+Used by [`createChatTools`](/docs/ai/tools), [`listChatTools`](/docs/ai/tools#preview-a-tool-selection), and standalone tool factories.
 
 ### ChatBinding
 
@@ -169,7 +158,24 @@ Returned by [`createChatTools`](/docs/ai/ai-sdk-tools) and used to configure it.
 type ChatBinding = Chat<any, any>;
 ```
 
-The [`Chat`](/docs/api/chat) instance the tools dispatch operations against. The generics are loose so that any strongly typed `Chat<TAdapters, TState>` is assignable.
+Loose alias for any typed [`Chat<TAdapters, TState>`](/docs/api/chat) instance passed to tool factories.
+
+### ChatToolsOptions
+
+```typescript
+interface ChatToolsOptions {
+  chat: ChatBinding;
+  preset?: ChatToolPreset | ChatToolPreset[];
+  include?: readonly ChatToolName[];
+  exclude?: readonly ChatToolName[];
+  requireApproval?: ApprovalConfig;
+  scope?: ReadScope | false;
+  strictScope?: boolean;
+  overrides?: Partial<Record<ChatToolName, ToolOverrides>>;
+}
+```
+
+Options accepted by `createChatTools`. See [Tools API](/docs/ai/tools#api) for field semantics.
 
 ### ChatTools
 
@@ -177,11 +183,11 @@ The [`Chat`](/docs/api/chat) instance the tools dispatch operations against. The
 type ChatTools = ReturnType<typeof createChatTools>;
 ```
 
-Alias for the object returned by `createChatTools`. Use it to type a wrapper or pass the toolset around.
+Returned by `createChatTools`: a `Partial` map of `ChatToolName` to AI SDK `Tool`.
 
 ### ListChatToolsOptions and ChatToolInfo
 
-[`listChatTools`](/docs/ai/ai-sdk-tools#preview-a-tool-selection) accepts `ListChatToolsOptions` and returns `ChatToolInfo[]`. Both AI entry points export these types.
+Used by `listChatTools` in both `chat/ai` and `chat/ai/tanstack`.
 
 ```typescript
 interface ListChatToolsOptions {
@@ -202,9 +208,9 @@ interface ChatToolInfo {
 type ChatToolPreset = "reader" | "messenger" | "moderator";
 ```
 
-Predefined toolset scopes. See [Presets](/docs/ai/ai-sdk-tools#presets) for the exact tool list per preset.
+Predefined tool groups. See [Presets](/docs/ai/tools#presets) for the exact tools in each preset.
 
-### ChatToolName
+### ChatToolName, ChatWriteToolName, and ChatApprovalToolName
 
 ```typescript
 type ChatToolName =
@@ -226,13 +232,7 @@ type ChatToolName =
   | "removeReaction"
   | "subscribeThread"
   | "unsubscribeThread";
-```
 
-Use these names to [select tools with `include` and `exclude`](/docs/ai/ai-sdk-tools#cherry-picking-tools) or configure per-tool overrides.
-
-### ChatWriteToolName
-
-```typescript
 type ChatWriteToolName =
   | "postMessage"
   | "postChannelMessage"
@@ -243,17 +243,9 @@ type ChatWriteToolName =
   | "removeReaction"
   | "subscribeThread"
   | "unsubscribeThread";
-```
 
-The names of every mutating tool. Useful when wiring per-tool approval overrides.
-
-### ChatApprovalToolName
-
-```typescript
 type ChatApprovalToolName = ChatWriteToolName | "getUser";
 ```
-
-The names of tools that require approval by default: every mutating tool plus the arbitrary user-profile lookup.
 
 ### ApprovalConfig
 
@@ -263,26 +255,24 @@ type ApprovalConfig =
   | Partial<Record<ChatApprovalToolName, boolean>>;
 ```
 
-Controls the `requireApproval` option:
+Controls `requireApproval`: `true` (default) gates write tools and `getUser`, `false` disables approvals, and a per-tool object leaves omitted keys enabled.
 
-- `true` (default): every write tool and `getUser` need approval.
-- `false`: no tool needs approval.
-- An object: per-tool overrides. Approval-gated tools you leave out fall back to `true`.
+### ReadScope
 
-### ToolScopeOptions
+```typescript
+type ReadScope = string | { id: string };
+```
+
+Conversation target accepted by `scope`. Pass a `Thread`, a `Channel`, or a raw thread or channel ID string. An empty string or `{ id: "" }` throws when the factory is called.
+
+### ToolScopeOptions and ToolOptions
 
 ```typescript
 interface ToolScopeOptions {
   scope?: ReadScope | false;
   strictScope?: boolean;
 }
-```
 
-Options accepted by every standalone factory for a tool that targets a thread or channel, such as `fetchMessages(chat, { scope: thread })`. They work like the `scope` and `strictScope` options on [`createChatTools`](/docs/ai/ai-sdk-tools#limiting-what-the-agent-can-reach). When no scope resolves, calls are rejected inside a handler that has no conversation, and run workspace-wide with a warning outside any handler.
-
-### ToolOptions
-
-```typescript
 interface ToolOptions extends ToolScopeOptions {
   /** @deprecated Pass `scope` instead. */
   guard?: (id: string) => void;
@@ -290,7 +280,7 @@ interface ToolOptions extends ToolScopeOptions {
 }
 ```
 
-Options accepted by every standalone factory for a write tool that targets a thread or channel, such as `postMessage(chat, { needsApproval: false })`. `needsApproval` defaults to `true`. `guard` takes precedence over `scope` and is kept for compatibility. `sendDirectMessage` ignores the scope options, because it targets a user id.
+`ToolScopeOptions` is accepted by standalone conversation read factories and `startTyping`. `ToolOptions` is accepted by standalone write factories (`needsApproval` defaults to `true`, and `guard` takes precedence over `scope` when supplied). Two standalone factories differ: `getUser(chat, needsApproval = true)` takes a positional boolean, and `sendDirectMessage` ignores scope fields.
 
 ### ToolOverrides
 
@@ -313,34 +303,105 @@ type ToolOverrides = Partial<
 >;
 ```
 
-Per-tool overrides accepted by `createChatTools({ overrides })`. Core fields (`execute`, `inputSchema`, `outputSchema`, `supportsDeferredResults`, `type`, `id`, and `args`) are excluded so tool semantics stay stable across upgrades.
+Per-tool overrides accepted by `createChatTools({ overrides })`. Core fields (`execute`, `inputSchema`, `outputSchema`, `supportsDeferredResults`, `type`, `id`, and `args`) are excluded.
 
 ## TanStack AI
 
-The `chat/ai/tanstack` subpath exports its own message and tool shapes, declared locally so nothing from `@tanstack/ai` is imported at runtime:
+The `chat/ai/tanstack` subpath exports 10 TanStack-specific types declared locally so nothing from `@tanstack/ai` is imported at runtime, plus 9 shared tool types re-exported unchanged from `chat/ai` (`ApprovalConfig`, `ChatApprovalToolName`, `ChatBinding`, `ChatToolInfo`, `ChatToolName`, `ChatToolPreset`, `ChatWriteToolName`, `ListChatToolsOptions`, and `ReadScope`).
 
 ```ts
 import type {
-  TanStackMessage,
-  TanStackUserMessage,
   TanStackAssistantMessage,
+  TanStackChatToolsOptions,
   TanStackContentPart,
-  TanStackTextPart,
   TanStackImagePart,
-  ToTanStackMessagesOptions,
+  TanStackMessage,
+  TanStackTextPart,
   TanStackTool,
   TanStackToolOverrides,
-  TanStackChatToolsOptions,
+  TanStackUserMessage,
+  ToTanStackMessagesOptions,
 } from "chat/ai/tanstack";
 ```
 
-| Type | Purpose |
-|---|---|
-| `TanStackMessage` | `TanStackUserMessage \| TanStackAssistantMessage`, structurally assignable to TanStack AI's `ModelMessage`. Returned by `toTanStackMessages`. |
-| `TanStackContentPart` | `TanStackTextPart \| TanStackImagePart`, the parts inside a multipart user message. Text parts use `content`, image parts carry base64 data under `source`. |
-| `ToTanStackMessagesOptions` | `includeAttachments`, `includeNames`, `transformMessage`, and `onUnsupportedAttachment`, mirroring `ToAiMessagesOptions`. |
-| `TanStackTool` | A plain tool object (`name`, `description`, `inputSchema`, `execute`, optional `needsApproval`, `metadata`, `lazy`) accepted by `chat({ tools })`. |
-| `TanStackToolOverrides` | The subset of `TanStackTool` that `createTanStackTools({ overrides })` lets you change: `description`, `needsApproval`, `metadata`, `lazy`. |
-| `TanStackChatToolsOptions` | Options for `createTanStackTools`: `chat`, `preset`, `include`, `exclude`, `requireApproval`, `scope`, `strictScope`, `overrides`. |
+### TanStackMessage and TanStackContentPart
 
-`ChatToolName`, `ChatToolInfo`, `ListChatToolsOptions`, `ChatToolPreset`, `ChatWriteToolName`, `ChatApprovalToolName`, `ApprovalConfig`, `ReadScope`, and `ChatBinding` are re-exported from `chat/ai/tanstack` unchanged. Their definitions are in [Tools](#tools) above, and `ReadScope` is described in the [`createChatTools` API](/docs/ai/ai-sdk-tools#api). The TanStack-specific shapes are defined in full on the [TanStack AI](/docs/ai/tanstack-ai#types) page.
+Returned by [`toTanStackMessages`](/docs/ai/messages) and assignable to TanStack AI's `ModelMessage`.
+
+```typescript
+type TanStackMessage = TanStackUserMessage | TanStackAssistantMessage;
+
+interface TanStackUserMessage {
+  role: "user";
+  content: string | TanStackContentPart[];
+}
+
+interface TanStackAssistantMessage {
+  role: "assistant";
+  content: string;
+}
+
+type TanStackContentPart = TanStackTextPart | TanStackImagePart;
+
+interface TanStackTextPart {
+  type: "text";
+  content: string;
+}
+
+interface TanStackImagePart {
+  type: "image";
+  source: {
+    type: "data";
+    value: string;
+    mimeType: string;
+  };
+}
+```
+
+### ToTanStackMessagesOptions
+
+```typescript
+interface ToTanStackMessagesOptions {
+  includeAttachments?: boolean;
+  includeNames?: boolean;
+  transformMessage?: (
+    tanStackMessage: TanStackMessage,
+    source: Message
+  ) => TanStackMessage | null | Promise<TanStackMessage | null>;
+  onUnsupportedAttachment?: (
+    attachment: Attachment,
+    message: Message
+  ) => void;
+}
+```
+
+### TanStackTool, TanStackToolOverrides, and TanStackChatToolsOptions
+
+Returned and accepted by [`createTanStackTools`](/docs/ai/tools). `TanStackTool[]` is structurally assignable to the `tools` option of `chat()`.
+
+```typescript
+interface TanStackTool<TInput = unknown, TOutput = unknown> {
+  name: string;
+  description: string;
+  inputSchema: ZodType<TInput>;
+  execute(args: TInput, context?: unknown): Promise<TOutput>;
+  needsApproval?: boolean;
+  metadata?: Record<string, unknown>;
+  lazy?: boolean;
+}
+
+type TanStackToolOverrides = Partial<
+  Pick<TanStackTool, "description" | "lazy" | "metadata" | "needsApproval">
+>;
+
+interface TanStackChatToolsOptions {
+  chat: ChatBinding;
+  preset?: ChatToolPreset | ChatToolPreset[];
+  include?: readonly ChatToolName[];
+  exclude?: readonly ChatToolName[];
+  requireApproval?: ApprovalConfig;
+  scope?: ReadScope | false;
+  strictScope?: boolean;
+  overrides?: Partial<Record<ChatToolName, TanStackToolOverrides>>;
+}
+```

@@ -1,0 +1,232 @@
+---
+title: Message conversion
+description: Convert Chat SDK messages into model history for AI SDK or TanStack AI with attachments, links, and custom transforms.
+type: reference
+related:
+  - /docs/ai
+  - /docs/ai/tools
+  - /docs/ai/types
+  - /docs/streaming
+  - /docs/files
+---
+
+`toAiMessages` (from `chat/ai`) and `toTanStackMessages` (from `chat/ai/tanstack`) convert an array of Chat SDK [`Message`](/docs/api/message) objects into the `{ role, content }[]` history shape expected by AI SDK and TanStack AI.
+
+Both outputs are structurally assignable to their framework's `ModelMessage[]` type, and `toTanStackMessages` has no runtime dependency on `@tanstack/ai` or Zod.
+
+<Callout>
+  `toAiMessages` is still re-exported from the top-level `chat` package for backwards compatibility and marked `@deprecated` in JSDoc. Import it from [`chat/ai`](/docs/ai) in new code.
+</Callout>
+
+## Usage
+
+Read recent turns with [`bot.history.thread.list`](/docs/history#thread-history) so adapters that cache history, such as [Web](/adapters/official/web), return prior turns as well. Merge the live incoming `message` into the map by ID so attachment downloads stay available via `fetchData()`.
+
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
+```typescript title="lib/bot.ts" lineNumbers
+import { ToolLoopAgent } from "ai";
+import { toAiMessages } from "chat/ai";
+
+const agent = new ToolLoopAgent({
+  model: "openai/gpt-6-astra",
+  instructions: "You are a helpful assistant.",
+});
+
+bot.onSubscribedMessage(async (thread, message) => {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toAiMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
+
+  const response = await agent.stream({
+    prompt: history,
+    abortSignal: thread.signal,
+  });
+  await thread.post(response.fullStream);
+});
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript title="lib/bot.ts" lineNumbers
+import { chat } from "@tanstack/ai";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+import { toTanStackMessages } from "chat/ai/tanstack";
+
+bot.onSubscribedMessage(async (thread, message) => {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toTanStackMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
+
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      threadId: thread.id,
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      systemPrompts: ["You are a helpful assistant."],
+      messages: history,
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
+});
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+## Signatures and options
+
+```typescript
+// chat/ai
+function toAiMessages(
+  messages: Message[],
+  options?: ToAiMessagesOptions
+): Promise<AiMessage[]>;
+
+// chat/ai/tanstack
+function toTanStackMessages(
+  messages: Message[],
+  options?: ToTanStackMessagesOptions
+): Promise<TanStackMessage[]>;
+```
+
+Both converters accept the same `messages` parameter (compatible with `FetchResult.messages`, `thread.recentMessages`, or any collected array of `Message` objects) and the same four options. See [AI SDK message types](/docs/ai/types#conversation-messages) and [TanStack AI message types](/docs/ai/types#tanstackmessage-and-tanstackcontentpart) for the full return-type definitions.
+
+<TypeTable
+  type={{
+    includeAttachments: {
+      type: "boolean",
+      default: "true",
+      description: "Defaults to true. Set to false to skip downloading attachments and suppress onUnsupportedAttachment warnings.",
+    },
+    includeNames: {
+      type: "boolean",
+      default: "false",
+      description: "Defaults to false. Prefix user messages with [username]: so the model can tell speakers apart in multi-user threads.",
+    },
+    transformMessage: {
+      type: "(converted, source: Message) => converted | null | Promise<converted | null>",
+      description: "Transform or filter each non-empty message after default conversion. Return null to omit the message.",
+    },
+    onUnsupportedAttachment: {
+      type: "(attachment: Attachment, message: Message) => void",
+      default: "console.warn",
+      description: "Defaults to console.warn. Called for video and audio attachments on user messages when includeAttachments is true.",
+    },
+  }}
+/>
+
+## Behavior
+
+Both converters apply the same core pipeline:
+
+- **Role mapping:** Messages with `author.isMe === true` become `"assistant"`; all other messages become `"user"`.
+- **Sorting:** Messages are sorted oldest first by `metadata.dateSent` without mutating the input array.
+- **Empty message filtering:** Messages with no usable text, links, or supported attachments are dropped before `transformMessage` runs.
+- **Links:** Link metadata (URL, title, description, site name) is appended under a `Links:` block. Third-party metadata is normalized, length-limited, HTML-escaped, and enclosed in `<untrusted-third-party-link-metadata>` tags. Embedded message links use `[Embedded message: <url>]`.
+- **Attachments:** Only user messages are scanned for attachments. Each attachment must expose `fetchData()`. Attachments without `fetchData()` are skipped silently without falling back to `url`, and download failures log to `console.error` and skip the attachment. Images without a `mimeType` default to `"image/png"`.
+
+### Framework differences
+
+- **AI SDK (`toAiMessages`):** Emits images and text files as `AiFilePart` objects. Each `Buffer` becomes a `data:<mime>;base64,...` URL string, while an `ArrayBuffer` passes through unchanged. `AiImagePart` stays in `AiMessagePart` for hand-built prompts, but `toAiMessages` always emits `AiFilePart`.
+- **TanStack AI (`toTanStackMessages`):** Emits images as `TanStackImagePart` with raw base64 under `source.value` (no `data:` prefix). Because TanStack AI has no file content part, text files are inlined as `[File: <name> (<mime>)]` blocks, defaulting `<name>` to `"attachment"`. `ModelMessage` has no system role, so pass instructions via `systemPrompts` in `chat()`.
+
+## Examples
+
+The same options work with both `toAiMessages` and `toTanStackMessages`.
+
+### Multi-user context
+
+Prefix user messages with the sender's username to tell speakers apart:
+
+```typescript
+const history = await toAiMessages(messages, { includeNames: true });
+// [
+//   { role: "user", content: "[alice]: Hello" },
+//   { role: "assistant", content: "Hi there!" },
+//   { role: "user", content: "[bob]: Thanks" },
+// ]
+```
+
+### Skipping attachments
+
+Set `includeAttachments: false` to keep text and link metadata without downloading files or logging warnings for unsupported media:
+
+```typescript
+const history = await toAiMessages(messages, {
+  includeAttachments: false,
+  includeNames: true,
+});
+```
+
+Attachment-only messages are dropped when `includeAttachments` is `false`. For remaining messages, `transformMessage` still receives the original `Message`, including its attachments, as its second argument.
+
+### Transforming messages
+
+Replace raw platform user IDs with readable display names:
+
+```typescript
+const history = await toAiMessages(messages, {
+  transformMessage: (aiMessage) => {
+    if (typeof aiMessage.content === "string") {
+      return {
+        ...aiMessage,
+        content: aiMessage.content.replace(/<@U123>/g, "@VercelBot"),
+      };
+    }
+    return aiMessage;
+  },
+});
+```
+
+### Filtering messages
+
+Drop messages from a noisy sender:
+
+```typescript
+const history = await toAiMessages(messages, {
+  transformMessage: (aiMessage, source) => {
+    if (source.author.userId === "U_NOISY_BOT") return null;
+    return aiMessage;
+  },
+});
+```
+
+### Handling unsupported attachments
+
+Route video and audio attachment warnings to your own logger:
+
+```typescript
+const history = await toAiMessages(messages, {
+  onUnsupportedAttachment: (attachment, message) => {
+    logger.warn(`Skipped ${attachment.type} attachment in message ${message.id}`);
+  },
+});
+```
+
+## Supported attachment types
+
+For a complete handler that summarizes an uploaded file and replies when it cannot read the attachment, see [Analyze attachments with AI](/docs/files#analyze-attachments-with-ai).
+
+| Type | MIME types | `toAiMessages` | `toTanStackMessages` |
+|---|---|---|---|
+| `image` | Any image MIME type (defaults to `image/png` when unset) | `AiFilePart` (`data:` base64 URL for `Buffer`, raw `ArrayBuffer` otherwise) | `TanStackImagePart` (raw base64 under `source.value`) |
+| `file` | `text/*`, `application/json`, `application/xml`, `application/javascript`, `application/typescript`, `application/yaml`, `application/x-yaml`, `application/toml` | `AiFilePart` (`data:` base64 URL for `Buffer`, raw `ArrayBuffer` otherwise) | Inlined UTF-8 text block (`[File: <name> (<mime>)]`) |
+| `video` | Any | Skipped (calls `onUnsupportedAttachment`) | Skipped (calls `onUnsupportedAttachment`) |
+| `audio` | Any | Skipped (calls `onUnsupportedAttachment`) | Skipped (calls `onUnsupportedAttachment`) |
+| `file` | Other (such as `application/pdf`) | Skipped silently | Skipped silently |
+
+<Callout type="info">
+  Only user-authored attachments with a `fetchData()` method are converted. Assistant-authored attachments and attachments without `fetchData()` are skipped silently.
+</Callout>

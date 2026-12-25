@@ -1,120 +1,69 @@
 ---
 title: TanStack AI
-description: Feed thread history into TanStack AI's chat(), give it Chat SDK tools, and serve a TanStack AI browser chat from the same bot.
+description: Framework guide for chat/ai/tanstack, covering setup, differences from chat/ai, cancellation, tool approvals, and AG-UI browser chat.
 type: guide
 prerequisites:
   - /docs/usage
 related:
   - /docs/ai
-  - /docs/ai/ai-sdk-tools
-  - /docs/ai/to-ai-messages
-  - /docs/streaming
-  - /docs/history
+  - /docs/ai/tools
+  - /docs/ai/messages
+  - /docs/ai/types
+  - /docs/approvals
   - /adapters/official/web
 ---
 
-The `chat/ai/tanstack` subpath is the [TanStack AI](https://tanstack.com/ai) counterpart to the [AI SDK helpers](/docs/ai) in `chat/ai`. It gives you two functions:
+The `chat/ai/tanstack` subpath is the [TanStack AI](https://tanstack.com/ai) counterpart to `chat/ai`. It exports three runtime functions:
 
-- `toTanStackMessages` converts Chat SDK [`Message[]`](/docs/api/message) into the `ModelMessage[]` shape that `chat()` from `@tanstack/ai` expects.
-- `createTanStackTools` returns the same tools, presets, approval flags, and scope guard as `createChatTools`, shaped for `chat({ tools })`.
+- [`toTanStackMessages`](/docs/ai/messages): converts Chat SDK `Message[]` into the `ModelMessage[]` shape expected by `chat()` from `@tanstack/ai`.
+- [`createTanStackTools`](/docs/ai/tools): exposes the same 18 tools, presets, approval defaults, and conversation scoping as `createChatTools`, shaped as a `TanStackTool[]` array.
+- [`listChatTools`](/docs/ai/tools#preview-a-tool-selection): previews which tools a combination of `preset`, `include`, and `exclude` selects without creating a `Chat` instance.
 
-The subpath declares its own message and tool types, so it has no runtime dependency on `@tanstack/ai`. To give the same bot a browser chat UI built with TanStack AI's `useChat`, use the [Web adapter](/adapters/official/web) with the AG-UI protocol, covered in [Serving a browser chat](#serving-a-browser-chat).
+The subpath declares its own message and tool types locally, so it has no runtime dependency on `@tanstack/ai`. The feature guides in this section include TanStack AI tabs for each API. Use this guide for TanStack-specific setup, cancellation, approval interrupts, and AG-UI browser chat.
 
 ```ts
-import { createTanStackTools, toTanStackMessages } from "chat/ai/tanstack";
+import {
+  createTanStackTools,
+  listChatTools,
+  toTanStackMessages,
+} from "chat/ai/tanstack";
 ```
 
 ## Install
 
-Add `@tanstack/ai` and a model adapter. The examples on this page use `@tanstack/ai-vercel-gateway`, which routes requests through [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) so you can switch models by changing the model id. See [TanStack AI with AI Gateway](https://vercel.com/docs/ai-gateway/ecosystem/framework-integrations/tanstack-ai) for the full setup.
+Install `@tanstack/ai`, `@tanstack/ai-vercel-gateway`, and `zod`, then configure your [AI Gateway credentials](/docs/ai#setup). See [TanStack AI with AI Gateway](https://vercel.com/docs/ai-gateway/ecosystem/framework-integrations/tanstack-ai) for model adapter options.
 
 <PackageInstall package="@tanstack/ai @tanstack/ai-vercel-gateway zod" />
 
-Create an [AI Gateway API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys) and expose it as `AI_GATEWAY_API_KEY`. The gateway adapter reads it automatically and falls back to `VERCEL_OIDC_TOKEN` when deployed on Vercel.
+`createTanStackTools` requires Zod 4.2 or newer because TanStack AI converts tool input schemas to JSON Schema through the Standard JSON Schema interface added in Zod 4.2. On an older Zod version, `createTanStackTools` throws an error when building tools. `toTanStackMessages` has no Zod requirement.
 
-`createTanStackTools` needs zod 4.2 or newer, because TanStack AI converts tool input schemas to JSON Schema through the Standard JSON Schema interface that zod added in 4.2. On an older version, `createTanStackTools` throws an error that says so. `toTanStackMessages` has no zod requirement.
+For a working multi-platform app, see the [TanStack Start example](https://github.com/vercel/chat/tree/main/examples/tanstack-start-chat), which shares one bot across Slack and a TanStack AI browser chat using `toTanStackMessages`, a custom server tool, and `@tanstack/ai-vercel-gateway`.
 
-The [TanStack Start example](https://github.com/vercel/chat/tree/main/examples/tanstack-start-chat) puts everything on this page together: a Slack bot and a browser chat that share one set of handlers, with history converted by `toTanStackMessages`, a TanStack AI server tool, and the AI Gateway adapter.
+## Differences from `chat/ai`
 
-## Converting history
+| Area | `chat/ai` (AI SDK) | `chat/ai/tanstack` (TanStack AI) |
+|---|---|---|
+| Tools return type | Object keyed by tool name (`ChatTools`) | Array of tool objects (`TanStackTool[]`) |
+| Standalone tool factories | 18 per-tool factories exported | Not exported (use `createTanStackTools`) |
+| Decision filters (`decide`) | Exported (requires `ai@^7.1.4`) | Not exported (import `decide` from `chat/ai` if needed) |
+| Allowed `overrides` keys | 11 AI SDK `Tool` keys (`description`, `title`, `strict`, `inputExamples`, `metadata`, `needsApproval`, `providerOptions`, `toModelOutput`, and `onInput*` hooks) | 4 keys (`description`, `needsApproval`, `metadata`, `lazy`) |
+| Image attachments | `AiFilePart` (`type: "file"`) | `TanStackImagePart` (`{ type: "image", source: { type: "data", value, mimeType } }`) |
+| Text file attachments | `AiFilePart` (`type: "file"`) | Inlined in text as `[File: <name> (<mime>)]` |
+| System prompt | `instructions` on AI SDK calls | `chat({ systemPrompts: [...] })` (no system message role) |
+| Cancellation | Accepts `abortSignal: thread.signal` | Requires an `AbortController` bridged from `thread.signal` |
+| Zod requirement | `^3.0.0 \|\| ^4.0.0` for tools | `>= 4.2` for `createTanStackTools` |
+| Approval flow | AI SDK emits `tool-approval-request` parts | `chat()` pauses with a `tool-approval` interrupt resumed via `parentRunId` and `resume` |
+| Web adapter protocol | `"ai-sdk"` (default) | `"ag-ui"` |
 
-Read recent messages from the thread, convert them, and hand the array to `chat()`. The stream that `chat()` returns can be posted straight back to the thread, as described in [Streaming](/docs/streaming#tanstack-ai-integration).
+## Giving the agent tools
+
+Use `createTanStackTools` to hand Chat SDK tools to `chat()`. Because TanStack AI runs the server tool loop inside `chat()`, tool calls execute and feed results back to the model before the stream ends. This excerpt assumes you've already [converted thread history](/docs/ai/messages#usage) into `history` and bridged `thread.signal` into `abortController`:
 
 ```typescript title="lib/bot.ts" lineNumbers
 import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
-import type { Message, Thread } from "chat";
-import { toTanStackMessages } from "chat/ai/tanstack";
+import { createTanStackTools } from "chat/ai/tanstack";
 
-async function respond(thread: Thread, message: Message) {
-  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
-  const byId = new Map(messages.map((m) => [m.id, m]));
-  byId.set(message.id, message);
-  const history = await toTanStackMessages([...byId.values()]);
-  if (!history.length || thread.signal.aborted) return;
-
-  const abortController = new AbortController();
-  const stop = () => abortController.abort(thread.signal.reason);
-  thread.signal.addEventListener("abort", stop, { once: true });
-  try {
-    const stream = chat({
-      threadId: thread.id,
-      abortController,
-      adapter: vercelGatewayText("openai/gpt-6-astra"),
-      systemPrompts: ["You are a helpful assistant in a team chat workspace."],
-      messages: history,
-    });
-    await thread.post(stream);
-  } finally {
-    thread.signal.removeEventListener("abort", stop);
-  }
-}
-
-bot.onNewMention(respond);
-```
-
-[`bot.history.thread.list`](/docs/history#thread-history) reads from the platform or, for adapters that persist history, the SDK cache. Calling `thread.adapter.fetchMessages` directly skips that fallback, so with the Web adapter it always returns an empty list.
-
-TanStack AI 1.15 requires a `threadId` for each `chat()` call. The example uses the Chat SDK thread ID. If you [enable tracing](/docs/observability/tanstack-ai), consider using an opaque ID instead.
-
-TanStack AI accepts an `AbortController`. Check [`thread.signal`](/docs/api/thread#signal) after loading history in case the user stopped the turn while you were waiting. Keep the listener attached until `thread.post()` finishes consuming the stream.
-
-### What gets converted
-
-By default, `toTanStackMessages` processes attachments in user messages. To keep text and link previews without downloading files, use `toTanStackMessages(messages, { includeAttachments: false })`. To process an upload on its own, see [Analyze attachments with AI](/docs/files#analyze-attachments-with-ai).
-
-- Roles: messages authored by the bot (`author.isMe === true`) become `assistant`, and everything else becomes `user`. Messages are sorted oldest first by `metadata.dateSent`.
-- Text: `message.text` becomes string `content`. With `includeNames: true`, user messages are prefixed with `[username]: `.
-- Images: image attachments with a working `fetchData()` become `{ type: "image", source: { type: "data", value, mimeType } }` parts, where `value` is base64 with no `data:` prefix. A user message with images gets array `content`, with a leading `{ type: "text", content }` part when there is text.
-- Text files: TanStack AI has no file content part, so text-like attachments (`text/*`, JSON, XML, YAML, TOML, JavaScript, TypeScript) are inlined into the message text as `[File: <name> (<mime>)]` followed by the file contents.
-- Links: link metadata is appended to the text inside the same untrusted-content fence that `toAiMessages` uses, with third-party titles and descriptions normalized and length-limited.
-- Video and audio: skipped, and `onUnsupportedAttachment` is called for each one. Other file types, such as PDF, are skipped silently.
-- Empty messages: a message with no text and nothing else the converter can include is dropped.
-- System prompt: `ModelMessage` has no system role, so pass system text through `chat({ systemPrompts: [...] })`.
-
-### Options
-
-```typescript
-function toTanStackMessages(
-  messages: Message[],
-  options?: ToTanStackMessagesOptions
-): Promise<TanStackMessage[]>
-```
-
-| Option | Type | Description |
-|---|---|---|
-| `includeAttachments` | `boolean` | Defaults to `true`. Set to `false` to [skip attachments](/docs/ai/to-ai-messages#skipping-attachments) without calling `fetchData()` or `onUnsupportedAttachment`. The converter drops attachment-only messages. |
-| `includeNames` | `boolean` | Prefix user messages with `[username]: ` so the model can tell speakers apart. Defaults to `false`. |
-| `transformMessage` | `(message: TanStackMessage, source: Message) => TanStackMessage \| null \| Promise<TanStackMessage \| null>` | Receives each nonempty converted message and its original source, even when you skip attachments. Return the message, modified or as-is, to keep it, or `null` to drop it. |
-| `onUnsupportedAttachment` | `(attachment: Attachment, message: Message) => void` | Called for video and audio attachments. Defaults to `console.warn`. |
-
-## Giving the agent tools
-
-`createTanStackTools` returns an array of plain tool objects (`name`, `description`, `inputSchema`, `needsApproval`, `execute`) that `chat({ tools })` accepts as-is. TanStack AI runs the tool loop itself, so server tools execute during the same `chat()` call and their results feed back into the model before the stream finishes.
-
-Import `createTanStackTools` from `chat/ai/tanstack`. In the [handler above](#converting-history), replace the `chat()` call with this one:
-
-```typescript title="lib/bot.ts" lineNumbers
 const stream = chat({
   threadId: thread.id,
   abortController,
@@ -128,175 +77,54 @@ const stream = chat({
     requireApproval: false,
   }),
 });
+
+await thread.post(stream);
 ```
 
-### Options
+See [Tools](/docs/ai/tools) for presets, `scope`, `strictScope`, `include`/`exclude`, `overrides`, and the full list of 18 tools, and [Overview](/docs/ai#typical-flow) for a complete end-to-end handler.
 
-```typescript
-type TanStackChatToolsOptions = {
-  chat: Chat;
-  preset?: ChatToolPreset | ChatToolPreset[];
-  include?: readonly ChatToolName[];
-  exclude?: readonly ChatToolName[];
-  requireApproval?: boolean | Partial<Record<ChatApprovalToolName, boolean>>;
-  scope?: ReadScope | false;
-  strictScope?: boolean;
-  overrides?: Partial<Record<ChatToolName, TanStackToolOverrides>>;
-};
+## Cancellation and `threadId`
+
+TanStack AI 1.15 requires a `threadId` on each `chat()` call. Passing `thread.id` works for most bots; if you [enable TanStack AI tracing](/docs/observability/tanstack-ai), consider passing an opaque ID instead.
+
+Because `chat()` accepts an `AbortController` rather than an `AbortSignal`, bridge `thread.signal` and keep the listener attached until `await thread.post(stream)` finishes consuming the stream:
+
+```typescript title="lib/bot.ts" lineNumbers
+const abortController = new AbortController();
+const stop = () => abortController.abort(thread.signal.reason);
+thread.signal.addEventListener("abort", stop, { once: true });
+try {
+  const stream = chat({
+    threadId: thread.id,
+    abortController,
+    adapter: vercelGatewayText("openai/gpt-6-astra"),
+    messages: history,
+  });
+  await thread.post(stream);
+} finally {
+  thread.signal.removeEventListener("abort", stop);
+}
 ```
 
-| Option | Description |
-|---|---|
-| `chat` | The `Chat` instance the tools dispatch operations against. Required. |
-| `preset` | Combine tools from one or more [presets](#presets). Defaults to all tools. |
-| `include` | Keep only the [named tools](/docs/ai/ai-sdk-tools#cherry-picking-tools) from the combined presets, once each. Omit to keep the full selection. `include: []` returns no tools. |
-| `exclude` | Remove the named tools, even if they appear in `include`. Omitting `exclude` or passing `exclude: []` removes nothing. |
-| `requireApproval` | `true` (default), `false`, or per-tool overrides. Applies to every write tool and `getUser`. Read [Approval](#approval) before leaving this on. |
-| `scope` | Conversation the tools are confined to. Defaults to the conversation being handled. When no scope resolves, calls are rejected inside a handler and run with a warning outside one. Pass a `Thread`, `Channel`, raw id, or `false` for workspace-wide access. |
-| `strictScope` | `false` (default). Set it to `true` to tighten a thread `scope` to that thread alone. |
-| `overrides` | Per-tool customization keyed by tool name. Only `description`, `needsApproval` (boolean), `metadata`, and `lazy` can be set. `name`, `inputSchema`, `outputSchema`, and `execute` are ignored so tool semantics stay stable. |
+Check `thread.signal.aborted` after loading history in case the user stopped the turn while history was being fetched.
 
-### Presets
+When posting a `chat()` stream with `thread.post(stream)`, Chat SDK extracts `TEXT_MESSAGE_CONTENT` deltas and separates turns on `TEXT_MESSAGE_END`, skipping tool calls, reasoning, and `RUN_ERROR` events. See [Streaming with TanStack AI](/docs/streaming#tanstack-ai-integration) for stream handling and structured output caveats.
 
-The `reader`, `messenger`, and `moderator` presets select the same tools as they do for `createChatTools`, and they compose the same way (`preset: ["reader", "messenger"]`). The [AI SDK Tools page](/docs/ai/ai-sdk-tools#presets) lists the tools in each preset and describes [every available tool](/docs/ai/ai-sdk-tools#available-tools).
+## Approval
 
-Import [`listChatTools`](/docs/ai/ai-sdk-tools#preview-a-tool-selection) from `chat/ai/tanstack` to preview the selected tools and their approval defaults without a `Chat` instance.
-
-### Approval
-
-Write tools and `getUser` default to `needsApproval: true`, matching `createChatTools`. In TanStack AI, that flag stops the run: when the model calls an approval-gated tool, `chat()` ends with a `tool-approval` interrupt instead of executing it. To continue, you call `chat()` again with the message history plus a `resume` array that carries the decision and the `parentRunId` of the paused run, as described in [TanStack's tool approval docs](https://tanstack.com/ai/latest/docs/tools/tool-approval).
+Write tools and `getUser` default to `needsApproval: true`. In TanStack AI, calling an approval-gated tool ends `chat()` with a `tool-approval` interrupt instead of executing the tool. To continue, call `chat()` again with the saved message snapshot, the interrupted run's `parentRunId`, and a `resume` entry carrying the reviewer's decision, as documented in [TanStack's tool approval guide](https://tanstack.com/ai/latest/docs/tools/tool-approval).
 
 <Callout type="warn">
-  When you post the stream straight to a thread, nothing collects that
-  decision, so an approval-gated tool call ends the run without the tool
-  running. This applies to the Web adapter too, because it doesn't forward
-  tool events to the browser. To collect the decision in chat, [post an
-  approval card and resume the run](/docs/approvals#approving-ai-tool-calls).
+  Posting a `chat()` stream directly to a thread does not collect approval decisions, so an approval-gated tool call stops the run without executing. The same applies to the Web adapter, which does not forward tool events to the browser. To collect decisions in chat, [post an approval card and resume the run](/docs/approvals#approving-ai-tool-calls).
 </Callout>
-
-### Scope
-
-`scope` and `strictScope` behave the same as they do for `createChatTools`. Tools called inside a handler with a conversation are confined to it, and calls that resolve outside it are rejected before the platform is called. Calls with no scope are rejected inside a handler that has no conversation, and run workspace-wide with a warning outside any handler. Pass an explicit `scope` for background jobs and handlers without a conversation, or `scope: false` when you intend workspace-wide access. `getUser` and `sendDirectMessage` are exempt because they target user ids rather than conversations. Read [Limiting what the agent can reach](/docs/ai/ai-sdk-tools#limiting-what-the-agent-can-reach) for the full model, including what `scope` does not check.
 
 ## Serving a browser chat
 
-The [Web adapter](/adapters/official/web) can speak [AG-UI](https://docs.ag-ui.com/concepts/events), the event protocol TanStack AI's `fetchServerSentEvents` connection consumes. With it, TanStack AI's `useChat` in the browser talks to the same Chat SDK handlers as Slack or Discord, and the `chat()` stream you post from a handler is what the browser renders.
+To connect TanStack AI's `useChat` in the browser to the same Chat SDK handlers as Slack or Discord, configure the [Web adapter](/adapters/official/web#tanstack-ai) with `protocol: "ag-ui"` and point `fetchServerSentEvents` at your webhook route.
 
-### Configure the server
+Keep two Web adapter constraints in mind when using TanStack AI:
 
-Create the Web adapter with `protocol: "ag-ui"` and register it next to your other adapters. `getUser` resolves the signed-in user from the request; return `null` to respond with HTTP 401.
+- **History comes from state, not the browser:** The Web adapter reads only the latest user message from the request body and persists turns in your state adapter, so load prior turns through `bot.history.thread.list`.
+- **Server tools only:** Tools passed to `createTanStackTools` run on the server inside `chat()`. TanStack AI client tools are not supported because the Web adapter does not forward tool call events to the browser and rejects requests that do not end with a user message.
 
-```typescript title="lib/bot.ts" lineNumbers
-import { createWebAdapter } from "@chat-adapter/web";
-import { Chat } from "chat";
-
-export const bot = new Chat({
-  userName: "mybot",
-  adapters: {
-    web: createWebAdapter({
-      userName: "mybot",
-      protocol: "ag-ui",
-      getUser: async (request) => {
-        const session = await getSession(request);
-        return session ? { id: session.userId, name: session.name } : null;
-      },
-    }),
-  },
-  state,
-});
-```
-
-Web messages arrive as direct messages. Register the same [reply handler](#converting-history) for them:
-
-```typescript title="lib/bot.ts" lineNumbers
-bot.onDirectMessage(respond);
-```
-
-Mount `bot.webhooks.web` on a POST route. The [Web adapter page](/adapters/official/web#quick-start) shows the route for each framework.
-
-### Connect the client
-
-Point `useChat` from `@tanstack/ai-react`, or another TanStack AI framework package, at that route with `fetchServerSentEvents`:
-
-```tsx title="app/chat/page.tsx" lineNumbers
-"use client";
-import { fetchServerSentEvents, useChat } from "@tanstack/ai-react";
-
-export default function ChatPage() {
-  const { messages, sendMessage, status, stop } = useChat({
-    connection: fetchServerSentEvents("/api/chat"),
-    threadId: "support-1",
-  });
-  // Text parts carry their text in `part.content`.
-}
-```
-
-`threadId` becomes the conversation id in the Chat SDK thread id, `web:{userId}:{threadId}`. Reuse it to continue a conversation, or generate a new one to start fresh.
-
-### How the browser chat behaves
-
-- History: the adapter reads only the latest user message from the request, because the browser controls the rest of the `messages` array. Prior turns come from the state adapter, which the Web adapter writes to by default, so read them through `bot.history.thread.list` as shown in [Converting history](#converting-history).
-- Replies: each `thread.post` call arrives in the browser as its own assistant message. Text from every model turn in the `chat()` tool loop streams into that message, and tool call events are not forwarded.
-- Tools: server tools, including `createTanStackTools`, run on the server inside `chat()`. TanStack AI client tools aren't supported, because the adapter never sends tool calls to the browser and rejects a request whose last message isn't from the user.
-- Reload: `reload()` resends the last user message, and the handler runs again. History keeps the earlier reply alongside the new one.
-- Stop: calling `stop()` ends the response. If your server aborts `request.signal`, the [reply handler](#converting-history) forwards the cancellation to TanStack AI.
-- Errors: if the handler throws, the run ends with a `RUN_ERROR` event carrying the error message, which `useChat` exposes as `error`.
-
-## Differences from the AI SDK helpers
-
-| | `chat/ai` | `chat/ai/tanstack` |
-|---|---|---|
-| Tools return type | Object keyed by tool name, spread into `tools` | Array of tool objects, passed as `tools` |
-| Tool overrides | The `ToolOverrides` keys: `description`, `title`, `needsApproval`, `metadata`, `providerOptions`, `strict`, `inputExamples`, `toModelOutput`, and the `onInput*` hooks | `description`, `needsApproval`, `metadata`, and `lazy` only |
-| Text file attachments | `file` parts with `data` and `mediaType` | Inlined into the message text as `[File: name (mime)]` blocks |
-| Image attachments | `file` parts with `data` and `mediaType` | `image` parts with `source: { type: "data", value, mimeType }` |
-| System prompt | The `instructions` option in AI SDK 7 | `chat({ systemPrompts })` only, because there is no system role |
-| zod requirement | Any version the AI SDK accepts | 4.2 or newer for `createTanStackTools` |
-| Approval flow | The AI SDK surfaces an approval request your app confirms | `chat()` pauses with an interrupt you resume with `resume` and `parentRunId` |
-| Web adapter protocol | `"ai-sdk"` (default), for AI SDK `useChat` | `"ag-ui"`, for TanStack AI `useChat` |
-
-## Types
-
-Everything below is exported from `chat/ai/tanstack`. The subpath also re-exports the tool option types `ChatToolName`, `ChatToolInfo`, `ListChatToolsOptions`, `ChatToolPreset`, `ChatWriteToolName`, `ChatApprovalToolName`, `ApprovalConfig`, `ReadScope`, and `ChatBinding` from `chat/ai` unchanged. See the [Types](/docs/ai/types) page.
-
-```typescript
-type TanStackMessage = TanStackUserMessage | TanStackAssistantMessage;
-
-interface TanStackUserMessage {
-  role: "user";
-  content: string | TanStackContentPart[];
-}
-
-interface TanStackAssistantMessage {
-  role: "assistant";
-  content: string;
-}
-
-type TanStackContentPart = TanStackTextPart | TanStackImagePart;
-
-interface TanStackTextPart {
-  type: "text";
-  content: string;
-}
-
-interface TanStackImagePart {
-  type: "image";
-  source: { type: "data"; value: string; mimeType: string };
-}
-
-interface TanStackTool<TInput = unknown, TOutput = unknown> {
-  name: string;
-  description: string;
-  inputSchema: ZodType<TInput>;
-  execute(args: TInput, context?: unknown): Promise<TOutput>;
-  needsApproval?: boolean;
-  metadata?: Record<string, unknown>;
-  lazy?: boolean;
-}
-
-type TanStackToolOverrides = Partial<
-  Pick<TanStackTool, "description" | "lazy" | "metadata" | "needsApproval">
->;
-```
-
-`TanStackMessage[]` is structurally assignable to TanStack AI's `ModelMessage[]`, and `TanStackTool[]` to the `tools` option of `chat()`, without importing anything from `@tanstack/ai`.
+For all exported TanStack AI message and tool types, see [Types](/docs/ai/types#tanstack-ai).

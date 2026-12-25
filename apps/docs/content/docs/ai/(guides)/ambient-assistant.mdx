@@ -1,0 +1,221 @@
+---
+title: Build an ambient thread assistant
+navTitle: Ambient assistant
+description: Combine decision filters, burst concurrency batching, and scoped reader tools so a bot joins ongoing threads, skips side chatter, and leaves when done.
+type: guide
+prerequisites:
+  - /docs/usage
+  - /docs/ai/decision-filters
+related:
+  - /docs/ai
+  - /docs/ai/decision-filters
+  - /docs/ai/tools
+  - /docs/ai/messages
+  - /docs/concurrency
+---
+
+In a busy channel thread, people often send two or three short messages in a row, talk to teammates in the same thread, and move on once their question is answered. Combining `burst` [concurrency](/docs/concurrency#burst), [decision filters](/docs/ai/decision-filters), and scoped [reader tools](/docs/ai/tools#presets) gives your bot a complete thread lifecycle:
+
+1. On a mention, `decide.shouldSubscribe()` checks whether the request looks like an ongoing task before subscribing.
+2. `burst` concurrency waits once on an idle thread to group rapid follow-up messages into `context.skipped`.
+3. On subscribed follow-ups, `decide.shouldUnsubscribe()` checks if the conversation ended, and `decide.shouldRespond()` skips side chatter before calling the reply model.
+
+## Set up the bot
+
+Start with a [Slack bot](/adapters/official/slack) using Redis in production (or the [in-memory state adapter](/adapters/official/memory) locally). Install the packages for your reply framework; both paths install `ai@^7.1.4` because `decide` uses AI SDK's `experimental_decide`:
+
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
+<PackageInstall package="ai@^7.1.4 zod" />
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+<PackageInstall package="ai@^7.1.4 @tanstack/ai @tanstack/ai-vercel-gateway zod" />
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+Set `AI_GATEWAY_API_KEY` locally or use Vercel OIDC via [AI setup](/docs/ai#setup). The default model (`google/gemini-decision-2`) requires purchased AI Gateway credits.
+
+## Configure batching and decision filters
+
+Create your `Chat` instance with `burst` concurrency and instantiate all three decision filters at module scope in `lib/bot.ts`. With `burst`, the SDK waits `debounceMs` once on an idle lock so rapid messages arrive in `context.skipped`, then drains queued follow-ups without extra delay.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createRedisState } from "@chat-adapter/state-redis";
+import { Chat } from "chat";
+import { decide } from "chat/ai";
+
+export const bot = new Chat({
+  userName: "helper",
+  adapters: { slack: createSlackAdapter() },
+  state: createRedisState(),
+  concurrency: {
+    strategy: "burst",
+    debounceMs: 1200,
+    maxQueueSize: 10,
+  },
+});
+
+const onDecisionError = (error: unknown) => {
+  console.warn("Decision filter failed:", error);
+};
+
+const shouldSubscribe = decide.shouldSubscribe({ onError: onDecisionError });
+const shouldRespond = decide.shouldRespond({ onError: onDecisionError });
+const shouldUnsubscribe = decide.shouldUnsubscribe({
+  onError: onDecisionError,
+});
+```
+
+## Wire the mention and subscribed handlers
+
+Merge the imports below at the top of `lib/bot.ts` and append the helper and handlers. Combining `context.skipped` and `message` in the history map keeps attachments and burst messages intact, while setting `includeNames` to `true` labels speakers in multi-user threads.
+
+Keep `shouldUnsubscribe` and `shouldRespond` inside one `onSubscribedMessage` handler. Chat SDK runs every registered `onSubscribedMessage` handler on the same turn even if an earlier one calls `thread.unsubscribe()`, so branching in one handler prevents replying to a message that asked the bot to leave. Both calls still share one cached history read for the turn.
+
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
+```typescript title="lib/bot.ts" lineNumbers
+import { ToolLoopAgent } from "ai";
+import type { Message, MessageContext, Thread } from "chat";
+import { createChatTools, toAiMessages } from "chat/ai";
+
+const agent = new ToolLoopAgent({
+  model: "openai/gpt-6-astra",
+  instructions:
+    "You are a concise team assistant. Use read tools when you need earlier channel context.",
+  tools: createChatTools({
+    chat: bot,
+    preset: "reader",
+    exclude: ["getUser"],
+  }),
+});
+
+async function reply(
+  thread: Thread,
+  message: Message,
+  context?: MessageContext
+) {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  for (const skipped of context?.skipped ?? []) {
+    byId.set(skipped.id, skipped);
+  }
+  byId.set(message.id, message);
+
+  const history = await toAiMessages([...byId.values()], {
+    includeNames: true,
+  });
+  if (!history.length || thread.signal.aborted) return;
+
+  const result = await agent.stream({
+    prompt: history,
+    abortSignal: thread.signal,
+  });
+  await thread.post(result.fullStream);
+}
+
+bot.onNewMention(async (thread, message, context) => {
+  if (await shouldSubscribe(thread, message, context)) {
+    await thread.subscribe();
+  }
+  await reply(thread, message, context);
+});
+
+bot.onSubscribedMessage(async (thread, message, context) => {
+  if (await shouldUnsubscribe(thread, message, context)) {
+    await thread.unsubscribe();
+    return;
+  }
+  if (!(await shouldRespond(thread, message, context))) {
+    return;
+  }
+  await reply(thread, message, context);
+});
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript title="lib/bot.ts" lineNumbers
+import { chat } from "@tanstack/ai";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+import type { Message, MessageContext, Thread } from "chat";
+import { createTanStackTools, toTanStackMessages } from "chat/ai/tanstack";
+
+async function reply(
+  thread: Thread,
+  message: Message,
+  context?: MessageContext
+) {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  for (const skipped of context?.skipped ?? []) {
+    byId.set(skipped.id, skipped);
+  }
+  byId.set(message.id, message);
+
+  const history = await toTanStackMessages([...byId.values()], {
+    includeNames: true,
+  });
+  if (!history.length || thread.signal.aborted) return;
+
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      threadId: thread.id,
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      systemPrompts: [
+        "You are a concise team assistant. Use read tools when you need earlier channel context.",
+      ],
+      tools: createTanStackTools({
+        chat: bot,
+        preset: "reader",
+        exclude: ["getUser"],
+      }),
+      messages: history,
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
+}
+
+bot.onNewMention(async (thread, message, context) => {
+  if (await shouldSubscribe(thread, message, context)) {
+    await thread.subscribe();
+  }
+  await reply(thread, message, context);
+});
+
+bot.onSubscribedMessage(async (thread, message, context) => {
+  if (await shouldUnsubscribe(thread, message, context)) {
+    await thread.unsubscribe();
+    return;
+  }
+  if (!(await shouldRespond(thread, message, context))) {
+    return;
+  }
+  await reply(thread, message, context);
+});
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+Because `reply()` runs inside a conversation handler, the read tools inherit that channel as their [scope](/docs/ai/tools#limiting-what-the-agent-can-reach) automatically. Add `strictScope: true` if you run this assistant on Discord or GitHub, where sibling threads can have separate permissions.
+
+## Try it in Slack
+
+1. Mention the bot in a channel with an ongoing task such as "@helper help us debug why preview deploys are slow", then send a second short follow-up within a second such as "started after yesterday's build". Verify the bot batches both messages into one reply and subscribes.
+2. Reply in the same thread without mentioning the bot, asking "Can you check earlier messages in this channel?". Verify `shouldRespond()` passes and the bot answers using its read tools.
+3. Have two teammates exchange a side remark in the thread, such as "Alex, can you review my PR after lunch?". Verify the bot stays silent while remaining subscribed.
+4. Reply "Thanks, we're all set here!" and send another unmentioned message. Verify `shouldUnsubscribe()` unsubscribed the bot so the later message is ignored until someone mentions it again.

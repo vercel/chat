@@ -453,7 +453,7 @@ const sent = await thread.post({ markdown: draft, aiGenerated: true });
 await sent.edit({ markdown: finalAnswer, aiGenerated: true });
 ```
 
-Messages posted through the built-in [AI tools](/docs/ai/ai-sdk-tools) are labeled when the model sends a `markdown` or `raw` body. A plain-string body is sent unlabeled.
+Messages posted through the built-in [AI tools](/docs/ai/tools) are labeled when the model sends a `markdown` or `raw` body. A plain-string body is sent unlabeled.
 
 See Microsoft's [AI content labels documentation](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/integrate-ai/ai-content-labels).
 

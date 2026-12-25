@@ -1,0 +1,316 @@
+---
+title: Stream tool progress with StreamingPlan
+navTitle: Tool progress
+description: Map AI SDK or TanStack AI tool events into Chat SDK task_update chunks so Slack, Linear, and Web display live step cards.
+type: guide
+prerequisites:
+  - /docs/usage
+  - /docs/streaming
+related:
+  - /docs/ai
+  - /docs/ai/tools
+  - /docs/streaming
+  - /adapters/official/slack
+  - /adapters/official/web
+---
+
+When you pass an AI SDK `fullStream` or a TanStack AI stream directly to `thread.post()`, Chat SDK extracts text deltas and skips tool events. To display live task cards as an agent calls tools, wrap the stream in a generator that yields `plan_update` and `task_update` [`StreamChunk`](/docs/streaming#structured-streaming-chunks) objects alongside the original events, then pass the generator to `new StreamingPlan()`.
+
+## Set up the bot
+
+Complete [AI setup](/docs/ai#setup) for your framework. No additional packages are required beyond `chat` and your AI framework.
+
+- On [Slack](/adapters/official/slack#agent-messaging-experience), native task cards require `createSlackAdapter({ agentView: true })` and the `assistant:write` scope in your app manifest. Subscribe to `agent_session_stopped` too if you want Slack's native **Stop** button to cancel generation (see [Stop a stream](/docs/streaming#stop-a-stream)).
+- On [Linear](/adapters/official/linear), task and plan chunks render in agent-session threads.
+- On [Web](/adapters/official/web#task-and-plan-updates), task and plan chunks arrive as `data-task` and `data-plan` parts (`CUSTOM` events named `task` and `plan` on AG-UI).
+
+Adapters without structured streaming ignore `plan_update` and `task_update` chunks and render only the streamed text.
+
+## Map tool events to task chunks
+
+Create `lib/progress.ts` with a generator that converts tool lifecycle events into `task_update` chunks and forwards everything else untouched so Chat SDK still extracts text deltas and inserts paragraph breaks between steps.
+
+Chat SDK's stream normalizer skips AI SDK `error` and TanStack AI `RUN_ERROR` events, so check for them in the wrapper and throw on failures.
+
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
+```typescript title="lib/progress.ts" lineNumbers
+import type { StreamChunk, StreamEvent } from "chat";
+
+const TOOL_LABELS: Record<string, string> = {
+  fetchMessages: "Reading thread messages",
+  fetchChannelMessages: "Reading channel messages",
+  listThreads: "Listing recent threads",
+  getChannelInfo: "Checking channel info",
+};
+
+function labelFor(toolName: string): string {
+  return TOOL_LABELS[toolName] ?? `Running ${toolName}`;
+}
+
+export async function* withToolProgress(
+  stream: AsyncIterable<StreamEvent>,
+  planTitle = "Working on your request"
+): AsyncIterable<string | StreamChunk | StreamEvent> {
+  yield { type: "plan_update", title: planTitle } satisfies StreamChunk;
+
+  for await (const part of stream) {
+    if (part.type === "tool-call") {
+      const { toolCallId, toolName } = part as {
+        type: "tool-call";
+        toolCallId: string;
+        toolName: string;
+      };
+      yield {
+        type: "task_update",
+        id: toolCallId,
+        title: labelFor(toolName),
+        status: "in_progress",
+      } satisfies StreamChunk;
+      continue;
+    }
+
+    if (part.type === "tool-result") {
+      const { toolCallId, toolName } = part as {
+        type: "tool-result";
+        toolCallId: string;
+        toolName: string;
+      };
+      yield {
+        type: "task_update",
+        id: toolCallId,
+        title: labelFor(toolName),
+        status: "complete",
+      } satisfies StreamChunk;
+      continue;
+    }
+
+    if (part.type === "tool-error") {
+      const { toolCallId, toolName, error } = part as {
+        type: "tool-error";
+        toolCallId: string;
+        toolName: string;
+        error: unknown;
+      };
+      yield {
+        type: "task_update",
+        id: toolCallId,
+        title: labelFor(toolName),
+        status: "error",
+        output: error instanceof Error ? error.message : "Tool call failed",
+      } satisfies StreamChunk;
+      continue;
+    }
+
+    if (part.type === "error") {
+      const { error } = part as { type: "error"; error: unknown };
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+
+    yield part;
+  }
+}
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript title="lib/progress.ts" lineNumbers
+import type { StreamChunk, StreamEvent } from "chat";
+
+const TOOL_LABELS: Record<string, string> = {
+  fetchMessages: "Reading thread messages",
+  fetchChannelMessages: "Reading channel messages",
+  listThreads: "Listing recent threads",
+  getChannelInfo: "Checking channel info",
+};
+
+function labelFor(toolName: string): string {
+  return TOOL_LABELS[toolName] ?? `Running ${toolName}`;
+}
+
+export async function* withToolProgress(
+  stream: AsyncIterable<StreamEvent>,
+  planTitle = "Working on your request"
+): AsyncIterable<string | StreamChunk | StreamEvent> {
+  yield { type: "plan_update", title: planTitle } satisfies StreamChunk;
+  const titles = new Map<string, string>();
+
+  for await (const part of stream) {
+    if (part.type === "TOOL_CALL_START") {
+      const { toolCallId, toolCallName } = part as {
+        type: "TOOL_CALL_START";
+        toolCallId: string;
+        toolCallName: string;
+      };
+      const title = labelFor(toolCallName);
+      titles.set(toolCallId, title);
+      yield {
+        type: "task_update",
+        id: toolCallId,
+        title,
+        status: "in_progress",
+      } satisfies StreamChunk;
+      continue;
+    }
+
+    if (part.type === "TOOL_CALL_RESULT") {
+      const { toolCallId, content, metadata } = part as {
+        type: "TOOL_CALL_RESULT";
+        toolCallId: string;
+        content: unknown;
+        metadata?: { tanstack?: { state?: string } };
+      };
+      const isError = metadata?.tanstack?.state === "output-error";
+      yield {
+        type: "task_update",
+        id: toolCallId,
+        title: titles.get(toolCallId) ?? "Running tool",
+        status: isError ? "error" : "complete",
+        ...(isError
+          ? {
+              output:
+                typeof content === "string" ? content : "Tool call failed",
+            }
+          : {}),
+      } satisfies StreamChunk;
+      continue;
+    }
+
+    if (part.type === "RUN_ERROR") {
+      const { message } = part as { message?: string };
+      throw new Error(message ?? "Model run failed");
+    }
+
+    yield part;
+  }
+}
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+In TanStack AI (AG-UI), `TOOL_CALL_START` carries `toolCallName` while `TOOL_CALL_RESULT` carries only `toolCallId`, so the `titles` map keeps each task's label consistent when it finishes. Tool errors arrive as a `TOOL_CALL_RESULT` with `metadata.tanstack.state === "output-error"`.
+
+## Post with `StreamingPlan`
+
+Add the helper and handlers below to your existing `lib/bot.ts` alongside your `bot` instance. Wrap the generator in `new StreamingPlan()` and pass it to `thread.post()`. Setting `groupTasks: "plan"` tells Slack to render all tasks in one grouped plan block instead of separate inline cards. Type your handler parameters with the `Thread` interface so `thread.post()` accepts structured stream chunks.
+
+<CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
+  <CodeBlockTabsList aria-label="AI framework">
+    <CodeBlockTabsTrigger value="ai-sdk">AI SDK</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="tanstack-ai">TanStack AI</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="ai-sdk">
+```typescript title="lib/bot.ts" lineNumbers
+import { ToolLoopAgent } from "ai";
+import { type Message, StreamingPlan, type Thread } from "chat";
+import { createChatTools, toAiMessages } from "chat/ai";
+import { withToolProgress } from "./progress";
+
+const agent = new ToolLoopAgent({
+  model: "openai/gpt-6-astra",
+  instructions:
+    "Summarize discussions accurately using the available read tools.",
+  tools: createChatTools({
+    chat: bot,
+    preset: "reader",
+    exclude: ["getUser"],
+  }),
+});
+
+async function respond(thread: Thread, message: Message) {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toAiMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
+
+  await thread.startTyping();
+  const result = await agent.stream({
+    prompt: history,
+    abortSignal: thread.signal,
+  });
+  const stream = withToolProgress(result.fullStream, "Checking workspace context");
+  await thread.post(new StreamingPlan(stream, { groupTasks: "plan" }));
+}
+
+bot.onNewMention(async (thread, message) => {
+  await thread.subscribe();
+  await respond(thread, message);
+});
+bot.onSubscribedMessage(respond);
+bot.onDirectMessage(respond);
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="tanstack-ai">
+```typescript title="lib/bot.ts" lineNumbers
+import { chat } from "@tanstack/ai";
+import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+import { type Message, StreamingPlan, type Thread } from "chat";
+import { createTanStackTools, toTanStackMessages } from "chat/ai/tanstack";
+import { withToolProgress } from "./progress";
+
+async function respond(thread: Thread, message: Message) {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toTanStackMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
+
+  await thread.startTyping();
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const raw = chat({
+      threadId: thread.id,
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      systemPrompts: [
+        "Summarize discussions accurately using the available read tools.",
+      ],
+      tools: createTanStackTools({
+        chat: bot,
+        preset: "reader",
+        exclude: ["getUser"],
+      }),
+      messages: history,
+    });
+    const stream = withToolProgress(raw, "Checking workspace context");
+    await thread.post(new StreamingPlan(stream, { groupTasks: "plan" }));
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
+}
+
+bot.onNewMention(async (thread, message) => {
+  await thread.subscribe();
+  await respond(thread, message);
+});
+bot.onSubscribedMessage(respond);
+bot.onDirectMessage(respond);
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+`thread.post(new StreamingPlan(...))` resolves to the `StreamingPlan` instance rather than a `SentMessage`, so you can't call `sent.edit()` on it. To append buttons on Slack after streaming ends, pass [`endWith`](/docs/streaming#stop-blocks-slack-only) in `StreamingPlanOptions`.
+
+## Platform behavior
+
+| Platform | How `plan_update` and `task_update` render |
+|---|---|
+| Slack (native stream) | Grouped plan block (`groupTasks: "plan"`) or inline timeline cards (`"timeline"`) during native streaming. |
+| Linear (agent sessions) | Updates the agent session plan and posts action or error activities per task. |
+| Web (`"ai-sdk"` / `"ag-ui"`) | Streams `data-plan` and `data-task` parts (or `CUSTOM` `plan` and `task` events on AG-UI). |
+| Other adapters and post+edit fallback | Ignores task and plan chunks and streams the text content. |
+
+## Try it
+
+1. Start your bot and mention it in a Slack channel with several recent threads, asking:
+
+   > Summarize the recent threads in this channel and note any open blockers.
+
+2. Watch the grouped plan header ("Checking workspace context") appear with a task entry ("Listing recent threads" or "Reading channel messages") transitioning from in-progress to complete before the summary streams below it.
+3. To test cancellation, send a prompt in a Slack Agent messaging DM (with `agent_session_stopped` enabled) and click **Stop**, or call `stop()` on Web. Confirm `thread.signal` aborts generation and halts task updates.

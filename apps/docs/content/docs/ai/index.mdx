@@ -1,10 +1,53 @@
 ---
 title: Overview
-description: AI utilities that ship with Chat SDK, including agent tools, decision filters, message conversion, and supporting types.
+description: Set up AI SDK or TanStack AI with Chat SDK, convert thread history, give agents chat tools, and filter replies.
 type: overview
+related:
+  - /docs/ai/tools
+  - /docs/ai/messages
+  - /docs/ai/decision-filters
+  - /docs/streaming
+  - /docs/approvals
 ---
 
-Chat SDK provides tools and message converters for the [AI SDK](https://ai-sdk.dev) and [TanStack AI](https://tanstack.com/ai). Install the dependencies for your framework and import the helpers from `chat`:
+Chat SDK ships AI helpers for [AI SDK](https://ai-sdk.dev) in `chat/ai` and [TanStack AI](https://tanstack.com/ai) in `chat/ai/tanstack`. Both convert thread history, expose scoped workspace tools with default approvals, and work with [streaming](/docs/streaming).
+
+For a new project, scaffold a streaming agent with [`create-chat-sdk`](/docs/create-chat-sdk#build-an-ai-agent):
+
+<CodeBlockTabs defaultValue="pnpm" groupId="package-manager" persist>
+  <CodeBlockTabsList aria-label="Package manager">
+    <CodeBlockTabsTrigger value="pnpm">pnpm</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="npm">npm</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="yarn">yarn</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="bun">bun</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="pnpm">
+```bash
+pnpm create chat-sdk@latest slack-agent --ai --adapter slack redis -y
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="npm">
+```bash
+npm create chat-sdk@latest -- slack-agent --ai --adapter slack redis -y
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="yarn">
+```bash
+yarn create chat-sdk slack-agent --ai --adapter slack redis -y
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="bun">
+```bash
+bunx create-chat-sdk@latest slack-agent --ai --adapter slack redis -y
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+Pass `--ai tanstack` to scaffold the same starter with TanStack AI.
+
+## Setup
+
+Install the packages for your AI framework in an existing [bot project](/docs/usage), then import the helpers from the matching subpath:
 
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">
@@ -15,36 +58,52 @@ Chat SDK provides tools and message converters for the [AI SDK](https://ai-sdk.d
 <PackageInstall package="ai zod" />
 
 ```ts
-import { createChatTools, decide, toAiMessages } from "chat/ai";
+import { createChatTools, decide, listChatTools, toAiMessages } from "chat/ai";
 ```
   </CodeBlockTab>
   <CodeBlockTab value="tanstack-ai">
 <PackageInstall package="@tanstack/ai @tanstack/ai-vercel-gateway zod" />
 
 ```ts
-import { createTanStackTools, toTanStackMessages } from "chat/ai/tanstack";
+import {
+  createTanStackTools,
+  listChatTools,
+  toTanStackMessages,
+} from "chat/ai/tanstack";
 ```
   </CodeBlockTab>
 </CodeBlockTabs>
 
-The TanStack AI examples use [AI Gateway](/docs/ai/tanstack-ai#install). `createTanStackTools` requires Zod 4.2 or later.
+`createTanStackTools` requires Zod 4.2 or newer. `toTanStackMessages` has no Zod requirement, and `chat/ai/tanstack` has no runtime dependency on `@tanstack/ai`.
+
+The examples across these docs route model calls through [Vercel AI Gateway](https://vercel.com/docs/ai-gateway). Create an [AI Gateway API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys) and set `AI_GATEWAY_API_KEY` in your local server environment. When deployed on Vercel, both frameworks authenticate automatically with your project's [OIDC token](https://vercel.com/docs/ai-gateway/authentication-and-byok) if you omit the key.
 
 ## What's included
 
-| Page | What it gives you |
+| Page | What it provides |
 |---|---|
-| [AI SDK Tools](/docs/ai/ai-sdk-tools) | `createChatTools` and standalone tool factories that let an agent post messages, send DMs, react, edit, delete, and manage subscriptions across every adapter your `Chat` instance has registered. Write tools and `getUser` require approval by default, and presets limit which tools the agent gets. |
-| [Decision filters](/docs/ai/decision-filters) | Use `decide` to check whether your bot should reply, follow a thread, or stop following it. |
-| [`toAiMessages`](/docs/ai/to-ai-messages) | Convert Chat SDK [`Message[]`](/docs/api/message) into the `{ role, content }[]` shape expected by AI SDK calls. Handles role mapping, attachments, links, sorting, and optional per-message transforms. |
-| [Vercel Sandbox](/docs/ai/sandbox) | Save an uploaded CSV for follow-up questions in the same thread and run generated Python in a disposable copy. |
-| [TanStack AI](/docs/ai/tanstack-ai) | `toTanStackMessages` and `createTanStackTools` from `chat/ai/tanstack`: the same history conversion and tools, shaped for `chat()` from `@tanstack/ai`, plus serving a TanStack AI browser chat through the Web adapter. No runtime dependency on `@tanstack/ai`. |
-| [Types](/docs/ai/types) | Reference for the types exported from `chat/ai`: agent message shapes, tool option contracts, presets, approval config, and the binding type that ties tools to your `Chat` instance. |
+| [Tools](/docs/ai/tools) | `createChatTools`, `createTanStackTools`, `listChatTools`, and standalone AI SDK factories so an agent can read messages, post replies, send DMs, react, edit, delete, and manage subscriptions with conversation scope and default write approvals. |
+| [Message conversion](/docs/ai/messages) | `toAiMessages` and `toTanStackMessages` to convert Chat SDK [`Message[]`](/docs/api/message) into model history with role mapping, chronological sorting, link fencing, attachments, and custom transforms. |
+| [Decision filters](/docs/ai/decision-filters) | `decide` and its presets (`shouldRespond`, `shouldSubscribe`, `shouldUnsubscribe`) to choose when a bot replies, follows a thread, or stops listening. |
+| [TanStack AI](/docs/ai/tanstack-ai) | Framework differences between `chat/ai` and `chat/ai/tanstack`, `AbortController` bridging, tool-approval interrupts, and browser chat setup. |
+| [Types](/docs/ai/types) | Complete TypeScript reference for every type exported from `chat/ai` and `chat/ai/tanstack`. |
+
+### Guides
+
+| Guide | What you'll build |
+|---|---|
+| [Tool progress](/docs/ai/tool-progress) | Map AI SDK or TanStack AI tool events into `task_update` chunks with `StreamingPlan` for live step cards on Slack, Linear, and Web. |
+| [Ambient assistant](/docs/ai/ambient-assistant) | Combine `decide` filters, `burst` message batching, and scoped reader tools so a bot joins ongoing threads, skips side chatter, and unsubscribes when finished. |
+| [Durable agent](/docs/ai/durable-agent) | Hand off multi-step agent runs from a webhook into Workflow SDK with serialized `Thread` handles and live status updates. |
+| [MCP and Vercel Connect](/docs/ai/mcp-and-connect) | Authenticate Slack and an external MCP server with Vercel Connect, combine MCP tools with scoped Chat SDK tools, and handle per-user OAuth consent. |
+| [Generative UI](/docs/ai/generative-ui) | Stream a table or chart card into Slack at runtime with `@json-render/chat`. |
+| [Vercel Sandbox](/docs/ai/sandbox) | Keep an uploaded CSV in a persistent sandbox per thread and run model-generated Python in a disposable fork. |
 
 ## Typical flow
 
-Add these handlers to a [configured bot](/docs/usage) to answer direct messages and replies in subscribed threads. Read up to 20 messages with [`bot.history.thread.list`](/docs/history#thread-history). Unlike `thread.adapter.fetchMessages`, it can also read cached turns on adapters such as [Web](/adapters/official/web). Use the incoming message in place of its cached copy so the converter can still [read its attachments](/docs/files#analyze-attachments-with-ai).
+Add these handlers to a [configured bot](/docs/usage) to answer direct messages and replies in subscribed threads. Read recent turns with [`bot.history.thread.list`](/docs/history#thread-history) and replace any cached copy of the incoming message with the live `message` so the converter can still [read its attachments](/docs/files#analyze-attachments-with-ai).
 
-Pass [`thread.signal`](/docs/api/thread#signal) to the model so a stop request cancels generation as well as delivery. TanStack AI takes an `AbortController` instead of a signal.
+Pass [`thread.signal`](/docs/api/thread#signal) to the model so a stop request cancels generation as well as delivery. TanStack AI takes an `AbortController` instead of an `AbortSignal`.
 
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">
@@ -53,14 +112,18 @@ Pass [`thread.signal`](/docs/api/thread#signal) to the model so a stop request c
   </CodeBlockTabsList>
   <CodeBlockTab value="ai-sdk">
 ```typescript title="lib/bot.ts" lineNumbers
+import { ToolLoopAgent } from "ai";
 import type { Message, Thread } from "chat";
 import { createChatTools, toAiMessages } from "chat/ai";
-import { ToolLoopAgent } from "ai";
 
 const agent = new ToolLoopAgent({
   model: "openai/gpt-6-astra",
   instructions: "You operate inside a chat workspace via Chat SDK tools.",
-  tools: createChatTools({ chat: bot, preset: "reader" }),
+  tools: createChatTools({
+    chat: bot,
+    preset: "reader",
+    exclude: ["getUser"],
+  }),
 });
 
 async function respond(thread: Thread, message: Message) {
@@ -69,6 +132,7 @@ async function respond(thread: Thread, message: Message) {
   byId.set(message.id, message);
   const history = await toAiMessages([...byId.values()]);
   if (!history.length || thread.signal.aborted) return;
+
   const result = await agent.stream({
     prompt: history,
     abortSignal: thread.signal,
@@ -82,9 +146,9 @@ bot.onDirectMessage(respond);
   </CodeBlockTab>
   <CodeBlockTab value="tanstack-ai">
 ```typescript title="lib/bot.ts" lineNumbers
-import type { Message, Thread } from "chat";
 import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
+import type { Message, Thread } from "chat";
 import { createTanStackTools, toTanStackMessages } from "chat/ai/tanstack";
 
 async function respond(thread: Thread, message: Message) {
@@ -103,7 +167,11 @@ async function respond(thread: Thread, message: Message) {
       abortController,
       adapter: vercelGatewayText("openai/gpt-6-astra"),
       systemPrompts: ["You operate inside a chat workspace via Chat SDK tools."],
-      tools: createTanStackTools({ chat: bot, preset: "reader" }),
+      tools: createTanStackTools({
+        chat: bot,
+        preset: "reader",
+        exclude: ["getUser"],
+      }),
       messages: history,
     });
     await thread.post(stream);
@@ -118,15 +186,24 @@ bot.onDirectMessage(respond);
   </CodeBlockTab>
 </CodeBlockTabs>
 
-The [`reader` preset](/docs/ai/ai-sdk-tools#presets) limits the agent to read operations. To use tools that require approval, such as `getUser`, [collect the decision with an approval card](/docs/approvals#approving-ai-tool-calls) before resuming the [AI SDK](/docs/ai/ai-sdk-tools#approval-control) or [TanStack AI](/docs/ai/tanstack-ai#approval) run.
+The [`reader` preset](/docs/ai/tools#presets) with `exclude: ["getUser"]` limits the agent to read operations that run without approval. Tools called inside a message handler inherit that conversation as their [scope](/docs/ai/tools#limiting-what-the-agent-can-reach) automatically. To run tools that require approval, such as `getUser` or write tools, [collect the decision with an approval card](/docs/approvals#approving-ai-tool-calls) before resuming the model run.
 
-To let the model choose a table or chart instead of replying with text, [build a generative UI agent with json-render](/docs/ai/generative-ui).
+## Related AI guides
 
-To see which part of a reply took the most time, trace Chat SDK delivery alongside [AI SDK](/docs/observability/ai-sdk) or [TanStack AI](/docs/observability/tanstack-ai) calls.
+These cross-cutting Chat SDK guides pair with `chat/ai` and `chat/ai/tanstack`:
+
+| Capability | Where to look |
+|---|---|
+| Stream model output and handle stop requests | [Streaming](/docs/streaming) covers `fullStream` vs `textStream`, TanStack AI streams, reasoning chunks, `StreamingPlan`, and Slack's Stop button. |
+| Approve write tool calls in chat | [Approvals](/docs/approvals#approving-ai-tool-calls) pauses a durable workflow on an approval card and resumes the AI SDK or TanStack AI run. |
+| Summarize uploaded images and text files | [File Uploads](/docs/files#analyze-attachments-with-ai) shows how to pass live handler attachments to a message converter. |
+| Store per-user or thread context for LLMs | [History](/docs/history#building-llm-context) covers `bot.history.thread` and cross-platform `bot.history.user` transcripts. |
+| Serve a browser chat UI from the same bot | [Web adapter](/adapters/official/web) speaks the AI SDK UI stream protocol (`"ai-sdk"`) and AG-UI (`"ag-ui"`) for TanStack AI. |
+| Trace model calls alongside message delivery | [Observability integrations](/docs/observability/integrations) connects Chat SDK traces with [AI SDK](/docs/observability/ai-sdk) and [TanStack AI](/docs/observability/tanstack-ai) spans. |
 
 ## Backwards compatibility
 
-`toAiMessages` and the related `Ai*` types are still re-exported from the top-level `chat` package so older bots keep working. Those re-exports are marked `@deprecated` in JSDoc, so your editor shows a hint pointing at `chat/ai`. To migrate, change the import:
+`toAiMessages` and the related `Ai*` types remain re-exported from the top-level `chat` entry point so older bots continue working. Those re-exports are marked `@deprecated` in JSDoc. Update your imports to use `chat/ai`:
 
 ```diff
 - import { toAiMessages } from "chat";
@@ -135,6 +212,6 @@ To see which part of a reply took the most time, trace Chat SDK delivery alongsi
 
 ## Resources
 
-- [Human-in-the-Loop with Chat SDK and Workflow SDK](https://vercel.com/kb/guide/human-in-the-loop-with-chat-sdk-and-workflow-sdk?utm_source=chat-sdk_site&utm_medium=docs&utm_campaign=ai&utm_content=human-in-the-loop-with-chat-sdk-and-workflow-sdk): pause durable workflows on Slack approval cards using Chat SDK and Workflow SDK. The guide uses `createWebhook` to suspend a workflow until a button click, with patterns for multi-stage approvals, timeouts via durable sleep, and approver validation.
+- [Human-in-the-Loop with Chat SDK and Workflow SDK](https://vercel.com/kb/guide/human-in-the-loop-with-chat-sdk-and-workflow-sdk?utm_source=chat-sdk_site&utm_medium=docs&utm_campaign=ai&utm_content=human-in-the-loop-with-chat-sdk-and-workflow-sdk): pause durable workflows on Slack approval cards using Chat SDK and Workflow SDK, including multi-stage approvals, durable timeouts, and approver validation.
 
-See all guides and templates on the [resources](/resources?utm_source=chat-sdk_site&utm_medium=docs&utm_campaign=ai&utm_content=resources) page.
+Browse all guides and templates on the [resources](/resources?utm_source=chat-sdk_site&utm_medium=docs&utm_campaign=ai&utm_content=resources) page.

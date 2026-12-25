@@ -128,11 +128,11 @@ The upload keeps the MIME type and uses `name` as its filename. A missing or bla
 
 To analyze the same CSV across multiple messages, [keep a sandbox per thread](/docs/ai/sandbox).
 
-To summarize an image or text file, pass the incoming message to [`toAiMessages`](/docs/ai/to-ai-messages#supported-attachment-types) or [`toTanStackMessages`](/docs/ai/tanstack-ai#what-gets-converted). Both helpers call `fetchData()` for you. Only send files that the user can share with your model provider.
+To summarize an image or text file, pass the incoming message to [`toAiMessages` or `toTanStackMessages`](/docs/ai/messages#supported-attachment-types). Both helpers call `fetchData()` for you. Only send files that the user can share with your model provider.
 
 Use the live message from the handler. The [thread history cache](/docs/history#thread-history) stores attachment metadata but doesn't restore `fetchData()`.
 
-Add this handler to a [configured bot](/docs/usage) with the [AI packages](/docs/ai) for your framework and [AI Gateway credentials](/docs/ai/tanstack-ai#install). It copies the incoming DM without the caption or link previews so a failed download won't send the caption alone to the model.
+Add this handler to a [configured bot](/docs/usage) after completing [AI setup](/docs/ai#setup) for your framework and AI Gateway credentials. It copies the incoming DM without the caption or link previews so a failed download won't send the caption alone to the model.
 
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">
