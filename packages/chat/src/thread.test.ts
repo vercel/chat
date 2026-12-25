@@ -2568,6 +2568,32 @@ describe("ThreadImpl", () => {
       expect(step2?.status).toBe("in_progress");
     });
 
+    it("should apply a status-only updateTask without erasing output", async () => {
+      const mockPostObject = vi.fn().mockResolvedValue({
+        id: "plan-msg-1",
+        threadId: "slack:C123:1234.5678",
+      });
+      const mockEditObject = vi.fn().mockResolvedValue(undefined);
+      mockAdapter.postObject = mockPostObject;
+      mockAdapter.editObject = mockEditObject;
+
+      const plan = new Plan({ initialMessage: "Start" });
+      await thread.post(plan);
+      const task = await plan.addTask({ title: "Fetch data" });
+      await plan.addTask({ title: "Transform", autoCompletePrevious: false });
+      await plan.updateTask({ id: task?.id, output: "Got 42 rows" });
+
+      const updated = await plan.updateTask({
+        id: task?.id,
+        status: "complete",
+      });
+
+      expect(updated?.status).toBe("complete");
+      expect(plan.tasks.find((t) => t.id === task?.id)?.output).toBe(
+        "Got 42 rows"
+      );
+    });
+
     it("should not auto-complete in_progress tasks when autoCompletePrevious is false", async () => {
       const mockPostObject = vi.fn().mockResolvedValue({
         id: "plan-msg-1",
