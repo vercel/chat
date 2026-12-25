@@ -217,6 +217,28 @@ describe("TelegramFormatConverter", () => {
       );
     });
 
+    it("keeps a quoted blank line between blockquote paragraphs", () => {
+      expect(
+        converter.fromAst(converter.toAst("> first\n>\n> second\n> third"))
+      ).toBe(">first\n>\n>second\n>third");
+    });
+
+    it("keeps a quoted blank line between a blockquote paragraph and a list", () => {
+      expect(
+        converter.fromAst(converter.toAst("> intro\n>\n> - one\n> - two"))
+      ).toBe(">intro\n>\n>\\- one\n>\\- two");
+    });
+
+    it("adds no blank lines for a definition inside a blockquote", () => {
+      expect(
+        converter.fromAst(
+          converter.toAst(
+            "> [docs]\n>\n> [docs]: https://example.com/docs\n>\n> after"
+          )
+        )
+      ).toBe(">docs\n>\n>after");
+    });
+
     it("renders thematic break as escaped em-dashes", () => {
       expect(converter.fromAst(converter.toAst("---"))).toBe("———");
     });
