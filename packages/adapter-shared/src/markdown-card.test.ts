@@ -2,6 +2,8 @@ import {
   Card,
   CardLink,
   CardText,
+  Chart,
+  Divider,
   Field,
   Fields,
   Section,
@@ -47,5 +49,33 @@ describe("cardToMarkdown", () => {
     expect(cardToMarkdown(card)).toBe(
       "| Command |\n| --- |\n| a \\| b |\n\nNotes"
     );
+  });
+
+  it.each([
+    ["a divider", Divider(), "---"],
+    [
+      "a table",
+      Table({ headers: ["Env"], rows: [["prod"]] }),
+      "| Env |\n| --- |\n| prod |",
+    ],
+    [
+      "a chart",
+      Chart({
+        title: "Builds",
+        chart: { type: "pie", segments: [{ label: "ok", value: 1 }] },
+      }),
+      "Builds\nLabel | Value\n------|------\nok    | 1",
+    ],
+    [
+      "a nested section",
+      Section([Table({ headers: ["Env"], rows: [["prod"]] })]),
+      "| Env |\n| --- |\n| prod |",
+    ],
+  ] as const)("separates %s from the text around it in a section", (_name, child, rendered) => {
+    const card = Card({
+      children: [Section([CardText("Before"), child, CardText("After")])],
+    });
+
+    expect(cardToMarkdown(card)).toBe(`Before\n\n${rendered}\n\nAfter`);
   });
 });
