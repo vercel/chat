@@ -45,7 +45,7 @@ import type {
 
 ### DecideOptions
 
-Options accepted by [`decide`](/docs/ai/decision-filters) and its presets (`shouldRespond`, `shouldSubscribe`, `shouldUnsubscribe`).
+Options accepted by [`decide`](/docs/ai/decision-filters) and all three built-in decision presets.
 
 ```typescript
 interface DecideOptions {
@@ -127,7 +127,7 @@ interface AiFilePart {
 }
 ```
 
-`DataContent` is an internal alias matching AI SDK's `string | Uint8Array | ArrayBuffer | Buffer` (not exported directly from `chat/ai`). `toAiMessages` emits both image attachments and supported text files as `AiFilePart`; `AiImagePart` is included in `AiMessagePart` for compatibility with manually constructed prompts.
+`DataContent` is an internal alias matching AI SDK's `string`, `Uint8Array`, `ArrayBuffer`, or `Buffer` (not exported from `chat/ai`). `toAiMessages` always emits `AiFilePart`; `AiImagePart` remains in `AiMessagePart` for manual prompts.
 
 ### ToAiMessagesOptions
 
@@ -183,7 +183,7 @@ Options accepted by `createChatTools`. See [Tools API](/docs/ai/tools#api) for f
 type ChatTools = ReturnType<typeof createChatTools>;
 ```
 
-Return type of `createChatTools`: a `Partial` map from `ChatToolName` to AI SDK `Tool` objects.
+Returned by `createChatTools`: a `Partial` map of `ChatToolName` to AI SDK `Tool`.
 
 ### ListChatToolsOptions and ChatToolInfo
 
@@ -255,7 +255,7 @@ type ApprovalConfig =
   | Partial<Record<ChatApprovalToolName, boolean>>;
 ```
 
-Controls `requireApproval`: `true` (default) gates all write tools and `getUser`, `false` disables approvals, and an object sets per-tool overrides with omitted keys defaulting to `true`.
+Controls `requireApproval`: `true` (default) gates write tools and `getUser`, `false` disables approvals, and a per-tool object leaves omitted keys enabled.
 
 ### ReadScope
 
@@ -326,7 +326,7 @@ import type {
 
 ### TanStackMessage and TanStackContentPart
 
-Returned by [`toTanStackMessages`](/docs/ai/messages) and structurally assignable to TanStack AI's `ModelMessage`.
+Returned by [`toTanStackMessages`](/docs/ai/messages) and assignable to TanStack AI's `ModelMessage`.
 
 ```typescript
 type TanStackMessage = TanStackUserMessage | TanStackAssistantMessage;

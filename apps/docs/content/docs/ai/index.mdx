@@ -10,9 +10,9 @@ related:
   - /docs/approvals
 ---
 
-Chat SDK ships AI helpers for [AI SDK](https://ai-sdk.dev) in `chat/ai` and [TanStack AI](https://tanstack.com/ai) in `chat/ai/tanstack`. Both entry points convert thread history, expose workspace tools with conversation scoping and default approvals, and pair with Chat SDK's [streaming](/docs/streaming) support.
+Chat SDK ships AI helpers for [AI SDK](https://ai-sdk.dev) in `chat/ai` and [TanStack AI](https://tanstack.com/ai) in `chat/ai/tanstack`. Both convert thread history, expose scoped workspace tools with default approvals, and work with [streaming](/docs/streaming).
 
-If you are starting a new project, scaffold a working streaming agent with [`create-chat-sdk`](/docs/create-chat-sdk#build-an-ai-agent):
+For a new project, scaffold a streaming agent with [`create-chat-sdk`](/docs/create-chat-sdk#build-an-ai-agent):
 
 ```bash
 npm create chat-sdk@latest -- slack-agent --ai --adapter slack redis -y
@@ -156,7 +156,7 @@ The [`reader` preset](/docs/ai/tools#presets) with `exclude: ["getUser"]` limits
 
 ## Related AI guides
 
-Several cross-cutting Chat SDK features work alongside `chat/ai` and `chat/ai/tanstack`:
+These cross-cutting Chat SDK guides pair with `chat/ai` and `chat/ai/tanstack`:
 
 | Capability | Where to look |
 |---|---|

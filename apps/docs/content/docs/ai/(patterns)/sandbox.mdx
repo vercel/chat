@@ -301,7 +301,7 @@ bot.onDirectMessage(async (thread, message) => {
    pencils,3
    ```
 
-2. Reply in the **same thread** with `summary`. Open `report.txt` and check for `Total units: 20`.
+2. Reply with `summary` in the **same thread**, then open `report.txt` and check for `Total units: 20`.
 3. Reply with `ask Which item sold the most units?` and check that the report identifies pencils with 15 units. Send `summary` as a new top-level DM; the bot should ask for a CSV rather than reading the first thread's file.
 4. Send `reset` in the original thread, then send `summary` again to confirm the workspace was removed.
 
@@ -313,4 +313,4 @@ Stopping a persistent session creates a snapshot kept for 24 hours in this examp
 
 Thread state expires 30 days after the last write. In production, record workspace and fork names in durable storage so a scheduled job can retry failed deletions and remove abandoned sandboxes after thread state expires.
 
-For single-message uploads without follow-ups, use a [fresh sandbox per message](https://vercel.com/docs/chat-sdk/integrations/sandbox) instead.
+For one-off uploads without follow-ups, use a [fresh sandbox per message](https://vercel.com/docs/chat-sdk/integrations/sandbox).

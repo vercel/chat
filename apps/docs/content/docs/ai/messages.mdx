@@ -1,6 +1,6 @@
 ---
 title: Message conversion
-description: Convert Chat SDK messages into conversation history for AI SDK or TanStack AI, including attachments, links, and custom transforms.
+description: Convert Chat SDK messages into model history for AI SDK or TanStack AI with attachments, links, and custom transforms.
 type: reference
 related:
   - /docs/ai
@@ -134,21 +134,21 @@ Both converters apply the same core pipeline:
 - **Role mapping:** Messages with `author.isMe === true` become `"assistant"`; all other messages become `"user"`.
 - **Sorting:** Messages are sorted oldest first by `metadata.dateSent` without mutating the input array.
 - **Empty message filtering:** Messages with no usable text, links, or supported attachments are dropped before `transformMessage` runs.
-- **Links:** Link metadata (URL, title, description, site name) is appended under a `Links:` block. Third-party titles, descriptions, and site names are whitespace-normalized, length-limited, HTML-escaped, and wrapped in an explicit `<untrusted-third-party-link-metadata>` fence. Embedded message links are labeled `[Embedded message: <url>]`.
+- **Links:** Link metadata (URL, title, description, site name) is appended under a `Links:` block. Third-party metadata is normalized, length-limited, HTML-escaped, and enclosed in `<untrusted-third-party-link-metadata>` tags. Embedded message links use `[Embedded message: <url>]`.
 - **Attachments:** Only user messages are scanned for attachments. Each attachment must expose `fetchData()`. Attachments without `fetchData()` are skipped silently without falling back to `url`, and download failures log to `console.error` and skip the attachment. Images without a `mimeType` default to `"image/png"`.
 
 ### Framework differences
 
-- **AI SDK (`toAiMessages`):** Emits both images and supported text files as `AiFilePart` objects (`type: "file"`). A `Buffer` from `fetchData()` becomes a `data:<mime>;base64,...` data URL string, while an `ArrayBuffer` is passed through unchanged. Although `AiMessagePart` includes `AiImagePart` for compatibility with hand-built prompts, `toAiMessages` always emits `AiFilePart`.
-- **TanStack AI (`toTanStackMessages`):** Emits images as `TanStackImagePart` objects (`{ type: "image", source: { type: "data", value, mimeType } }`) with raw base64 data (no `data:` prefix). Because TanStack AI has no file content part, supported text files are inlined into the message text as `[File: <name> (<mime>)]` blocks (defaulting `<name>` to `"attachment"`). TanStack AI's `ModelMessage` has no system role, so pass system instructions through `chat({ systemPrompts: [...] })`.
+- **AI SDK (`toAiMessages`):** Emits images and text files as `AiFilePart` objects. Each `Buffer` becomes a `data:<mime>;base64,...` URL string, while an `ArrayBuffer` passes through unchanged. `AiImagePart` stays in `AiMessagePart` for hand-built prompts, but `toAiMessages` always emits `AiFilePart`.
+- **TanStack AI (`toTanStackMessages`):** Emits images as `TanStackImagePart` with raw base64 under `source.value` (no `data:` prefix). Because TanStack AI has no file content part, text files are inlined as `[File: <name> (<mime>)]` blocks, defaulting `<name>` to `"attachment"`. `ModelMessage` has no system role, so pass instructions via `systemPrompts` in `chat()`.
 
 ## Examples
 
-These examples show `toAiMessages`; the same options work with `toTanStackMessages`.
+The same options work with both `toAiMessages` and `toTanStackMessages`.
 
 ### Multi-user context
 
-Prefix each user message with the sender's username so the model can distinguish participants:
+Prefix user messages with the sender's username to tell speakers apart:
 
 ```typescript
 const history = await toAiMessages(messages, { includeNames: true });

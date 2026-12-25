@@ -55,7 +55,7 @@ To test this in the [Next.js example](https://github.com/vercel/chat/tree/main/e
 
 ## Decide when to follow a thread
 
-Each helper returns an async function with the signature `(thread, message, context?) => Promise<boolean>`. Call it directly when you want to branch inside a handler. The helpers don't modify subscriptions: call `thread.subscribe()` or `thread.unsubscribe()` yourself to change which [handler receives future messages](/docs/handling-events#how-routing-works).
+Each helper returns a [`DecisionFilter`](/docs/ai/types#decisionfilter) async function taking `thread`, `message`, and optional `context`, resolving to a boolean. Call it directly to branch inside a handler. The helpers don't modify subscriptions: call `thread.subscribe()` or `thread.unsubscribe()` to change which [handler receives future messages](/docs/handling-events#how-routing-works).
 
 `shouldSubscribe()` favors ongoing tasks over one-off requests. `shouldUnsubscribe()` checks whether someone asked the bot to leave or the conversation ended. A side conversation alone isn't a reason to stop listening.
 
@@ -115,7 +115,7 @@ const filter = decide.shouldRespond({
 
 By default, the model receives the current message and up to 7 earlier messages, including any [grouped messages](/docs/concurrency#messagecontext). Chat SDK sends the bot's username, DM and mention flags, speaker labels, and up to 2,000 characters of text per message. Raw platform payloads and attachment bytes are never sent.
 
-Set `history: false` to send only the current message. This skips the history read and excludes grouped messages. It's the default for adapters that set [`hasMixedThreadHistory`](/docs/contributing/building#fetching-and-typing), including [Gmail](/adapters/official/gmail#replies-and-private-delivery), where one thread can mix private and group email.
+Set `history: false` to send only the current message, skipping the history read and grouped messages. That's the default for adapters with [`hasMixedThreadHistory`](/docs/contributing/building#fetching-and-typing), such as [Gmail](/adapters/official/gmail#replies-and-private-delivery), where one thread can mix private and group email.
 
 To select earlier messages yourself, return them oldest first from a `history` callback. Chat SDK filters the returned list to `entry.threadId === thread.id`, slices before the incoming `message.id` if present, and keeps at most the last 7 messages. The callback replaces automatic history, including grouped messages:
 
@@ -134,7 +134,7 @@ Filters running on the same turn share the first automatic history read. Chat SD
 
 ## Options
 
-All four helpers (`decide`, `decide.shouldRespond`, `decide.shouldSubscribe`, and `decide.shouldUnsubscribe`) accept `DecideOptions`. See [Types](/docs/ai/types#decision-filters) for the full TypeScript definitions.
+`decide` and its three presets (`shouldRespond`, `shouldSubscribe`, `shouldUnsubscribe`) share `DecideOptions`. See [Types](/docs/ai/types#decision-filters) for the TypeScript definitions.
 
 <TypeTable
   type={{
@@ -164,4 +164,4 @@ Chat SDK calls `experimental_decide` with `maxRetries: 0` and passes `thread.sig
 
 If fetching history or calling the model fails, the filter logs a generic warning and returns `false`. Pass `onError` to handle failures yourself; Chat SDK awaits the callback and propagates any error it throws. Aborted turns return `false` without calling `onError`.
 
-An empty or whitespace-only question throws synchronously when you create the filter. Chat SDK loads `experimental_decide` lazily only when a turn requires inference. If your installed `ai` version lacks `experimental_decide`, the filter throws on the first message that calls the model, not on a DM or mention handled by the `shouldRespond()` shortcut.
+An empty or whitespace-only question throws when you create the filter. Chat SDK imports `experimental_decide` lazily when a turn needs inference, so an older `ai` version throws on the first message that calls the model rather than on a DM or mention handled by `shouldRespond()`.
