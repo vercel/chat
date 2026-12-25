@@ -253,7 +253,13 @@ export class Plan implements PostableObject<PlanModel> {
       return null;
     }
     if (update !== undefined) {
-      if (typeof update === "object" && update !== null && "output" in update) {
+      if (
+        typeof update === "object" &&
+        update !== null &&
+        !Array.isArray(update) &&
+        !("markdown" in update) &&
+        !("ast" in update)
+      ) {
         if (update.output !== undefined) {
           current.output = update.output;
         }
@@ -261,7 +267,7 @@ export class Plan implements PostableObject<PlanModel> {
           current.status = update.status;
         }
       } else {
-        current.output = update as PlanContent;
+        current.output = update;
       }
     }
     await this.enqueueEdit();

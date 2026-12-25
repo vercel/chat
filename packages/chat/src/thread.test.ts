@@ -7,6 +7,7 @@ import {
   type PostableObject,
 } from "./index";
 import { jsx, jsxs } from "./jsx-runtime";
+import { parseMarkdown } from "./markdown";
 import type { Message } from "./message";
 import {
   createMockAdapter,
@@ -14,7 +15,7 @@ import {
   createTestMessage,
   mockLogger,
 } from "./mock-adapter";
-import { Plan } from "./plan";
+import { Plan, type PlanContent } from "./plan";
 import { StreamingPlan } from "./streaming-plan";
 import { ThreadImpl } from "./thread";
 import { ThreadHistoryCache } from "./thread-history";
@@ -2921,6 +2922,98 @@ describe("ThreadImpl", () => {
 
       const current = plan.currentTask;
       expect(current?.status).toBe("error");
+    });
+
+    it("should change only the status when updateTask has no output", async () => {
+      const mockEditObject = vi.fn().mockResolvedValue(undefined);
+      mockAdapter.postObject = vi.fn().mockResolvedValue({
+        id: "plan-msg-1",
+        threadId: "slack:C123:1234.5678",
+      });
+      mockAdapter.editObject = mockEditObject;
+
+      const plan = new Plan({ initialMessage: "Start" });
+      await thread.post(plan);
+      const fetchTask = await plan.addTask({ title: "Fetch data" });
+      const transformTask = await plan.addTask({
+        title: "Transform",
+        autoCompletePrevious: false,
+      });
+      await plan.updateTask({ id: fetchTask?.id, output: "Got 42 rows" });
+      await plan.updateTask("Transformed 10 rows");
+
+      const byId = await plan.updateTask({
+        id: fetchTask?.id,
+        status: "complete",
+      });
+      const current = await plan.updateTask({ status: "error" });
+
+      expect(byId).toEqual({
+        id: fetchTask?.id,
+        title: "Fetch data",
+        status: "complete",
+      });
+      expect(current).toEqual({
+        id: transformTask?.id,
+        title: "Transform",
+        status: "error",
+      });
+      expect(mockEditObject.mock.lastCall?.[3].tasks.slice(1)).toEqual([
+        {
+          id: fetchTask?.id,
+          title: "Fetch data",
+          status: "complete",
+          output: "Got 42 rows",
+        },
+        {
+          id: transformTask?.id,
+          title: "Transform",
+          status: "error",
+          output: "Transformed 10 rows",
+        },
+      ]);
+    });
+
+    it("should keep the output when updateTask has only an id", async () => {
+      const mockEditObject = vi.fn().mockResolvedValue(undefined);
+      mockAdapter.postObject = vi.fn().mockResolvedValue({
+        id: "plan-msg-1",
+        threadId: "slack:C123:1234.5678",
+      });
+      mockAdapter.editObject = mockEditObject;
+
+      const plan = new Plan({ initialMessage: "Start" });
+      await thread.post(plan);
+      await plan.updateTask("Got 42 rows");
+      const updated = await plan.updateTask({ id: plan.currentTask?.id });
+
+      expect(updated?.status).toBe("in_progress");
+      expect(mockEditObject.mock.lastCall?.[3].tasks[0].output).toBe(
+        "Got 42 rows"
+      );
+    });
+
+    it.each<[string, PlanContent]>([
+      ["string", "Got 42 rows"],
+      ["string array", ["Got 42 rows", "Skipped 1"]],
+      ["markdown", { markdown: "Got **42** rows" }],
+      ["AST", { ast: parseMarkdown("Got **42** rows") }],
+    ])("should store %s content passed to updateTask as output", async (_, content) => {
+      const mockEditObject = vi.fn().mockResolvedValue(undefined);
+      mockAdapter.postObject = vi.fn().mockResolvedValue({
+        id: "plan-msg-1",
+        threadId: "slack:C123:1234.5678",
+      });
+      mockAdapter.editObject = mockEditObject;
+
+      const plan = new Plan({ initialMessage: "Start" });
+      await thread.post(plan);
+      await plan.updateTask(content);
+
+      expect(mockEditObject.mock.lastCall?.[3].tasks[0]).toMatchObject({
+        status: "in_progress",
+        output: content,
+      });
     });
   });
 
