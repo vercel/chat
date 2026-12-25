@@ -34,6 +34,7 @@ import {
   stringifyMarkdown,
   type Text,
   tableToAscii,
+  walkAst,
 } from "chat";
 import { slackMrkdwnToMarkdown, unescapeSlackText } from "./format";
 
@@ -45,11 +46,40 @@ const USER_GROUP_TOKEN_PATTERN = /^!subteam\^([A-Z0-9_]+)(?:\|@?(.+))?$/;
 const LINK_SCHEME_PATTERN = /^(?:https?:\/\/|mailto:|tel:)/;
 const WEB_URL_PATTERN = /^https?:\/\/[^|]+$/;
 const BLANK_PATTERN = /[ \t]/;
+const IN_WORD_MARKER_PATTERN =
+  /(?<=[\p{L}\p{M}\p{N}])[*~](?=[\p{L}\p{M}\p{N}])/gu;
+// Unicode noncharacters, which Markdown treats like letters.
+const HELD_ASTERISK = "\uFDD0";
+const HELD_TILDE = "\uFDD1";
 
 interface ControlToken {
   text: string;
   /** The destination the fallback links the text to, if any. */
   url?: string;
+}
+
+/**
+ * Parse markdown with every `*` and `~` inside a word (`2*3`) kept as text.
+ * Slack never formats from one, but CommonMark does. The markers are swapped
+ * out while parsing because a backslash escape would show up in code and URLs.
+ */
+function parseWithInWordMarkers(markdown: string): Root {
+  const held = markdown.replace(IN_WORD_MARKER_PATTERN, (marker) =>
+    marker === "*" ? HELD_ASTERISK : HELD_TILDE
+  );
+  const ast = parseMarkdown(held);
+  return held === markdown ? ast : walkAst(ast, releaseMarkers);
+}
+
+function releaseMarkers(node: Content): Content {
+  for (const [key, value] of Object.entries(node)) {
+    if (typeof value === "string") {
+      Object.assign(node, {
+        [key]: value.replaceAll(HELD_ASTERISK, "*").replaceAll(HELD_TILDE, "~"),
+      });
+    }
+  }
+  return node;
 }
 
 /**
@@ -223,7 +253,7 @@ export class SlackFormatConverter extends BaseFormatConverter {
    * Parse Slack mrkdwn into an AST. Used for incoming `message` events.
    */
   toAst(mrkdwn: string): Root {
-    return parseMarkdown(slackMrkdwnToMarkdown(mrkdwn));
+    return parseWithInWordMarkers(slackMrkdwnToMarkdown(mrkdwn));
   }
 
   /**

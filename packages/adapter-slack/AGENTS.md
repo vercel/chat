@@ -206,6 +206,9 @@ writes themselves if they need to round-trip them.
   in-flight call. Unknown IDs and failed calls are retried at most every
   five minutes, and the token is left unlabeled. It needs the
   `usergroups:read` scope.
+  A `*` or `~` inside a word (`2*3`) is text. CommonMark can pair one, so
+  `toAst` swaps it for a placeholder while parsing. Don't escape it with a
+  backslash instead: code and bare URLs would show the backslash.
 - `fromAst(ast)` — mdast → mrkdwn. Lists, blockquotes, inline emphasis,
   links and code blocks all round-trip. Tables are flattened to fenced
   text because Slack mrkdwn has no table primitive.

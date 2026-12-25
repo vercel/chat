@@ -317,6 +317,59 @@ describe("SlackFormatConverter", () => {
       expect(toPlainText(converter.toAst(text))).toBe(text.replaceAll("`", ""));
     });
 
+    it.each([
+      "Compare width*height and cost*count.",
+      "width~height and cost~count",
+      "2*3\n4*5",
+      "foo*bar* and *bar*foo",
+    ])("keeps in-word markers as text in %j", (value) => {
+      expect(converter.toAst(value).children).toMatchObject([
+        { type: "paragraph", children: [{ type: "text", value }] },
+      ]);
+    });
+
+    it("keeps in-word markers beside and inside bold", () => {
+      expect(converter.toAst("2*3 and *bold x*y*").children).toMatchObject([
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: "2*3 and " },
+            { type: "strong", children: [{ type: "text", value: "bold x*y" }] },
+          ],
+        },
+      ]);
+    });
+
+    it.each([
+      ["an indented block", "    a*b;\n    c~d;", "a*b;\nc~d;"],
+      ["an unclosed fence", "```\na*b; c~d;", "a*b; c~d;"],
+    ])("keeps in-word markers inside %s", (_name, mrkdwn, value) => {
+      expect(converter.toAst(mrkdwn).children).toMatchObject([
+        { type: "code", value },
+      ]);
+    });
+
+    it("keeps in-word markers in quoted code and bare URLs", () => {
+      const url = "https://example.com/a*b/c~d";
+      const ast = converter.toAst(`&gt; \`\`\`a*b\`\`\` ${url}`);
+
+      expect(ast.children).toMatchObject([
+        {
+          type: "blockquote",
+          children: [
+            {
+              type: "paragraph",
+              children: [
+                { type: "inlineCode", value: "a*b" },
+                { type: "text", value: " " },
+                { type: "link", url, children: [{ type: "text", value: url }] },
+              ],
+            },
+          ],
+        },
+      ]);
+    });
+
     it("retains bold around literal inline code", () => {
       const ast = converter.toAst("*before `*code*` after*");
 
