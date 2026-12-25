@@ -14,9 +14,34 @@ Chat SDK ships AI helpers for [AI SDK](https://ai-sdk.dev) in `chat/ai` and [Tan
 
 For a new project, scaffold a streaming agent with [`create-chat-sdk`](/docs/create-chat-sdk#build-an-ai-agent):
 
+<CodeBlockTabs defaultValue="pnpm" groupId="package-manager" persist>
+  <CodeBlockTabsList aria-label="Package manager">
+    <CodeBlockTabsTrigger value="pnpm">pnpm</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="npm">npm</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="yarn">yarn</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="bun">bun</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="pnpm">
+```bash
+pnpm create chat-sdk@latest slack-agent --ai --adapter slack redis -y
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="npm">
 ```bash
 npm create chat-sdk@latest -- slack-agent --ai --adapter slack redis -y
 ```
+  </CodeBlockTab>
+  <CodeBlockTab value="yarn">
+```bash
+yarn create chat-sdk slack-agent --ai --adapter slack redis -y
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="bun">
+```bash
+bunx create-chat-sdk@latest slack-agent --ai --adapter slack redis -y
+```
+  </CodeBlockTab>
+</CodeBlockTabs>
 
 Pass `--ai tanstack` to scaffold the same starter with TanStack AI.
 
