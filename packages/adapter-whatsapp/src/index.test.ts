@@ -4232,7 +4232,7 @@ describe("createWhatsAppAdapter", () => {
 });
 
 describe("inbound markdown parsing", () => {
-  // WhatsApp's single-asterisk bold becomes standard markdown before parsing.
+  // WhatsApp's single-asterisk bold becomes a strong node.
   const markdownBody = "*Ship it* after [review](https://example.com/review)";
   const expectedMarkdownAst = new WhatsAppFormatConverter().toAst(markdownBody);
 
@@ -4266,6 +4266,32 @@ describe("inbound markdown parsing", () => {
     expect(status).toBe(200);
     expect(message?.text).toBe(markdownBody);
     expect(message?.formatted).toEqual(expectedMarkdownAst);
+  });
+
+  it("keeps literal markers in webhook messages", async () => {
+    const adapter = createTestAdapter();
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+
+    await adapter.handleWebhook(webhook(events.literalMarkers));
+
+    const message = vi.mocked(chat.processMessage).mock.calls[0]?.[2];
+    expect(message).toMatchObject({
+      text: "*Total:* 5 * 3 and width*height, ~45 min or ~6",
+      formatted: {
+        children: [
+          {
+            children: [
+              { type: "strong", children: [{ value: "Total:" }] },
+              {
+                type: "text",
+                value: " 5 * 3 and width*height, ~45 min or ~6",
+              },
+            ],
+          },
+        ],
+      },
+    });
   });
 
   it.each(
