@@ -12801,6 +12801,63 @@ describe("reverse user lookup", () => {
       expect(result).toBe("Hey <@U_DOM_123>, check this out");
     });
 
+    it("resolves names that contain dots and hyphens", async () => {
+      const { adapter, state } = createAdapterWithState();
+
+      await state.appendToList("slack:user-by-name:jane.doe", "U_JANE_DOT");
+      await state.appendToList("slack:user-by-name:jane-doe", "U_JANE_DASH");
+
+      const result = await (
+        adapter as unknown as MentionAdapter
+      ).resolveOutgoingMentions(
+        "Hi @jane.doe and @jane-doe.",
+        "slack:C123:1234567890.123456"
+      );
+
+      expect(result).toBe("Hi <@U_JANE_DOT> and <@U_JANE_DASH>.");
+    });
+
+    it("falls back to the name before a dot or hyphen suffix", async () => {
+      const { adapter, state } = createAdapterWithState();
+
+      await state.appendToList("slack:user-by-name:dominik", "U_DOM_123");
+
+      const result = await (
+        adapter as unknown as MentionAdapter
+      ).resolveOutgoingMentions(
+        "Hey @dominik-san and @dominik.Thanks",
+        "slack:C123:1234567890.123456"
+      );
+
+      expect(result).toBe("Hey <@U_DOM_123>-san and <@U_DOM_123>.Thanks");
+    });
+
+    it("limits how many shorter names it looks up per mention", async () => {
+      const { adapter, state } = createAdapterWithState();
+
+      await state.appendToList("slack:user-by-name:a", "U_A");
+      const getList = vi.spyOn(state, "getList");
+
+      const result = await (
+        adapter as unknown as MentionAdapter
+      ).resolveOutgoingMentions(
+        "Hey @a-b-c-d and @a-b-c",
+        "slack:C123:1234567890.123456"
+      );
+
+      // `a` is three cuts away from `a-b-c-d` but only two from `a-b-c`.
+      expect(result).toBe("Hey @a-b-c-d and <@U_A>-b-c");
+      const lookups = getList.mock.calls
+        .map(([key]) => key)
+        .filter((key) => key.startsWith("slack:user-by-name:"));
+      expect(lookups).toEqual([
+        "slack:user-by-name:a-b-c-d",
+        "slack:user-by-name:a-b-c",
+        "slack:user-by-name:a-b",
+        "slack:user-by-name:a",
+      ]);
+    });
+
     it("handles case insensitivity", async () => {
       const { adapter, state } = createAdapterWithState();
 

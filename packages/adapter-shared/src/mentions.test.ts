@@ -25,6 +25,22 @@ describe("replaceBareMentions", () => {
       expect(toToken("ping @one and @two")).toBe("ping <@one> and <@two>");
     });
 
+    it("keeps dots and hyphens inside a name", () => {
+      expect(toToken("hi @jane.doe and @jane-doe")).toBe(
+        "hi <@jane.doe> and <@jane-doe>"
+      );
+    });
+
+    it("does not include trailing punctuation in a name", () => {
+      expect(toToken("Thanks @jane. Bye @bob-")).toBe(
+        "Thanks <@jane>. Bye <@bob>-"
+      );
+    });
+
+    it("stops at repeated punctuation inside a name", () => {
+      expect(toToken("@jane..doe")).toBe("<@jane>..doe");
+    });
+
     it("leaves a lone @ with no following word untouched", () => {
       expect(toToken("price @ $5")).toBe("price @ $5");
     });
