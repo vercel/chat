@@ -14,10 +14,12 @@ import { normalizeCodeFences } from "@chat-adapter/shared";
 import {
   type AdapterPostableMessage,
   BaseFormatConverter,
+  type Blockquote,
   type Content,
   type Delete,
   type Emphasis,
   isTableNode,
+  type Link,
   parseMarkdown,
   type Root,
   type StringifyOptions,
@@ -25,6 +27,7 @@ import {
   stringifyMarkdown,
   type Text,
   tableToAscii,
+  toPlainText,
   walkAst,
 } from "chat";
 
@@ -44,6 +47,7 @@ const INLINE_PAIRS = {
 const BLOCK_START = /(^|\n)(?:([>*-])|(\d+)\.)(?= )/g;
 const WORD_END = /[\p{L}\p{N}]$/u;
 const WORD_START = /^[\p{L}\p{N}]/u;
+const WWW_ADDRESS = /^www\./i;
 
 // Markdown reads `*x*` as emphasis and `~x~` as strikethrough. A pair with the
 // same boundaries as INLINE_PAIRS is WhatsApp bold or strikethrough. In any
@@ -153,11 +157,53 @@ function strikethrough(
 }
 strikethrough.peek = () => "~";
 
+// WhatsApp quotes a line only when text follows `> `. A lone `>` is literal.
+function blockquote(
+  node: Blockquote,
+  _parent: unknown,
+  state: State,
+  info: Info
+) {
+  return state.indentLines(
+    state.containerFlow(node, info),
+    (line, _index, blank) => (blank ? "" : `> ${line}`)
+  );
+}
+
+// Markdown parses a bare URL, email, or `www.` address as a link to itself.
+function isBareAddress(label: string, url: string): boolean {
+  return (
+    label === url ||
+    `mailto:${label}` === url ||
+    (WWW_ADDRESS.test(label) && `http://${label}` === url)
+  );
+}
+
+// WhatsApp has no link syntax, but it makes a visible address tappable.
+function link(node: Link, parent: HandleArgs[1], state: State, info: Info) {
+  let value = toPlainText({ type: "root", children: node.children });
+  if (!isBareAddress(value, node.url)) {
+    const label = state.containerPhrasing(node, { ...info, after: ":" });
+    value = [label, node.url].filter(Boolean).join(": ");
+  }
+  // A marker in `after` can also close formatting around the link itself.
+  // Only separate it when it starts a sibling, not when it closes the parent.
+  const index = state.indexStack.at(-1);
+  const next = index === undefined ? undefined : parent?.children[index + 1];
+  const startsFormatting =
+    next && next.type !== "text" && info.after in INLINE_PAIRS;
+  return node.url && (WORD_START.test(info.after) || startsFormatting)
+    ? `${value} `
+    : value;
+}
+
 const handlers: Handlers = {
   text,
   strong,
   emphasis,
   delete: strikethrough,
+  blockquote,
+  link,
   break: () => "\n",
 };
 
@@ -165,7 +211,7 @@ export class WhatsAppFormatConverter extends BaseFormatConverter {
   /**
    * Convert an AST to WhatsApp markdown format.
    *
-   * Transforms unsupported nodes (headings, thematic breaks, tables)
+   * Transforms unsupported nodes (headings, thematic breaks, tables, links)
    * into WhatsApp-compatible equivalents and renders supported formatting
    * directly in WhatsApp syntax.
    */

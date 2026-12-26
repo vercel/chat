@@ -307,6 +307,90 @@ describe("WhatsAppFormatConverter", () => {
       expect(converter.renderPostable({ markdown })).toBe(expected);
     });
 
+    it.each([
+      ["> First.\n>\n> Second.", "> First.\n\n> Second."],
+      ["> First.\n>\n> - one\n> - two", "> First.\n\n> - one\n> - two"],
+      ["> Same\n> paragraph.", "> Same\n> paragraph."],
+      [
+        "> Outer.\n>\n> > Inner.\n> >\n> > Still inner.",
+        "> Outer.\n\n> > Inner.\n\n> > Still inner.",
+      ],
+      [
+        "- item\n\n  > First.\n  >\n  > Second.",
+        "- item\n\n  > First.\n\n  > Second.",
+      ],
+      ["> ```\n> a\n>\n> b\n> ```", "> ```\n> a\n\n> b\n> ```"],
+    ])("quotes only lines with text in %j", (markdown, expected) => {
+      expect(converter.renderPostable({ markdown })).toBe(expected);
+    });
+
+    it.each([
+      [
+        "[Open draft](https://example.com/?a=1&b=2)",
+        "Open draft: https://example.com/?a=1&b=2",
+      ],
+      [
+        "See [the docs](https://example.com/docs).",
+        "See the docs: https://example.com/docs.",
+      ],
+      [
+        "[**Open** snake_case](https://example.com/_a_/*b*)",
+        "*Open* snake_case: https://example.com/_a_/*b*",
+      ],
+      ["**[Docs](https://example.com)**", "*Docs: https://example.com*"],
+      ["[> Reply](https://example.com)", "\\> Reply: https://example.com"],
+      ["[intranet](http://intranet)", "intranet: http://intranet"],
+      ["[](https://example.com)", "https://example.com"],
+      ["[Docs]()", "Docs"],
+    ])("shows the label and address of %s", (markdown, expected) => {
+      expect(converter.renderPostable({ markdown })).toBe(expected);
+    });
+
+    it.each([
+      "See https://example.com/?a=1&b=2",
+      "See https://example.com/_next_/~tmp~/a",
+      "Go to www.example.com.",
+      "Email help@example.com",
+    ])("sends the bare address as written in %s", (markdown) => {
+      expect(converter.renderPostable({ markdown })).toBe(markdown);
+    });
+
+    it.each([
+      "<https://example.com/?a=1&b=2>",
+      "[https://example.com/?a=1&b=2](https://example.com/?a=1&b=2)",
+    ])("sends the address once for %s", (markdown) => {
+      expect(converter.renderPostable({ markdown })).toBe(
+        "https://example.com/?a=1&b=2"
+      );
+    });
+
+    it.each([
+      [
+        "[文档](https://example.com/a)を参照",
+        "文档: https://example.com/a を参照",
+      ],
+      [
+        "[One](https://example.com/1)**Two**",
+        "One: https://example.com/1 *Two*",
+      ],
+      ["[One](https://example.com/1)_Two_", "One: https://example.com/1 _Two_"],
+      [
+        "[One](https://example.com/1)~~Two~~",
+        "One: https://example.com/1 ~Two~",
+      ],
+      ["[One](https://example.com/1)`Two`", "One: https://example.com/1 `Two`"],
+      [
+        "[One](https://example.com/1)[**Two**](https://example.com/2)",
+        "One: https://example.com/1 *Two*: https://example.com/2",
+      ],
+      [
+        "[One](https://example.com/1)[Two](https://example.com/2)",
+        "One: https://example.com/1 Two: https://example.com/2",
+      ],
+    ])("keeps the next word out of the address in %s", (markdown, expected) => {
+      expect(converter.renderPostable({ markdown })).toBe(expected);
+    });
+
     it("renders emphasis without character references", () => {
       const ast: Root = {
         type: "root",

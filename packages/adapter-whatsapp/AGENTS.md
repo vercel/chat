@@ -218,7 +218,10 @@ WhatsApp uses a small set of formatting markers: `*bold*`, `_italic_`,
 
 - mdast → WhatsApp formatting. Headings become bold lines, thematic
   breaks become `━━━`, and tables become an ASCII table in a code
-  block. Lists stay Markdown lists with `-` bullets.
+  block. Lists stay Markdown lists with `-` bullets. Links become
+  `Label: url` with the URL unescaped, or only the address when the
+  label is the address. Blank lines in a block quote have no `>`,
+  because WhatsApp shows a lone `>` as text.
 - WhatsApp formatting → mdast. `toAst` runs `normalizeCodeFences`
   from `@chat-adapter/shared` first, so text after an opening fence
   is code and not an info string.
