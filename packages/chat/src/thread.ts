@@ -1,6 +1,6 @@
 import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from "@workflow/serde";
 import type { Root } from "mdast";
-import { processCardCallbackUrls } from "./callback-url";
+import { type CallbackOptions, processCardCallbackUrls } from "./callback-url";
 import { cardToFallbackText } from "./cards";
 import { ChannelImpl, deriveChannelId } from "./channel";
 import { ChatBinding, type ChatSingleton } from "./chat-singleton";
@@ -218,7 +218,8 @@ async function* textOnly(
 
 async function* takeUntilAborted<T>(
   source: AsyncIterable<T>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  onComplete: () => void
 ): AsyncIterable<T> {
   const iterator = source[Symbol.asyncIterator]();
   let onAbort: (() => void) | undefined;
@@ -234,7 +235,11 @@ async function* takeUntilAborted<T>(
       if (onAbort) {
         signal.removeEventListener("abort", onAbort);
       }
-      if (result.done || signal.aborted) {
+      if (signal.aborted) {
+        return;
+      }
+      if (result.done) {
+        onComplete();
         return;
       }
       yield result.value;
@@ -863,7 +868,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
 
   private async processCallbackUrls(
     postable: string | AdapterPostableMessage,
-    scope: { id: string; type: "channel" | "thread" } = {
+    options: CallbackOptions = {
       id: this.id,
       type: "thread",
     }
@@ -873,14 +878,14 @@ export class ThreadImpl<TState = Record<string, unknown>>
     }
 
     if ("type" in postable && postable.type === "card") {
-      return processCardCallbackUrls(postable, this._stateAdapter, scope);
+      return processCardCallbackUrls(postable, this._stateAdapter, options);
     }
 
     if ("card" in postable && postable.card?.type === "card") {
       const processed = await processCardCallbackUrls(
         postable.card,
         this._stateAdapter,
-        scope
+        options
       );
       if (processed !== postable.card) {
         return { ...postable, card: processed };
@@ -906,10 +911,6 @@ export class ThreadImpl<TState = Record<string, unknown>>
       postable = message as AdapterPostableMessage;
     }
 
-    postable = (await this.processCallbackUrls(
-      postable
-    )) as AdapterPostableMessage;
-
     if (!this.adapter.scheduleMessage) {
       throw new NotImplementedError(
         "Scheduled messages are not supported by this adapter",
@@ -917,6 +918,11 @@ export class ThreadImpl<TState = Record<string, unknown>>
       );
     }
 
+    postable = await this.processCallbackUrls(postable, {
+      id: this.id,
+      type: "thread",
+      postAt: options.postAt,
+    });
     return this.adapter.scheduleMessage(this.id, postable, options);
   }
 
@@ -948,11 +954,16 @@ export class ThreadImpl<TState = Record<string, unknown>>
     // Normalize: handles plain strings, AI SDK fullStream events, and StreamChunk objects
     const adapter = this.adapter;
     const normalized = fromFullStream(rawStream);
+    // Delivery can finish after a late stop. Only an interrupted source loses its reply.
+    let sourceComplete = false;
     const textStream = takeUntilAborted(
       adapter.supportsReasoningChunks
         ? normalized
         : withoutReasoning(normalized),
-      this.signal
+      this.signal,
+      () => {
+        sourceComplete = true;
+      }
     );
     const defaults = this._binding
       ?.resolveOwner(adapter)
@@ -984,7 +995,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
       );
     }
 
-    // Use adapter-provided streaming if available.
+    let sent: SentMessage | undefined;
     if (adapter.stream) {
       let accumulated = "";
       const wrappedStream = tapText(textStream, (text) => {
@@ -1000,21 +1011,19 @@ export class ThreadImpl<TState = Record<string, unknown>>
       }
       if (raw) {
         this._typingStarted = false;
-        const sent = this.createSentMessage(
+        sent = this.createSentMessage(
           raw.id,
           withMessageFlags({ markdown: accumulated }, options),
           raw.threadId
         );
-
-        if (this._threadHistory) {
-          await this._threadHistory.append(this.id, new Message(sent));
-        }
-
-        return sent;
       }
     }
 
-    return this.fallbackStream(textOnly(textStream), options);
+    sent ??= await this.fallbackStream(textOnly(textStream), options);
+    if (this._threadHistory && (sourceComplete || !this.signal.aborted)) {
+      await this._threadHistory.append(this.id, new Message(sent));
+    }
+    return sent;
   }
 
   /**
@@ -1261,17 +1270,11 @@ export class ThreadImpl<TState = Record<string, unknown>>
       }
     }
 
-    const sent = this.createSentMessage(
+    return this.createSentMessage(
       msg.id,
       withMessageFlags({ markdown: accumulated }, options),
       threadIdForEdits
     );
-
-    if (this._threadHistory) {
-      await this._threadHistory.append(this.id, new Message(sent));
-    }
-
-    return sent;
   }
 
   async refresh(): Promise<void> {
@@ -1406,6 +1409,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
       attachments,
       replyTo,
 
+      toMarkdown: Message.prototype.toMarkdown,
+
       toJSON() {
         return new Message(this).toJSON();
       },
@@ -1468,6 +1473,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
       replyTo: message.replyTo,
       links: message.links,
       isMention: message.isMention,
+
+      toMarkdown: Message.prototype.toMarkdown,
 
       toJSON() {
         return message.toJSON();

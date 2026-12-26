@@ -150,7 +150,9 @@ bot.onNewMention(async (thread) => {
 });
 ```
 
-Callback tokens are bound to the button action and conversation, expire after seven days, and are consumed on first use. A repeated click or an attempt to move the token to another conversation does not trigger the callback URL again.
+Callback tokens expire after seven days. For cards scheduled with `thread.schedule()` or `channel.schedule()`, the seven days start at `postAt`, not when you call `schedule()`.
+
+Each token is bound to the button action and conversation. Chat SDK consumes it on first use. A repeated click or an attempt to move the token to another conversation does not trigger the callback URL again.
 
 ### Callback payload
 

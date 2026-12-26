@@ -269,8 +269,8 @@ A chat room thread ID is also its channel ID, so `bot.channel("twitch:141981764"
 
 - Twitch has no reactions, typing indicators, message edits, or interactive components.
 - In a shared chat session, Twitch copies each message into every channel in the session with a new message ID. The adapter handles a message only in the channel where it was sent and ignores copies whose `source_broadcaster_user_id` names another channel, so a bot subscribed to several channels in the session replies once. Messages the adapter sends go only to the chat room in the thread ID, which is Twitch's default for app access tokens. A bot subscribed to only one channel therefore doesn't see viewers chatting from the other channels.
-- Twitch rate-limits chat messages. The adapter raises a `429` response as `AdapterRateLimitError`.
-- Look up users with `bot.getAdapter("twitch").getUser(id)`. `bot.getUser(id)` can't infer the platform from a numeric Twitch user ID.
+- Twitch rate-limits chat messages. For a `429` response, the adapter throws `AdapterRateLimitError`. It sets `retryAfter` in seconds from `Ratelimit-Reset`, falling back to `Retry-After` if the reset timestamp is missing or invalid.
+- Look up users with `bot.getAdapter("twitch").getUser(id)`. `bot.getUser(id)` can't infer the platform from a numeric Twitch user ID. The adapter sets `isBot` to `true` only for its own bot account.
 
 ## Feature support
 

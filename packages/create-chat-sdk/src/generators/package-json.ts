@@ -1,5 +1,6 @@
 import { CONNECT_PACKAGE, getCliScaffoldSpec } from "../catalog/index.js";
 import type { ProjectConfig } from "../types.js";
+import { aiStarters } from "./ai.js";
 
 /**
  * Mutable subset of the template `package.json` used by the generator.
@@ -54,6 +55,11 @@ export function generatePackageJson(
   }
 
   dependencies.chat = "latest";
+  if (config.ai) {
+    for (const dependency of aiStarters[config.ai].dependencies) {
+      dependencies[dependency] = "latest";
+    }
+  }
 
   for (const adapter of [...config.platformAdapters, config.stateAdapter]) {
     dependencies[adapter.packageName] = "latest";
@@ -66,8 +72,16 @@ export function generatePackageJson(
         dependencies[peerDep] = "latest";
       }
     }
-    for (const extra of getCliScaffoldSpec(adapter.slug).extraDependencies ??
-      []) {
+    const spec = getCliScaffoldSpec(adapter.slug);
+    for (const extra of spec.extraDependencies ?? []) {
+      // AG-UI doesn't need the AI SDK Web transport.
+      if (
+        config.ai === "tanstack" &&
+        spec.invocation.kind === "web-server" &&
+        extra === "ai"
+      ) {
+        continue;
+      }
       dependencies[extra] = "latest";
     }
   }

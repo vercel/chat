@@ -10,13 +10,9 @@ import { JsonLd } from "@/components/geistdocs/json-ld";
 import { getMDXComponents } from "@/components/geistdocs/mdx-components";
 import { Upsell } from "@/components/geistdocs/upsell";
 import { getAdapterJsonLd } from "@/lib/geistdocs/adapter-jsonld";
-import {
-  type Adapter,
-  getAdapter,
-  getIssuesUrl,
-  getReadme,
-} from "@/lib/geistdocs/adapter-readme";
+import { getAdapter, getReadme } from "@/lib/geistdocs/adapter-readme";
 import { adaptersSource } from "@/lib/geistdocs/adapters-source";
+import { AdapterNotice } from "../../../components/adapter-notice";
 import { getAdapterPrompt } from "../../../components/adapter-prompt";
 import { ReadmeContent } from "../../../components/readme-content";
 
@@ -37,31 +33,6 @@ const wrapWithNofollow = (BaseLink: FC<MdxLinkProps>): FC<MdxLinkProps> => {
     return <BaseLink {...props} />;
   };
   return NofollowExternalLink;
-};
-
-const CommunityNotice = ({ adapter }: { adapter: Adapter }) => {
-  const issuesUrl = getIssuesUrl(adapter.readme);
-
-  return (
-    <div className="mb-8 rounded-md border bg-muted/40 px-4 py-3 text-gray-900 text-sm">
-      <strong className="text-foreground">Community adapter.</strong> Not
-      maintained by Vercel or Chat SDK contributors. For feature requests, bug
-      reports, and support,{" "}
-      {issuesUrl ? (
-        <a
-          className="text-primary underline hover:no-underline"
-          href={issuesUrl}
-          rel="noopener noreferrer"
-          target="_blank"
-        >
-          file an issue on the adapter&apos;s repo
-        </a>
-      ) : (
-        <span>file an issue on the adapter&apos;s repo</span>
-      )}
-      .
-    </div>
-  );
 };
 
 interface AdapterFrontmatter {
@@ -189,7 +160,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
           sourceUrl={adapter?.readme}
           tagline={data.tagline}
         />
-        {adapter ? <CommunityNotice adapter={adapter} /> : null}
+        <AdapterNotice adapter={adapter} group="community" />
         {renderBody()}
         {prompt.afterBody}
       </DocsBody>

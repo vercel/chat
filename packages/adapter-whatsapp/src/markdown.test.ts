@@ -1,4 +1,5 @@
-import { type Root, stringifyMarkdown } from "chat";
+import { renderPostableContract } from "@chat-adapter/tests";
+import { type Root, stringifyMarkdown, toPlainText } from "chat";
 import { describe, expect, it, vi } from "vitest";
 import { WhatsAppFormatConverter } from "./markdown";
 
@@ -9,6 +10,12 @@ vi.mock("chat", async (importOriginal) => {
 
 describe("WhatsAppFormatConverter", () => {
   const converter = new WhatsAppFormatConverter();
+
+  renderPostableContract({
+    name: "whatsapp",
+    converter,
+    expectedBold: "*bold*",
+  });
 
   describe("toAst", () => {
     it("should parse plain text", () => {
@@ -81,6 +88,93 @@ describe("WhatsAppFormatConverter", () => {
     it("should parse lists", () => {
       const ast = converter.toAst("- item 1\n- item 2\n- item 3");
       expect(ast.type).toBe("root");
+    });
+
+    it.each([
+      "5 * 3 and 4 * 2",
+      "open ~45 min, pace ~6 min",
+      "width*height and cost*count",
+      "a~b and c~d",
+      "2*3\n4*5",
+      "*terms apply\n5* hotel",
+    ])("keeps literal markers as typed in %j", (input) => {
+      expect(converter.toAst(input).children).toMatchObject([
+        { type: "paragraph", children: [{ type: "text", value: input }] },
+      ]);
+    });
+
+    it.each([
+      "https://x.co/a*b/c*d",
+      "https://x.co/~ann/~bob",
+      "https://x.co/*/a/*/b",
+    ])("keeps the address of %s", (url) => {
+      expect(converter.toAst(`see ${url}`).children).toMatchObject([
+        { children: [{ value: "see " }, { type: "link", url }] },
+      ]);
+    });
+
+    it.each([
+      "a*b*c",
+      "*args",
+      "~x~",
+      "a\n*b*",
+    ])("keeps markers inside inline code %j", (code) => {
+      expect(converter.toAst(`run \`${code}\``).children).toMatchObject([
+        {
+          children: [{ value: "run " }, { type: "inlineCode", value: code }],
+        },
+      ]);
+    });
+
+    it.each([
+      "```\nint *p = a*b*c;",
+      "    int *p = a*b*c;",
+    ])("keeps markers inside the code block %j", (input) => {
+      expect(converter.toAst(input).children).toMatchObject([
+        { type: "code", value: "int *p = a*b*c;" },
+      ]);
+    });
+
+    it.each([
+      ["*bold*", "strong", "bold"],
+      ["~gone~", "delete", "gone"],
+      ["(*bold*), ok", "strong", "bold"],
+      ["5 * 3 is *bold*", "strong", "bold"],
+      ["2*3 is ~gone~", "delete", "gone"],
+      ["*https://x.co/a*", "strong", "https://x.co/a"],
+      ["*2 * 3 = 6*", "strong", "2 * 3 = 6"],
+    ])("still converts the pair in %s", (input, type, value) => {
+      const [paragraph] = converter.toAst(input).children;
+      if (paragraph?.type !== "paragraph") {
+        throw new Error("Expected a paragraph");
+      }
+      const spans = paragraph.children.filter((node) => node.type !== "text");
+      expect(spans).toMatchObject([{ type }]);
+      expect(toPlainText({ type: "root", children: spans })).toBe(value);
+    });
+
+    it("converts nested pairs and pairs inside bullets", () => {
+      const ast = converter.toAst("* *bold ~gone~*\n* 2*3");
+      expect(ast.children).toMatchObject([
+        {
+          type: "list",
+          children: [
+            {
+              children: [
+                {
+                  children: [
+                    {
+                      type: "strong",
+                      children: [{ value: "bold " }, { type: "delete" }],
+                    },
+                  ],
+                },
+              ],
+            },
+            { children: [{ children: [{ type: "text", value: "2*3" }] }] },
+          ],
+        },
+      ]);
     });
   });
 
@@ -213,6 +307,90 @@ describe("WhatsAppFormatConverter", () => {
       expect(converter.renderPostable({ markdown })).toBe(expected);
     });
 
+    it.each([
+      ["> First.\n>\n> Second.", "> First.\n\n> Second."],
+      ["> First.\n>\n> - one\n> - two", "> First.\n\n> - one\n> - two"],
+      ["> Same\n> paragraph.", "> Same\n> paragraph."],
+      [
+        "> Outer.\n>\n> > Inner.\n> >\n> > Still inner.",
+        "> Outer.\n\n> > Inner.\n\n> > Still inner.",
+      ],
+      [
+        "- item\n\n  > First.\n  >\n  > Second.",
+        "- item\n\n  > First.\n\n  > Second.",
+      ],
+      ["> ```\n> a\n>\n> b\n> ```", "> ```\n> a\n\n> b\n> ```"],
+    ])("quotes only lines with text in %j", (markdown, expected) => {
+      expect(converter.renderPostable({ markdown })).toBe(expected);
+    });
+
+    it.each([
+      [
+        "[Open draft](https://example.com/?a=1&b=2)",
+        "Open draft: https://example.com/?a=1&b=2",
+      ],
+      [
+        "See [the docs](https://example.com/docs).",
+        "See the docs: https://example.com/docs.",
+      ],
+      [
+        "[**Open** snake_case](https://example.com/_a_/*b*)",
+        "*Open* snake_case: https://example.com/_a_/*b*",
+      ],
+      ["**[Docs](https://example.com)**", "*Docs: https://example.com*"],
+      ["[> Reply](https://example.com)", "\\> Reply: https://example.com"],
+      ["[intranet](http://intranet)", "intranet: http://intranet"],
+      ["[](https://example.com)", "https://example.com"],
+      ["[Docs]()", "Docs"],
+    ])("shows the label and address of %s", (markdown, expected) => {
+      expect(converter.renderPostable({ markdown })).toBe(expected);
+    });
+
+    it.each([
+      "See https://example.com/?a=1&b=2",
+      "See https://example.com/_next_/~tmp~/a",
+      "Go to www.example.com.",
+      "Email help@example.com",
+    ])("sends the bare address as written in %s", (markdown) => {
+      expect(converter.renderPostable({ markdown })).toBe(markdown);
+    });
+
+    it.each([
+      "<https://example.com/?a=1&b=2>",
+      "[https://example.com/?a=1&b=2](https://example.com/?a=1&b=2)",
+    ])("sends the address once for %s", (markdown) => {
+      expect(converter.renderPostable({ markdown })).toBe(
+        "https://example.com/?a=1&b=2"
+      );
+    });
+
+    it.each([
+      [
+        "[文档](https://example.com/a)を参照",
+        "文档: https://example.com/a を参照",
+      ],
+      [
+        "[One](https://example.com/1)**Two**",
+        "One: https://example.com/1 *Two*",
+      ],
+      ["[One](https://example.com/1)_Two_", "One: https://example.com/1 _Two_"],
+      [
+        "[One](https://example.com/1)~~Two~~",
+        "One: https://example.com/1 ~Two~",
+      ],
+      ["[One](https://example.com/1)`Two`", "One: https://example.com/1 `Two`"],
+      [
+        "[One](https://example.com/1)[**Two**](https://example.com/2)",
+        "One: https://example.com/1 *Two*: https://example.com/2",
+      ],
+      [
+        "[One](https://example.com/1)[Two](https://example.com/2)",
+        "One: https://example.com/1 Two: https://example.com/2",
+      ],
+    ])("keeps the next word out of the address in %s", (markdown, expected) => {
+      expect(converter.renderPostable({ markdown })).toBe(expected);
+    });
+
     it("renders emphasis without character references", () => {
       const ast: Root = {
         type: "root",
@@ -274,29 +452,6 @@ describe("WhatsAppFormatConverter", () => {
       expect(converter.renderPostable({ markdown })).toBe(expected);
       // Each text node is serialized once, plus at most one sibling peek.
       expect(textCalls).toBeLessThanOrEqual(2 * textNodes);
-    });
-
-    it("should render a plain string", () => {
-      const result = converter.renderPostable("Hello world");
-      expect(result).toBe("Hello world");
-    });
-
-    it("should render a raw message", () => {
-      const result = converter.renderPostable({ raw: "raw content" });
-      expect(result).toBe("raw content");
-    });
-
-    it("should render a markdown message", () => {
-      const result = converter.renderPostable({
-        markdown: "**bold** text",
-      });
-      expect(result).toContain("bold");
-    });
-
-    it("should render an AST message", () => {
-      const ast = converter.toAst("Hello from AST");
-      const result = converter.renderPostable({ ast });
-      expect(result).toContain("Hello from AST");
     });
 
     it("should correctly convert a complex AI-style markdown response", () => {

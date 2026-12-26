@@ -710,6 +710,60 @@ describe("cardToBlockKit Slack length limits for other fields", () => {
   });
 });
 
+describe("cardToBlockKit Slack item count limits", () => {
+  it.each([
+    [25, [25]],
+    [26, [25, 1]],
+    [51, [25, 25, 1]],
+  ])("renders %i actions in blocks of %j", (count, sizes) => {
+    const ids = Array.from({ length: count }, (_, i) => `b${i}`);
+    const blocks = cardToBlockKit(
+      Card({
+        children: [
+          Actions(ids.map((id) => Button({ id, label: id }))),
+          Divider(),
+        ],
+      })
+    );
+
+    const groups = blocks.slice(0, -1).map((block) => {
+      expect(block.type).toBe("actions");
+      return (block.elements as { action_id: string }[]).map(
+        (element) => element.action_id
+      );
+    });
+    expect(groups.map((group) => group.length)).toEqual(sizes);
+    expect(groups.flat()).toEqual(ids);
+    expect(blocks.at(-1)).toEqual({ type: "divider" });
+  });
+
+  it.each([
+    [10, [10]],
+    [11, [10, 1]],
+    [21, [10, 10, 1]],
+  ])("renders %i fields in blocks of %j", (count, sizes) => {
+    const labels = Array.from({ length: count }, (_, i) => `L${i}`);
+    const blocks = cardToBlockKit(
+      Card({
+        children: [
+          Section([
+            Fields(labels.map((label) => Field({ label, value: "v" }))),
+          ]),
+          Divider(),
+        ],
+      })
+    );
+
+    const groups = blocks.slice(0, -1).map((block) => {
+      expect(block.type).toBe("section");
+      return (block.fields as { text: string }[]).map((field) => field.text);
+    });
+    expect(groups.map((group) => group.length)).toEqual(sizes);
+    expect(groups.flat()).toEqual(labels.map((label) => `*${label}*\nv`));
+    expect(blocks.at(-1)).toEqual({ type: "divider" });
+  });
+});
+
 describe("cardToBlockKit with select elements", () => {
   it("converts actions with select element", () => {
     const card = Card({

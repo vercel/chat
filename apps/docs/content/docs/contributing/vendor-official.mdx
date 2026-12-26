@@ -96,6 +96,16 @@ Include all of the following in the PR:
 4. **Test allowlists.** Update the lists in `packages/integration-tests` so CI recognizes the new docs page and package imports.
 5. **Changeset.** Add a changeset that bumps `@chat-adapter/catalog` and `create-chat-sdk` (patch), with one line describing the addition.
 
+### Write neutral documentation
+
+Keep your docs page, frontmatter `tagline` and `description`, and `@chat-adapter/catalog` description factual and neutral. Describe what the adapter connects to, how to configure it, and what it supports. Listings may not include:
+
+- Superlatives or exclusivity claims, such as "best iMessage adapter", "only email adapter", or "#1"
+- Marketing copy or unsupported ease claims, such as "seamless", "powerful", or "one-click setup"
+- Competitive pitches or comparisons against official Chat SDK adapters or other vendors
+- Pricing pages, free-trial promotions, or marketing homepage links (state required plan tiers factually when webhooks or APIs depend on one)
+- Capability claims that overstate support or describe an example app as an adapter feature, such as listing inbound-only attachments as general attachment support
+
 ## Prepare for review
 
 Reviewers check that:
@@ -106,6 +116,7 @@ Reviewers check that:
 - Catalog peer dependencies match what the docs tell people to install
 - Credential fields accept function-form values and are resolved per call
 - The catalog entry matches the docs page, including the package name, author, and capabilities
+- The docs page, frontmatter, and catalog description use neutral, factual copy with no promotional, comparative, or overstated claims
 
 ## Keep the listing current
 

@@ -3,6 +3,8 @@ import {
   Checkboxes,
   DateInput,
   ExternalSelect,
+  Field,
+  Fields,
   Modal,
   MultiSelect,
   NumberInput,
@@ -478,16 +480,41 @@ describe("modalToSlackView", () => {
     expect(view.notify_on_close).toBe(true);
   });
 
-  it("truncates long titles to 24 chars", () => {
-    const modal = Modal({
-      callbackId: "test",
-      title: "This is a very long modal title that exceeds the limit",
-      children: [],
-    });
+  it("reserves the last character of a long title for an ellipsis", () => {
+    const view = modalToSlackView(
+      Modal({ callbackId: "test", title: "Choose a project for your team" })
+    );
+    expect(view.title.text).toBe("Choose a project for yo…");
+  });
 
-    const view = modalToSlackView(modal);
+  it("keeps whole emoji when shortening the title and button labels", () => {
+    const view = modalToSlackView(
+      Modal({
+        callbackId: "test",
+        title: `${"t".repeat(23)}🚀`,
+        submitLabel: `${"s".repeat(21)}👩🏽‍💻 Send`,
+        closeLabel: `${"c".repeat(21)}🚀 Close`,
+      })
+    );
 
-    expect(view.title.text.length).toBeLessThanOrEqual(24);
+    expect(view.title.text).toBe(`${"t".repeat(23)}…`);
+    expect(view.submit?.text).toBe(`${"s".repeat(21)}…`);
+    expect(view.close?.text).toBe(`${"c".repeat(21)}🚀…`);
+  });
+
+  it("preserves labels that fit exactly, including the final emoji", () => {
+    const label = `${"a".repeat(22)}🚀`;
+    const view = modalToSlackView(
+      Modal({
+        callbackId: "test",
+        title: label,
+        submitLabel: label,
+        closeLabel: label,
+      })
+    );
+    expect(view.title.text).toBe(label);
+    expect(view.submit?.text).toBe(label);
+    expect(view.close?.text).toBe(label);
   });
 
   it("converts a complete modal with multiple inputs", () => {
@@ -529,6 +556,29 @@ describe("modalToSlackView", () => {
     expect(view.blocks[0].type).toBe("input");
     expect(view.blocks[1].type).toBe("input");
     expect(view.blocks[2].type).toBe("input");
+  });
+
+  it("continues more than 10 fields in another section block", () => {
+    const view = modalToSlackView(
+      Modal({
+        callbackId: "review",
+        title: "Review",
+        children: [
+          Fields(
+            Array.from({ length: 11 }, (_, i) =>
+              Field({ label: `L${i}`, value: "v" })
+            )
+          ),
+          TextInput({ id: "note", label: "Note" }),
+        ],
+      })
+    );
+
+    expect(view.blocks).toMatchObject([
+      { type: "section", fields: { length: 10 } },
+      { type: "section", fields: [{ type: "mrkdwn", text: "*L10*\nv" }] },
+      { type: "input", block_id: "note" },
+    ]);
   });
 });
 

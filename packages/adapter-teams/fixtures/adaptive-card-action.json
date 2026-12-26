@@ -1,0 +1,19 @@
+{
+  "type": "invoke",
+  "name": "adaptiveCard/action",
+  "id": "f:4a2b6c8d-1e3f-4a5b-8c7d-9e0f1a2b3c4d",
+  "channelId": "msteams",
+  "serviceUrl": "https://smba.trafficmanager.net/amer/",
+  "from": { "id": "29:user", "name": "Test User" },
+  "conversation": { "id": "a:personal", "conversationType": "personal" },
+  "recipient": { "id": "28:11111111-2222-3333-4444-555555555555" },
+  "value": {
+    "action": {
+      "type": "Action.Execute",
+      "verb": "review",
+      "data": { "actionId": "approve", "value": "request-123" }
+    },
+    "trigger": "manual"
+  },
+  "replyToId": "1767326091220"
+}

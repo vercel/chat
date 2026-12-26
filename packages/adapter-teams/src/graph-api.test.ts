@@ -538,7 +538,8 @@ describe("channel pagination", () => {
       botId,
       graph: graph as unknown as GraphClient,
       formatConverter: new TeamsFormatConverter(),
-      getGraphContext: async () => context,
+      getGraphContext: async (id) =>
+        id === context.channelId ? context : null,
       logger: new ConsoleLogger("error"),
     });
     return { reader, graph };
@@ -704,19 +705,25 @@ describe("channel pagination", () => {
     expect(result.nextCursor).toBe(roots[0].createdDateTime);
   });
 
-  it.each([
-    "channel",
-    "groupChat",
-  ] as const)("distinguishes senders from mentions in %s history and thread roots", async (conversationType) => {
+  const histories = [
+    { type: "channel", id: channelId, endpoint: teams.channels.messages.list },
+    {
+      type: "groupChat",
+      endpoint: chats.messages.list,
+      id: encodeThreadId({
+        conversationId: "19:group-chat@thread.v2",
+        conversationType: "groupChat",
+        serviceUrl: "https://smba.trafficmanager.net/teams/",
+      }),
+    },
+  ];
+
+  it.each(
+    histories
+  )("distinguishes senders from mentions in $type history and thread roots", async ({
+    id,
+  }) => {
     const { reader, graph } = fixture("TEST-APP");
-    const id =
-      conversationType === "channel"
-        ? channelId
-        : encodeThreadId({
-            conversationId: "19:group-chat@thread.v2",
-            conversationType,
-            serviceUrl: "https://smba.trafficmanager.net/teams/",
-          });
     const bot = { application: { id: "test-app" } };
     const prefixedBot = { application: { id: "28:Test-App" } };
     const botUser = { user: { id: "TEST-APP" } };
@@ -773,26 +780,42 @@ describe("channel pagination", () => {
     ]);
   });
 
-  it("uses edit timestamps instead of modification timestamps in channel history", async () => {
+  it.each(
+    histories
+  )("uses edit rather than modification timestamps in $type history and thread roots", async ({
+    endpoint,
+    id,
+  }) => {
     const { reader, graph } = fixture();
     const modified = "2026-10-05T00:00:00Z";
+    const edited = "2026-10-03T12:00:00Z";
     const value = [
       { ...roots[0], lastModifiedDateTime: modified, lastEditedDateTime: null },
       {
         ...roots[1],
         lastModifiedDateTime: modified,
-        lastEditedDateTime: modified,
+        lastEditedDateTime: edited,
       },
     ];
     graph.call.mockResolvedValue({ value });
-    const messages = await reader.fetchChannelMessages(channelId);
-    expect(messages.messages.map((message) => message.metadata.edited)).toEqual(
-      [false, true]
+    const { messages } = await reader.fetchChannelMessages(id, {
+      direction: "forward",
+    });
+    const { threads } = await reader.listThreads(id);
+    expect(graph.call).toHaveBeenNthCalledWith(1, endpoint, expect.anything());
+    expect(graph.call).toHaveBeenNthCalledWith(2, endpoint, expect.anything());
+    const expected = [
+      { dateSent: new Date(roots[0].createdDateTime), edited: false },
+      {
+        dateSent: new Date(roots[1].createdDateTime),
+        edited: true,
+        editedAt: new Date(edited),
+      },
+    ];
+    expect(messages.map((message) => message.metadata)).toEqual(expected);
+    expect(threads.map((thread) => thread.rootMessage.metadata)).toEqual(
+      expected
     );
-    const threads = await reader.listThreads(channelId);
-    expect(
-      threads.threads.map((thread) => thread.rootMessage.metadata.edited)
-    ).toEqual([false, true]);
   });
 
   it.each([

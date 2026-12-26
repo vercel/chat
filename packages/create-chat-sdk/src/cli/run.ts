@@ -1,10 +1,12 @@
 import { intro, log, note, outro } from "@clack/prompts";
 import pc from "picocolors";
+import { frameworks } from "../frameworks.js";
 import { runPrompts } from "../prompts/flow.js";
 import { scaffold } from "../scaffold/run.js";
-import type { PackageManager } from "../types.js";
+import type { AiProvider, Framework, PackageManager } from "../types.js";
 
 interface RunCliOptions {
+  ai?: AiProvider;
   /**
    * Authenticate Connect-capable adapters with Vercel Connect.
    */
@@ -15,6 +17,7 @@ interface RunCliOptions {
    */
   detectedAgent?: string;
   force: boolean;
+  framework?: Framework;
   initializeGit: boolean;
   install?: boolean;
   name?: string;
@@ -43,8 +46,10 @@ export async function runCli(options: RunCliOptions): Promise<void> {
 
   try {
     const config = await runPrompts({
+      ai: options.ai,
       connect: options.connect,
       description: options.description,
+      framework: options.framework,
       initializeGit: options.initializeGit,
       install: options.install,
       name: options.name,
@@ -81,19 +86,23 @@ export async function runCli(options: RunCliOptions): Promise<void> {
     }
 
     if (!options.quiet) {
-      const nextSteps = config.useConnect
-        ? [
-            `cd ${config.name}`,
-            "vercel link",
-            "vercel env pull .env.local",
-            "# set your connector UIDs (see .env.example)",
-            `${config.packageManager} run dev`,
-          ]
-        : [
-            `cd ${config.name}`,
-            "cp .env.example .env.local",
-            `${config.packageManager} run dev`,
-          ];
+      const envFile = frameworks[config.framework].env;
+      const nextSteps = [`cd ${config.name}`];
+      if (config.useConnect) {
+        nextSteps.push(
+          "vercel link",
+          `vercel env pull ${envFile}`,
+          "# set your connector UIDs (see .env.example)"
+        );
+      } else {
+        nextSteps.push(`cp .env.example ${envFile}`);
+      }
+      if (config.ai) {
+        nextSteps.push(
+          `# set AI_GATEWAY_API_KEY in ${envFile} or use Vercel OIDC`
+        );
+      }
+      nextSteps.push(`${config.packageManager} run dev`);
       note(nextSteps.join("\n"), "Next steps");
 
       outro(

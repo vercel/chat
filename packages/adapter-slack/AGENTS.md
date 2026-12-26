@@ -206,6 +206,9 @@ writes themselves if they need to round-trip them.
   in-flight call. Unknown IDs and failed calls are retried at most every
   five minutes, and the token is left unlabeled. It needs the
   `usergroups:read` scope.
+  A `*` or `~` inside a word (`2*3`) is text. CommonMark can pair one, so
+  `toAst` swaps it for a placeholder while parsing. Don't escape it with a
+  backslash instead: code and bare URLs would show the backslash.
 - `fromAst(ast)` — mdast → mrkdwn. Lists, blockquotes, inline emphasis,
   links and code blocks all round-trip. Tables are flattened to fenced
   text because Slack mrkdwn has no table primitive.
@@ -366,14 +369,12 @@ falling back to `appToken`).
   parsers, format converter, card builder, and crypto helpers in
   isolation using `createMockState` from `packages/chat/src/mock-adapter.ts`.
 - **Replay tests** — `packages/integration-tests/src/replay-*.test.ts`
-  feed recorded fixtures through the full webhook flow. Re-record by
-  running the bot locally against a real workspace and exporting via
-  `pnpm recording:export <session-id>` from `examples/nextjs-chat`.
+  feed recorded fixtures through the full webhook flow.
 - **Adapter contract tests** — exercise `Adapter` interface conformance
   via the shared test kit at `packages/tests`.
 
-When you change mention detection, extend `fixtures/app-mentions.json`
-and the assertions in `src/mention.test.ts` together.
+When you change mention detection, add a case with its expected results
+to `fixtures/app-mentions.fixture.json`. `src/mention.test.ts` runs the parser cases.
 
 ## Coding conventions
 

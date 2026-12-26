@@ -1,17 +1,13 @@
 import { createError, useLogger } from "evlog";
-import { toWebRequest } from "h3";
 import { bot } from "../../lib/bot";
 import { runChat } from "../../lib/logging";
-
-type Platform = keyof typeof bot.webhooks;
+import { toChatRequest } from "../../lib/web-request";
 
 export default defineEventHandler(async (event) => {
   const requestLog = useLogger(event);
   requestLog.set({ route: "webhook" });
-  const platform = getRouterParam(event, "platform") as Platform;
-  const handler = Object.hasOwn(bot.webhooks, platform)
-    ? bot.webhooks[platform]
-    : undefined;
+  const platform = getRouterParam(event, "platform") ?? "";
+  const handler = bot.getWebhook(platform);
   if (!handler) {
     const code = "UNKNOWN_PLATFORM";
     requestLog.set({ errorCode: code });
@@ -32,7 +28,7 @@ export default defineEventHandler(async (event) => {
   return runChat(
     requestLog,
     platform,
-    (options) => handler(toWebRequest(event), options),
+    (options) => handler(toChatRequest(event), options),
     (task) => event.waitUntil(task)
   );
 });

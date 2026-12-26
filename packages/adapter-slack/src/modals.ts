@@ -17,7 +17,8 @@ import type {
   SelectOptionElement,
   TextInputElement,
 } from "chat";
-import { convertFieldsToBlock, convertTextToBlock } from "./cards";
+import { modalLabel, staticSelectOptions } from "./blocks/controls";
+import { convertFieldsToBlocks, convertTextToBlock } from "./cards";
 import type { SlackBlock } from "./event";
 
 export interface SlackView {
@@ -100,20 +101,22 @@ export function modalToSlackView(
   return {
     type: "modal",
     callback_id: modal.callbackId,
-    title: { type: "plain_text", text: modal.title.slice(0, 24) },
-    submit: modal.submitLabel
-      ? { type: "plain_text", text: modal.submitLabel }
-      : { type: "plain_text", text: "Submit" },
-    close: modal.closeLabel
-      ? { type: "plain_text", text: modal.closeLabel }
-      : { type: "plain_text", text: "Cancel" },
+    title: { type: "plain_text", text: modalLabel(modal.title) },
+    submit: {
+      type: "plain_text",
+      text: modalLabel(modal.submitLabel || "Submit"),
+    },
+    close: {
+      type: "plain_text",
+      text: modalLabel(modal.closeLabel || "Cancel"),
+    },
     notify_on_close: modal.notifyOnClose,
     private_metadata: contextId,
-    blocks: modal.children.map(modalChildToBlock),
+    blocks: modal.children.flatMap(modalChildToBlock),
   };
 }
 
-function modalChildToBlock(child: ModalChild): SlackBlock {
+function modalChildToBlock(child: ModalChild): SlackBlock | SlackBlock[] {
   switch (child.type) {
     case "text_input":
       return textInputToBlock(child);
@@ -133,7 +136,7 @@ function modalChildToBlock(child: ModalChild): SlackBlock {
     case "text":
       return convertTextToBlock(child);
     case "fields":
-      return convertFieldsToBlock(child);
+      return convertFieldsToBlocks(child);
     default:
       throw new Error(
         `Unknown modal child type: ${(child as { type: string }).type}`
@@ -276,7 +279,7 @@ function selectToBlock(select: SelectElement): SlackBlock {
   const element: Record<string, unknown> = {
     type: "static_select",
     action_id: select.id,
-    options,
+    ...staticSelectOptions(options),
   };
 
   if (select.placeholder) {

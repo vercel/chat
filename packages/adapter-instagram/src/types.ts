@@ -124,39 +124,18 @@ export interface InstagramUserProfile {
   username?: string;
 }
 
-export interface InstagramButton {
-  payload?: string;
-  title: string;
-  type: "postback" | "web_url";
-  url?: string;
-}
-
 export interface InstagramQuickReply {
   content_type: "text";
   payload: string;
   title: string;
 }
 
-export interface InstagramTemplateElement {
-  buttons?: InstagramButton[];
-  image_url?: string;
-  subtitle?: string;
-  title: string;
-}
-
-export interface InstagramGenericTemplatePayload {
-  elements: InstagramTemplateElement[];
-  template_type: "generic";
-}
-
-export interface InstagramButtonTemplatePayload {
-  buttons: InstagramButton[];
-  template_type: "button";
-  text: string;
-}
-
-export type InstagramTemplatePayload =
-  | InstagramGenericTemplatePayload
-  | InstagramButtonTemplatePayload;
+export type {
+  MetaButtonTemplatePayload as InstagramButtonTemplatePayload,
+  MetaGenericTemplatePayload as InstagramGenericTemplatePayload,
+  MetaTemplateButton as InstagramButton,
+  MetaTemplateElement as InstagramTemplateElement,
+  MetaTemplatePayload as InstagramTemplatePayload,
+} from "@chat-adapter/shared";
 
 export type InstagramRawMessage = InstagramMessagingEvent;

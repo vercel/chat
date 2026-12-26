@@ -18,37 +18,83 @@ pnpm add @chat-adapter/catalog
 
 ## Usage
 
-List adapters and check their capabilities:
+### Find and compare adapters
+
+Find platforms that support both streaming and buttons. Include partial matches to compare how each platform streams messages:
 
 ```typescript
 import { getFeatureSupport, listAdapters } from "@chat-adapter/catalog";
 
-for (const adapter of listAdapters({ type: "platform" })) {
-  const streaming = getFeatureSupport(adapter, "streaming");
-  console.log(adapter.name, adapter.group, adapter.packageName, streaming);
+const platforms = listAdapters({
+  type: "platform",
+  group: ["official", "vendor-official"],
+  features: ["streaming", "buttons"],
+  includePartial: true,
+});
+
+console.table(platforms.map((adapter) => ({
+  name: adapter.name,
+  streaming: getFeatureSupport(adapter, "streaming").status,
+  buttons: getFeatureSupport(adapter, "buttons").status,
+})));
+```
+
+By default, every requested feature must have status `"yes"`. `includePartial: true` also accepts `"partial"` for each feature. A `"no"` or missing feature never matches. Omit `features` or pass `[]` to skip the feature filter.
+
+### Build a dropdown for an installed package
+
+`packageName` matches the exact npm package name. Use the slug as the dropdown value because one package can provide multiple adapters:
+
+```typescript
+import { listAdapters } from "@chat-adapter/catalog";
+
+const options = listAdapters({ packageName: "@chat-adapter/x" }).map(
+  ({ name, slug }) => ({ label: name, value: slug })
+);
+// X (x) and XChat (xchat)
+```
+
+### Look up setup requirements
+
+Validate a selection with `isCatalogSlug()` before calling `getCatalogEntry()`. For community adapters, link to the maintainer's README instead of assuming an empty environment variable list means no setup is necessary.
+
+```typescript
+import { getCatalogEntry, isCatalogSlug } from "@chat-adapter/catalog";
+
+for (const slug of ["slack", "notion", "mattermost"]) {
+  if (!isCatalogSlug(slug)) {
+    throw new Error(`Unknown adapter: ${slug}`);
+  }
+  const adapter = getCatalogEntry(slug);
+  if (adapter.group === "community") {
+    console.log(adapter.readme);
+    continue;
+  }
+
+  console.log(adapter.factoryExport, adapter.importPath ?? adapter.packageName);
+  const { required = [], credentialModes = [], optional = [] } = adapter.env;
+  console.log("Always required for native setup", required);
+  for (const mode of credentialModes) {
+    console.log("Choose one native mode", mode.label, mode.vars);
+  }
+  console.log("Optional", optional);
+  const connect = adapter.vercelConnect;
+  if (connect) {
+    const extra = connect.extraEnv?.map(({ key }) => key) ?? [];
+    console.log("Vercel Connect", connect.connectorEnvVar, ...extra);
+  }
 }
 ```
 
-`listAdapters()` returns official and vendor-official adapters in the order chat-sdk.dev lists them, followed by community adapters. Pass `group` (one group or an array) or `type` to filter.
-
-Read setup requirements for an official or vendor-official adapter:
-
-```typescript
-import { getAdapter, getSecretEnvVars, listEnvVars } from "@chat-adapter/catalog";
-
-const slack = getAdapter("slack");
-console.log(slack.packageName, slack.factoryExport, slack.peerDeps);
-
-const allVars = listEnvVars("slack").map((envVar) => envVar.key);
-const secrets = getSecretEnvVars("slack").map((envVar) => envVar.key);
-```
+For Slack, choose a single-workspace bot token or multi-workspace OAuth. `listEnvVars()` flattens both modes and optional variables, so don't use it as a list of required fields. For [Vercel Connect](https://chat-sdk.dev/docs/vercel-connect), use the connector variable and any additional variables instead.
 
 ## API
 
 | Export | Description |
 | --- | --- |
-| `listAdapters(options?)` | Every entry, including community adapters, filtered by `group` and `type` |
-| `getCatalogEntry(slug)` | Any entry by slug, or `undefined` |
+| `listAdapters(options?)` | Entries in listing order, with community adapters last. Combine `group` (one or more groups), `type`, `packageName`, `features`, and `includePartial`. |
+| `isCatalogSlug(slug)` | Narrows a string to `CatalogSlug`, including community slugs |
+| `getCatalogEntry(slug)` | `CatalogAdapter` for official and vendor-official slugs, `CommunityAdapter` for community slugs, or `undefined` for unknown strings |
 | `getAdapter(slug)` | An official or vendor-official entry by slug, or `undefined` |
 | `isAdapterSlug(slug)` | Narrows a string to `AdapterSlug` (official and vendor-official) |
 | `listPlatformAdapters()` / `listStateAdapters()` | Official and vendor-official entries sorted by slug |

@@ -1,4 +1,4 @@
-import { AdapterRateLimitError } from "@chat-adapter/shared";
+import { AdapterRateLimitError, ValidationError } from "@chat-adapter/shared";
 import {
   createMockChatInstance,
   createMockLogger,
@@ -285,6 +285,22 @@ threadIdContract<GoogleChatThreadId>({
       encoded: "gchat:spaces/DM123:dm",
     },
   ],
+  invalidIds: [
+    ["invalid", ValidationError],
+    ["slack:C123:ts", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      [
+        threadIdAdapter.encodeThreadId({
+          spaceName: "spaces/ABC123",
+          threadName: "spaces/ABC123/threads/T1",
+        }),
+        "gchat:spaces/ABC123",
+      ],
+    ],
+  },
   isDM: {
     fn: (id) => threadIdAdapter.isDM(id),
     dmThreadId: "gchat:spaces/DM123:dm",
@@ -300,17 +316,6 @@ describe("GoogleChatAdapter", () => {
     });
     expect(adapter).toBeInstanceOf(GoogleChatAdapter);
     expect(adapter.name).toBe("gchat");
-  });
-
-  describe("thread ID encoding", () => {
-    it("should throw on invalid thread ID", () => {
-      const adapter = createGoogleChatAdapter({
-        credentials: TEST_CREDENTIALS,
-        logger: mockLogger,
-      });
-
-      expect(() => adapter.decodeThreadId("invalid")).toThrow();
-    });
   });
 
   describe("constructor / initialization", () => {
@@ -2963,23 +2968,6 @@ describe("GoogleChatAdapter", () => {
       expect(localLogger.warn).toHaveBeenCalledWith(
         expect.stringContaining("pubsubTopic")
       );
-    });
-  });
-
-  describe("channelIdFromThreadId", () => {
-    it("should derive channel ID from thread ID", () => {
-      const adapter = createGoogleChatAdapter({
-        credentials: TEST_CREDENTIALS,
-        logger: mockLogger,
-      });
-
-      const threadId = adapter.encodeThreadId({
-        spaceName: "spaces/ABC123",
-        threadName: "spaces/ABC123/threads/T1",
-      });
-
-      const channelId = adapter.channelIdFromThreadId(threadId);
-      expect(channelId).toBe("gchat:spaces/ABC123");
     });
   });
 

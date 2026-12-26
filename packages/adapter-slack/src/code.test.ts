@@ -12,7 +12,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import appMentions from "../fixtures/app-mentions.json";
+import appMentions from "../fixtures/app-mentions.fixture.json";
 import codeAction from "../fixtures/code-channel-action.json";
 import sessionEvents from "../fixtures/code-channel-session-events.json";
 import {
@@ -25,7 +25,12 @@ const SECRET = "test-signing-secret";
 const CODE = "C00FAKECODE1";
 const THREAD = `slack:${CODE}:`;
 const SUMMARY = "1766458030.100000";
-const origin = appMentions[0].event;
+const envelope = appMentions.cases.find(({ name }) => name === "direct-mention")
+  ?.input.body;
+if (!envelope) {
+  throw new Error("Missing direct-mention fixture");
+}
+const origin = envelope.event;
 const mention = { ...origin, channel: CODE };
 const followUp = {
   type: "message",
@@ -39,7 +44,7 @@ const followUp = {
 const stop = sessionEvents.stopped.event;
 const STREAM = "1766458032.100000";
 const ANY_TEXT = /./;
-const TEAM = appMentions[0].team_id;
+const TEAM = envelope.team_id;
 
 type Event = { event_ts: string; type: string } & Record<string, unknown>;
 type SlackArgs = Record<string, unknown> | undefined;
@@ -89,7 +94,7 @@ function fakeRoutingTimers() {
 
 function signedRequest(event: Event) {
   const body = JSON.stringify({
-    ...appMentions[0],
+    ...envelope,
     event,
     event_time: Math.floor(Number(event.event_ts)),
     event_id: `Ev${event.type}${event.event_ts}`,

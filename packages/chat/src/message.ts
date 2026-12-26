@@ -4,6 +4,7 @@
 
 import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from "@workflow/serde";
 import type { Root } from "mdast";
+import { stringifyMarkdown } from "./markdown";
 import type {
   Adapter,
   Attachment,
@@ -138,7 +139,7 @@ export class Message<TRawMessage = unknown> {
   /**
    * Structured formatting as an AST (mdast Root).
    * This is the canonical representation - use this for processing.
-   * Use `stringifyMarkdown(message.formatted)` to get markdown string.
+   * Use `message.toMarkdown()` to render it as Markdown.
    */
   formatted: FormattedContent;
   /** Platform-specific raw payload (escape hatch) */
@@ -221,6 +222,11 @@ export class Message<TRawMessage = unknown> {
     this.replyTo = data.replyTo;
     this.isMention = data.isMention;
     this.links = data.links ?? [];
+  }
+
+  /** Render the current formatted content as Markdown. */
+  toMarkdown(): string {
+    return stringifyMarkdown(this.formatted);
   }
 
   /**

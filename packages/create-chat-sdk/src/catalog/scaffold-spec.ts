@@ -53,7 +53,7 @@ export interface CliScaffoldSpec {
    */
   extraDependencies?: readonly string[];
   /**
-   * Factory invocation shape used in generated `src/lib/bot.ts`.
+   * Factory invocation shape used in the generated bot module.
    */
   invocation: ScaffoldInvocation;
   /**
@@ -166,6 +166,9 @@ export const CLI_SCAFFOLD_SPEC = {
   instagram: {
     invocation: { kind: "zero-arg" },
   },
+  jira: {
+    invocation: { kind: "zero-arg" },
+  },
   kapso: {
     invocation: {
       kind: "object",
@@ -235,6 +238,20 @@ export const CLI_SCAFFOLD_SPEC = {
     invocation: { kind: "zero-arg" },
     stateHint: "production - PostgreSQL",
   },
+  postilon: {
+    invocation: {
+      kind: "object",
+      properties: [
+        {
+          key: "fromAddress",
+          value: placeholder(
+            '"bot@reply.example.com"',
+            "Replace with an address on your Postilon inbound domain."
+          ),
+        },
+      ],
+    },
+  },
   redis: {
     invocation: { kind: "zero-arg" },
     stateHint: "production - node-redis driver",
@@ -242,6 +259,9 @@ export const CLI_SCAFFOLD_SPEC = {
   resend: {
     connectProperties: resendProperties,
     invocation: { kind: "object", properties: resendProperties },
+  },
+  rizamo: {
+    invocation: { kind: "zero-arg" },
   },
   sendblue: {
     invocation: { kind: "zero-arg" },

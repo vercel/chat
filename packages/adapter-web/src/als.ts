@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { Message } from "chat";
 import type { WebStreamEvent } from "./protocol";
 
 /**
@@ -12,7 +13,7 @@ import type { WebStreamEvent } from "./protocol";
 export interface WebRequestContext {
   /** Set to true once the handler finishes and the SSE response begins closing. */
   closed: boolean;
-  /** Closes an active `stream()` text/reasoning part before a card is written. */
+  /** Closes the current text or reasoning part before another part starts. */
   closeOpenPart?: () => void;
   /** The client's conversation id (`id` or `threadId` in the request body). */
   conversationId: string;
@@ -22,6 +23,8 @@ export interface WebRequestContext {
    * sent by an earlier `stream()` call is still replaced in place.
    */
   dataParts: Set<string>;
+  /** Only the message dispatched by this request inherits its cancellation. */
+  incomingMessage?: Message;
   /** Id of the assistant message this response builds on the client. */
   messageId: string;
   /** Abort signal of the inbound HTTP request — used to short-circuit streaming. */

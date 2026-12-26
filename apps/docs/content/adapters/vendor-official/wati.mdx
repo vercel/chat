@@ -54,7 +54,7 @@ WhatsApp conversations are one-to-one, which is why the example uses `onDirectMe
 
 ## Platform setup
 
-You need a Wati plan that includes webhooks and the messaging API (Pro or Business on current [pricing](https://www.wati.io/pricing-comparison/)). Without webhooks, the adapter can still send messages and templates but can't receive. The [7-day Wati free trial](https://www.wati.io/signup/) includes the API and webhooks once your WhatsApp number is connected.
+Receiving inbound messages requires a Wati plan that includes webhooks and the messaging API (such as Pro or Business). Without webhooks, the adapter can send messages and templates, but it can't receive inbound messages.
 
 1. In Wati, open **API Docs** and copy the **API endpoint** host and an **access token**. Use the host for your workspace's region.
 2. Generate a long random webhook secret, for example with `openssl rand -hex 32`.

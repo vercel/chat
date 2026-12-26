@@ -100,8 +100,7 @@ src/
 │   └── page.tsx                            # Home page
 ├── lib/
 │   ├── bot.tsx                             # Bot logic and handlers
-│   ├── adapters.ts                         # Adapter initialization
-│   └── recorder.ts                         # Webhook recording system
+│   └── adapters.ts                         # Adapter initialization
 └── middleware.ts                            # Preview branch proxy
 ```
 
@@ -156,25 +155,6 @@ curl -X POST \
 Send the professional account a DM from another Instagram account. Normal
 messages run the example's AI response; send `post-card` to test Instagram
 quick replies without invoking the model.
-
-## Recording and replay
-
-The app includes a recording system for capturing production webhook interactions and converting them into replay tests.
-
-```bash
-# Enable recording in your environment
-RECORDING_ENABLED=true
-
-# List recorded sessions
-pnpm recording:list
-
-# Export a session
-pnpm recording:export <session-id>
-```
-
-See `packages/integration-tests/fixtures/replay/README.md` for the full workflow.
-
-Only successful, adapter-verified webhook deliveries are recorded. Individual records are limited to 256 KiB and each session retains at most 500 entries.
 
 ## Preview branch testing
 

@@ -50,6 +50,9 @@ describe("createProgram", () => {
     program.outputHelp();
     expect(output).toContain("Available adapters:");
     expect(output).toContain("Examples:");
+    expect(output).toContain("--ai [provider]");
+    expect(output).toContain("--framework <name>");
+    expect(output).toContain("default: nextjs");
     const connect = program.options.find(
       (option) => option.long === "--connect"
     );
@@ -79,6 +82,7 @@ describe("createProgram", () => {
       description: "desc",
       detectedAgent: undefined,
       force: false,
+      framework: undefined,
       initializeGit: true,
       install: false,
       name: "my-bot",
@@ -88,6 +92,99 @@ describe("createProgram", () => {
       vendor: false,
       yes: true,
     });
+  });
+
+  it.each([
+    "nextjs",
+    "nuxt",
+    "tanstack-start",
+  ])("accepts --framework %s after adapters", async (framework) => {
+    await createProgram().parseAsync([
+      "node",
+      "create-chat-sdk",
+      "my-bot",
+      "--adapter",
+      "slack",
+      "redis",
+      "--framework",
+      framework,
+      "--yes",
+    ]);
+
+    expect(runCli).toHaveBeenCalledWith(
+      expect.objectContaining({
+        framework,
+        selectedAdapters: ["slack", "redis"],
+        yes: true,
+      })
+    );
+  });
+
+  it("rejects unsupported frameworks before prompting or scaffolding", async () => {
+    const program = createProgram().exitOverride();
+    program.configureOutput({ writeErr: () => {} });
+
+    await expect(
+      program.parseAsync(["node", "create-chat-sdk", "--framework", "vue"])
+    ).rejects.toThrow("Allowed choices are nextjs, nuxt, tanstack-start");
+    expect(runCli).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [["my-bot", "--ai"], "ai-sdk"],
+    [["my-bot", "--ai", "ai-sdk"], "ai-sdk"],
+    [["my-bot", "--ai=aisdk"], "ai-sdk"],
+    [["my-bot", "--ai", "tanstack"], "tanstack"],
+    [["--ai=tanstack-ai", "my-bot"], "tanstack"],
+  ] as const)("resolves %j without consuming adapter flags", async (args, ai) => {
+    await createProgram().parseAsync([
+      "node",
+      "create-chat-sdk",
+      ...args,
+      "--adapter",
+      "slack",
+      "redis",
+      "-y",
+    ]);
+
+    expect(runCli).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ai,
+        name: "my-bot",
+        selectedAdapters: ["slack", "redis"],
+        yes: true,
+      })
+    );
+  });
+
+  it("accepts a bare --ai before a separated project name", async () => {
+    await createProgram().parseAsync([
+      "node",
+      "create-chat-sdk",
+      "--ai",
+      "--",
+      "my-bot",
+    ]);
+    expect(runCli).toHaveBeenCalledWith(
+      expect.objectContaining({ ai: "ai-sdk", name: "my-bot", yes: false })
+    );
+  });
+
+  it.each([
+    { args: ["my-bot", "--ai", "unknown"] },
+    { args: ["my-bot", "--ai", ""] },
+    { args: ["--ai="] },
+    { args: ["--ai=unknown"] },
+    { args: ["--ai", "my-bot"] },
+  ])("rejects invalid or ambiguous AI arguments: $args", async ({ args }) => {
+    const program = createProgram().exitOverride();
+    program.configureOutput({ writeErr: () => {} });
+
+    await expect(
+      program.parseAsync(["node", "create-chat-sdk", ...args])
+    ).rejects.toThrow("Choose ai-sdk or tanstack. Put the project name first");
+    expect(determineAgent).not.toHaveBeenCalled();
+    expect(runCli).not.toHaveBeenCalled();
   });
 
   it("passes --connect to runCli", async () => {
@@ -146,6 +243,7 @@ describe("createProgram", () => {
       description: undefined,
       detectedAgent: undefined,
       force: false,
+      framework: undefined,
       initializeGit: true,
       install: false,
       name: "my-bot",
@@ -166,6 +264,7 @@ describe("createProgram", () => {
       description: undefined,
       detectedAgent: undefined,
       force: false,
+      framework: undefined,
       initializeGit: false,
       install: undefined,
       name: "my-bot",
@@ -186,6 +285,7 @@ describe("createProgram", () => {
       description: undefined,
       detectedAgent: undefined,
       force: true,
+      framework: undefined,
       initializeGit: true,
       install: undefined,
       name: "my-bot",
@@ -210,6 +310,7 @@ describe("createProgram", () => {
       description: undefined,
       detectedAgent: "cursor",
       force: false,
+      framework: undefined,
       initializeGit: true,
       install: undefined,
       name: "my-bot",
@@ -256,6 +357,7 @@ describe("createProgram", () => {
       description: undefined,
       detectedAgent: undefined,
       force: false,
+      framework: undefined,
       initializeGit: true,
       install: undefined,
       name: "my-bot",
@@ -272,10 +374,12 @@ describe("createProgram", () => {
     await program.parseAsync(["node", "create-chat-sdk", "my-bot"]);
 
     expect(runCli).toHaveBeenCalledWith({
+      ai: undefined,
       connect: false,
       description: undefined,
       detectedAgent: undefined,
       force: false,
+      framework: undefined,
       initializeGit: true,
       install: undefined,
       name: "my-bot",

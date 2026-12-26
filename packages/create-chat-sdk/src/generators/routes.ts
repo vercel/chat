@@ -40,6 +40,30 @@ export const generateAuthStub = (): string =>
 export const needsDiscordGateway = (config: ProjectConfig): boolean =>
   config.platformAdapters.some((adapter) => adapter.slug === "discord");
 
+// Nitro-based starters pass the original Web Request and Vercel's waitUntil.
+export const discordGatewayHandler = `async function handleGateway(request: Request, signal?: AbortSignal) {
+  const cronSecret = process.env.CRON_SECRET;
+  if (!cronSecret) {
+    return new Response("CRON_SECRET not configured", { status: 500 });
+  }
+  if (request.headers.get("authorization") !== \`Bearer \${cronSecret}\`) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+
+  const host = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+  if (!host) {
+    return new Response("Webhook host not configured", { status: 500 });
+  }
+
+  await bot.initialize();
+  return bot.getAdapter("discord").startGatewayListener(
+    { waitUntil },
+    600_000,
+    signal,
+    \`https://\${host}/api/webhooks/discord\`
+  );
+}`;
+
 /**
  * Generate `src/app/api/discord/gateway/route.ts`.
  *

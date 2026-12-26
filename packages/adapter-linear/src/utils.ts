@@ -1,8 +1,11 @@
-import { extractCard, ValidationError } from "@chat-adapter/shared";
+import {
+  cardToMarkdown,
+  extractCard,
+  ValidationError,
+} from "@chat-adapter/shared";
 import type { PageInfo } from "@linear/sdk";
 import type { AdapterPostableMessage, FetchOptions } from "chat";
 import { convertEmojiPlaceholders } from "chat";
-import { cardToLinearMarkdown } from "./cards";
 import type { LinearFormatConverter } from "./markdown";
 import type { LinearAgentSessionThreadId, LinearThreadId } from "./types";
 
@@ -12,7 +15,7 @@ export function renderMessageToLinearMarkdown(
 ): string {
   const card = extractCard(message);
   const rendered = card
-    ? cardToLinearMarkdown(card)
+    ? cardToMarkdown(card)
     : formatConverter.renderPostable(message);
 
   return convertEmojiPlaceholders(rendered, "linear");

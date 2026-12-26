@@ -26,7 +26,7 @@ The base class for SDK errors. `RateLimitError`, `NotImplementedError`, and `Loc
 | `ADAPTER_NOT_FOUND` | `bot.thread`, `bot.channel` | Thread/channel ID references an adapter that wasn't registered on this `Chat` instance |
 | `AMBIGUOUS_USER_ID` | `bot.getUser`, `bot.openDM` | Numeric user ID could match more than one registered adapter (Discord/Telegram/GitHub) |
 | `UNKNOWN_USER_ID_FORMAT` | `bot.getUser`, `bot.openDM` | The `userId` doesn't match any platform's known ID format |
-| `RATE_LIMITED` | Any platform call | Platform returned 429; see `RateLimitError` below |
+| `RATE_LIMITED` | Any platform call | The platform limited the request. Check the [error class](#ratelimiterror) before reading the delay |
 | `NOT_IMPLEMENTED` | Any platform call | The adapter doesn't implement this feature; see `NotImplementedError` below |
 | `LOCK_FAILED` | Inbound message routing | Distributed lock was busy; see `LockError` below |
 
@@ -49,19 +49,7 @@ The base class for SDK errors. `RateLimitError`, `NotImplementedError`, and `Loc
 
 ### RateLimitError
 
-Thrown when a platform API returns a 429 response. The `retryAfterMs` property tells you how long to wait before retrying.
-
-```typescript title="lib/bot.ts" lineNumbers
-import { RateLimitError } from "chat";
-
-try {
-  await thread.post("Hello!");
-} catch (error) {
-  if (error instanceof RateLimitError) {
-    console.log(`Rate limited, retry after ${error.retryAfterMs}ms`);
-  }
-}
-```
+`RateLimitError` from `chat` reports the delay in milliseconds (`retryAfterMs`). Some adapters throw [`AdapterRateLimitError`](#adapter-errors) from `@chat-adapter/shared` instead. It reports seconds (`retryAfter`). Both have the code `RATE_LIMITED`, but neither class extends the other. [Check both classes](#catching-errors) before retrying.
 
 <TypeTable
   type={{
@@ -78,18 +66,21 @@ try {
 
 ### NotImplementedError
 
-Thrown when you call a feature that a platform doesn't support, such as `addReaction()` on Teams or `schedule()` on an adapter without native scheduling.
+`thread.schedule()` throws `NotImplementedError` when the adapter lacks native scheduling. This handler falls back to an immediate notice and lets other errors propagate:
 
 ```typescript title="lib/bot.ts" lineNumbers
 import { NotImplementedError } from "chat";
 
-try {
-  await thread.addReaction(emoji.thumbs_up);
-} catch (error) {
-  if (error instanceof NotImplementedError) {
-    console.log(`Feature not supported: ${error.feature}`);
+bot.onNewMention(async (thread) => {
+  try {
+    await thread.schedule("Standup starts now", {
+      postAt: new Date(Date.now() + 5 * 60_000),
+    });
+  } catch (error) {
+    if (!(error instanceof NotImplementedError)) throw error;
+    await thread.post("Standup starts in 5 minutes");
   }
-}
+});
 ```
 
 <TypeTable
@@ -109,7 +100,7 @@ See the [feature matrix](/docs/platform-adapters) for which features are support
 
 ### LockError
 
-Thrown when the SDK can't acquire the distributed lock it uses to stop two messages in the same thread from being processed at once. This happens under the default `drop` [concurrency strategy](/docs/concurrency). To queue, debounce, or run messages in parallel instead, set the `concurrency` option. To release the held lock instead of throwing, set the deprecated [`onLockConflict`](/docs/usage#configuration-options) option to `'force'`.
+Thrown when the SDK can't acquire the distributed lock it uses to stop two messages in the same thread from being processed at once. This happens under the default `drop` [concurrency strategy](/docs/concurrency). To queue, debounce, or run messages in parallel instead, set the `concurrency` option. [Releasing the lock](/docs/state-adapters#distributed-locking) doesn't cancel the running handler.
 
 <TypeTable
   type={{
@@ -135,25 +126,31 @@ Adapters also throw specialized errors from the `@chat-adapter/shared` package:
 
 ## Catching errors
 
-Use `instanceof` to handle specific error types:
+Retry only the operation that failed. Here `thread.post()` returns a [sent message](/docs/api/thread#sentmessage). If the reaction hits a rate limit, posting again would duplicate the message.
+
+Install `@chat-adapter/shared` as a direct dependency to import its error class. This handler retries the reaction once. It waits 5 seconds if the platform omits the delay and rethrows the error if the wait would exceed 30 seconds. Adjust those limits to your handler's time budget.
 
 ```typescript title="lib/bot.ts" lineNumbers
-import { RateLimitError, NotImplementedError } from "chat";
+import { AdapterRateLimitError } from "@chat-adapter/shared";
+import { emoji, RateLimitError } from "chat";
 
-bot.onNewMention(async (thread, message) => {
+bot.onNewMention(async (thread) => {
+  const sent = await thread.post("Processing...");
   try {
-    await thread.post("Processing...");
-    await thread.addReaction(emoji.eyes);
+    await sent.addReaction(emoji.eyes);
   } catch (error) {
-    if (error instanceof RateLimitError) {
-      // Wait and retry
-      await new Promise((r) => setTimeout(r, error.retryAfterMs ?? 5000));
-      await thread.post("Processing...");
-    } else if (error instanceof NotImplementedError) {
-      // Skip unsupported features gracefully
+    let delayMs: number;
+    if (error instanceof AdapterRateLimitError) {
+      delayMs = (error.retryAfter ?? 5) * 1000;
+    } else if (error instanceof RateLimitError) {
+      delayMs = error.retryAfterMs ?? 5000;
     } else {
       throw error;
     }
+
+    if (delayMs > 30_000) throw error;
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (!thread.signal.aborted) await sent.addReaction(emoji.eyes);
   }
 });
 ```

@@ -1,8 +1,21 @@
+import {
+  markdownBlocksContract,
+  renderPostableContract,
+} from "@chat-adapter/tests";
 import { describe, expect, it, vi } from "vitest";
 import { GoogleChatFormatConverter } from "./markdown";
 
 describe("GoogleChatFormatConverter", () => {
   const converter = new GoogleChatFormatConverter();
+
+  markdownBlocksContract({
+    name: "gchat",
+    converter,
+    preserveCodeLanguage: false,
+    blankQuote: ">",
+    bullet: "•",
+  });
+  renderPostableContract({ name: "gchat", converter, expectedBold: "*bold*" });
 
   describe("fromAst (AST -> Google Chat format)", () => {
     it("should convert bold (**text** -> *text*)", () => {
@@ -21,20 +34,6 @@ describe("GoogleChatFormatConverter", () => {
       const ast = converter.toAst("~~strikethrough~~");
       const result = converter.fromAst(ast);
       expect(result).toContain("~strikethrough~");
-    });
-
-    it("should preserve inline code", () => {
-      const ast = converter.toAst("Use `const x = 1`");
-      const result = converter.fromAst(ast);
-      expect(result).toContain("`const x = 1`");
-    });
-
-    it("should handle code blocks", () => {
-      const input = "```\nconst x = 1;\n```";
-      const ast = converter.toAst(input);
-      const output = converter.fromAst(ast);
-      expect(output).toContain("```");
-      expect(output).toContain("const x = 1;");
     });
 
     it("should output URL directly when link text matches URL", () => {
@@ -91,147 +90,11 @@ describe("GoogleChatFormatConverter", () => {
       expect(result).toBe("+1555123456");
     });
 
-    it("should handle blockquotes", () => {
-      const ast = converter.toAst("> quoted text");
-      expect(converter.fromAst(ast)).toBe("> quoted text");
-    });
-
-    it("should prefix a lazy continuation line", () => {
-      const ast = converter.toAst("> line one\nline two");
-      expect(converter.fromAst(ast)).toBe("> line one\n> line two");
-    });
-
-    it("should skip a quote child that renders to nothing", () => {
-      const ast = converter.toAst(
-        "> [foo]: https://example.com\n>\n> first\n>\n> second"
-      );
-      expect(converter.fromAst(ast)).toBe("> first\n>\n> second");
-    });
-
-    it("should not end a quote with a blank quoted line", () => {
-      const ast = converter.toAst("> text\n>\n> [foo]: https://example.com");
-      expect(converter.fromAst(ast)).toBe("> text");
-    });
-
-    it("should quote every line of a multi-line paragraph", () => {
-      const ast = converter.toAst("> line one\n> line two");
-      expect(converter.fromAst(ast)).toBe("> line one\n> line two");
-    });
-
-    it("should quote every paragraph of a multi-paragraph blockquote", () => {
-      const ast = converter.toAst("> first paragraph\n>\n> second paragraph");
-      expect(converter.fromAst(ast)).toBe(
-        "> first paragraph\n>\n> second paragraph"
-      );
-    });
-
-    it("should quote every list item inside a blockquote", () => {
-      const ast = converter.toAst("> - a\n> - b");
-      expect(converter.fromAst(ast)).toBe("> • a\n> • b");
-    });
-
-    it("should prefix nested blockquotes and code blocks on every line", () => {
-      const ast = converter.toAst(
-        [
-          "> outer",
-          ">",
-          "> > inner one",
-          "> >",
-          "> > inner two",
-          ">",
-          "> ```",
-          "> line one",
-          "> line two",
-          "> ```",
-        ].join("\n")
-      );
-      expect(converter.fromAst(ast)).toBe(
-        [
-          "> outer",
-          ">",
-          "> > inner one",
-          "> >",
-          "> > inner two",
-          ">",
-          "> ```",
-          "> line one",
-          "> line two",
-          "> ```",
-        ].join("\n")
-      );
-    });
-
-    it("should treat a carriage return as a line break inside a quote", () => {
-      const ast = converter.toAst("> ```\r> first\r>\r> second\r> ```");
-      expect(converter.fromAst(ast)).toBe("> ```\n> first\n>\n> second\n> ```");
-    });
-
-    it("should handle unordered lists with bullet points", () => {
-      const ast = converter.toAst("- item 1\n- item 2");
-      const result = converter.fromAst(ast);
-      expect(result).toContain("item 1");
-      expect(result).toContain("item 2");
-    });
-
-    it("should handle ordered lists", () => {
-      const ast = converter.toAst("1. first\n2. second");
-      const result = converter.fromAst(ast);
-      expect(result).toContain("1.");
-      expect(result).toContain("2.");
-    });
-
-    it("should indent nested unordered lists", () => {
-      const result = converter.fromMarkdown(
-        "- parent\n  - child 1\n  - child 2"
-      );
-      expect(result).toBe("• parent\n  • child 1\n  • child 2");
-    });
-
-    it("should indent nested ordered lists", () => {
-      const result = converter.fromMarkdown(
-        "1. first\n   1. sub-first\n   2. sub-second\n2. second"
-      );
-      expect(result).toContain("1. first");
-      expect(result).toContain("  1. sub-first");
-      expect(result).toContain("  2. sub-second");
-      expect(result).toContain("2. second");
-    });
-
-    it("should handle deeply nested lists", () => {
-      const result = converter.fromMarkdown(
-        "- level 1\n  - level 2\n    - level 3"
-      );
-      expect(result).toContain("• level 1");
-      expect(result).toContain("  • level 2");
-      expect(result).toContain("    • level 3");
-    });
-
-    it("should keep sibling items at the same indent level", () => {
-      const result = converter.fromMarkdown("- item 1\n- item 2\n- item 3");
-      expect(result).toBe("• item 1\n• item 2\n• item 3");
-    });
-
-    it("should handle mixed ordered and unordered nesting", () => {
-      const result = converter.fromMarkdown(
-        "1. first\n   - sub a\n   - sub b\n2. second"
-      );
-      expect(result).toContain("1. first");
-      expect(result).toContain("  • sub a");
-      expect(result).toContain("  • sub b");
-      expect(result).toContain("2. second");
-    });
-
     it("should handle line breaks", () => {
       const ast = converter.toAst("line1  \nline2");
       const result = converter.fromAst(ast);
       expect(result).toContain("line1");
       expect(result).toContain("line2");
-    });
-
-    it("should handle thematic breaks", () => {
-      const ast = converter.toAst("text\n\n---\n\nmore");
-      const result = converter.fromAst(ast);
-      expect(result).toContain("---");
     });
   });
 
@@ -389,23 +252,6 @@ describe("GoogleChatFormatConverter", () => {
   });
 
   describe("renderPostable", () => {
-    it("should render a plain string", () => {
-      const result = converter.renderPostable("Hello world");
-      expect(result).toBe("Hello world");
-    });
-
-    it("should render a raw message", () => {
-      const result = converter.renderPostable({ raw: "raw text" });
-      expect(result).toBe("raw text");
-    });
-
-    it("should render a markdown message", () => {
-      const result = converter.renderPostable({
-        markdown: "**bold** text",
-      });
-      expect(result).toContain("bold");
-    });
-
     it("should render an AST message", () => {
       const ast = converter.toAst("**bold**");
       const result = converter.renderPostable({ ast });

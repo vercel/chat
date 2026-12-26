@@ -150,7 +150,7 @@ bot.onNewMention(async (thread) => {
 });
 
 bot.onNewMention(async (thread, message) => {
-  const result = await agent.stream({ prompt: message.text });
+  const result = await agent.stream({ prompt: message.text, abortSignal: thread.signal });
   await thread.post(result.fullStream);
 });`,
         }),

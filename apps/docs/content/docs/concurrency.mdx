@@ -16,6 +16,8 @@ The [Web adapter](/adapters/official/web#overlapping-messages) uses `"concurrent
 
 ## Strategies
 
+The examples below show changes to an [existing bot](/docs/usage). `generateAIResponse` stands for your own function that turns text into a reply.
+
 ### Drop (default)
 
 This is the original behavior. If a handler is already running on a thread, the new message is discarded and a `LockError` is thrown. Nothing is queued or retried.
@@ -29,7 +31,7 @@ const bot = new Chat({
 
 ### Queue
 
-Messages that arrive while a handler is running are enqueued. When the current handler finishes, only the latest queued message is dispatched. The intermediate messages are passed in `context.skipped`, so your handler can see everything that arrived while it was busy.
+The SDK routes the first message immediately and queues any that arrive while the handler runs. When the handler finishes, the SDK drains the queue and routes the latest message. Your handler receives earlier messages from the same thread in [`context.skipped`](#messagecontext).
 
 ```typescript title="lib/bot.ts" lineNumbers
 const bot = new Chat({
@@ -40,7 +42,7 @@ const bot = new Chat({
 bot.onNewMention(async (thread, message, context) => {
   if (context && context.skipped.length > 0) {
     await thread.post(
-      `You sent ${context.totalSinceLastHandler} messages while I was thinking. Responding to your latest.`
+      `Responding to the latest of ${context.totalSinceLastHandler} messages.`
     );
   }
 
@@ -56,17 +58,13 @@ A arrives  → acquire lock → process A
 B arrives  → lock busy → enqueue B
 C arrives  → lock busy → enqueue C
 D arrives  → lock busy → enqueue D
-A done     → drain: [B, C, D] → handler(D, { skipped: [B, C] })
+A done     → drain: [B, C, D] → handler(thread, D, { skipped: [B, C], totalSinceLastHandler: 3 })
 D done     → queue empty → release lock
 ```
 
 ### Burst
 
-Waits for `debounceMs` before the first handler on an idle thread, then drains the collected burst like `queue`. The latest message is dispatched, and earlier messages in the burst are available as `context.skipped`.
-
-Use this for assistant-style bots where users often send one logical turn as several short messages inside a small window and you want one response with full context. Compared to `debounce`, `burst` keeps the earlier messages in `context.skipped` instead of dropping them, and it flushes queued messages that arrive while the handler is running.
-
-Choose `debounce` when the latest message replaces earlier ones, like rapid corrections. Choose `burst` when earlier messages still matter, like "hey", "quick question", and then the actual question. The tradeoff is that even a lone message waits for `debounceMs` before the handler runs.
+Use `burst` to collect several short messages before replying, then handle follow-ups as soon as the current handler finishes. The SDK waits `debounceMs` once when it acquires the lock, even for a single message. It then drains the queue without waiting again between batches.
 
 ```typescript title="lib/bot.ts" lineNumbers
 const bot = new Chat({
@@ -84,25 +82,9 @@ bot.onNewMention(async (thread, message, context) => {
 });
 ```
 
-Flow:
-
-```
-A arrives  → acquire lock → enqueue A → sleep(debounceMs)
-B arrives  → lock busy → enqueue B
-C arrives  → lock busy → enqueue C
-             ... debounceMs elapses ...
-           → drain: [A, B, C] → handler(C, { skipped: [A, B] })
-D arrives while C is running → lock busy → enqueue D
-E arrives while C is running → lock busy → enqueue E
-C done     → drain: [D, E] → handler(E, { skipped: [D] })
-E done     → queue empty → release lock
-```
-
 ### Debounce
 
-The first message waits for `debounceMs`. Messages that arrive during that window replace the pending message, so only the final message in the window is processed.
-
-This helps on platforms like WhatsApp and Telegram, where users tend to send several short messages in quick succession instead of composing one. "hey", "quick question", and "how do I reset my password?" can arrive as three separate webhooks within a few seconds. Without debounce, the bot would respond to "hey" before the actual question even arrives. With debounce, the SDK waits briefly and processes only the final message in the window.
+Use `debounce` to give users time to add details or correct themselves before each reply. Both `debounce` and `burst` route the latest message and pass earlier messages from the same thread in `context.skipped`.
 
 ```typescript title="lib/bot.ts" lineNumbers
 const bot = new Chat({
@@ -111,21 +93,26 @@ const bot = new Chat({
 });
 ```
 
-<Callout type="info">
-WhatsApp and Telegram adapters default to `lockScope: "channel"`, so debounce applies to the entire conversation rather than a single thread.
-</Callout>
+With `debounce`, the SDK waits `debounceMs` before each queue drain. A message that arrives during the wait joins the batch without restarting the timer. If another message arrives between the drain and the queue depth check, the SDK holds the batch for another interval.
 
-Flow:
+After the handler finishes, the SDK waits `debounceMs` before checking the queue again. It keeps the lock during this wait and releases it if it finds no pending messages.
 
-```
-A arrives  → acquire lock → store A as pending → sleep(debounceMs)
-B arrives  → lock busy → overwrite pending with B (A dropped)
-C arrives  → lock busy → overwrite pending with C (B dropped)
-             ... debounceMs elapses with no new message ...
-           → process C → release lock
-```
+#### What `burst` and `debounce` pass to your handler
 
-Debounce also works well for rapid corrections ("wait, I meant...") and multi-part messages.
+Suppose a user sends `Hey @slack-bot` and then `please help` in the same unsubscribed channel thread during the first wait. With either strategy, the earlier mention triggers one call to your `onNewMention` handler with `(thread, message, context)`:
+
+| Handler argument | Value |
+| --- | --- |
+| `message.text` | `"please help"` |
+| `message.isMention` | `false` |
+| `context.skipped[0].text` | `"Hey @slack-bot"` |
+| `context.skipped[0].isMention` | `true` |
+| `context.totalSinceLastHandler` | `2` |
+
+Now suppose the handler subscribes to the thread and the user sends `I can't sign in` and `on mobile` while it runs. If no other messages arrive, your `onSubscribedMessage` handler receives `on mobile` as `message.text` and `I can't sign in` as `context.skipped[0].text`.
+
+- `burst` processes these follow-ups as soon as the first handler finishes.
+- `debounce` waits another 1500 ms in this example, so more messages can join the batch.
 
 ### Concurrent
 
@@ -146,7 +133,7 @@ To tune queue size, eviction, and timing, pass a `ConcurrencyConfig` object inst
 const bot = new Chat({
   concurrency: {
     strategy: "queue",
-    maxQueueSize: 20,          // Max queued messages per thread (default: 10)
+    maxQueueSize: 20,          // Max queued messages per lock (default: 10)
     onQueueFull: "drop-oldest", // or "drop-newest" (default: "drop-oldest")
     queueEntryTtlMs: 60_000,  // Discard stale entries after 60s (default: 90s)
   },
@@ -159,10 +146,10 @@ const bot = new Chat({
 | Option | Strategies | Default | Description |
 |--------|-----------|---------|-------------|
 | `strategy` | all | `"drop"` | The concurrency strategy to use |
-| `maxQueueSize` | queue, burst | `10` | Maximum queued messages per thread |
+| `maxQueueSize` | queue, debounce, burst | `10` | Maximum queued messages per lock. With `debounce`, a full queue drops the oldest entry regardless of `onQueueFull` |
 | `onQueueFull` | queue, burst | `"drop-oldest"` | Whether to evict the oldest or reject the newest message when the queue is full |
 | `queueEntryTtlMs` | queue, debounce, burst | `90000` | TTL for queued entries in milliseconds. Expired entries are discarded on dequeue |
-| `debounceMs` | debounce, burst | `1500` | Debounce window in milliseconds |
+| `debounceMs` | debounce, burst | `1500` | Wait in milliseconds before the first drain (`burst`) or each drain (`debounce`) |
 | `maxLockLifetimeMs` | drop, queue, debounce, burst | `600000` | Max total time one handler run may keep renewing its thread lock. After this, renewal stops and the lock lapses at its TTL, so a hung handler cannot block the thread forever |
 | `maxConcurrent` | concurrent | `Infinity` | Max concurrent handlers per thread |
 
@@ -172,24 +159,25 @@ const bot = new Chat({
 
 ## MessageContext
 
-All handler types (`onNewMention`, `onSubscribedMessage`, `onNewMessage`) accept an optional `MessageContext` as their last parameter. It is populated when using the `queue` strategy for queued messages, and when using `burst` for a collapsed turn. A lone `burst` message receives `skipped: []` and `totalSinceLastHandler: 1`.
+`onNewMention`, `onSubscribedMessage`, and `onNewMessage` receive an optional `MessageContext` as their third argument. For [`onDirectMessage`](/docs/api/chat#ondirectmessage), it's the fourth argument, after `channel`.
+
+`burst` and `debounce` provide context even for a single message (`skipped: []`, `totalSinceLastHandler: 1`). `queue` provides it only when draining queued messages, not for the first message that acquired the lock.
 
 ```typescript
 interface MessageContext {
-  /** Messages that arrived while the previous handler was running, in chronological order. */
+  /** Earlier messages from the same thread, in queue order. */
   skipped: Message[];
-  /** Total messages received since last handler ran (skipped.length + 1). */
+  /** Number of messages in this batch, including the latest (skipped.length + 1). */
   totalSinceLastHandler: number;
 }
 ```
 
-The parameter is optional, so existing handlers that don't use `context` are unaffected.
+The SDK excludes messages it dropped because of [queue limits](#all-options) or discarded because they expired before dequeue. When threads [share a channel lock](#lock-scope), only messages from the latest message's thread appear in `skipped`. A mention in another thread won't trigger `onNewMention` for this batch.
 
 ### Example: Pass all messages to an LLM
 
 ```typescript title="lib/bot.ts" lineNumbers
 bot.onSubscribedMessage(async (thread, message, context) => {
-  // Combine skipped messages with the current one for full context
   const allMessages = [...(context?.skipped ?? []), message];
 
   const response = await generateAIResponse(
@@ -236,7 +224,7 @@ The `queue`, `debounce`, and `burst` strategies require three additional methods
 | `dequeue(threadId)` | Pop the next (oldest) message from the queue. Returns `null` if empty. |
 | `queueDepth(threadId)` | Return the current number of queued messages. |
 
-All built-in state adapters (`@chat-adapter/state-memory`, `@chat-adapter/state-redis`, `@chat-adapter/state-ioredis`) implement these methods. The Redis adapters use Lua scripts for atomicity.
+All built-in state adapters (`@chat-adapter/state-memory`, `@chat-adapter/state-redis`, `@chat-adapter/state-ioredis`, `@chat-adapter/state-pg`) implement these methods. The Redis adapters use Lua scripts for atomicity.
 
 <Callout type="info">
 An adapter can namespace these state keys by tenant, so the key passed to your state adapter isn't always the bare thread ID. The [Slack adapter in multi-workspace mode](/adapters/official/slack#using-the-adapter-outside-webhooks) scopes deduplication, locks, queues, concurrency slots, and turn cancellation by installation. If you inspect state or recover from an incident with calls like `queueDepth(threadId)` or `forceReleaseLock(threadId)`, those calls won't reach the namespaced keys. Log events still report the public `threadId`.
@@ -254,7 +242,9 @@ Use [lock and queue metrics](/docs/observability/reference#metrics) to measure c
 | `message-expired` | queue, debounce, burst | threadId, messageId |
 | `message-superseded` | debounce | threadId, droppedId |
 | `message-debouncing` | debounce, burst | threadId, messageId, debounceMs |
-| `message-debounce-reset` | debounce | threadId, messageId |
+| `message-debounce-reset` | debounce | threadId, messageId, queueDepth |
+
+`message-debounce-reset` means a message joined the queue while the lock was busy. It doesn't restart the timer.
 
 With `drop`, a busy lock that the SDK can't acquire produces a warning and a `LockError`. See [Debugging](/docs/observability/debugging#messages-are-dropped-or-delayed).
 
@@ -263,9 +253,9 @@ With `drop`, a busy lock that the SDK can't acquire produces a warning and a `Lo
 | Use case | Strategy | Why |
 |----------|----------|-----|
 | Simple bots, one-shot commands | `drop` | No queue to configure and no queue overhead |
-| AI chatbots, customer support | `queue` | Messages that arrive mid-run are queued, up to `maxQueueSize`, and the handler sees them in `context.skipped` |
-| AI chatbots with multi-message user turns | `burst` | Wait for the idle burst window, then respond once with every message in that window |
-| WhatsApp/Telegram bots, rapid corrections | `debounce` | Users send many short messages in quick succession; wait briefly and keep only the latest |
+| AI chatbots, customer support | `queue` | Start immediately and group follow-ups while the handler runs |
+| AI chatbots with multi-message user turns | `burst` | Wait once on an idle thread, then process queued follow-ups without another delay |
+| WhatsApp/Telegram bots, rapid corrections | `debounce` | Wait before each batch so users can add more details |
 | Stateless lookups, translations | `concurrent` | Highest throughput when ordering doesn't matter |
 
 ## Backward compatibility
@@ -273,4 +263,4 @@ With `drop`, a busy lock that the SDK can't acquire produces a warning and a `Lo
 - The default strategy is `drop`, so existing behavior is unchanged.
 - The deprecated `onLockConflict` option continues to work but should be replaced with `concurrency`.
 - Handler signatures are backward-compatible; the new `context` parameter is optional.
-- Deduplication always runs regardless of strategy.
+- Changing the strategy doesn't change deduplication. Some adapters, such as [Web](/adapters/official/web), skip deduplication so users can regenerate replies.

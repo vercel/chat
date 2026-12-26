@@ -5,14 +5,16 @@ import {
   createMockState,
   markdownFallbackCases,
   threadIdContract,
+  unsupportedMessageContract,
 } from "@chat-adapter/tests";
-import { Chat, type Message, parseMarkdown } from "chat";
+import { Chat, type Message, NotImplementedError, parseMarkdown } from "chat";
 import { createChatTools } from "chat/ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createNotionAdapter,
   type NotionAdapter,
   type NotionComment,
+  type NotionThreadId,
   type NotionWebhookEvent,
 } from "./index";
 import {
@@ -30,7 +32,6 @@ const BOT_USER_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 const PERSON_USER_ID = "cccccccc-cccc-cccc-cccc-cccccccccccc";
 const VERIFICATION_TOKEN = "secret_test_verification_token";
 const TOKEN = "ntn_test_token";
-const REACTIONS_ERROR = /reactions/;
 const EDIT_PERMISSION_ERROR = /edit this comment/;
 const DELETE_PERMISSION_ERROR = /delete this comment/;
 const FILE_UPLOAD_SEND_ID_RE = /file_uploads\/([^/]+)\/send/;
@@ -252,7 +253,7 @@ describe("token resolver initialization", () => {
   });
 });
 
-threadIdContract({
+threadIdContract<NotionThreadId>({
   name: "notion",
   encode: (d) => createTestAdapter().encodeThreadId(d),
   decode: (id) => createTestAdapter().decodeThreadId(id),
@@ -273,6 +274,20 @@ threadIdContract({
       encoded: `notion:${PAGE_ID}:block:dddddddd-dddd-dddd-dddd-dddddddddddd`,
     },
   ],
+  invalidIds: [
+    ["notion:not-a-uuid", ValidationError],
+    ["slack:C123", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => createTestAdapter().channelIdFromThreadId(id),
+    cases: [
+      [
+        `notion:${PAGE_ID}:block:dddddddd-dddd-dddd-dddd-dddddddddddd`,
+        `notion:${PAGE_ID}`,
+      ],
+      [`notion:${PAGE_ID}:${DISCUSSION_ID}`, `notion:${PAGE_ID}`],
+    ],
+  },
 });
 
 describe("UUID normalization", () => {
@@ -282,14 +297,6 @@ describe("UUID normalization", () => {
     expect(adapter.decodeThreadId(`notion:${compact}`)).toEqual({
       pageId: PAGE_ID,
     });
-  });
-
-  it("rejects malformed thread IDs", () => {
-    const adapter = createTestAdapter();
-    expect(() => adapter.decodeThreadId("notion:not-a-uuid")).toThrow(
-      ValidationError
-    );
-    expect(() => adapter.decodeThreadId("slack:C123")).toThrow(ValidationError);
   });
 
   it("prefers discussionId over blockId when encoding", () => {
@@ -302,14 +309,6 @@ describe("UUID normalization", () => {
         blockId,
       })
     ).toBe(`notion:${PAGE_ID}:${DISCUSSION_ID}`);
-  });
-
-  it("channelIdFromThreadId ignores block segment", () => {
-    const adapter = createTestAdapter();
-    const blockId = "dddddddd-dddd-dddd-dddd-dddddddddddd";
-    expect(
-      adapter.channelIdFromThreadId(`notion:${PAGE_ID}:block:${blockId}`)
-    ).toBe(`notion:${PAGE_ID}`);
   });
 });
 
@@ -537,40 +536,62 @@ describe("handleWebhook", () => {
   });
 
   it("fans out defensive batched events envelope via testing builders", async () => {
-    const comment = fixtureComment();
-    fetchMock.mockImplementation(async (url: string) => {
-      if (String(url).endsWith("/users/me")) {
-        return Response.json({
-          object: "user",
-          id: BOT_USER_ID,
-          name: "Bot",
-          avatar_url: null,
-          type: "bot",
-          bot: {},
-        });
-      }
-      if (String(url).includes("/comments/")) {
-        return Response.json(comment);
-      }
-      return new Response("not found", { status: 404 });
-    });
+    fetchMock.mockImplementation(
+      routeNotion({
+        comments: [
+          fixtureComment(),
+          fixtureComment({
+            id: FOREIGN_COMMENT_ID,
+            discussion_id: OTHER_DISCUSSION_ID,
+          }),
+        ],
+      })
+    );
 
     const adapter = createTestAdapter({ mentionMode: "all-comments" });
     const chat = createMockChatInstance();
-    await adapter.initialize(chat as never);
+    await adapter.initialize(chat);
+    fetchMock.mockClear();
 
     const batch = buildAggregatedEventsEnvelope([
       buildCommentCreatedEvent({ id: "e1" }),
       buildCommentCreatedEvent({
         id: "e2",
-        entity: { id: COMMENT_ID, type: "comment" },
+        entity: { id: FOREIGN_COMMENT_ID, type: "comment" },
       }),
     ]);
     const res = await adapter.handleWebhook(
       buildSignedNotionWebhook(batch, VERIFICATION_TOKEN)
     );
     expect(res.status).toBe(200);
-    expect(chat.processMessage).toHaveBeenCalledTimes(2);
+    const calls = vi.mocked(chat.processMessage).mock.calls;
+    expect(calls).toHaveLength(2);
+    const messages = await Promise.all(
+      calls.map(async ([, threadId, factory]) => {
+        const message = await (factory as () => Promise<Message>)();
+        expect(message.threadId).toBe(threadId);
+        return message;
+      })
+    );
+    expect(messages).toMatchObject([
+      {
+        id: COMMENT_ID,
+        threadId: `notion:${PAGE_ID}:${DISCUSSION_ID}`,
+        raw: { event: { id: "e1" }, comment: { discussion_id: DISCUSSION_ID } },
+      },
+      {
+        id: FOREIGN_COMMENT_ID,
+        threadId: `notion:${PAGE_ID}:${OTHER_DISCUSSION_ID}`,
+        raw: {
+          event: { id: "e2" },
+          comment: { discussion_id: OTHER_DISCUSSION_ID },
+        },
+      },
+    ]);
+    expect(requestsOf(fetchMock)).toEqual([
+      `GET /comments/${COMMENT_ID}`,
+      `GET /comments/${FOREIGN_COMMENT_ID}`,
+    ]);
   });
 
   it("drops comment.created when comment fetch returns 404", async () => {
@@ -669,6 +690,50 @@ describe("handleWebhook", () => {
     );
     expect(res.status).toBe(200);
     expect(chat.processMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("parseMessage", () => {
+  it.each([
+    ["image", "image"],
+    ["audio", "audio"],
+    ["video", "video"],
+    ["pdf", "file"],
+    ["productivity", "file"],
+    ["unknown", "file"],
+  ])("maps %s attachments to %s", (category, type) => {
+    const url = "https://example.com/attachment";
+    const comment = fixtureComment({
+      attachments: [
+        { category, file: { url, expiry_time: "2026-07-01T13:00:00.000Z" } },
+      ],
+    });
+    const message = createTestAdapter().parseMessage({
+      comment,
+      pageId: PAGE_ID,
+    });
+    expect(message.attachments).toEqual([{ type, name: category, url }]);
+  });
+
+  it.each([
+    ["Alice", "Alias", "Alice"],
+    [undefined, "Alias", "Alias"],
+    [undefined, "   ", PERSON_USER_ID],
+    [undefined, null, PERSON_USER_ID],
+  ] as const)("uses creator %s then display name %s for fullName", (name, resolvedName, fullName) => {
+    const comment = fixtureComment({
+      created_by: { object: "user", id: PERSON_USER_ID, name },
+      display_name: { type: "custom", resolved_name: resolvedName },
+    });
+    const message = createTestAdapter().parseMessage({
+      comment,
+      pageId: PAGE_ID,
+    });
+    expect(message.author).toMatchObject({
+      fullName,
+      userId: PERSON_USER_ID,
+      userName: name ?? PERSON_USER_ID,
+    });
   });
 });
 
@@ -836,23 +901,23 @@ describe("mentionMode", () => {
   });
 });
 
-describe("unsupported operations", () => {
-  it("addReaction / removeReaction throw NotImplementedError", async () => {
-    const adapter = createTestAdapter();
-    await expect(
-      adapter.addReaction(`notion:${PAGE_ID}`, COMMENT_ID, "👍")
-    ).rejects.toThrow(REACTIONS_ERROR);
-    await expect(
-      adapter.removeReaction(`notion:${PAGE_ID}`, COMMENT_ID, "👍")
-    ).rejects.toThrow(REACTIONS_ERROR);
-  });
+unsupportedMessageContract({
+  name: "notion",
+  createAdapter: createTestAdapter,
+  threadId: `notion:${PAGE_ID}`,
+  messageId: COMMENT_ID,
+  error: NotImplementedError,
+  reasons: {
+    addReaction: "does not support reactions on comments",
+    removeReaction: "does not support reactions on comments",
+  },
+});
 
-  it("startTyping is a no-op", async () => {
-    const adapter = createTestAdapter();
-    await expect(
-      adapter.startTyping(`notion:${PAGE_ID}`)
-    ).resolves.toBeUndefined();
-  });
+it("startTyping is a no-op", async () => {
+  const adapter = createTestAdapter();
+  await expect(
+    adapter.startTyping(`notion:${PAGE_ID}`)
+  ).resolves.toBeUndefined();
 });
 
 describe.each([
@@ -2693,6 +2758,69 @@ describe("fetchMessages", () => {
     );
     expect(result.messages.map((m) => m.id)).toEqual(["c1", "c3"]);
     expect(result.nextCursor).toBe("cursor-2");
+    expect(
+      new URL(fetchMock.mock.calls[0]?.[0]).searchParams.get("page_size")
+    ).toBe("50");
+  });
+
+  it("returns no comments for a zero limit", async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        object: "list",
+        results: [fixtureComment()],
+        has_more: false,
+        next_cursor: null,
+      })
+    );
+    const result = await createTestAdapter().fetchMessages(
+      `notion:${PAGE_ID}`,
+      { limit: 0 }
+    );
+    expect(result.messages).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reads full pages before taking the latest matching comments", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json({
+          object: "list",
+          results: [
+            fixtureComment({ id: "old" }),
+            fixtureComment({ id: "middle" }),
+          ],
+          has_more: true,
+          next_cursor: "next-page",
+        })
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          object: "list",
+          results: [
+            fixtureComment({ id: "new" }),
+            fixtureComment({
+              id: "unrelated",
+              discussion_id: OTHER_DISCUSSION_ID,
+            }),
+          ],
+          has_more: false,
+          next_cursor: null,
+        })
+      );
+    const result = await createTestAdapter().fetchMessages(
+      `notion:${PAGE_ID}:${DISCUSSION_ID}`,
+      { limit: 2 }
+    );
+    expect(
+      fetchMock.mock.calls.map(([url]) =>
+        Object.fromEntries(new URL(url).searchParams)
+      )
+    ).toEqual([
+      { block_id: PAGE_ID, page_size: "100" },
+      { block_id: PAGE_ID, page_size: "100", start_cursor: "next-page" },
+    ]);
+    expect(result.messages.map((m) => m.id)).toEqual(["middle", "new"]);
+    expect(result.nextCursor).toBeUndefined();
   });
 
   it("omits a partial oldest-first page for a single native page read", async () => {

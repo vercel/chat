@@ -209,9 +209,28 @@ describe("Messenger", () => {
       expect(messages.length).toBeGreaterThanOrEqual(2);
     });
 
-    it("caches echo messages without triggering handler", async () => {
-      await sendWebhook(fixtures.echoMessage);
+    it.each([
+      "webhook",
+      "parseMessage",
+    ])("%s caches echoes only in the user thread", async (path) => {
+      const threadId = "messenger:200000000000001";
+      if (path === "webhook") {
+        await sendWebhook(fixtures.echoMessage);
+      } else {
+        const echo = fixtures.echoMessage.entry[0].messaging[0];
+        expect(adapter.parseMessage(echo).threadId).toBe(threadId);
+      }
 
+      const history = await adapter.fetchMessages(threadId);
+      expect(history.messages).toMatchObject([
+        {
+          id: "m_ECHO_MSG_001",
+          threadId,
+          author: { userId: fixtures.pageId, isMe: true, isBot: true },
+        },
+      ]);
+      const page = await adapter.fetchMessages(`messenger:${fixtures.pageId}`);
+      expect(page.messages).toEqual([]);
       expect(captured.message).toBeNull();
       expect(mockApi.sentMessages).toHaveLength(0);
     });

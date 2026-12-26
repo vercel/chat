@@ -178,6 +178,58 @@ describe("cardToWhatsAppText", () => {
     expect(result).toContain("*Bold text*");
     expect(result).toContain("_Muted text_");
   });
+
+  it("should render tables, charts, and inline links", () => {
+    const result = cardToWhatsAppText({
+      type: "card",
+      title: "Report",
+      children: [
+        { type: "table", headers: ["Name", "Age"], rows: [["Ada", "36"]] },
+        {
+          type: "chart",
+          title: "Split",
+          chart: { type: "pie", segments: [{ label: "A", value: 1 }] },
+        },
+        {
+          type: "section",
+          children: [
+            { type: "link", label: "Docs", url: "https://example.com/docs" },
+          ],
+        },
+      ],
+    });
+    expect(result).toBe(
+      [
+        "*Report*",
+        "",
+        "```",
+        "Name | Age",
+        "-----|----",
+        "Ada  | 36",
+        "```",
+        "",
+        "```",
+        "Split",
+        "Label | Value",
+        "------|------",
+        "A     | 1",
+        "```",
+        "",
+        "Docs: https://example.com/docs",
+      ].join("\n")
+    );
+  });
+
+  it("should leave out a table with no columns", () => {
+    const result = cardToWhatsAppText({
+      type: "card",
+      children: [
+        { type: "table", headers: [], rows: [] },
+        { type: "text", content: "No results" },
+      ],
+    });
+    expect(result).toBe("No results");
+  });
 });
 
 describe("cardToWhatsApp", () => {
@@ -511,7 +563,10 @@ describe("cardToWhatsApp", () => {
       ],
     };
     const result = cardToWhatsApp(card);
-    expect(result.type).toBe("text");
+    expect(result).toEqual({
+      type: "text",
+      text: "```\nItem   | Qty\n-------|----\nWidget | 2\n```\n\nVisit: https://example.com",
+    });
   });
 
   it("should fall back to text when a select accompanies the link button", () => {
@@ -700,6 +755,141 @@ describe("cardToWhatsApp", () => {
         type: "button",
         header: { type: "text", text: header },
         body: { text: body },
+      },
+    });
+  });
+
+  it("should include tables, charts, and inline links in a reply button body", () => {
+    const result = cardToWhatsApp({
+      type: "card",
+      children: [
+        { type: "table", headers: ["Name", "Age"], rows: [["Ada", "36"]] },
+        {
+          type: "section",
+          children: [
+            {
+              type: "chart",
+              title: "Split",
+              chart: { type: "pie", segments: [{ label: "A", value: 1 }] },
+            },
+            { type: "link", label: "Docs", url: "https://example.com/docs" },
+          ],
+        },
+        { type: "text", content: "Approve?" },
+        {
+          type: "actions",
+          children: [{ type: "button", id: "ok", label: "OK" }],
+        },
+      ],
+    });
+    expect(result).toMatchObject({
+      type: "interactive",
+      interactive: {
+        type: "button",
+        body: {
+          text: [
+            "```",
+            "Name | Age",
+            "-----|----",
+            "Ada  | 36",
+            "```",
+            "```",
+            "Split",
+            "Label | Value",
+            "------|------",
+            "A     | 1",
+            "```",
+            "Docs: https://example.com/docs",
+            "Approve?",
+          ].join("\n"),
+        },
+      },
+    });
+  });
+
+  it.each([
+    // 200 rows take 1017 characters, so "Choose" fills the body to 1024.
+    ["at the limit", "Choose", `${"\n1234".repeat(200)}`, 1024],
+    ["one char over the limit", "Choose?", `${"\n1234".repeat(199)}\n…`, 1022],
+  ])("should drop table rows before other body text %s", (_name, content, rows, length) => {
+    const result = cardToWhatsApp({
+      type: "card",
+      children: [
+        {
+          type: "table",
+          headers: ["Item"],
+          rows: Array.from({ length: 200 }, () => ["1234"]),
+        },
+        { type: "text", content },
+        {
+          type: "actions",
+          children: [{ type: "button", id: "ok", label: "OK" }],
+        },
+      ],
+    });
+    const text = `\`\`\`\nItem\n----${rows}\n\`\`\`\n${content}`;
+    expect(text).toHaveLength(length);
+    expect(result).toMatchObject({
+      type: "interactive",
+      interactive: { type: "button", body: { text } },
+    });
+  });
+
+  it("should keep link button URLs when a table exceeds the body limit", () => {
+    const result = cardToWhatsApp({
+      type: "card",
+      children: [
+        {
+          type: "table",
+          headers: ["Item"],
+          rows: Array.from({ length: 500 }, () => ["1234"]),
+        },
+        {
+          type: "table",
+          headers: ["Second"],
+          rows: [["no room left"]],
+        },
+        {
+          type: "actions",
+          children: [
+            { type: "button", id: "ok", label: "OK" },
+            {
+              type: "link-button",
+              label: "All items",
+              url: "https://example.com/items",
+            },
+          ],
+        },
+      ],
+    });
+    expect(result).toMatchObject({
+      type: "interactive",
+      interactive: {
+        type: "button",
+        body: {
+          text: `\`\`\`\nItem\n----${"\n1234".repeat(193)}\n…\n\`\`\`\nAll items: https://example.com/items`,
+        },
+      },
+    });
+  });
+
+  it("should leave out a table when other text fills the body", () => {
+    const result = cardToWhatsApp({
+      type: "card",
+      children: [
+        { type: "table", headers: ["Name"], rows: [["Ada"]] },
+        { type: "text", content: "b".repeat(1025) },
+        {
+          type: "actions",
+          children: [{ type: "button", id: "ok", label: "OK" }],
+        },
+      ],
+    });
+    expect(result).toMatchObject({
+      type: "interactive",
+      interactive: {
+        type: "button",
+        body: { text: `${"b".repeat(1023)}…` },
       },
     });
   });

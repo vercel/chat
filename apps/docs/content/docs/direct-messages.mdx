@@ -1,6 +1,6 @@
 ---
 title: Direct Messages
-description: Initiate DM conversations with users programmatically.
+description: Handle incoming direct messages, choose where to store conversation state, and open DMs with users.
 type: guide
 prerequisites:
   - /docs/usage
@@ -10,11 +10,25 @@ Use `bot.openDM()` to open a direct message conversation with a user. When the u
 
 ## DM behavior
 
-DMs behave slightly differently from channel messages:
+If you register `onDirectMessage`, Chat SDK routes DMs there even when the thread is subscribed. Without a DM handler, subscribed DMs go to `onSubscribedMessage` and unsubscribed DMs go to `onNewMention` without an explicit @-mention.
 
-- If you register `onDirectMessage`, every incoming DM routes there before `onSubscribedMessage`, `onNewMention`, and pattern handlers. DM-centric flows such as WhatsApp conversations, Telegram DMs, and web chat then run through one handler.
-- If no `onDirectMessage` handlers are registered, DMs continue through normal routing. Unsubscribed DMs are treated as mentions, so existing `onNewMention` bots keep working without the user having to @-mention the bot.
-- Each top-level DM starts a new conversation. Thread replies within a DM continue the same conversation, giving you the same per-thread isolation as channels.
+### When do two DMs share state?
+
+A user sends "Book a table" and your handler calls `await thread.setState({ step: "partySize" })`. When the user sends "For two", `await thread.state` returns the saved step only if both messages have the same `thread.id`:
+
+| Platform | How the user sends the two messages | `thread.id` | Shared `thread.state`? |
+| --- | --- | --- | --- |
+| [Slack](/adapters/official/slack#agent-messaging-experience) with `agentView: true` | Two top-level DMs | Different | No |
+| Slack with `agentView: true` | A DM and a reply in its thread | Same | Yes |
+| Slack with `agentView: false` (default) | Two top-level DMs in the same conversation | Same | Yes |
+| [Telegram](/adapters/official/telegram#threads) | Same private chat, outside topics | Same | Yes |
+| Telegram | Different topics in the same private chat | Different | No |
+| [Web](/adapters/official/web#thread-ids) with the default `threadIdFor` | Same user and client conversation ID | Same | Yes |
+| Web with the default `threadIdFor` | Same user, new client conversation ID | Different | No |
+
+On Slack with `agentView: true`, subscribing to the thread returned by `bot.openDM()` changes how top-level DMs work. The adapter routes them to that thread, so they share state.
+
+Check your adapter's threading rules before storing a form in [thread state](/docs/threads-messages-channels#thread-state). If an AI assistant needs context across thread IDs, use [user history](/docs/history#user-history).
 
 ## Handle incoming DMs
 

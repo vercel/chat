@@ -10,6 +10,7 @@ import type {
   MessageHandlerOptions,
   Thread,
 } from "./index";
+import { mentionsBot } from "./index";
 
 const HELP = /help/i;
 
@@ -20,6 +21,11 @@ interface State {
 declare const chat: Chat<{ slack: Adapter }, State>;
 declare const handler: MessageHandler<State>;
 declare const patternOrOptions: RegExp | MessageHandlerOptions<State>;
+
+it("accepts mentionsBot on a bot with custom thread state", () => {
+  chat.onSubscribedMessage({ filter: mentionsBot }, handler);
+  expectTypeOf(mentionsBot).returns.toEqualTypeOf<boolean>();
+});
 
 it("accepts reusable sync and async filters with the bot's thread state", () => {
   const filter: MessageFilter<State> = async (thread) =>

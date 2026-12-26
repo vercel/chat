@@ -15,10 +15,10 @@ The [`@chat-adapter/tests`](https://www.npmjs.com/package/@chat-adapter/tests) p
 ## Install
 
 ```bash
-pnpm add -D @chat-adapter/tests
+pnpm add -D @chat-adapter/tests vitest@5
 ```
 
-`chat` and `vitest` are peer dependencies, so install them in your project if they aren't there already.
+The examples assume you already have `chat` installed. Use Vitest 5 and keep the test package and your tests on the same Vitest installation so TypeScript can find the custom matchers.
 
 ## Setup file (recommended)
 
@@ -37,6 +37,7 @@ export default defineConfig({
 Without the setup file, register matchers manually:
 
 ```typescript
+import { expect } from "vitest";
 import { matchers } from "@chat-adapter/tests/matchers";
 expect.extend(matchers);
 ```
@@ -83,34 +84,44 @@ You can reuse a global (`g`) or sticky (`y`) regular expression across assertion
 
 ## Bot authors: test your handlers
 
-If you're building a bot on Chat SDK, you can exercise your handlers with a mock adapter and mock state instead of real platform webhooks:
+Test the [starter bot's routing](/docs/getting-started) without a Slack workspace. Use the [setup file](#setup-file-recommended) above to register the matchers. `handleIncomingMessage` takes a normalized message and runs the real routing logic. It skips webhook verification and parsing.
 
 ```typescript title="bot.test.ts"
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { Chat } from "chat";
-import { createMockAdapter, createMockState } from "@chat-adapter/tests";
+import { createMockAdapter, createMockState, createTestMessage } from "@chat-adapter/tests";
 
-describe("bot handlers", () => {
-  it("replies with a greeting on mention", async () => {
-    const slack = createMockAdapter("slack");
-    const state = createMockState();
-    const bot = new Chat({
-      userName: "mybot",
-      adapters: { slack },
-      state,
-    });
+it("subscribes on mention and echoes a reply without another mention", async () => {
+  const slack = createMockAdapter("slack");
+  const state = createMockState();
+  const bot = new Chat({ userName: "slack-bot", adapters: { slack }, state });
+  const threadId = "slack:C1:t1";
 
-    bot.onNewMention(async (thread) => {
-      await thread.post("hello there");
-    });
-
-    // Drive a synthesized mention through the bot…
-    // (use your adapter's webhook path or a thread-level call)
-
-    expect(slack).toHavePosted("slack:C1:t1", /hello there/);
+  bot.onNewMention(async (thread, message) => {
+    await thread.subscribe();
+    await thread.post(`Hello, ${message.author.fullName}! I'm listening to this thread.`);
   });
+  bot.onSubscribedMessage(async (thread, message) => {
+    await thread.post(`You said: ${message.text}`);
+  });
+
+  await bot.initialize();
+  try {
+    const mention = createTestMessage("m1", "Hey @slack-bot", { threadId });
+    await bot.handleIncomingMessage(slack, threadId, mention);
+    await expect(state).toBeSubscribedTo(threadId);
+    expect(slack).toHavePosted(threadId, /I'm listening to this thread/);
+
+    const reply = createTestMessage("m2", "ping", { threadId });
+    await bot.handleIncomingMessage(slack, threadId, reply);
+    expect(slack).toHavePosted(threadId, "You said: ping");
+  } finally {
+    await bot.shutdown();
+  }
 });
 ```
+
+Run `pnpm exec vitest run bot.test.ts`. Both messages use the same thread ID so the second reaches `onSubscribedMessage`. Give each message a different ID or the SDK will treat the reply as a duplicate. To check that the test catches a routing mistake, remove `await thread.subscribe()` and run it again. The subscription assertion should fail.
 
 ## Adapter authors: test webhook → dispatch
 
@@ -140,6 +151,45 @@ describe("MyAdapter.handleWebhook", () => {
 });
 ```
 
+## Test thread IDs and message operations
+
+Use `threadIdContract` to verify that thread IDs start with the adapter name and decode to the original values. Include `encoded` to pin an ID that users may already have stored. Pass `invalidIds` to check each rejection against an error class, message substring, or regular expression.
+
+```typescript title="thread-id.test.ts"
+import { threadIdContract } from "@chat-adapter/tests";
+import { createTestAdapter } from "./fixtures";
+
+const adapter = createTestAdapter();
+threadIdContract({
+  name: "example",
+  encode: (data) => adapter.encodeThreadId(data),
+  decode: (id) => adapter.decodeThreadId(id),
+  cases: [{ decoded: { channel: "C1", thread: "T1" }, encoded: "example:C1:T1" }],
+  invalidIds: [["other:C1:T1", "Invalid prefix"]],
+  channelIdFromThreadId: {
+    fn: (id) => adapter.channelIdFromThreadId(id),
+    cases: [["example:C1:T1", "example:C1"]],
+  },
+});
+```
+
+Use `messageLifecycleContract` with a disposable thread on a local emulator. It posts two replies, edits the first, then deletes it. Read the bot's replies in send order from the emulator so a stale SDK cache can't hide a failed edit or deletion.
+
+```typescript title="messages.test.ts"
+import { messageLifecycleContract } from "@chat-adapter/tests";
+import { createTestThread, readBotReplies } from "./fixtures";
+
+messageLifecycleContract({
+  name: "example",
+  thread: createTestThread,
+  read: async () => (await readBotReplies()).map(({ id, text }) => ({ id, text })),
+});
+```
+
+For unsupported methods, call `unsupportedMessageContract` with `name`, `createAdapter`, a valid `threadId` and `messageId`, an `error` class, and `reasons` such as `{ editMessage: "cannot edit" }`. The rejection must match both the class and the reason. Omit supported methods.
+
+Use `messageHistoryContract` only for adapters with a 100-message cache per thread, a default page size of 50, and message IDs as cursors. Provide a fresh initialized adapter through `setup`, two distinct IDs (`threadId` and `controlThreadId`), a `name`, and platform fixtures (`makeEvent` and `makeWebhookRequest`). The suite checks both pagination directions, numeric ID suffixes for timestamp ties, replacement, and eviction after out-of-order webhook delivery.
+
 ## Test Markdown and card rendering
 
 Register a contract at the top level of a Vitest file to run shared cases against your adapter's implementation. Choose the contracts that match your platform. For example, if your adapter accepts Markdown and renders cards as Markdown:
@@ -156,6 +206,13 @@ markdownConverterContract({ name: "my-adapter", converter: new MyFormatConverter
 `markdownCardContract` expects bold titles, Markdown links, and bold labels for action buttons. Use `plainTextCardContract` with a separate plain-text renderer to check that the fallback includes the title, subtitle, body, and fields.
 
 `markdownConverterContract` checks parsing, plain-text extraction, `renderPostable`, and Markdown round trips. If your adapter parses Markdown but renders a different format, use `markdownParserContract` instead. It only needs `converter.toAst`. Keep platform-specific cases, such as escaping issue references, in your adapter's tests.
+
+For a converter that renders a different format, choose the checks that apply:
+
+- `renderPostableContract({ name, converter, expectedBold: "*bold*" })` checks strings, raw text, Markdown, and syntax trees. Set `expectedBold` to the exact output for `**bold**`.
+- `markdownExtractionContract({ name, converter })` checks plain-text extraction from Markdown.
+- `markdownBlocksContract({ name, converter, bullet: "-", blankQuote: ">", preserveCodeLanguage: true })` checks nested lists, quotes, and code fences. Set `preserveCodeLanguage` to `false` if the renderer drops language hints.
+- `plainTextRenderingContract({ name, converter })` checks that plain-text output preserves link destinations, image descriptions, and spacing in quotes.
 
 ### Test inbound Markdown limits
 
@@ -204,4 +261,4 @@ The suite calls `createAdapter` for each test, connects the adapter, and disconn
 
 Helpers that depend on one platform's wire format, such as signed Slack webhooks or Teams claim builders, live in each adapter's own `/testing` subpath rather than in this package. That way, adopting `@chat-adapter/tests` doesn't pull in adapter dependencies you don't use.
 
-If you're contributing adapters or core to this repo, see the [Testing adapters contributing guide](/docs/contributing/testing) for the hand-rolled patterns used inside `packages/`.
+If you're contributing adapters or core to this repo, see the [Testing adapters contributing guide](/docs/contributing/testing) for platform-specific fixtures and integration tests.

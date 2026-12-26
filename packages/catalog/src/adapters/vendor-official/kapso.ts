@@ -4,7 +4,7 @@ import type { CatalogAdapter } from "../../types";
 export const kapso = {
   author: "Kapso",
   description:
-    "Kapso-first WhatsApp adapter for Chat SDK with signed Kapso webhooks, WhatsApp replies, buttons, media, reactions, and conversation history.",
+    "WhatsApp adapter for Chat SDK built on Kapso. Receive Kapso platform webhooks, reply through Chat SDK threads, send cards, buttons, and media, and fetch Kapso conversation history.",
   env: {
     config: [
       "client",

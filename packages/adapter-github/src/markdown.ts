@@ -9,7 +9,6 @@
  */
 
 import {
-  type AdapterPostableMessage,
   BaseFormatConverter,
   parseMarkdown,
   type Root,
@@ -33,26 +32,5 @@ export class GitHubFormatConverter extends BaseFormatConverter {
    */
   toAst(markdown: string): Root {
     return parseMarkdown(markdown);
-  }
-
-  /**
-   * Override renderPostable to handle @mentions in plain strings.
-   * GitHub @mentions are already in the correct format (@username).
-   */
-  override renderPostable(message: AdapterPostableMessage): string {
-    if (typeof message === "string") {
-      return message;
-    }
-    if ("raw" in message) {
-      return message.raw;
-    }
-    if ("markdown" in message) {
-      return this.fromMarkdown(message.markdown);
-    }
-    if ("ast" in message) {
-      return this.fromAst(message.ast);
-    }
-    // Handle cards via base class
-    return super.renderPostable(message);
   }
 }

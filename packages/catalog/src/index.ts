@@ -37,6 +37,7 @@ import type {
   AdapterType,
   CatalogAdapter,
   CatalogEntry,
+  CommunityAdapter,
   EnvVar,
 } from "./types";
 
@@ -80,6 +81,11 @@ export type AdapterSlug = keyof typeof ADAPTERS;
 export type CommunityAdapterSlug = keyof typeof COMMUNITY_ADAPTERS;
 
 /**
+ * Slug for any adapter in the catalog, including community adapters.
+ */
+export type CatalogSlug = AdapterSlug | CommunityAdapterSlug;
+
+/**
  * Official and vendor-official adapter slugs, sorted alphabetically.
  */
 export const ADAPTER_NAMES = Object.keys(ADAPTERS).sort() as AdapterSlug[];
@@ -98,9 +104,21 @@ const ENTRIES_BY_SLUG: ReadonlyMap<string, CatalogEntry> = new Map(
  */
 export interface ListAdaptersOptions {
   /**
+   * Require support for every listed feature. An empty list imposes no restriction.
+   */
+  features?: readonly FeatureKey[];
+  /**
    * Only return adapters in these groups. Defaults to every group.
    */
   group?: AdapterGroup | readonly AdapterGroup[];
+  /**
+   * Accept partial support for requested features. Defaults to full support only.
+   */
+  includePartial?: boolean;
+  /**
+   * Match an exact npm package name. One package can provide several adapters.
+   */
+  packageName?: string;
   /**
    * Only return platform or state adapters. Defaults to both.
    */
@@ -113,13 +131,13 @@ export interface ListAdaptersOptions {
  * Official and vendor-official adapters come first, in the order chat-sdk.dev
  * lists them, followed by community adapters.
  *
- * @param options - Optional group and type filters.
+ * @param options - Filters to apply together.
  * @returns Matching catalog entries.
  *
  * @example
  * ```typescript
- * const vendorPlatforms = listAdapters({
- *   group: "vendor-official",
+ * const platforms = listAdapters({
+ *   features: ["streaming", "modals"],
  *   type: "platform",
  * });
  * ```
@@ -133,12 +151,25 @@ export const listAdapters = (
       : new Set<AdapterGroup>(
           typeof options.group === "string" ? [options.group] : options.group
         );
+  const { features, includePartial, packageName } = options;
   return ALL_ENTRIES.filter(
     (entry) =>
       (!groups || groups.has(entry.group)) &&
-      (!options.type || entry.type === options.type)
+      (!options.type || entry.type === options.type) &&
+      (packageName === undefined || entry.packageName === packageName) &&
+      (!features ||
+        features.every((feature) => {
+          const { status } = getFeatureSupport(entry, feature);
+          return status === "yes" || (includePartial && status === "partial");
+        }))
   );
 };
+
+/**
+ * Check whether a string is a known slug in any adapter group.
+ */
+export const isCatalogSlug = (slug: string): slug is CatalogSlug =>
+  ENTRIES_BY_SLUG.has(slug);
 
 /**
  * Look up any catalog entry by slug, including community adapters.
@@ -146,8 +177,13 @@ export const listAdapters = (
  * @param slug - Adapter slug to look up.
  * @returns The catalog entry, otherwise `undefined`.
  */
-export const getCatalogEntry = (slug: string): CatalogEntry | undefined =>
-  ENTRIES_BY_SLUG.get(slug);
+export function getCatalogEntry(slug: AdapterSlug): CatalogAdapter;
+export function getCatalogEntry(slug: CommunityAdapterSlug): CommunityAdapter;
+export function getCatalogEntry(slug: CatalogSlug): CatalogEntry;
+export function getCatalogEntry(slug: string): CatalogEntry | undefined;
+export function getCatalogEntry(slug: string): CatalogEntry | undefined {
+  return ENTRIES_BY_SLUG.get(slug);
+}
 
 const listByType = (type: AdapterType): readonly CatalogAdapter[] =>
   ADAPTER_NAMES.map((slug) => ADAPTERS[slug]).filter(

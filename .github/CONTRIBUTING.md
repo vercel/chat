@@ -139,6 +139,10 @@ pnpm --filter chat test
 pnpm --filter @chat-adapter/slack test
 ```
 
+### End-to-end tests
+
+Run `pnpm test:e2e` from the repository root with Docker running. The [end-to-end tests](../packages/integration-tests/README.md#end-to-end-tests) exercise distributed delivery and a production Next.js webhook route. They run separately from `pnpm test` and `pnpm validate`.
+
 ### State adapter tests
 
 The shared `stateAdapterContract` in `packages/tests/src/state-contract.ts` runs against memory without any services. To run the same cases against Redis, ioredis, and PostgreSQL, start disposable test servers, build the packages, and run:

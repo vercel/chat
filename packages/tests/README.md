@@ -116,6 +116,12 @@ await expect(state).toBeSubscribedTo("slack:C1:t1");
 
 Text-pattern matchers (`toHavePosted`, `toHaveEdited`, `toHavePostedToChannel`) extract a comparable string from `AdapterPostableMessage` — handling plain strings, `PostableMarkdown.markdown`, `PostableRaw.raw`, and `PostableCard.fallbackText`. AST-shaped messages (`PostableAst`) and cards without `fallbackText` aren't text-matchable; assert without `textPattern` and inspect `mock.calls` directly for deeper checks.
 
+## Platform adapter contracts
+
+Use `threadIdContract` for thread ID round trips, malformed IDs, channel routing, and DM detection. Use `messageLifecycleContract` to check edits and deletions against an independent message store, or `unsupportedMessageContract` to verify why an operation fails. `messageHistoryContract` checks adapters that cache the latest 100 messages per thread and paginate by message ID.
+
+See [Test thread IDs and message operations](https://chat-sdk.dev/docs/testing#test-thread-ids-and-message-operations) for examples.
+
 ## Markdown and card contracts
 
 Use `markdownCardContract` or `plainTextCardContract` to test a card renderer. Use `markdownConverterContract` to test Markdown input and output, or `markdownParserContract` if you only need to test parsing. The converter contract already includes the parser cases.

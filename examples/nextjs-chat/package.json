@@ -7,9 +7,7 @@
     "build": "next build",
     "start": "next start",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "recording:list": "tsx src/lib/recorder.ts --list",
-    "recording:export": "tsx src/lib/recorder.ts"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@ai-sdk/react": "^4.0.0",
@@ -34,7 +32,7 @@
     "ai": "^7.1.4",
     "chat": "workspace:*",
     "evlog": "^2.39.0",
-    "next": "^16.4.6",
+    "next": "^16.5.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "redis": "^5.11.0",
@@ -46,9 +44,7 @@
     "@types/node": "^25.3.2",
     "@types/react": "^19.0.1",
     "@types/react-dom": "^19.0.1",
-    "dotenv": "^17.2.3",
     "postcss": "^8.5.26",
-    "tsx": "^4.21.0",
     "typescript": "^5.7.2",
     "vitest": "^5.0.3"
   }

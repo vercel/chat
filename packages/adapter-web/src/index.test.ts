@@ -1,6 +1,6 @@
 import { ValidationError } from "@chat-adapter/shared";
 import { createMemoryState } from "@chat-adapter/state-memory";
-import { markdownFallbackCases } from "@chat-adapter/tests";
+import { markdownFallbackCases, threadIdContract } from "@chat-adapter/tests";
 import {
   DefaultChatTransport,
   readUIMessageStream,
@@ -30,7 +30,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { webRequestContext } from "./als";
 import { sendWebAction } from "./client-action";
-import { createWebAdapter, WebAdapter } from "./index";
+import { createWebAdapter, WebAdapter, type WebThreadIdData } from "./index";
 import {
   createSseResponse,
   type WebStreamEvent,
@@ -234,22 +234,24 @@ describe("WebAdapter — thread id encoding", () => {
     getUser: () => TEST_USER,
   });
 
-  it("encodes and decodes thread ids round-trip", () => {
-    const data = { userId: "u-test", conversationId: "abc-123" };
-    const encoded = adapter.encodeThreadId(data);
-    expect(encoded).toBe("web:u-test:abc-123");
-    expect(adapter.decodeThreadId(encoded)).toEqual(data);
-  });
-
-  it("rejects malformed thread ids", () => {
-    expect(() => adapter.decodeThreadId("not-a-web-thread")).toThrow();
-    expect(() => adapter.decodeThreadId("slack:C123:1.2")).toThrow();
-  });
-
-  it("uses thread id as channel id (no separate channel concept on web)", () => {
-    expect(adapter.channelIdFromThreadId("web:u-test:abc")).toBe(
-      "web:u-test:abc"
-    );
+  threadIdContract<WebThreadIdData>({
+    name: "web",
+    encode: (data) => adapter.encodeThreadId(data),
+    decode: (id) => adapter.decodeThreadId(id),
+    cases: [
+      {
+        decoded: { userId: "u-test", conversationId: "abc-123" },
+        encoded: "web:u-test:abc-123",
+      },
+    ],
+    invalidIds: [
+      ["not-a-web-thread", ValidationError],
+      ["slack:C123:1.2", ValidationError],
+    ],
+    channelIdFromThreadId: {
+      fn: (id) => adapter.channelIdFromThreadId(id),
+      cases: [["web:u-test:abc", "web:u-test:abc"]],
+    },
   });
 
   it("reports isDM as true for any thread", () => {
@@ -298,15 +300,20 @@ describe("WebAdapter.handleWebhook — input validation", () => {
     expect(response.status).toBe(400);
   });
 
-  it("returns 400 when conversation id contains a colon", async () => {
+  it.each([
+    "",
+    "bad:id",
+  ])("rejects an invalid conversation id (%j) before dispatch", async (id) => {
     const { chat } = buildChat({});
-    await chat.webhooks.web(makeWebRequest({ messages: [] }));
+    const handler = vi.fn();
+    chat.onDirectMessage(handler);
     const response = await chat.webhooks.web(
-      makeWebRequest({ id: "bad:id", messages: [makeUserMessage("hello")] })
+      makeWebRequest({ id, messages: [makeUserMessage("hello")] })
     );
     expect(response.status).toBe(400);
     const body = (await response.json()) as { error: string };
     expect(body.error).toContain("conversation id");
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it("returns 400 when user id contains a colon", async () => {
@@ -381,6 +388,24 @@ describe("WebAdapter.handleWebhook — request shape", () => {
     );
     expect(response.status).toBe(400);
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("generates a fresh conversation id for each request that omits it", async () => {
+    const { chat, adapter } = buildChat({});
+    const ids: string[] = [];
+    chat.onDirectMessage(async (thread) => {
+      ids.push(adapter.decodeThreadId(thread.id).conversationId);
+    });
+    for (let i = 0; i < 2; i++) {
+      const response = await chat.webhooks.web(
+        makeWebRequest({ messages: [makeUserMessage("hello")] })
+      );
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+    expect(ids).toEqual([expect.any(String), expect.any(String)]);
+    expect(ids).not.toContain("");
+    expect(ids[0]).not.toBe(ids[1]);
   });
 
   it("points at the protocol option when the body is an AG-UI request", async () => {
@@ -697,6 +722,35 @@ describe("WebAdapter — end-to-end handler dispatch", () => {
     ]);
   });
 
+  it.each([
+    "text",
+    "stream",
+  ])("keeps a %s post between the surrounding chunks", async (kind) => {
+    const { chat } = buildChat({});
+    chat.onDirectMessage(async (thread) => {
+      async function* gen() {
+        yield "before";
+        if (kind === "text") {
+          await thread.post("middle");
+        } else {
+          async function* inner() {
+            yield "middle";
+          }
+          await thread.post(inner());
+        }
+        yield "after";
+      }
+      await thread.post(gen());
+    });
+
+    const message = await sendWithAiSdkClient(chat);
+    expect(message.parts.filter((part) => part.type !== "step-start")).toEqual([
+      { type: "text", text: "before", state: "done" },
+      { type: "text", text: "middle", state: "done" },
+      { type: "text", text: "after", state: "done" },
+    ]);
+  });
+
   it("returns a SentMessage whose id matches the streamed text-* event id", async () => {
     const { chat } = buildChat({});
     const captured: { id?: string } = {};
@@ -727,6 +781,68 @@ describe("WebAdapter — end-to-end handler dispatch", () => {
     expect(captured.id).toBeDefined();
     expect(textStart?.id).toBe(captured.id);
     expect(textEnd?.id).toBe(captured.id);
+  });
+
+  it("cancels only the disconnected request even for overlapping turns in one chat", async () => {
+    const { chat } = buildChat({ concurrency: { strategy: "concurrent" } });
+    const controller = new AbortController();
+    const other = new AbortController();
+    const signals = new Map<string, AbortSignal>();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    chat.onDirectMessage(async (thread, message) => {
+      signals.set(message.text, thread.signal);
+      await gate;
+      if (!thread.signal.aborted) {
+        await thread.post(`Reply to ${message.text}`);
+      }
+    });
+    const send = (text: string, signal: AbortSignal) =>
+      chat.webhooks.web(
+        makeWebRequest(
+          { id: "shared", messages: [makeUserMessage(text)] },
+          signal
+        )
+      );
+    const [first, second] = await Promise.all([
+      send("first", controller.signal),
+      send("second", other.signal),
+    ]);
+    try {
+      await vi.waitFor(() => expect(signals.size).toBe(2));
+      expect(signals.get("first")?.aborted).toBe(false);
+      controller.abort();
+      expect(signals.get("first")?.aborted).toBe(true);
+      expect(signals.get("second")?.aborted).toBe(false);
+    } finally {
+      release();
+    }
+    expect(await readSseEvents(first)).toContainEqual({ type: "finish" });
+    expect(await readSseEvents(second)).toContainEqual(
+      expect.objectContaining({ type: "text-delta", delta: "Reply to second" })
+    );
+    // Once a turn finishes, closing its connection must not cancel it retroactively.
+    other.abort();
+    expect(signals.get("second")?.aborted).toBe(false);
+  });
+
+  it("exposes an already aborted request when the handler starts", async () => {
+    const { chat } = buildChat({});
+    const controller = new AbortController();
+    const seen: boolean[] = [];
+    chat.onDirectMessage(async (thread) => {
+      seen.push(thread.signal.aborted);
+    });
+    const request = makeWebRequest(
+      { id: "early", messages: [makeUserMessage("stop")] },
+      controller.signal
+    );
+    controller.abort();
+    const response = await chat.webhooks.web(request);
+    await readSseEvents(response);
+    expect(seen).toEqual([true]);
   });
 
   it("short-circuits stream iteration when request.signal aborts", async () => {
@@ -778,6 +894,10 @@ describe("WebAdapter — end-to-end handler dispatch", () => {
     ).toEqual(["pending"]);
     expect(events.filter((e) => e.type === "text-end")).toHaveLength(1);
     expect(seen).toEqual(["done"]);
+    const { messages } = await chat.history.thread.list(
+      "web:u-test:conv-abort"
+    );
+    expect(messages.map((message) => message.text)).toEqual(["trigger"]);
   });
 
   it("streams task_update and plan_update chunks as data parts in order", async () => {
@@ -1573,13 +1693,16 @@ describe("WebAdapter — AG-UI protocol", () => {
     expect(handler).toHaveBeenCalledTimes(2);
   });
 
-  it("returns 400 when threadId contains a colon", async () => {
+  it.each([
+    "",
+    "bad:id",
+  ])("rejects an invalid threadId (%j)", async (threadId) => {
     const { chat } = buildAgUiChat();
-    await chat.webhooks.web(makeWebRequest({ messages: [] })); // init
     const response = await chat.webhooks.web(
-      makeWebRequest(agUiBody("hi", { threadId: "bad:id" }))
+      makeWebRequest(agUiBody("hi", { threadId }))
     );
     expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Invalid conversation id" });
   });
 
   it("ends the run with RUN_ERROR instead of RUN_FINISHED on handler errors", async () => {
@@ -1715,9 +1838,11 @@ describe("WebAdapter — data-card", () => {
       title: "Order #42",
       children: [CardText("Total: $50")],
     });
+    const dispatched: { id: string; text: string }[] = [];
     const historyTexts: string[] = [];
 
     chat.onDirectMessage(async (thread, message) => {
+      dispatched.push({ id: message.id, text: message.text });
       if (message.text === "first") {
         await thread.post({ card, fallbackText: "Order #42 fallback" });
         return;
@@ -1743,11 +1868,26 @@ describe("WebAdapter — data-card", () => {
     const second = await chat.webhooks.web(
       makeWebRequest({
         id: "conv-card-history",
-        messages: [makeUserMessage("second", "m2")],
+        messages: [
+          makeUserMessage("client user history", "m1"),
+          {
+            id: "a1",
+            role: "assistant",
+            parts: [{ type: "text", text: "client assistant history" }],
+          },
+          makeUserMessage("second", "m2"),
+        ],
       })
     );
-    await readSseEvents(second);
-    expect(historyTexts).toContain("Order #42 fallback");
+    const secondEvents = (await readSseEvents(second)) as UIMessageChunk[];
+    expect(dispatched).toEqual([
+      { id: "m1", text: "first" },
+      { id: "m2", text: "second" },
+    ]);
+    expect(
+      secondEvents.filter((e) => e.type === "text-delta").map((e) => e.delta)
+    ).toEqual(["checked"]);
+    expect(historyTexts).toEqual(["second", "Order #42 fallback", "first"]);
   });
 
   it("streams text followed by a card into one assistant UIMessage in order", async () => {

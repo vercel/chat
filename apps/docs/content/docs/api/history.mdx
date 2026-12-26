@@ -375,10 +375,17 @@ import { toPromptEntries, type PromptEntry } from "chat";
 toPromptEntries(entries: HistoryEntry[]): PromptEntry[];
 ```
 
-Converts `history.user.list()` results into `{ role, content }` entries ready to pass to an LLM as chat history (for example the AI SDK's `messages` input). Entries with empty text are dropped; order is preserved.
+Converts `history.user.list()` results into `{ role, content }` entries. It skips empty text and preserves order and roles, including `system`. AI SDK 7 rejects system messages in `messages` by default. For both frameworks, [use user and assistant turns as context](/docs/history#building-llm-context) and supply trusted instructions separately.
 
 ```typescript title="lib/bot.ts" lineNumbers
-const entries = await bot.history.user.list({ userKey });
+import { generateText } from "ai";
+import { toPromptEntries } from "chat";
+
+const entries = await bot.history.user.list({
+  userKey,
+  threadId: thread.id,
+  roles: ["user", "assistant"],
+});
 const { text } = await generateText({
   model: "openai/gpt-6.3-astra",
   messages: toPromptEntries(entries),

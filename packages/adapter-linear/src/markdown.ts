@@ -9,7 +9,6 @@
  */
 
 import {
-  type AdapterPostableMessage,
   BaseFormatConverter,
   parseMarkdown,
   type Root,
@@ -31,25 +30,5 @@ export class LinearFormatConverter extends BaseFormatConverter {
    */
   toAst(markdown: string): Root {
     return parseMarkdown(markdown);
-  }
-
-  /**
-   * Render a postable message to Linear markdown string.
-   */
-  override renderPostable(message: AdapterPostableMessage): string {
-    if (typeof message === "string") {
-      return message;
-    }
-    if ("raw" in message) {
-      return message.raw;
-    }
-    if ("markdown" in message) {
-      return this.fromMarkdown(message.markdown);
-    }
-    if ("ast" in message) {
-      return this.fromAst(message.ast);
-    }
-    // Handle cards via base class
-    return super.renderPostable(message);
   }
 }

@@ -36,6 +36,10 @@ interface CallbackScope {
   type: "channel" | "thread";
 }
 
+export interface CallbackOptions extends CallbackScope {
+  postAt?: Date;
+}
+
 /**
  * Server-side record of a button click that Chat POSTed to a callback URL.
  * Built from the adapter-verified action event, never from the POST body, so
@@ -73,8 +77,9 @@ function generateToken(): string {
 async function processActionsElement(
   actions: ActionsElement,
   stateAdapter: StateAdapter,
-  scope: CallbackScope
+  options: CallbackOptions
 ): Promise<ActionsElement> {
+  const { postAt, ...scope } = options;
   return {
     type: "actions",
     children: await Promise.all(
@@ -90,10 +95,11 @@ async function processActionsElement(
           originalValue: el.value,
           scope,
         };
+        const delay = postAt ? postAt.getTime() - Date.now() : 0;
         await stateAdapter.set(
           `${CALLBACK_CACHE_KEY_PREFIX}${token}`,
           stored,
-          CALLBACK_TTL_MS
+          CALLBACK_TTL_MS + (delay > 0 ? delay : 0)
         );
 
         // Keep every other button field so new ones (like tooltip) are not
@@ -132,16 +138,16 @@ function hasCallbackButtons(children: CardChild[]): boolean {
 async function processChildren(
   children: CardChild[],
   stateAdapter: StateAdapter,
-  scope: CallbackScope
+  options: CallbackOptions
 ): Promise<CardChild[]> {
   const result: CardChild[] = [];
   for (const child of children) {
     if (child.type === "actions") {
-      result.push(await processActionsElement(child, stateAdapter, scope));
+      result.push(await processActionsElement(child, stateAdapter, options));
     } else if (child.type === "section" && "children" in child) {
       result.push({
         ...child,
-        children: await processChildren(child.children, stateAdapter, scope),
+        children: await processChildren(child.children, stateAdapter, options),
       });
     } else {
       result.push(child);
@@ -153,7 +159,7 @@ async function processChildren(
 export async function processCardCallbackUrls(
   card: CardElement,
   stateAdapter: StateAdapter,
-  scope: CallbackScope
+  options: CallbackOptions
 ): Promise<CardElement> {
   if (!hasCallbackButtons(card.children)) {
     return card;
@@ -161,7 +167,7 @@ export async function processCardCallbackUrls(
 
   return {
     ...card,
-    children: await processChildren(card.children, stateAdapter, scope),
+    children: await processChildren(card.children, stateAdapter, options),
   };
 }
 

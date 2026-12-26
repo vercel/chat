@@ -273,6 +273,32 @@ describe("Slack format primitives", () => {
     ).toBe("cost is 2 * 3 seats and 4 * 5 licenses");
   });
 
+  it.each([
+    "Compare width*height and cost*count.",
+    "width~height and cost~count",
+    "2*3*4",
+    "foo*bar* and *bar*foo",
+    "~gone~ish",
+    "太字*です*よ",
+    "cafe\u0301*x*",
+    "foo*(bar)*",
+  ])("leaves markers that touch a word from outside unchanged in %j", (text) => {
+    expect(slackMrkdwnToMarkdown(text)).toBe(text);
+  });
+
+  it.each([
+    ["2*3 is *bold*", "2*3 is **bold**"],
+    ["*2*3=6* and ~a~b~", "**2*3=6** and ~~a~b~~"],
+    ["(*bold*), ~gone~.", "(**bold**), ~~gone~~."],
+    [
+      "*Status:*<https://example.com|Done>",
+      "**Status:**[Done](https://example.com)",
+    ],
+    ["`x`*bold*`y`", "`x`**bold**`y`"],
+  ])("converts the pair in %j", (text, markdown) => {
+    expect(slackMrkdwnToMarkdown(text)).toBe(markdown);
+  });
+
   it("does not rewrite asterisks inside inline code or across its boundary", () => {
     expect(slackMrkdwnToMarkdown("run `rm -rf *` then 5 * 3")).toBe(
       "run `rm -rf *` then 5 * 3"

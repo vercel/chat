@@ -14,22 +14,24 @@ import { normalizeCodeFences } from "@chat-adapter/shared";
 import {
   type AdapterPostableMessage,
   BaseFormatConverter,
+  type Blockquote,
   type Content,
   type Delete,
   type Emphasis,
   isTableNode,
+  type Link,
   parseMarkdown,
   type Root,
+  type StringifyOptions,
   type Strong,
   stringifyMarkdown,
   type Text,
   tableToAscii,
+  toPlainText,
   walkAst,
 } from "chat";
 
-type Handlers = NonNullable<
-  NonNullable<Parameters<typeof stringifyMarkdown>[1]>["handlers"]
->;
+type Handlers = NonNullable<StringifyOptions["handlers"]>;
 type HandleArgs = Parameters<NonNullable<Handlers["text"]>>;
 type State = HandleArgs[2];
 type Info = HandleArgs[3];
@@ -43,6 +45,64 @@ const INLINE_PAIRS = {
   "`": /(?:^|[^\p{L}\p{N}])`(?=\S).*?\S`(?![\p{L}\p{N}])/mu,
 } as const;
 const BLOCK_START = /(^|\n)(?:([>*-])|(\d+)\.)(?= )/g;
+const WORD_END = /[\p{L}\p{N}]$/u;
+const WORD_START = /^[\p{L}\p{N}]/u;
+const WWW_ADDRESS = /^www\./i;
+
+// Markdown reads `*x*` as emphasis and `~x~` as strikethrough. A pair with the
+// same boundaries as INLINE_PAIRS is WhatsApp bold or strikethrough. In any
+// other pair, the markers are text.
+function resolvePair(node: Content, source: string): Content[] {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  if (
+    !(node.type === "emphasis" || node.type === "delete") ||
+    start === undefined ||
+    end === undefined
+  ) {
+    return [node];
+  }
+  const marker = source.charAt(start);
+  const run = marker.repeat(2);
+  if (
+    marker === "_" ||
+    source.slice(Math.max(start - 1, 0), start + 2).includes(run) ||
+    source.slice(end - 2, end + 1).includes(run)
+  ) {
+    return [node];
+  }
+  if (
+    node.position?.start.line === node.position?.end.line &&
+    !WORD_END.test(source.slice(Math.max(start - 2, 0), start)) &&
+    !WORD_START.test(source.slice(end, end + 2))
+  ) {
+    return [node.type === "emphasis" ? { ...node, type: "strong" } : node];
+  }
+  return [
+    { type: "text", value: marker },
+    ...node.children,
+    { type: "text", value: marker },
+  ];
+}
+
+function resolvePairs(parent: { children: Content[] }, source: string) {
+  const children: Content[] = [];
+  for (const child of parent.children) {
+    if ("children" in child) {
+      resolvePairs(child, source);
+    }
+    for (const node of resolvePair(child, source)) {
+      const previous = children.at(-1);
+      if (node.type === "text" && previous?.type === "text") {
+        const value = previous.value + node.value;
+        children[children.length - 1] = { type: "text", value };
+      } else {
+        children.push(node);
+      }
+    }
+  }
+  parent.children = children;
+}
 
 // Surrounding markers belong to formatting nodes, so they only bound the text.
 function boundary(char: string) {
@@ -97,11 +157,53 @@ function strikethrough(
 }
 strikethrough.peek = () => "~";
 
+// WhatsApp quotes a line only when text follows `> `. A lone `>` is literal.
+function blockquote(
+  node: Blockquote,
+  _parent: unknown,
+  state: State,
+  info: Info
+) {
+  return state.indentLines(
+    state.containerFlow(node, info),
+    (line, _index, blank) => (blank ? "" : `> ${line}`)
+  );
+}
+
+// Markdown parses a bare URL, email, or `www.` address as a link to itself.
+function isBareAddress(label: string, url: string): boolean {
+  return (
+    label === url ||
+    `mailto:${label}` === url ||
+    (WWW_ADDRESS.test(label) && `http://${label}` === url)
+  );
+}
+
+// WhatsApp has no link syntax, but it makes a visible address tappable.
+function link(node: Link, parent: HandleArgs[1], state: State, info: Info) {
+  let value = toPlainText({ type: "root", children: node.children });
+  if (!isBareAddress(value, node.url)) {
+    const label = state.containerPhrasing(node, { ...info, after: ":" });
+    value = [label, node.url].filter(Boolean).join(": ");
+  }
+  // A marker in `after` can also close formatting around the link itself.
+  // Only separate it when it starts a sibling, not when it closes the parent.
+  const index = state.indexStack.at(-1);
+  const next = index === undefined ? undefined : parent?.children[index + 1];
+  const startsFormatting =
+    next && next.type !== "text" && info.after in INLINE_PAIRS;
+  return node.url && (WORD_START.test(info.after) || startsFormatting)
+    ? `${value} `
+    : value;
+}
+
 const handlers: Handlers = {
   text,
   strong,
   emphasis,
   delete: strikethrough,
+  blockquote,
+  link,
   break: () => "\n",
 };
 
@@ -109,7 +211,7 @@ export class WhatsAppFormatConverter extends BaseFormatConverter {
   /**
    * Convert an AST to WhatsApp markdown format.
    *
-   * Transforms unsupported nodes (headings, thematic breaks, tables)
+   * Transforms unsupported nodes (headings, thematic breaks, tables, links)
    * into WhatsApp-compatible equivalents and renders supported formatting
    * directly in WhatsApp syntax.
    */
@@ -156,12 +258,14 @@ export class WhatsAppFormatConverter extends BaseFormatConverter {
    * Parse WhatsApp markdown into an AST.
    *
    * Normalizes WhatsApp's ``` fences for CommonMark (the text after the
-   * opening fence is code, not an info string) and transforms
-   * WhatsApp-specific formatting to standard markdown outside the fences,
-   * then parses with the standard parser.
+   * opening fence is code, not an info string), parses with the standard
+   * parser, then resolves WhatsApp's single-marker bold and strikethrough.
    */
   toAst(markdown: string): Root {
-    return parseMarkdown(this.toStandardMarkdown(markdown));
+    const source = normalizeCodeFences(markdown);
+    const ast = parseMarkdown(source);
+    resolvePairs(ast, source);
+    return ast;
   }
 
   /**
@@ -172,14 +276,8 @@ export class WhatsAppFormatConverter extends BaseFormatConverter {
   protected override exceedsIncomingBudget(markdown: string): boolean {
     return (
       markdown.length > this.maxIncomingParseLength ||
-      super.exceedsIncomingBudget(this.toStandardMarkdown(markdown))
+      super.exceedsIncomingBudget(normalizeCodeFences(markdown))
     );
-  }
-
-  private toStandardMarkdown(markdown: string): string {
-    return normalizeCodeFences(markdown, {
-      convertText: (text) => this.fromWhatsAppFormat(text),
-    });
   }
 
   /**
@@ -199,23 +297,5 @@ export class WhatsAppFormatConverter extends BaseFormatConverter {
       return this.fromAst(message.ast);
     }
     return super.renderPostable(message);
-  }
-
-  /**
-   * Convert WhatsApp format to standard markdown.
-   * Converts single-asterisk bold to double-asterisk bold,
-   * and single-tilde strikethrough to double-tilde strikethrough.
-   *
-   * Careful not to convert _italic_ (which is the same in both formats).
-   */
-  private fromWhatsAppFormat(text: string): string {
-    // Convert *bold* to **bold** (single * not preceded/followed by *, no newlines)
-    let result = text.replace(
-      /(?<!\*)\*(?!\*)([^\n*]+?)(?<!\*)\*(?!\*)/g,
-      "**$1**"
-    );
-    // Convert ~strike~ to ~~strike~~ (single ~ not preceded/followed by ~, no newlines)
-    result = result.replace(/(?<!~)~(?!~)([^\n~]+?)(?<!~)~(?!~)/g, "~~$1~~");
-    return result;
   }
 }

@@ -7,12 +7,14 @@
  * Fixtures are loaded from JSON files in fixtures/replay/actions-reactions/
  */
 
+import { parseTeamsWebhookBody } from "@chat-adapter/teams/webhook";
 import type { ActionEvent, ReactionEvent } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import gchatFixtures from "../fixtures/replay/actions-reactions/gchat.json";
 import slackFixtures from "../fixtures/replay/actions-reactions/slack.json";
 import teamsFixtures from "../fixtures/replay/actions-reactions/teams.json";
 import gchatDM from "../fixtures/replay/dm/gchat.json";
+import { getGoogleChatThreadId } from "./gchat-utils";
 import {
   createGchatTestContext,
   createSlackTestContext,
@@ -192,24 +194,36 @@ describe("Replay Tests - Actions & Reactions", () => {
       expectSentMessage(ctx.mockTeamsApp, "Action received: info");
     });
 
-    it("should handle messageReaction event", async () => {
+    it("targets the reacted-to reply while keeping the original Teams thread", async () => {
       // First subscribe via mention
       await ctx.sendWebhook(teamsFixtures.mention);
       ctx.mockTeamsApp.clearMocks();
 
-      // Send reaction event
-      await ctx.sendWebhook(teamsFixtures.reaction);
+      // The recorded activity and reply share an ID. Distinguish all three IDs.
+      const reaction = { ...teamsFixtures.reaction, id: "1767326111500" };
+      const messageId = "1767326111492";
+      expect(parseTeamsWebhookBody(reaction)).toMatchObject({
+        kind: "message_reaction",
+        messageId,
+      });
+      await ctx.sendWebhook(reaction);
 
       expectValidReaction(capturedReaction, {
         emojiName: "thumbs_up",
         rawEmoji: "like",
         added: true,
+        messageId,
         adapterName: "teams",
         isDM: false,
       });
 
-      // Teams user ID format
       expect(capturedReaction?.user.userId).toContain("29:");
+      expect(
+        ctx.adapter.decodeThreadId(capturedReaction?.threadId ?? "")
+          .conversationId
+      ).toBe(
+        "19:d441d38c655c47a085215b2726e76927@thread.tacv2;messageid=1767326091220"
+      );
 
       expectSentMessage(ctx.mockTeamsApp, "Thanks for the");
     });
@@ -306,26 +320,46 @@ describe("Replay Tests - Actions & Reactions", () => {
       expect(await capturedAction?.thread?.state).toEqual({ pending: "hello" });
     });
 
-    it("should handle reaction via Pub/Sub", async () => {
-      // First subscribe via mention
-      await ctx.sendWebhook(gchatFixtures.mention);
-      ctx.mockChatApi.clearMocks();
+    const spaceName = "spaces/AAQADmenPpY";
+    const messageId = `${spaceName}/messages/hCCyDOha7-o.4lQvMuEGM0g`;
+    it.each([
+      {
+        destination: "the looked-up thread",
+        thread: { name: `${spaceName}/threads/reply-target` },
+      },
+      { destination: "the space when lookup fails", thread: undefined },
+    ])("should reply to a Pub/Sub reaction in $destination", async ({
+      thread,
+    }) => {
+      const { get } = ctx.mockChatApi.spaces.messages;
+      if (thread) {
+        get.mockResolvedValueOnce({ data: { name: messageId, thread } });
+      } else {
+        get.mockRejectedValueOnce(new Error("Message not found"));
+      }
 
-      // Send reaction via Pub/Sub
       await ctx.sendWebhook(gchatFixtures.reaction);
 
+      expect(get).toHaveBeenCalledExactlyOnceWith({ name: messageId });
       expectValidReaction(capturedReaction, {
         emojiName: "thumbs_up",
         rawEmoji: "👍",
         added: true,
         userId: "users/100000000000000000001",
         adapterName: "gchat",
+        messageId,
+        isDM: false,
       });
-
-      // Verify messageId format
-      expect(capturedReaction?.messageId).toContain("messages/");
-
-      expectSentMessage(ctx.mockChatApi, "Thanks for the");
+      expect(capturedReaction?.threadId).toBe(
+        getGoogleChatThreadId(spaceName, thread?.name)
+      );
+      expect(ctx.mockChatApi.sentMessages).toEqual([
+        {
+          parent: spaceName,
+          thread,
+          text: expect.stringContaining("Thanks for the"),
+        },
+      ]);
     });
   });
 });

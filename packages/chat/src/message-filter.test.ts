@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Chat } from "./chat";
+import { Chat, mentionsBot } from "./index";
 import {
   createMockAdapter,
   createMockState,
@@ -33,6 +33,45 @@ async function setup() {
 }
 
 describe("message filters", () => {
+  it.each([
+    { isMention: true, expected: ["current", "latest"] },
+    { isMention: false, expected: ["current"] },
+  ])("filters subscribed turns with a skipped isMention: $isMention", async ({
+    isMention,
+    expected,
+  }) => {
+    const { chat, send, slack, state } = await setup();
+    await state.subscribe(THREAD);
+    const all: string[] = [];
+    const matched: string[] = [];
+    chat.onSubscribedMessage((_thread, message) => {
+      all.push(message.id);
+    });
+    chat.onSubscribedMessage({ filter: mentionsBot }, (_thread, message) => {
+      matched.push(message.id);
+    });
+
+    await send(THREAD, "Hey @slack-bot", "current");
+    await chat.handleIncomingMessage(
+      slack,
+      THREAD,
+      createTestMessage("quoted", "Hey @slack-bot", { isMention: false })
+    );
+    await state.acquireLock(THREAD, 30_000);
+    await send(THREAD, "first", "1");
+    await chat.handleIncomingMessage(
+      slack,
+      THREAD,
+      createTestMessage("2", "@slack-bot", { isMention })
+    );
+    await send(THREAD, "please help", "latest");
+    await state.forceReleaseLock(THREAD);
+    await send(THREAD, "trigger drain", "trigger");
+
+    expect(all).toEqual(["current", "quoted", "trigger", "latest"]);
+    expect(matched).toEqual(expected);
+  });
+
   it("awaits filters and handlers in registration order and skips only the rejected handler", async () => {
     const { chat, send } = await setup();
     const calls: string[] = [];

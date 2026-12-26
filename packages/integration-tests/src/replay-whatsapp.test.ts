@@ -15,9 +15,11 @@ import {
   Chat,
   type Logger,
   type Message,
+  type ReactionEvent,
   type Thread,
 } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import events from "../../adapter-whatsapp/fixtures/events.json";
 import fixtures from "../fixtures/replay/dm/whatsapp.json";
 import { createWaitUntilTracker } from "./test-scenarios";
 import {
@@ -134,6 +136,63 @@ describe("Replay Tests - WhatsApp DM", () => {
     expect(mockApi.sentMessages).toHaveLength(1);
     expect(mockApi.sentMessages[0].to).toBe("15550002222");
     expect(mockApi.sentMessages[0].text).toContain("Echo: What is Vercel?");
+  });
+
+  it("identifies the original button message but marks the user's reply as read", async () => {
+    const messageIds: string[] = [];
+    chat.onAction("btn_approve", async (event) => {
+      messageIds.push(event.messageId);
+      await event.thread?.markAsRead();
+    });
+
+    await sendWebhook(events.buttonReply);
+
+    expect(messageIds).toEqual(["wamid.original"]);
+    expect(mockApi.calls).toEqual([
+      {
+        path: "/123456789/messages",
+        body: {
+          messaging_product: "whatsapp",
+          status: "read",
+          message_id: "wamid.buttonReply",
+        },
+      },
+    ]);
+  });
+
+  it("reports adding and then removing a reaction to onReaction", async () => {
+    const reactions: Pick<
+      ReactionEvent,
+      "added" | "messageId" | "rawEmoji" | "threadId"
+    >[] = [];
+    chat.onReaction(({ added, messageId, rawEmoji, threadId }) => {
+      reactions.push({ added, messageId, rawEmoji, threadId });
+    });
+
+    await sendWebhook(events.reaction);
+    await sendWebhook(events.reactionRemoved);
+
+    const target = {
+      messageId: "wamid.original",
+      threadId: "whatsapp:123456789:15551234567",
+    };
+    expect(reactions).toEqual([
+      { ...target, added: true, rawEmoji: "👍" },
+      { ...target, added: false, rawEmoji: "" },
+    ]);
+  });
+
+  it("runs only the onReaction handler filtered to the emoji's name", async () => {
+    const matched: string[] = [];
+    for (const name of ["thumbs_up", "heart"]) {
+      chat.onReaction([name], () => {
+        matched.push(name);
+      });
+    }
+
+    await sendWebhook(events.reaction);
+
+    expect(matched).toEqual(["thumbs_up"]);
   });
 
   it("should ignore status update webhooks", async () => {

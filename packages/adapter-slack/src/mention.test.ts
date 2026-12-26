@@ -1,6 +1,6 @@
 import { mockLogger } from "@chat-adapter/tests";
 import { describe, expect, it } from "vitest";
-import appMentions from "../fixtures/app-mentions.json";
+import appMentions from "../fixtures/app-mentions.fixture.json";
 import {
   createSlackAdapter,
   type SlackEvent,
@@ -37,33 +37,24 @@ const code = (text: string): SlackMessageBlock => ({
 });
 
 describe("isBotMention", () => {
-  it("classifies captured app_mention payloads like message.isMention", () => {
-    const adapter = createAdapter(BOT_USER_ID);
-    const results: { text: string; isMention: boolean }[] = [];
-
-    for (const body of appMentions) {
-      const payload = parseSlackWebhookBody(JSON.stringify(body), {
-        contentType: "application/json",
-      });
-      if (payload.kind !== "app_mention") {
-        throw new Error(`Expected app_mention, got ${payload.kind}`);
-      }
-      const isMention = isBotMention(payload.raw, BOT_USER_ID);
-      expect(isMention).toBe(
-        adapter.parseMessage(payload.raw as unknown as SlackEvent).isMention
-      );
-      results.push({ text: payload.text, isMention });
+  it.each(
+    appMentions.cases.filter(({ expected }) => expected.parser)
+  )("classifies $name like message.isMention", ({ input, expected }) => {
+    const payload = parseSlackWebhookBody(JSON.stringify(input.body), {
+      contentType: input.contentType,
+    });
+    if (payload.kind !== "app_mention") {
+      throw new Error(`Expected app_mention, got ${payload.kind}`);
     }
-
-    expect(results).toStrictEqual([
-      { text: `<@${BOT_USER_ID}> 1`, isMention: true },
-      {
-        text: `mrkdwn probe: the app imports \`<@${BOT_USER_ID}>/passport\` and A &amp; B &lt;c&gt;`,
-        isMention: false,
-      },
-      { text: `see \`<@${BOT_USER_ID}>\` for setup`, isMention: false },
-      { text: "New request", isMention: true },
-    ]);
+    expect({
+      kind: payload.kind,
+      text: payload.text,
+      isMention: isBotMention(payload.raw, BOT_USER_ID),
+    }).toStrictEqual(expected.parser);
+    const adapter = createAdapter(BOT_USER_ID);
+    expect(
+      adapter.parseMessage(payload.raw as unknown as SlackEvent).isMention
+    ).toBe(expected.parser.isMention);
   });
 
   const cases: [string, Partial<SlackEvent>, boolean][] = [

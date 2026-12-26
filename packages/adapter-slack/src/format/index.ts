@@ -36,6 +36,8 @@ const LEADING_WHITESPACE_PATTERN = /^[ \t]+/;
 const BLOCK_MARKER_PATTERN =
   /^(?:&gt;|&lt;|#{1,6}(?=[ \t\n]|$)|[-+*](?=[ \t\n]|$)|`{3,}|~{3,}|(?:[-*_][ \t]*){3,}(?=\n|$))/;
 const ORDERED_LIST_MARKER_PATTERN = /^(\d{1,9})([.)])(?=[ \t\n]|$)/;
+const IN_WORD_MARKER_PATTERN =
+  /(?<=[\p{L}\p{M}\p{N}])[*~](?=[\p{L}\p{M}\p{N}])/gu;
 
 export function escapeSlackText(text: string): string {
   return text
@@ -161,8 +163,9 @@ function convertMrkdwnText(mrkdwn: string): string {
 
 /**
  * Slack bold/strikethrough only wraps when a non-space character sits
- * directly inside each marker. The previous `[^*\n]+` form also matched
- * multiplication (`2 * 3`) and crossed into inline code spans.
+ * directly inside each marker and no letter or digit touches it from outside.
+ * The previous `[^*\n]+` form also matched multiplication (`2 * 3`) and
+ * crossed into inline code spans.
  */
 function applyEmphasis(text: string): string {
   let masked = "";
@@ -188,16 +191,18 @@ function applyEmphasis(text: string): string {
       cursor += 1;
       continue;
     }
-    masked += text.slice(start, cursor) + "x".repeat(end - cursor);
+    masked += text.slice(start, cursor) + ".".repeat(end - cursor);
     start = end;
     cursor = end;
   }
 
   masked += text.slice(start);
+  // A marker inside a word (`2*3`) is text, even between two that do pair.
+  masked = masked.replace(IN_WORD_MARKER_PATTERN, "x");
   const markers = new Set<number>();
   for (const pattern of [
-    /(?<![_*\\])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![_*])/g,
-    /(?<!~)~([^\s~](?:[^~\n]*[^\s~])?)~(?!~)/g,
+    /(?<![\p{L}\p{M}\p{N}_*\\])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\p{L}\p{M}\p{N}_*])/gu,
+    /(?<![\p{L}\p{M}\p{N}~])~([^\s~](?:[^~\n]*[^\s~])?)~(?![\p{L}\p{M}\p{N}~])/gu,
   ]) {
     for (const match of masked.matchAll(pattern)) {
       markers.add(match.index);

@@ -26,6 +26,7 @@ import {
 } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import updates from "../fixtures/updates.json";
+import { parseTelegramText } from "../test/tdlib";
 import { encodeTelegramCallbackData } from "./cards";
 import {
   applyTelegramEntities,
@@ -78,7 +79,39 @@ afterEach(() => {
   }
   vi.unstubAllGlobals();
   vi.useRealTimers();
+
+  // Check every formatted request, including attempts that the mock rejects
+  // and the adapter retries as plain text.
+  for (const [index, [, init]] of mockFetch.mock.calls.entries()) {
+    const body = init?.body;
+    if (typeof body === "string") {
+      checkMarkup(requestBody(index));
+    } else if (body instanceof FormData) {
+      checkMarkup(Object.fromEntries(body));
+      if (body.has("media")) {
+        for (const item of readMediaGroup(index)) {
+          checkMarkup(item);
+        }
+      }
+    }
+  }
 });
+
+function checkMarkup(payload: {
+  caption?: unknown;
+  parse_mode?: unknown;
+  text?: unknown;
+}) {
+  const mode = payload.parse_mode;
+  if (mode !== "MarkdownV2" && mode !== "HTML") {
+    return;
+  }
+  const text = payload.text ?? payload.caption;
+  if (typeof text !== "string") {
+    throw new Error(`Missing ${mode} text or caption`);
+  }
+  parseTelegramText(text, mode);
+}
 
 function telegramOk(result: unknown): Response {
   return new Response(JSON.stringify({ ok: true, result }), {
@@ -869,6 +902,21 @@ threadIdContract<TelegramThreadId>({
       encoded: "telegram:biz:conn-abc:456",
     },
   ],
+  invalidIds: [
+    ["slack:C123:ts", ValidationError],
+    ["telegram:biz:conn-abc", ValidationError],
+    ["telegram:biz::456", ValidationError],
+    ["telegram:", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      // Keep business and direct chats with the same user separate.
+      ["telegram:biz:conn-abc:456", "telegram:biz:conn-abc:456"],
+      ["telegram:456", "telegram:456"],
+      ["telegram:-100123:42", "telegram:-100123"],
+    ],
+  },
   isDM: {
     fn: (id) => threadIdAdapter.isDM(id),
     dmThreadId: "telegram:456",
@@ -934,6 +982,16 @@ describe("TelegramAdapter", () => {
         String(input).includes("/sendChatAction")
       )
     ).toBe(false);
+  });
+
+  it("matches a group text_mention by user ID, not display name", async () => {
+    const other = structuredClone(updates.groupTextMention);
+    other.message.entities[0].user.id = 8000000002;
+
+    const botMention = await deliverMessage(updates.groupTextMention);
+    const otherMention = await deliverMessage(other);
+    expect(botMention.isMention).toBe(true);
+    expect(otherMention.isMention).toBe(false);
   });
 
   it.each([
@@ -5640,7 +5698,9 @@ describe("TelegramAdapter", () => {
     // Inner special chars (here `#`) are escaped per MarkdownV2 rules.
     expect(sendMessageBody.parse_mode).toBe("MarkdownV2");
     expect(sendMessageBody.text).toContain("*Order \\#1234*");
-    expect(sendMessageBody.text).not.toContain("\\*");
+    expect(parseTelegramText(sendMessageBody.text).entities).toMatchObject([
+      { offset: 0, length: 11, type: { _: "textEntityTypeBold" } },
+    ]);
   });
 
   it("adds and removes reactions", async () => {
@@ -5849,6 +5909,29 @@ describe("TelegramAdapter", () => {
       "m2",
     ]);
     expect(forward.nextCursor).toBe("123:2");
+  });
+
+  it("pages past a numeric ID tie-breaker when updates arrive out of order", async () => {
+    const adapter = createTelegramAdapter({
+      botToken: "token",
+      mode: "webhook",
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    for (const id of [10, 2, 11]) {
+      adapter.parseMessage(sampleMessage({ message_id: id, date: 1 }));
+    }
+    const page = await adapter.fetchMessages("telegram:123", { limit: 2 });
+    expect(page.messages.map((message) => message.id)).toEqual([
+      "123:10",
+      "123:11",
+    ]);
+    expect(page.nextCursor).toBe("123:10");
+    const older = await adapter.fetchMessages("telegram:123", {
+      cursor: page.nextCursor,
+    });
+    expect(older.messages.map((message) => message.id)).toEqual(["123:2"]);
+    expect(older.nextCursor).toBeUndefined();
   });
 
   it("keeps only the newest 100 cached messages of a thread", async () => {
@@ -9455,23 +9538,6 @@ describe("Telegram Business mode", () => {
       adapter.removeReaction("telegram:biz:conn-abc:456", "456:77", "thumbs_up")
     ).rejects.toThrow(BUSINESS_REACTION_ERROR);
     expect(telegramMethods()).toEqual(["getMe"]);
-  });
-
-  it("keeps business threads as their own channel", () => {
-    const adapter = createTelegramAdapter({
-      botToken: "token",
-      mode: "webhook",
-      logger: mockLogger,
-      userName: "mybot",
-    });
-
-    expect(adapter.channelIdFromThreadId("telegram:biz:conn-abc:456")).toBe(
-      "telegram:biz:conn-abc:456"
-    );
-    expect(adapter.channelIdFromThreadId("telegram:456")).toBe("telegram:456");
-    expect(adapter.channelIdFromThreadId("telegram:-100123:42")).toBe(
-      "telegram:-100123"
-    );
   });
 
   it("routes callback queries from business chats to the business thread", async () => {

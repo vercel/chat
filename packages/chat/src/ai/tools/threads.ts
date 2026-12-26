@@ -231,6 +231,27 @@ export const getThreadParticipantsSpec = (
   },
 });
 
+const IS_THREAD_SUBSCRIBED_INPUT = z.object({
+  threadId: z.string().describe("Full thread id"),
+});
+
+export const isThreadSubscribedSpec = (
+  chat: ChatBinding,
+  guard?: ScopeGuard
+): ChatToolSpec<
+  z.infer<typeof IS_THREAD_SUBSCRIBED_INPUT>,
+  { threadId: string; subscribed: boolean }
+> => ({
+  name: "isThreadSubscribed",
+  description: "Check whether the bot is subscribed to a thread.",
+  inputSchema: IS_THREAD_SUBSCRIBED_INPUT,
+  execute: async ({ threadId }) => {
+    guard?.(threadId);
+    const subscribed = await chat.thread(threadId).isSubscribed();
+    return { threadId, subscribed };
+  },
+});
+
 const SUBSCRIBE_THREAD_INPUT = z.object({
   threadId: z.string().describe("Full thread id to subscribe to"),
 });

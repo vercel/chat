@@ -4,7 +4,6 @@ import {
   applyOverrides,
   type ChatToolName,
   type ChatToolsBaseOptions,
-  createToolSpecFactories,
   selectToolSpecs,
 } from "../toolset";
 
@@ -114,7 +113,7 @@ function toTanStackTool<TInput, TOutput>(
  * import { createTanStackTools, toTanStackMessages } from 'chat/ai/tanstack'
  *
  * bot.onNewMention(async (thread, message) => {
- *   const history = await thread.adapter.fetchMessages(thread.id, { limit: 20 })
+ *   const history = await bot.history.thread.list(thread.id, { limit: 20 })
  *   const stream = chat({
  *     adapter: vercelGatewayText('anthropic/claude-opus-5'),
  *     systemPrompts: ['You are a helpful assistant.'],
@@ -125,13 +124,11 @@ function toTanStackTool<TInput, TOutput>(
  * })
  * ```
  */
-export function createTanStackTools({
-  overrides,
-  preset,
-  ...base
-}: TanStackChatToolsOptions): TanStackTool[] {
-  const factories = createToolSpecFactories(base, "createTanStackTools");
-  const specs = selectToolSpecs(factories, preset);
+export function createTanStackTools(
+  options: TanStackChatToolsOptions
+): TanStackTool[] {
+  const { overrides } = options;
+  const specs = selectToolSpecs(options, "createTanStackTools");
 
   const first = specs[0];
   if (first) {

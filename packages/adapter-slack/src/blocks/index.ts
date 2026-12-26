@@ -1,4 +1,5 @@
 import { markdownBoldToSlackMrkdwn } from "../format";
+import { staticSelectOptions } from "./controls";
 import { SlackBlockError } from "./errors";
 import { flattenOverBudgetLayouts, sectionToNativeLayout } from "./layouts";
 import { LIMITS } from "./limits";
@@ -313,7 +314,7 @@ function selectToElement(
   return compact({
     action_id: truncateText(select.id, LIMITS.actionId),
     initial_option: findInitialOption(options, select.initialOption),
-    options,
+    ...staticSelectOptions(options),
     placeholder: select.placeholder
       ? plainText(select.placeholder, convertEmoji, LIMITS.placeholder)
       : undefined,

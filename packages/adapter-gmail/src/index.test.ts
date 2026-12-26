@@ -1,18 +1,23 @@
+import { ValidationError } from "@chat-adapter/shared";
 import { createMemoryState } from "@chat-adapter/state-memory";
-import { createMockChatInstance } from "@chat-adapter/tests";
+import {
+  createMockChatInstance,
+  threadIdContract,
+  unsupportedMessageContract,
+} from "@chat-adapter/tests";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { composeGmailMessage, parseGmailMessage } from "./format";
-import { createGmailAdapter } from "./index";
+import { createGmailAdapter, type GmailThreadId } from "./index";
 import type { GmailAdapterConfig } from "./types";
 
-const config: GmailAdapterConfig = {
+const config = {
   mailbox: "agent@example.com",
   labelId: "Label_123",
   accessToken: "test-token",
   pubsubAudience: "https://example.com/gmail",
   pubsubServiceAccountEmail: "push@project.iam.gserviceaccount.com",
   subscription: "projects/project/subscriptions/mail",
-};
+} satisfies GmailAdapterConfig;
 const message = {
   id: "message",
   threadId: "thread",
@@ -33,6 +38,55 @@ const message = {
 describe("Gmail optional Chat adapter", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  const channel = "gmail:YWdlbnRAZXhhbXBsZS5jb20";
+  const native = `${channel}:thread`;
+  const dm = `${channel}:dm:Q2FzZVNlbnNpdGl2ZUBleGFtcGxlLmNvbQ`;
+  const codec = createGmailAdapter(config);
+  threadIdContract<GmailThreadId>({
+    name: "gmail",
+    encode: (data) => codec.encodeThreadId(data),
+    decode: (id) => codec.decodeThreadId(id),
+    cases: [
+      {
+        decoded: { mailbox: config.mailbox, threadId: "thread" },
+        encoded: native,
+      },
+      {
+        decoded: {
+          mailbox: config.mailbox,
+          recipient: "CaseSensitive@example.com",
+        },
+        encoded: dm,
+      },
+    ],
+    invalidIds: [
+      [`${dm}=`, "Invalid Gmail recipient route"],
+      [`${dm}!`, "Invalid Gmail recipient route"],
+    ],
+    channelIdFromThreadId: {
+      fn: (id) => codec.channelIdFromThreadId(id),
+      cases: [
+        [native, channel],
+        [dm, channel],
+      ],
+    },
+    isDM: { fn: (id) => codec.isDM(id), dmThreadId: dm, nonDmThreadId: native },
+  });
+
+  unsupportedMessageContract({
+    name: "gmail",
+    createAdapter: () => createGmailAdapter(config),
+    threadId: native,
+    messageId: `${channel}:message`,
+    error: ValidationError,
+    reasons: {
+      editMessage: "Sent email cannot be edited",
+      deleteMessage: "cannot retract a delivered email",
+      addReaction: "Gmail reactions are not supported",
+      removeReaction: "Gmail reactions are not supported",
+    },
   });
 
   it.each([

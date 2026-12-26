@@ -48,7 +48,13 @@ describe("templateDir", () => {
       }
     };
     walk(templateDir());
+    const frameworks = path.join(templateDir(), "..", "_frameworks");
+    walk(frameworks);
     expect(found).toEqual([]);
-    expect(fs.existsSync(path.join(templateDir(), "gitignore"))).toBe(true);
+    for (const name of ["nextjs", "nuxt", "tanstack-start"]) {
+      expect(fs.existsSync(path.join(frameworks, name, "gitignore"))).toBe(
+        true
+      );
+    }
   });
 });

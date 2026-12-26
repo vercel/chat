@@ -40,7 +40,6 @@ import { after } from "next/server";
 import { bot } from "@/lib/bot";
 import { createError, useLogger, withEvlog } from "@/lib/evlog";
 
-type Platform = keyof typeof bot.webhooks;
 type Context = { params: Promise<{ platform: string }> };
 
 export const POST = withEvlog(async (request: Request, { params }: Context) => {
@@ -48,9 +47,7 @@ export const POST = withEvlog(async (request: Request, { params }: Context) => {
   const log = useLogger();
   log.set({ route: "webhook" });
 
-  const handler = Object.hasOwn(bot.webhooks, platform)
-    ? bot.webhooks[platform as Platform]
-    : undefined;
+  const handler = bot.getWebhook(platform);
   if (!handler) {
     const code = "UNKNOWN_PLATFORM";
     log.set({ errorCode: code });

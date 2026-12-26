@@ -21,6 +21,10 @@ export {
 } from "./factories";
 
 export {
+  type MessageHistoryContractDescriptor,
+  messageHistoryContract,
+} from "./history-contract";
+export {
   type InboundMarkdownContractDescriptor,
   inboundMarkdownContract,
   inboundMarkdownSample,
@@ -28,12 +32,26 @@ export {
 } from "./inbound-markdown";
 export { layoutFallbackCard } from "./layout-fallback.fixture";
 export {
+  type MarkdownBlocksContractDescriptor,
   type MarkdownConverterContractDescriptor,
+  type MarkdownExtractionContractDescriptor,
   type MarkdownParserContractDescriptor,
+  markdownBlocksContract,
   markdownConverterContract,
+  markdownExtractionContract,
   markdownParserContract,
+  type PlainTextRenderingContractDescriptor,
+  plainTextRenderingContract,
+  type RenderPostableContractDescriptor,
+  renderPostableContract,
 } from "./markdown-contract";
 export { type ChatHandler, matchers } from "./matchers";
+export {
+  type MessageLifecycleContractDescriptor,
+  messageLifecycleContract,
+  type UnsupportedMessageContractDescriptor,
+  unsupportedMessageContract,
+} from "./message-contract";
 export {
   type SelfMessageContractDescriptor,
   selfMessageContract,

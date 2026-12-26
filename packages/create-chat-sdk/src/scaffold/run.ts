@@ -2,16 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { log, spinner } from "@clack/prompts";
 import { execa } from "execa";
+import { frameworks } from "../frameworks.js";
 import { generateBotTs } from "../generators/bot.js";
 import { generateEnvExample } from "../generators/env-example.js";
-import { generateNextConfig } from "../generators/next-config.js";
 import { generatePackageJson } from "../generators/package-json.js";
 import { generateReadme } from "../generators/readme.js";
 import {
   generateAuthStub,
-  generateDiscordGatewayRoute,
   generateVercelJson,
-  generateWebRoute,
   needsDiscordGateway,
   needsVercelJson,
   needsWebRoute,
@@ -59,51 +57,60 @@ export async function scaffold(
   createSpinner?.start("Creating project files");
 
   try {
+    const framework = config.framework;
+    const spec = frameworks[framework];
+    for (const other of Object.values(frameworks)) {
+      if (
+        other !== spec &&
+        fs.existsSync(path.join(projectDir, other.config))
+      ) {
+        throw new Error(
+          `Found ${other.config} in "${config.name}". Choose a new directory to switch frameworks.`
+        );
+      }
+    }
+
     const previousState = readState(projectDir);
     const files: State["files"] = [];
-    copyDir(templateDir(), projectDir);
+    const shared = templateDir();
+    copyDir(shared, projectDir);
+    copyDir(path.join(shared, "..", "_frameworks", framework), projectDir);
+    // pnpm 11+ fails installs for undeclared build scripts. Nuxt's esbuild
+    // uses its platform package without running an install script.
+    if (
+      framework === "nuxt" &&
+      config.packageManager === "pnpm" &&
+      !fs.existsSync(path.join(projectDir, "pnpm-workspace.yaml"))
+    ) {
+      writeProjectFile(
+        projectDir,
+        "pnpm-workspace.yaml",
+        "allowBuilds:\n  esbuild: false\n"
+      );
+    }
     writeProjectFile(projectDir, ".env.example", generateEnvExample(config));
-    writeProjectFile(projectDir, "next.config.ts", generateNextConfig(config));
+    writeProjectFile(projectDir, spec.config, spec.generateConfig(config));
     writeProjectFile(projectDir, "README.md", generateReadme(config));
-    writeProjectFile(projectDir, "src/lib/bot.ts", generateBotTs(config));
+    writeProjectFile(projectDir, spec.bot, generateBotTs(config));
 
-    // Conditional files are written when their adapter is selected and removed
-    // otherwise, so a `--force` re-run with a different selection does not leave
-    // stale routes behind.
     if (needsWebRoute(config)) {
-      files.push("src/app/api/chat/route.ts", "src/lib/auth-stub.ts");
-      writeProjectFile(
-        projectDir,
-        "src/app/api/chat/route.ts",
-        generateWebRoute()
-      );
-      writeProjectFile(projectDir, "src/lib/auth-stub.ts", generateAuthStub());
-    } else if (
-      previousState.files.includes("src/app/api/chat/route.ts") ||
-      previousState.files.includes("src/lib/auth-stub.ts")
-    ) {
-      removeProjectFile(projectDir, "src/app/api/chat/route.ts");
-      removeProjectFile(projectDir, "src/lib/auth-stub.ts");
+      files.push(spec.web, spec.auth);
+      writeProjectFile(projectDir, spec.web, spec.generateWeb());
+      writeProjectFile(projectDir, spec.auth, generateAuthStub());
     }
-
     if (needsDiscordGateway(config)) {
-      files.push("src/app/api/discord/gateway/route.ts");
-      writeProjectFile(
-        projectDir,
-        "src/app/api/discord/gateway/route.ts",
-        generateDiscordGatewayRoute()
-      );
-    } else if (
-      previousState.files.includes("src/app/api/discord/gateway/route.ts")
-    ) {
-      removeProjectFile(projectDir, "src/app/api/discord/gateway/route.ts");
+      files.push(spec.discord);
+      writeProjectFile(projectDir, spec.discord, spec.generateDiscord());
     }
-
     if (needsVercelJson(config)) {
       files.push("vercel.json");
       writeProjectFile(projectDir, "vercel.json", generateVercelJson(config));
-    } else if (previousState.files.includes("vercel.json")) {
-      removeProjectFile(projectDir, "vercel.json");
+    }
+    // Remove only optional files owned by a previous scaffold.
+    for (const file of previousState.files) {
+      if (!files.includes(file)) {
+        removeProjectFile(projectDir, file);
+      }
     }
 
     const packageJson = readProjectJson<Record<string, unknown>>(

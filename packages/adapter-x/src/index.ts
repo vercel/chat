@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   AdapterRateLimitError,
   AuthenticationError,
+  collectStreamText,
   decodeKey,
   decryptToken,
   type EncryptedTokenData,
@@ -15,6 +16,7 @@ import {
   PermissionError,
   paginateMessages,
   ResourceNotFoundError,
+  toBuffer,
   ValidationError,
 } from "@chat-adapter/shared";
 import type {
@@ -762,15 +764,8 @@ export class XAdapter implements Adapter<XThreadId, XRawMessage> {
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<XRawMessage>> {
-    let accumulated = "";
-    for await (const chunk of textStream) {
-      if (typeof chunk === "string") {
-        accumulated += chunk;
-      } else if (chunk.type === "markdown_text") {
-        accumulated += chunk.text;
-      }
-    }
-    return this.postMessage(threadId, { markdown: accumulated });
+    const text = await collectStreamText(textStream);
+    return this.postMessage(threadId, { markdown: text });
   }
 
   /**
@@ -1404,16 +1399,14 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 };
 
 async function toBytes(data: Buffer | Blob | ArrayBuffer): Promise<Buffer> {
-  if (Buffer.isBuffer(data)) {
-    return data;
+  const buffer = await toBuffer(data, {
+    platform: "x",
+    throwOnUnsupported: false,
+  });
+  if (!buffer) {
+    throw new ValidationError("x", "Unsupported attachment data type");
   }
-  if (data instanceof ArrayBuffer) {
-    return Buffer.from(data);
-  }
-  if (data instanceof Blob) {
-    return Buffer.from(await data.arrayBuffer());
-  }
-  throw new ValidationError("x", "Unsupported attachment data type");
+  return buffer;
 }
 
 function mediaCategory(mimeType: string, surface: "dm" | "post"): string {

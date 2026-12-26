@@ -2,6 +2,7 @@ import {
   AdapterError,
   type AttachmentTransport,
   cardToFallbackText,
+  collectStreamText,
   downloadAttachment,
   extractCard,
   extractFiles,
@@ -36,7 +37,6 @@ import {
   ConsoleLogger,
   convertEmojiPlaceholders,
   defaultEmojiResolver,
-  getEmoji,
   Message,
   MessageHistoryCache,
 } from "chat";
@@ -186,6 +186,18 @@ export function validateFileSize(type: WhatsAppMediaType, size: number): void {
       "whatsapp",
       `File size ${size} bytes exceeds WhatsApp ${type} limit of ${limit} bytes`
     );
+  }
+}
+
+// Action threads carry the original message ID but the raw inbound reply.
+// Only the reply can be marked as read.
+function actionReplyId(raw?: WhatsAppRawMessage | WhatsAppInboundMessage) {
+  if (
+    raw &&
+    "type" in raw &&
+    (raw.type === "interactive" || raw.type === "button")
+  ) {
+    return raw.id;
   }
 }
 
@@ -700,10 +712,10 @@ export class WhatsAppAdapter
       userWaId: user.userId,
     });
 
-    const rawEmoji = inbound.reaction.emoji;
-    // Empty emoji means reaction was removed
+    // Meta omits the emoji when a reaction is removed
+    const rawEmoji = inbound.reaction.emoji ?? "";
     const added = rawEmoji !== "";
-    const emojiValue = added ? getEmoji(rawEmoji) : getEmoji("");
+    const emojiValue = defaultEmojiResolver.fromGChat(rawEmoji);
 
     const author = this.author(user, contact);
 
@@ -766,7 +778,7 @@ export class WhatsAppAdapter
         actionId,
         value: value ?? fallbackValue,
         user: this.author(user, contact),
-        messageId: inbound.id,
+        messageId: inbound.context?.id ?? inbound.id,
         threadId,
         raw: inbound,
       },
@@ -804,7 +816,7 @@ export class WhatsAppAdapter
         actionId: inbound.button.payload,
         value: inbound.button.text,
         user: this.author(user, contact),
-        messageId: inbound.id,
+        messageId: inbound.context?.id ?? inbound.id,
         threadId,
         raw: inbound,
       },
@@ -1050,7 +1062,7 @@ export class WhatsAppAdapter
       case "voice":
         return "[Voice message]";
       case "video":
-        return "[Video]";
+        return message.video?.caption ?? "[Video]";
       case "sticker":
         return "[Sticker]";
       case "location": {
@@ -1738,15 +1750,8 @@ export class WhatsAppAdapter
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<WhatsAppRawMessage>> {
-    let accumulated = "";
-    for await (const chunk of textStream) {
-      if (typeof chunk === "string") {
-        accumulated += chunk;
-      } else if (chunk.type === "markdown_text") {
-        accumulated += chunk.text;
-      }
-    }
-    return this.postMessage(threadId, { markdown: accumulated });
+    const text = await collectStreamText(textStream);
+    return this.postMessage(threadId, { markdown: text });
   }
 
   /**
@@ -2053,7 +2058,7 @@ export class WhatsAppAdapter
   async markAsRead(
     threadIdOrMessageId: string,
     messageId?: string,
-    _message?: Message<WhatsAppRawMessage>
+    message?: Message<WhatsAppRawMessage>
   ): Promise<void> {
     // A read receipt with no message id has no inbound thread, so it uses the configured number.
     const receiptPhoneNumberId =
@@ -2066,7 +2071,8 @@ export class WhatsAppAdapter
         {
           messaging_product: "whatsapp",
           status: "read",
-          message_id: messageId ?? threadIdOrMessageId,
+          message_id:
+            actionReplyId(message?.raw) ?? messageId ?? threadIdOrMessageId,
         }
       );
 

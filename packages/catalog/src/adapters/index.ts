@@ -44,6 +44,7 @@ import { agentphone } from "./vendor-official/agentphone";
 import { cloudflareAgents } from "./vendor-official/cloudflare-agents";
 import { dial } from "./vendor-official/dial";
 import { hibira } from "./vendor-official/hibira";
+import { jira } from "./vendor-official/jira";
 import { kapso } from "./vendor-official/kapso";
 import { lark } from "./vendor-official/lark";
 import { linq } from "./vendor-official/linq";
@@ -51,7 +52,9 @@ import { liveblocks } from "./vendor-official/liveblocks";
 import { matrix } from "./vendor-official/matrix";
 import { novu } from "./vendor-official/novu";
 import { photon } from "./vendor-official/photon";
+import { postilon } from "./vendor-official/postilon";
 import { resend } from "./vendor-official/resend";
+import { rizamo } from "./vendor-official/rizamo";
 import { sendblue } from "./vendor-official/sendblue";
 import { velt } from "./vendor-official/velt";
 import { wati } from "./vendor-official/wati";
@@ -103,6 +106,9 @@ export const ADAPTERS = {
   wayza,
   hibira,
   wati,
+  rizamo,
+  postilon,
+  jira,
 } as const satisfies Record<string, CatalogAdapter>;
 
 /**
