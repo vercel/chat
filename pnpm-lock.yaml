@@ -533,9 +533,6 @@ importers:
       '@types/node':
         specifier: ^25.3.2
         version: 25.3.2
-      gfm-wasm:
-        specifier: 1.0.1
-        version: 1.0.1
       tsup:
         specifier: ^8.3.5
         version: 8.5.1(@swc/core@1.15.3(@swc/helpers@0.5.23))(jiti@2.7.0)(postcss@8.5.35)(tsx@4.22.3)(typescript@5.9.3)(yaml@2.9.0)
@@ -10232,9 +10229,6 @@ packages:
   get-stream@9.0.1:
     resolution: {integrity: sha512-kVCxPF3vQM/N0B1PmoqVUqgHP+EeVjmZSQn+1oCRPxd2P21P2F19lIgbR3HBosbB1PUhOAoctJnfEn2GbN2eZA==}
     engines: {node: '>=18'}
-
-  gfm-wasm@1.0.1:
-    resolution: {integrity: sha512-IIKeTjUwlfkXaV/pd1ZnAsPDcPWb+BO8WwbV4YhnD0VtObcvQ9fqpaaGECWtdUr5eNED9Pu9zFJR68/N0JFt2Q==}
 
   giget@3.3.0:
     resolution: {integrity: sha512-gzi2D96p+AMfDcmJHGDj3KJ9NRiwvlFAU5yfa3ROwWZmFUjX4P43x3BcyRaOMMLto1vUo7C+86+MFhYTl6Ryiw==}
@@ -23981,8 +23975,6 @@ snapshots:
     dependencies:
       '@sec-ant/readable-stream': 0.4.1
       is-stream: 4.0.1
-
-  gfm-wasm@1.0.1: {}
 
   giget@3.3.0: {}
 
