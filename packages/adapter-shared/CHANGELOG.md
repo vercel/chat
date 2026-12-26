@@ -1,5 +1,38 @@
 # @chat-adapter/shared
 
+## 4.50.0
+
+### Minor Changes
+
+- 762fe53: Add `cardToMarkdown`, `collectStreamText`, `PlainTextFormatConverter`, and `extractMetaTemplateButtons` for adapter authors. `toBuffer` now infers a non-null result when unsupported inputs throw.
+
+### Patch Changes
+
+- fb88ca2: Fix `onNewMention` firing when a GitHub issue or pull request comment mentions the bot only in inline code, code blocks, block quotes, or raw HTML. Mentions in the rest of the comment still count.
+- 08b2acb: Keep UTF-16 surrogate pairs intact when shortening card text and return an empty string when the ellipsis doesn't fit. Replace CRLF, CR, and LF line breaks with a space each so Markdown table headers and cells stay on one line.
+- 0833bde: Fix how cards and incoming links render across adapters:
+  
+  - On GitHub, GitLab, and Linear, a `Divider` in a card `Section` no longer turns the text before it into a heading, and text after a `Table` or `Chart` no longer becomes a table row.
+  - Card tables sent as Markdown to GitHub, GitLab, Linear, and Discord include the column alignment set with `align`.
+  - Slack fallback text converts emoji placeholders in tables and charts.
+  - Links parsed from X and Twitch messages leave out trailing sentence punctuation, so `https://example.com.` links to `https://example.com`.
+- 1ee9a20: Keep link and image URLs when Telegram rejects MarkdownV2 and the adapter retries in plain text. Posts, replies, edits, media captions, streaming drafts, and final messages now use the same `label (url)` format as Instagram.
+- Updated dependencies [e93c0c1]
+- Updated dependencies [5ce4466]
+- Updated dependencies [7b28479]
+- Updated dependencies [ee7989b]
+- Updated dependencies [5572557]
+- Updated dependencies [b18d69d]
+- Updated dependencies [6149eaa]
+- Updated dependencies [76d2cc3]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [5aeae9b]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes

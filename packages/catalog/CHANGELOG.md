@@ -1,5 +1,25 @@
 # @chat-adapter/catalog
 
+## 4.50.0
+
+### Minor Changes
+
+- 4b1d343: Filter `listAdapters()` by npm package name or by the features your app needs. Set `includePartial: true` to accept partial support for any requested feature.
+  
+  Use `isCatalogSlug()` to narrow a string to `CatalogSlug`, including community adapters. `getCatalogEntry()` now returns a defined entry for known slugs.
+
+### Patch Changes
+
+- bd5a036: Fetch individual GitHub issue, pull request, and review comments with `fetchMessage(threadId, messageId)`. The GitHub adapter now accepts Unicode emoji when adding and removing reactions. `fetchThread` returns a `github:owner/repo` channel ID that you can pass directly to `fetchChannelInfo`.
+- ee7989b: Subscribe your GitHub webhook to **Issues** to receive newly opened issues as messages in the same thread as their comments. The opening message includes the original issue in `message.raw.issue`. Use the thread ID to fetch or react to the opening message.
+- e16ccfc: Add Atlassian's vendor-official Jira adapter (`@atlassian/jira-chat-sdk-adapter`) to the catalog and `create-chat-sdk`.
+- a095422: Handle edits and deletions of Linear issue comments with `onMessageUpdated` and `onMessageDeleted` in `comments` mode. Use `fetchMessage()` to read a single comment and `thread.channel.fetchMetadata()` to get the issue title, identifier, and URL.
+- 87b7bd0: Replace promotional and overstated vendor-official adapter descriptions in `@chat-adapter/catalog` with neutral, factual wording.
+- 1433a73: Add the vendor-official Postilon adapter `@postilon/chat-sdk-adapter` to the catalog and `create-chat-sdk`.
+- c490961: Add Rizamo as a vendor-official adapter (`@rizamo/chat-sdk-adapter`) to the catalog, docs listing, and CLI scaffold spec.
+- f173779: Preserve plain text in Teams Graph reads and include the last edit time in message history. The Teams webhook parser now reads nested Adaptive Card action IDs and matches bot mentions case-insensitively. The adapter catalog now lists Teams as supporting select menus.
+- 3124d0c: Fix WhatsApp cards that silently dropped tables, charts, and inline links. Tables and charts now render as ASCII tables in code blocks, and inline links render as `Label: url`. When a card with reply buttons exceeds WhatsApp's 1024-character body limit, tables and charts lose rows before other text is truncated. The adapter catalog now lists partial table support for WhatsApp.
+
 ## 4.49.0
 
 ### Minor Changes

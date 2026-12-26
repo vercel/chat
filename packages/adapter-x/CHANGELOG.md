@@ -1,5 +1,39 @@
 # @chat-adapter/x
 
+## 4.50.0
+
+### Patch Changes
+
+- 9375477: Limit the X adapter's in-memory history to the newest 100 messages per thread and about 64 MB overall. The adapter remembers reply targets for the 1,000 most recently active conversations and removes cached posts and DMs when X confirms deletion.
+- 0833bde: Fix how cards and incoming links render across adapters:
+  
+  - On GitHub, GitLab, and Linear, a `Divider` in a card `Section` no longer turns the text before it into a heading, and text after a `Table` or `Chart` no longer becomes a table row.
+  - Card tables sent as Markdown to GitHub, GitLab, Linear, and Discord include the column alignment set with `align`.
+  - Slack fallback text converts emoji placeholders in tables and charts.
+  - Links parsed from X and Twitch messages leave out trailing sentence punctuation, so `https://example.com.` links to `https://example.com`.
+- b8bfb22: Normalize the emoji on XChat reactions so handlers filtered by name run. Previously, `onReaction(["thumbs_up"], handler)` never matched a 👍 because `event.emoji.name` held the Unicode character. Filters that use the Unicode character still match. To compare against that character in a handler, use `event.rawEmoji`.
+- Updated dependencies [e93c0c1]
+- Updated dependencies [5ce4466]
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [5572557]
+- Updated dependencies [b18d69d]
+- Updated dependencies [6149eaa]
+- Updated dependencies [76d2cc3]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [5aeae9b]
+- Updated dependencies [762fe53]
+- Updated dependencies [0833bde]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes

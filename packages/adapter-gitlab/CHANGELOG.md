@@ -1,5 +1,38 @@
 # @chat-adapter/gitlab
 
+## 4.50.0
+
+### Patch Changes
+
+- 89f229e: Keep the full URL in card links, link buttons, and images. GitHub no longer cuts off links at an unmatched closing parenthesis. GitLab now encodes Unicode whitespace as UTF-8. Both adapters preserve trailing backslashes and literal character references such as `&copy;` in URLs.
+- 0833bde: Fix how cards and incoming links render across adapters:
+  
+  - On GitHub, GitLab, and Linear, a `Divider` in a card `Section` no longer turns the text before it into a heading, and text after a `Table` or `Chart` no longer becomes a table row.
+  - Card tables sent as Markdown to GitHub, GitLab, Linear, and Discord include the column alignment set with `align`.
+  - Slack fallback text converts emoji placeholders in tables and charts.
+  - Links parsed from X and Twitch messages leave out trailing sentence punctuation, so `https://example.com.` links to `https://example.com`.
+- Updated dependencies [e93c0c1]
+- Updated dependencies [5ce4466]
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [5572557]
+- Updated dependencies [b18d69d]
+- Updated dependencies [6149eaa]
+- Updated dependencies [76d2cc3]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [5aeae9b]
+- Updated dependencies [762fe53]
+- Updated dependencies [0833bde]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes
