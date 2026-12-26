@@ -532,6 +532,15 @@ export class TwilioAdapter
     return threadId.startsWith("twilio:");
   }
 
+  /**
+   * Claims E.164 phone numbers (`+15551234567`), plain or with Twilio's
+   * `whatsapp:` or `rcs:` prefix, so `chat.openDM()` and `chat.getUser()`
+   * route them here.
+   */
+  ownsUserId(userId: string): boolean {
+    return E164_USER_ID_PATTERN.test(userId);
+  }
+
   channelIdFromThreadId(threadId: string): string {
     return twilioChannelId(threadId);
   }
@@ -871,6 +880,7 @@ export function createTwilioAdapter(
 }
 
 const HTTP_URL_PATTERN = /^https?:\/\//;
+const E164_USER_ID_PATTERN = /^(?:(?:whatsapp|rcs):)?\+[1-9]\d{1,14}$/;
 const MEDIA_LOOKUP_BATCH_SIZE = 5;
 
 // Button webhooks without a MessageSid get a synthetic `action:` id, which

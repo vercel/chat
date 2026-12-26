@@ -507,6 +507,7 @@ export type {
   UserHistoryConfig,
   UserHistoryEntry,
   UserInfo,
+  UserLookupOptions,
   WebhookOptions,
   WellKnownEmoji,
 } from "./types";
