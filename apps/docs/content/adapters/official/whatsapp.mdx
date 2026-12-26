@@ -161,6 +161,10 @@ content and intentional backslashes are preserved. WhatsApp has no escape syntax
 so when escaped text like `\_word\_` or a line starting with `\>` would otherwise
 turn into formatting, the adapter keeps the backslash and it shows in the message.
 
+WhatsApp has no link syntax either, so `[Open draft](https://example.com)` is sent as
+`Open draft: https://example.com`. A link whose label is its own address is sent as the
+address alone.
+
 ## Interactive messages
 
 The adapter converts card elements to WhatsApp interactive messages:
