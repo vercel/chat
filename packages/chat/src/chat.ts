@@ -396,7 +396,10 @@ export class Chat<
 
   /** Initialization state */
   private initPromise: Promise<void> | null = null;
+  private initGeneration = 0;
   private initialized = false;
+  private stateConnected = false;
+  private readonly initializedAdapters = new Set<string>();
 
   /**
    * Type-safe webhook handlers keyed by adapter name.
@@ -582,45 +585,73 @@ export class Chat<
       return;
     }
 
-    // Avoid concurrent initialization. A failed state connection is forgotten so the
-    // next caller retries once the dependency (e.g. Redis) has recovered,
-    // instead of every later webhook rejecting with the first error (#922).
+    // Avoid concurrent initialization. A failed attempt is forgotten so the
+    // next caller retries instead of replaying the first error forever (#922,
+    // #1241). Retries reconnect the state adapter only if needed and skip
+    // adapters that already initialized successfully.
     if (!this.initPromise) {
       this.logger.info("Initializing chat instance...");
-      const attempt: Promise<void> = runDetached(this.telemetry, () =>
-        this._stateAdapter
-          .connect()
-          .catch((error: unknown) => {
-            if (this.initPromise === attempt) {
-              this.initPromise = null;
+      const generation = this.initGeneration;
+      const attempt: Promise<void> = runDetached(this.telemetry, async () => {
+        const isCurrent = () => this.initGeneration === generation;
+        try {
+          if (!this.stateConnected) {
+            await this._stateAdapter.connect();
+            if (isCurrent()) {
+              this.stateConnected = true;
             }
-            throw error;
-          })
-          .then(() => this.doInitialize())
-      );
+          }
+          await this.doInitialize(generation);
+        } catch (error) {
+          if (this.initPromise === attempt) {
+            this.initPromise = null;
+          }
+          throw error;
+        }
+      });
       this.initPromise = attempt;
     }
 
     await this.initPromise;
   }
 
-  private async doInitialize(): Promise<void> {
+  private async doInitialize(generation: number): Promise<void> {
+    if (this.initGeneration !== generation) {
+      return;
+    }
+
     this.logger.debug("State connected");
 
-    const initPromises = Array.from(this.adapters.values()).map(
-      async (adapter) => {
+    const pendingAdapters = Array.from(this.adapters.entries()).filter(
+      ([name]) => !this.initializedAdapters.has(name)
+    );
+    const results = await Promise.allSettled(
+      pendingAdapters.map(async ([name, adapter]) => {
         this.logger.debug("Initializing adapter", adapter.name);
         const result = await adapter.initialize(this);
-        this.logger.debug("Adapter initialized", adapter.name);
+        if (this.initGeneration === generation) {
+          this.initializedAdapters.add(name);
+          this.logger.debug("Adapter initialized", adapter.name);
+        }
         return result;
-      }
+      })
     );
-    await Promise.all(initPromises);
 
-    this.initialized = true;
-    this.logger.info("Chat instance initialized", {
-      adapters: Array.from(this.adapters.keys()),
-    });
+    // Wait for every in-flight adapter before surfacing a failure so the next
+    // attempt cannot overlap a sibling that is still initializing.
+    const firstFailure = results.find(
+      (result): result is PromiseRejectedResult => result.status === "rejected"
+    );
+    if (firstFailure) {
+      throw firstFailure.reason;
+    }
+
+    if (this.initGeneration === generation) {
+      this.initialized = true;
+      this.logger.info("Chat instance initialized", {
+        adapters: Array.from(this.adapters.keys()),
+      });
+    }
   }
 
   /**
@@ -647,6 +678,9 @@ export class Chat<
     await this._stateAdapter.disconnect();
     this.initialized = false;
     this.initPromise = null;
+    this.initGeneration++;
+    this.stateConnected = false;
+    this.initializedAdapters.clear();
     this.logger.info("Chat instance shut down");
   }
 

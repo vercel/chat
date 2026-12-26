@@ -7206,26 +7206,30 @@ describe("Chat initialization retry (#922)", () => {
     });
 
     try {
+      // Callers of the failed attempt still see the adapter error.
       await expect(chat.initialize()).rejects.toBe(failed);
-      const results = await Promise.allSettled([
+      expect(ready.initialize).toHaveBeenCalledOnce();
+      expect(failing.initialize).toHaveBeenCalledOnce();
+
+      // The next attempt retries only the failed adapter and succeeds.
+      const [initialized, response] = await Promise.all([
         chat.initialize(),
         chat.webhooks.ready(new Request("https://example.com")),
       ]);
+      expect(initialized).toBeUndefined();
+      expect(response.status).toBe(200);
 
       expect(ready.initialize).toHaveBeenCalledOnce();
-      expect(failing.initialize).toHaveBeenCalledOnce();
+      expect(failing.initialize).toHaveBeenCalledTimes(2);
       expect(state.connect).toHaveBeenCalledOnce();
-      expect(ready.handleWebhook).not.toHaveBeenCalled();
-      expect(results).toEqual([
-        { status: "rejected", reason: failed },
-        { status: "rejected", reason: failed },
-      ]);
+      expect(ready.handleWebhook).toHaveBeenCalledOnce();
     } finally {
       await chat.shutdown();
     }
     expect(active).toBe(0);
     await chat.initialize();
     expect(ready.initialize).toHaveBeenCalledTimes(2);
+    expect(failing.initialize).toHaveBeenCalledTimes(3);
     await chat.shutdown();
     expect(active).toBe(0);
   });
@@ -7251,18 +7255,134 @@ describe("Chat initialization retry (#922)", () => {
       logger: mockLogger,
     });
 
-    await expect(chat.initialize()).rejects.toBe(failed);
-    const retry = Promise.allSettled([chat.initialize()]);
+    const first = expect(chat.initialize()).rejects.toBe(failed);
     try {
       await new Promise<void>((resolve) => setImmediate(resolve));
+      // The failing adapter rejects immediately, but the attempt waits for its
+      // in-flight sibling before surfacing the failure.
       expect(slow.initialize).toHaveBeenCalledOnce();
       expect(failing.initialize).toHaveBeenCalledOnce();
+
+      release();
+      await first;
+
+      // Once the failure surfaced, the retry reuses the adapter that succeeded.
+      await expect(chat.initialize()).resolves.toBeUndefined();
+      expect(slow.initialize).toHaveBeenCalledOnce();
+      expect(failing.initialize).toHaveBeenCalledTimes(2);
+      expect(state.connect).toHaveBeenCalledOnce();
     } finally {
       release();
-      await retry;
       await chat.shutdown();
     }
-    expect(await retry).toEqual([{ status: "rejected", reason: failed }]);
+  });
+
+  it("retries through a webhook after an adapter initialize failure", async () => {
+    const failing = createMockAdapter("failing");
+    const state = createMockState();
+    const failed = new Error("Adapter unavailable");
+    failing.initialize = vi
+      .fn()
+      .mockRejectedValueOnce(failed)
+      .mockResolvedValue(undefined);
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { failing },
+      state,
+      logger: mockLogger,
+    });
+
+    try {
+      await expect(
+        chat.webhooks.failing(new Request("https://example.com"))
+      ).rejects.toBe(failed);
+      expect(failing.initialize).toHaveBeenCalledOnce();
+      expect(failing.handleWebhook).not.toHaveBeenCalled();
+
+      const response = await chat.webhooks.failing(
+        new Request("https://example.com")
+      );
+      expect(response.status).toBe(200);
+      expect(failing.initialize).toHaveBeenCalledTimes(2);
+      expect(state.connect).toHaveBeenCalledOnce();
+      expect(failing.handleWebhook).toHaveBeenCalledOnce();
+    } finally {
+      await chat.shutdown();
+    }
+  });
+
+  it("rejects with the first failure when multiple adapters fail", async () => {
+    const firstAdapter = createMockAdapter("first");
+    const secondAdapter = createMockAdapter("second");
+    const state = createMockState();
+    const firstFailure = new Error("First adapter unavailable");
+    const secondFailure = new Error("Second adapter unavailable");
+    firstAdapter.initialize = vi
+      .fn()
+      .mockRejectedValueOnce(firstFailure)
+      .mockResolvedValue(undefined);
+    secondAdapter.initialize = vi
+      .fn()
+      .mockRejectedValueOnce(secondFailure)
+      .mockResolvedValue(undefined);
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { first: firstAdapter, second: secondAdapter },
+      state,
+      logger: mockLogger,
+    });
+
+    try {
+      await expect(chat.initialize()).rejects.toBe(firstFailure);
+      expect(firstAdapter.initialize).toHaveBeenCalledOnce();
+      expect(secondAdapter.initialize).toHaveBeenCalledOnce();
+
+      await expect(chat.initialize()).resolves.toBeUndefined();
+      expect(firstAdapter.initialize).toHaveBeenCalledTimes(2);
+      expect(secondAdapter.initialize).toHaveBeenCalledTimes(2);
+      expect(state.connect).toHaveBeenCalledOnce();
+    } finally {
+      await chat.shutdown();
+    }
+  });
+
+  it("does not let a pre-shutdown initialization leak into a newer attempt", async () => {
+    const adapter = createMockAdapter("slack");
+    const state = createMockState();
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    adapter.initialize = vi
+      .fn()
+      .mockImplementationOnce(() => pending)
+      .mockResolvedValue(undefined);
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { slack: adapter },
+      state,
+      logger: mockLogger,
+    });
+
+    const first = chat.initialize();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(state.connect).toHaveBeenCalledOnce();
+    expect(adapter.initialize).toHaveBeenCalledOnce();
+
+    try {
+      await chat.shutdown();
+      release();
+      await first;
+
+      // The stale attempt resolved after shutdown; the new attempt must still
+      // connect the state and initialize the adapter from scratch.
+      await chat.initialize();
+      expect(state.connect).toHaveBeenCalledTimes(2);
+      expect(adapter.initialize).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+      await chat.shutdown();
+    }
   });
 
   it("recovers through a webhook after repeated state connection failures", async () => {
