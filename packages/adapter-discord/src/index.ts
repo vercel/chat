@@ -29,6 +29,7 @@ import type {
   ListThreadsOptions,
   ListThreadsResult,
   Logger,
+  ModalResponse,
   RawMessage,
   ThreadInfo,
   ThreadSummary,
@@ -70,6 +71,7 @@ import {
   type APIMessageComponentInteraction,
   type APIMessageComponentInteractionData,
   type APIMessageSelectMenuInteractionData,
+  type APIModalSubmitInteraction,
   type APIThreadChannel,
   type APIUser,
   ChannelType,
@@ -91,6 +93,12 @@ import {
 } from "./cards";
 import { DiscordFormatConverter } from "./markdown";
 import {
+  decodeModalCustomId,
+  modalErrorsToContent,
+  modalToDiscordModal,
+  parseModalValues,
+} from "./modals";
+import {
   type DiscordAdapterConfig,
   DiscordContentFormat,
   type DiscordForwardedEvent,
@@ -98,6 +106,7 @@ import {
   type DiscordGatewayMessageData,
   type DiscordGatewayReactionData,
   type DiscordInteractionFlagsContext,
+  DiscordInteractionResponseFlag,
   type DiscordInteractionResponseFlags,
   DiscordMessageFlag,
   type DiscordMessagePayload,
@@ -109,6 +118,10 @@ import {
 
 const DISCORD_API_BASE = "https://discord.com/api/v10";
 const DISCORD_MAX_CONTENT_LENGTH = 2000;
+/** Discord invalidates the token 3 seconds after an unanswered interaction. */
+const DISCORD_MODAL_DEADLINE_MS = 2500;
+/** Matches how long `chat` keeps the modal context. */
+const DISCORD_MODAL_METADATA_TTL_MS = 24 * 60 * 60 * 1000;
 const DISCORD_UNKNOWN_MESSAGE = 10_008;
 const DISCORD_THREAD_ALREADY_CREATED = 160_004;
 const HEX_64_PATTERN = /^[0-9a-f]{64}$/;
@@ -214,6 +227,10 @@ function flatten<T>(
       .filter(Boolean)
       .join("\n\n"),
   };
+}
+
+function modalMetadataKey(adapterName: string, contextId: string): string {
+  return `${adapterName}:modal-metadata:${contextId}`;
 }
 
 function normalizeCredentialProvider(
@@ -408,6 +425,7 @@ export class DiscordAdapter implements Adapter<DiscordThreadId, unknown> {
     request: Request,
     options?: WebhookOptions
   ): Promise<Response> {
+    const receivedAt = Date.now();
     // Get raw body bytes for signature verification
     const bodyBuffer = await request.arrayBuffer();
     const bodyBytes = new Uint8Array(bodyBuffer);
@@ -503,6 +521,13 @@ export class DiscordAdapter implements Adapter<DiscordThreadId, unknown> {
 
     // Handle MESSAGE_COMPONENT (button clicks)
     if (interaction.type === InteractionType.MessageComponent) {
+      if (this.isModalButton(interaction)) {
+        return this.handleModalButtonInteraction(
+          interaction,
+          receivedAt + DISCORD_MODAL_DEADLINE_MS,
+          options
+        );
+      }
       this.handleComponentInteraction(interaction, options);
       // ACK the interaction immediately
       return this.respondToInteraction({
@@ -519,6 +544,15 @@ export class DiscordAdapter implements Adapter<DiscordThreadId, unknown> {
         ...(flags === undefined ? {} : { data: { flags } }),
         type: InteractionResponseType.DeferredChannelMessageWithSource,
       });
+    }
+
+    // Handle MODAL_SUBMIT
+    if (interaction.type === InteractionType.ModalSubmit) {
+      return this.handleModalSubmitInteraction(
+        interaction,
+        receivedAt + DISCORD_MODAL_DEADLINE_MS,
+        options
+      );
     }
 
     return new Response("Unknown interaction type", { status: 400 });
@@ -610,16 +644,27 @@ export class DiscordAdapter implements Adapter<DiscordThreadId, unknown> {
       return;
     }
 
+    const actionEvent = this.createActionEvent(interaction);
+    if (actionEvent) {
+      this.chat.processAction(actionEvent, options);
+    }
+  }
+
+  private createActionEvent(
+    interaction: APIMessageComponentInteraction
+  ):
+    | (Omit<ActionEvent, "thread" | "openModal"> & { adapter: DiscordAdapter })
+    | null {
     const customId = interaction.data.custom_id;
     if (!customId) {
       this.logger.warn("No custom_id in component interaction");
-      return;
+      return null;
     }
 
     const user = interaction.member?.user || interaction.user;
     if (!user) {
       this.logger.warn("No user in component interaction");
-      return;
+      return null;
     }
 
     const interactionChannelId = interaction.channel_id;
@@ -627,7 +672,7 @@ export class DiscordAdapter implements Adapter<DiscordThreadId, unknown> {
 
     if (!(interactionChannelId && messageId)) {
       this.logger.warn("Missing channel_id or message_id in interaction");
-      return;
+      return null;
     }
 
     const threadId = this.encodeInteractionThreadId(
@@ -662,7 +707,234 @@ export class DiscordAdapter implements Adapter<DiscordThreadId, unknown> {
       threadId,
     });
 
-    this.chat.processAction(actionEvent, options);
+    return actionEvent;
+  }
+
+  private isModalButton(interaction: APIMessageComponentInteraction): boolean {
+    return (
+      interaction.data.component_type === ComponentType.Button &&
+      Boolean(interaction.data.custom_id) &&
+      decodeDiscordCustomId(interaction.data.custom_id).actionType === "modal"
+    );
+  }
+
+  /**
+   * Handle a click on a button with `actionType: "modal"`. A modal has to be
+   * the initial response, so this waits for the handler to open one and defers
+   * when it finishes without a modal or the deadline passes.
+   */
+  protected async handleModalButtonInteraction(
+    interaction: APIMessageComponentInteraction,
+    deadline: number,
+    options?: WebhookOptions
+  ): Promise<Response> {
+    const deferred: APIInteractionResponse = {
+      type: InteractionResponseType.DeferredMessageUpdate,
+    };
+    const chat = this.chat;
+    if (!chat) {
+      this.logger.warn("Chat instance not initialized, ignoring interaction");
+      return this.respondToInteraction(deferred);
+    }
+    const actionEvent = this.createActionEvent(interaction);
+    if (!actionEvent) {
+      return this.respondToInteraction(deferred);
+    }
+
+    let answered = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const response = await new Promise<APIInteractionResponse>((resolve) => {
+      const answer = (value: APIInteractionResponse): void => {
+        answered = true;
+        resolve(value);
+      };
+      const warnAnswered = (): undefined => {
+        this.logger.warn(
+          "Cannot open modal: the Discord interaction was already answered",
+          { actionId: actionEvent.actionId }
+        );
+        return undefined;
+      };
+
+      timer = setTimeout(
+        () => answer(deferred),
+        Math.max(0, deadline - Date.now())
+      );
+
+      const runAction = async (): Promise<void> => {
+        try {
+          await chat.processAction(actionEvent, {
+            ...options,
+            onOpenModal: async (modal, contextId) => {
+              if (answered) {
+                return warnAnswered();
+              }
+              const data = modalToDiscordModal(modal, contextId);
+              if (modal.privateMetadata) {
+                await chat
+                  .getState()
+                  .set(
+                    modalMetadataKey(this.name, contextId),
+                    modal.privateMetadata,
+                    DISCORD_MODAL_METADATA_TTL_MS
+                  );
+                if (answered) {
+                  return warnAnswered();
+                }
+              }
+              answer({ type: InteractionResponseType.Modal, data });
+              return { viewId: contextId };
+            },
+          });
+        } catch {
+          // processAction already logged the handler error.
+        }
+        if (!answered) {
+          answer(deferred);
+        }
+      };
+      runAction();
+    });
+    clearTimeout(timer);
+
+    return this.respondToInteraction(response);
+  }
+
+  /**
+   * Handle MODAL_SUBMIT interactions. The modal closes on any response, so
+   * validation errors become an ephemeral message.
+   */
+  protected async handleModalSubmitInteraction(
+    interaction: APIModalSubmitInteraction,
+    deadline: number,
+    options?: WebhookOptions
+  ): Promise<Response> {
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const submit = this.processModalSubmission(interaction, options).catch(
+      (error: unknown) => {
+        this.logger.error("Discord modal submit error", { error });
+        return undefined;
+      }
+    );
+    const task = submit.then(async (result) => {
+      if (timedOut && result?.action === "errors") {
+        await this.postModalErrors(interaction.token, result.errors);
+      }
+    });
+    options?.waitUntil?.(task);
+
+    const result = await Promise.race([
+      submit,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(
+          () => {
+            timedOut = true;
+            resolve(undefined);
+          },
+          Math.max(0, deadline - Date.now())
+        );
+      }),
+    ]);
+    clearTimeout(timer);
+
+    if (result?.action === "errors") {
+      return this.respondToInteraction({
+        type: InteractionResponseType.ChannelMessageWithSource,
+        data: this.modalErrorsMessage(result.errors),
+      });
+    }
+    return this.respondToInteraction({
+      type: InteractionResponseType.DeferredMessageUpdate,
+    });
+  }
+
+  private async processModalSubmission(
+    interaction: APIModalSubmitInteraction,
+    options?: WebhookOptions
+  ): Promise<ModalResponse | undefined> {
+    const chat = this.chat;
+    if (!chat) {
+      this.logger.warn("Chat instance not initialized, ignoring interaction");
+      return undefined;
+    }
+    const user = interaction.member?.user || interaction.user;
+    if (!user) {
+      this.logger.warn("No user in modal submit interaction");
+      return undefined;
+    }
+
+    const { callbackId, contextId } = decodeModalCustomId(
+      interaction.data.custom_id
+    );
+    const metadataKey = contextId && modalMetadataKey(this.name, contextId);
+    const privateMetadata = metadataKey
+      ? ((await chat.getState().get<string>(metadataKey)) ?? undefined)
+      : undefined;
+
+    this.logger.debug("Processing Discord modal submit", {
+      callbackId,
+      contextId,
+    });
+
+    const result = await chat.processModalSubmit(
+      {
+        adapter: this,
+        callbackId,
+        privateMetadata,
+        raw: interaction,
+        user: {
+          userId: user.id,
+          userName: user.username,
+          fullName: user.global_name || user.username,
+          isBot: user.bot ?? false,
+          isMe: false,
+        },
+        values: parseModalValues(interaction.data.components),
+        viewId: contextId ?? interaction.id,
+      },
+      contextId,
+      options
+    );
+
+    if (result?.action === "update" || result?.action === "push") {
+      this.logger.warn(
+        `Discord cannot open a modal in response to a modal submission. Ignoring action "${result.action}".`,
+        { callbackId }
+      );
+    }
+    if (metadataKey && privateMetadata !== undefined) {
+      try {
+        await chat.getState().delete(metadataKey);
+      } catch (error) {
+        this.logger.warn("Failed to delete Discord modal metadata", { error });
+      }
+    }
+    return result;
+  }
+
+  private modalErrorsMessage(errors: Record<string, string>) {
+    return {
+      allowed_mentions: { parse: [] },
+      content: modalErrorsToContent(errors),
+      flags: DiscordInteractionResponseFlag.Ephemeral,
+    };
+  }
+
+  private async postModalErrors(
+    token: string,
+    errors: Record<string, string>
+  ): Promise<void> {
+    try {
+      await this.discordInteractionFetch(
+        `/webhooks/${this.applicationId}/${token}`,
+        "POST",
+        this.modalErrorsMessage(errors)
+      );
+    } catch (error) {
+      this.logger.error("Failed to post Discord modal errors", { error });
+    }
   }
 
   /**

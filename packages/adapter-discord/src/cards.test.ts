@@ -871,6 +871,47 @@ describe("encodeDiscordCustomId / decodeDiscordCustomId", () => {
     expect(decoded.value).toBe("__cb:a1b2c3d4e5f6g7h8");
   });
 
+  it("marks modal buttons and round-trips them", () => {
+    for (const value of [undefined, "order\n123"]) {
+      const encoded = encodeDiscordCustomId("open", value, "modal");
+      expect(decodeDiscordCustomId(encoded)).toEqual({
+        actionId: "open",
+        actionType: "modal",
+        value,
+      });
+    }
+    expect(decodeDiscordCustomId("__m")).toEqual({ actionId: "__m" });
+    expect(() => encodeDiscordCustomId("__m", "x")).toThrow(ValidationError);
+    expect(() => encodeDiscordCustomId("", "x", "modal")).toThrow(
+      ValidationError
+    );
+  });
+
+  it("counts the modal marker toward the custom_id limit", () => {
+    expect(encodeDiscordCustomId("a".repeat(96), "", "modal")).toHaveLength(
+      100
+    );
+    expect(() => encodeDiscordCustomId("a".repeat(97), "", "modal")).toThrow(
+      ValidationError
+    );
+  });
+
+  it("marks only buttons with actionType modal in cards", () => {
+    const { components } = cardToDiscordPayload(
+      Card({
+        children: [
+          Actions([
+            Button({ id: "a", label: "A", actionType: "modal" }),
+            Button({ id: "b", label: "B", actionType: "action" }),
+          ]),
+        ],
+      })
+    );
+    expect(components).toMatchObject([
+      { components: [{ custom_id: "__m\na" }, { custom_id: "b" }] },
+    ]);
+  });
+
   it("preserves embedded delimiter chars in the value (decoder splits on first only)", () => {
     const decoded = decodeDiscordCustomId("btn\nfirst\nsecond");
     expect(decoded.actionId).toBe("btn");
