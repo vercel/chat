@@ -370,6 +370,20 @@ describe("WhatsAppFormatConverter", () => {
         "文档: https://example.com/a を参照",
       ],
       [
+        "[One](https://example.com/1)**Two**",
+        "One: https://example.com/1 *Two*",
+      ],
+      ["[One](https://example.com/1)_Two_", "One: https://example.com/1 _Two_"],
+      [
+        "[One](https://example.com/1)~~Two~~",
+        "One: https://example.com/1 ~Two~",
+      ],
+      ["[One](https://example.com/1)`Two`", "One: https://example.com/1 `Two`"],
+      [
+        "[One](https://example.com/1)[**Two**](https://example.com/2)",
+        "One: https://example.com/1 *Two*: https://example.com/2",
+      ],
+      [
         "[One](https://example.com/1)[Two](https://example.com/2)",
         "One: https://example.com/1 Two: https://example.com/2",
       ],

@@ -180,14 +180,21 @@ function isBareAddress(label: string, url: string): boolean {
 }
 
 // WhatsApp has no link syntax, but it makes a visible address tappable.
-function link(node: Link, _parent: unknown, state: State, info: Info) {
+function link(node: Link, parent: HandleArgs[1], state: State, info: Info) {
   let value = toPlainText({ type: "root", children: node.children });
   if (!isBareAddress(value, node.url)) {
     const label = state.containerPhrasing(node, { ...info, after: ":" });
     value = [label, node.url].filter(Boolean).join(": ");
   }
-  // Without a space, a word right after the link becomes part of the address.
-  return WORD_START.test(info.after) ? `${value} ` : value;
+  // A marker in `after` can also close formatting around the link itself.
+  // Only separate it when it starts a sibling, not when it closes the parent.
+  const index = state.indexStack.at(-1);
+  const next = index === undefined ? undefined : parent?.children[index + 1];
+  const startsFormatting =
+    next && next.type !== "text" && info.after in INLINE_PAIRS;
+  return node.url && (WORD_START.test(info.after) || startsFormatting)
+    ? `${value} `
+    : value;
 }
 
 const handlers: Handlers = {
