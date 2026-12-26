@@ -210,6 +210,8 @@ The channel ID for a project is `gitlab:{projectId}`.
 
 Strings and markdown, including streamed text, are posted as written apart from emoji placeholders, so GitLab references such as `~label`, `!12`, and `#12` render as links. Card and AST content is converted to GitLab Flavored Markdown.
 
+Pass URLs directly to card links, link buttons, and images. The adapter percent-encodes whitespace, parentheses, angle brackets, and backslashes in those URLs without double-encoding existing percent escapes.
+
 Streaming is buffered: the adapter collects the whole stream and posts it as one comment. An empty stream throws a `ValidationError` because GitLab rejects empty comments.
 
 `message.metadata.edited` is always `false`. GitLab updates a comment's `updated_at` when its discussion is resolved or turned into a thread, and the API doesn't expose when a comment was last edited.

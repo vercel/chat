@@ -533,6 +533,9 @@ importers:
       '@types/node':
         specifier: ^25.3.2
         version: 25.3.2
+      gfm-wasm:
+        specifier: 1.0.1
+        version: 1.0.1
       tsup:
         specifier: ^8.3.5
         version: 8.5.1(@swc/core@1.15.3(@swc/helpers@0.5.23))(jiti@2.7.0)(postcss@8.5.35)(tsx@4.22.3)(typescript@5.9.3)(yaml@2.9.0)
@@ -555,6 +558,9 @@ importers:
       '@chat-adapter/tests':
         specifier: workspace:*
         version: link:../tests
+      '@gitlab/glfm':
+        specifier: 0.1.9
+        version: 0.1.9
       '@types/node':
         specifier: ^25.3.2
         version: 25.9.2
@@ -2536,6 +2542,9 @@ packages:
 
   '@formatjs/intl-localematcher@0.6.2':
     resolution: {integrity: sha512-XOMO2Hupl0wdd172Y06h6kLpBz6Dv+J4okPLl4LPtzbr8f66WbIoy4ev98EBuZ6ZK4h5ydTN6XneT4QVpD7cdA==}
+
+  '@gitlab/glfm@0.1.9':
+    resolution: {integrity: sha512-j/L9bknaLo95NgGebkveMR2tMw+ViGlsL5EPXzBU6s8pftNN6RxABxmqss+ukbFg8cDo3lRElfEKp89bx+Zmzg==}
 
   '@googleapis/chat@44.6.0':
     resolution: {integrity: sha512-Bnqzev/bSTXSbE0/N2WS4Stnleo8j9bJJ1LkCBk1fXQnehcArVMv7q543rzPYU6MJql4D34On6diNGAuYtI9xQ==}
@@ -10224,6 +10233,9 @@ packages:
     resolution: {integrity: sha512-kVCxPF3vQM/N0B1PmoqVUqgHP+EeVjmZSQn+1oCRPxd2P21P2F19lIgbR3HBosbB1PUhOAoctJnfEn2GbN2eZA==}
     engines: {node: '>=18'}
 
+  gfm-wasm@1.0.1:
+    resolution: {integrity: sha512-IIKeTjUwlfkXaV/pd1ZnAsPDcPWb+BO8WwbV4YhnD0VtObcvQ9fqpaaGECWtdUr5eNED9Pu9zFJR68/N0JFt2Q==}
+
   giget@3.3.0:
     resolution: {integrity: sha512-gzi2D96p+AMfDcmJHGDj3KJ9NRiwvlFAU5yfa3ROwWZmFUjX4P43x3BcyRaOMMLto1vUo7C+86+MFhYTl6Ryiw==}
     hasBin: true
@@ -15599,6 +15611,8 @@ snapshots:
   '@formatjs/intl-localematcher@0.6.2':
     dependencies:
       tslib: 2.8.1
+
+  '@gitlab/glfm@0.1.9': {}
 
   '@googleapis/chat@44.6.0':
     dependencies:
@@ -23967,6 +23981,8 @@ snapshots:
     dependencies:
       '@sec-ant/readable-stream': 0.4.1
       is-stream: 4.0.1
+
+  gfm-wasm@1.0.1: {}
 
   giget@3.3.0: {}
 

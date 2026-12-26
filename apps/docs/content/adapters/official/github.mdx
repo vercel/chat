@@ -325,6 +325,10 @@ Use `fetchMessage(thread.id, thread.id)` to read the opening message. `fetchMess
 
 To read a single comment with `fetchMessage(threadId, messageId)`, pass the GitHub comment ID as a string. For a review reply, use the root comment ID in the thread ID and the reply ID as `messageId`. The method returns `null` if GitHub returns 404, the ID is invalid, or the comment belongs to another thread.
 
+## Card links and images
+
+Pass URLs directly to card links, link buttons, and images. The adapter escapes Markdown delimiters in those URLs, so a path such as `/reports/2026)final` stays inside the link. You don't need to add a backslash before the closing parenthesis.
+
 ## Feature support
 
 <FeatureSupport />
