@@ -1,5 +1,22 @@
 # create-chat-sdk
 
+## 0.9.0
+
+### Minor Changes
+
+- ab7bc00: Create a webhook-only Chat SDK bot with Nuxt by choosing **Nuxt** at the framework prompt or passing `--framework nuxt`. Next.js remains the default.
+- 77a5207: Pass `--ai` to create a streaming agent with AI SDK, or `--ai tanstack` to use TanStack AI. Both starters include thread history, cancellation, and a sample tool. Omit the flag to keep the echo bot.
+- 2b6b6f4: Choose **TanStack Start** at the framework prompt or pass `--framework tanstack-start` to create a webhook-only bot with React, Vite, and Nitro. Next.js remains the default.
+
+### Patch Changes
+
+- 5ce4466: Use `bot.getWebhook(platform)` to look up a webhook handler from a route parameter. It returns `undefined` for unregistered keys. New Next.js, Nuxt, and TanStack Start projects use this lookup in their webhook routes.
+  
+  Use `await attachmentToFile(attachment)` to send an incoming attachment through `files`. It uses the available bytes or calls `fetchData()` without fetching the URL directly.
+- e16ccfc: Add Atlassian's vendor-official Jira adapter (`@atlassian/jira-chat-sdk-adapter`) to the catalog and `create-chat-sdk`.
+- 1433a73: Add the vendor-official Postilon adapter `@postilon/chat-sdk-adapter` to the catalog and `create-chat-sdk`.
+- c490961: Add Rizamo as a vendor-official adapter (`@rizamo/chat-sdk-adapter`) to the catalog, docs listing, and CLI scaffold spec.
+
 ## 0.8.0
 
 ### Minor Changes

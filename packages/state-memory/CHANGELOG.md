@@ -1,5 +1,26 @@
 # @chat-adapter/state-memory
 
+## 4.50.0
+
+### Patch Changes
+
+- 448f47f: Clear cached values and lists on disconnect, and prevent a pending connection from reopening the adapter. Return a shallow copy from `getList()` and reject lock extensions at the exact expiration time.
+- Updated dependencies [e93c0c1]
+- Updated dependencies [5ce4466]
+- Updated dependencies [7b28479]
+- Updated dependencies [ee7989b]
+- Updated dependencies [5572557]
+- Updated dependencies [b18d69d]
+- Updated dependencies [6149eaa]
+- Updated dependencies [76d2cc3]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [5aeae9b]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+
 ## 4.49.0
 
 ### Minor Changes

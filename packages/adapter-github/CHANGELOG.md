@@ -1,5 +1,48 @@
 # @chat-adapter/github
 
+## 4.50.0
+
+### Minor Changes
+
+- bd5a036: Fetch individual GitHub issue, pull request, and review comments with `fetchMessage(threadId, messageId)`. The GitHub adapter now accepts Unicode emoji when adding and removing reactions. `fetchThread` returns a `github:owner/repo` channel ID that you can pass directly to `fetchChannelInfo`.
+- ee7989b: Subscribe your GitHub webhook to **Issues** to receive newly opened issues as messages in the same thread as their comments. The opening message includes the original issue in `message.raw.issue`. Use the thread ID to fetch or react to the opening message.
+
+### Patch Changes
+
+- fb88ca2: Fix `onNewMention` firing when a GitHub issue or pull request comment mentions the bot only in inline code, code blocks, block quotes, or raw HTML. Mentions in the rest of the comment still count.
+- ce60a8b: Fix `getUser` in multi-tenant GitHub App webhooks and `fetchSubject` after a webhook has saved the repository's installation ID. `removeReaction` now checks all pages for the bot's reaction on issue comments and pull request review comments.
+- 89f229e: Keep the full URL in card links, link buttons, and images. GitHub no longer cuts off links at an unmatched closing parenthesis. GitLab now encodes Unicode whitespace as UTF-8. Both adapters preserve trailing backslashes and literal character references such as `&copy;` in URLs.
+- ea3d488: Filter individual message handlers with a synchronous or asynchronous predicate. Use `decide` from `chat/ai` to ask a yes/no question or choose `decide.shouldRespond()`, `decide.shouldSubscribe()`, or `decide.shouldUnsubscribe()`. The presets use Gemini Decision 2 by default and leave replies and subscription changes to your handler.
+  
+  Decision filters share a bounded history read within a turn. Set `history: false` for the current message only, or supply a callback to choose the earlier messages. Gmail defaults to the current message only. GitHub, Notion, Slack, and Teams support bounded thread reads with `singleNativePage`, and Teams recognizes the bot's own messages and mentions in Graph history even when the app ID differs in case or carries a `28:` prefix.
+- 0833bde: Fix how cards and incoming links render across adapters:
+  
+  - On GitHub, GitLab, and Linear, a `Divider` in a card `Section` no longer turns the text before it into a heading, and text after a `Table` or `Chart` no longer becomes a table row.
+  - Card tables sent as Markdown to GitHub, GitLab, Linear, and Discord include the column alignment set with `align`.
+  - Slack fallback text converts emoji placeholders in tables and charts.
+  - Links parsed from X and Twitch messages leave out trailing sentence punctuation, so `https://example.com.` links to `https://example.com`.
+- Updated dependencies [e93c0c1]
+- Updated dependencies [5ce4466]
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [5572557]
+- Updated dependencies [b18d69d]
+- Updated dependencies [6149eaa]
+- Updated dependencies [76d2cc3]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [5aeae9b]
+- Updated dependencies [762fe53]
+- Updated dependencies [0833bde]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes

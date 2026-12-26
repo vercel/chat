@@ -1,5 +1,38 @@
 # @chat-adapter/whatsapp
 
+## 4.50.0
+
+### Patch Changes
+
+- 3124d0c: Fix WhatsApp cards that silently dropped tables, charts, and inline links. Tables and charts now render as ASCII tables in code blocks, and inline links render as `Label: url`. When a card with reply buttons exceeds WhatsApp's 1024-character body limit, tables and charts lose rows before other text is truncated. The adapter catalog now lists partial table support for WhatsApp.
+- b672b6e: Preserve incoming video captions in `message.text`. For button replies, list selections, and template quick replies, `event.messageId` now identifies the original WhatsApp message when the webhook includes `context.id`.
+- f47a289: Keep literal `*` and `~` characters in `message.formatted` for incoming WhatsApp messages. Text such as `5 * 3 and 4 * 2` and `width*height and cost*count` now stays as typed, and so do links and inline code that contain either character. The adapter converts `*bold*` and `~strike~` only when the markers touch the text they wrap and no letter or digit touches them from outside.
+- e68b6eb: Fix Markdown links and multi-paragraph block quotes in WhatsApp messages. `[Open draft](https://example.com/?a=1&b=2)` is now sent as `Open draft: https://example.com/?a=1&b=2` instead of raw Markdown with a backslash in the URL, and bare URLs, `www.` addresses, and email addresses are sent as written. The blank line between quoted paragraphs no longer shows a stray `>`.
+- b8bfb22: Report a removed WhatsApp reaction to `onReaction` with `added: false` and an empty `rawEmoji`. Meta omits `emoji` from the webhook when a user removes a reaction, and the adapter treated the missing field as an added reaction. The `reaction.emoji` field on raw WhatsApp messages is now typed as optional.
+  
+  Normalize the emoji on WhatsApp reactions so handlers filtered by name run. Previously, `onReaction(["thumbs_up"], handler)` never matched a 👍 because `event.emoji.name` held the Unicode character. Filters that use the Unicode character still match. To compare against that character in a handler, use `event.rawEmoji`.
+- Updated dependencies [e93c0c1]
+- Updated dependencies [5ce4466]
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [5572557]
+- Updated dependencies [b18d69d]
+- Updated dependencies [6149eaa]
+- Updated dependencies [76d2cc3]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [705931c]
+- Updated dependencies [5aeae9b]
+- Updated dependencies [762fe53]
+- Updated dependencies [0833bde]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes
