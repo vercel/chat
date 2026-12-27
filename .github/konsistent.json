@@ -107,6 +107,7 @@
     "gitlab": "GitLab",
     "ioredis": "IoRedis",
     "pg": "Postgres",
+    "tiktok": "TikTok",
     "whatsapp": "WhatsApp"
   }
 }

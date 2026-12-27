@@ -10,6 +10,7 @@ import {
   SiRedis,
   SiResend,
   SiSignal,
+  SiTiktok,
   SiWebex,
   SiZoom,
 } from "@icons-pack/react-simple-icons";
@@ -61,6 +62,7 @@ const icons: Record<string, ComponentType<{ className: string }>> = {
   whatsapp,
   x,
   xchat,
+  tiktok: SiTiktok,
   redis: SiRedis,
   ioredis: SiRedis,
   postgres: SiPostgresql,

@@ -1,3 +1,4 @@
+import { SiTiktok } from "@icons-pack/react-simple-icons";
 import { VerifiedIcon } from "lucide-react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +58,7 @@ const iconMap: Record<
   twilio,
   messenger,
   notion,
+  tiktok: SiTiktok,
   twitch,
   x,
   xchat,

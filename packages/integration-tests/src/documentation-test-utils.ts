@@ -172,6 +172,9 @@ export function createTempProject(codeBlocks: string[]): string {
         "@chat-adapter/linear": [
           join(import.meta.dirname, "../../adapter-linear/src/index.ts"),
         ],
+        "@chat-adapter/tiktok": [
+          join(import.meta.dirname, "../../adapter-tiktok/src/index.ts"),
+        ],
         "@chat-adapter/instagram": [
           join(import.meta.dirname, "../../adapter-instagram/src/index.ts"),
         ],

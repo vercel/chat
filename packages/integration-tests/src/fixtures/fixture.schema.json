@@ -267,7 +267,7 @@
             "subscribedThreadId": {
               "type": "string",
               "pattern": "\\S",
-              "description": "Subscribe to this exact thread before delivering the Slack event.",
+              "description": "Subscribe to this exact thread before delivering the event.",
               "examples": ["slack:C123:1234567890.123456"]
             }
           }
@@ -307,7 +307,12 @@
       "properties": {
         "name": {
           "enum": ["onNewMessage", "onNewMention", "onSubscribedMessage"],
-          "description": "Slack message route. The harness registers all three, including a catch-all message handler."
+          "description": "SDK message route. The harness registers all three, including a catch-all message handler."
+        },
+        "channelId": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "SDK channel that contains the thread."
         },
         "threadId": {
           "type": "string",

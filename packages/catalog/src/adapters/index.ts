@@ -33,6 +33,7 @@ import { redis } from "./official/redis";
 import { slack } from "./official/slack";
 import { teams } from "./official/teams";
 import { telegram } from "./official/telegram";
+import { tiktok } from "./official/tiktok";
 import { twilio } from "./official/twilio";
 import { twitch } from "./official/twitch";
 import { web } from "./official/web";
@@ -82,6 +83,7 @@ export const ADAPTERS = {
   xchat,
   messenger,
   instagram,
+  tiktok,
   twitch,
   web,
   redis,

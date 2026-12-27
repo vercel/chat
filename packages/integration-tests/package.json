@@ -46,6 +46,7 @@
     "@chat-adapter/state-memory": "workspace:*",
     "@chat-adapter/teams": "workspace:*",
     "@chat-adapter/telegram": "workspace:*",
+    "@chat-adapter/tiktok": "workspace:*",
     "@chat-adapter/whatsapp": "workspace:*",
     "chat": "workspace:*",
     "discord-api-types": "^0.38.55"

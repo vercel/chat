@@ -18,6 +18,7 @@ export default defineConfig({
       "packages/adapter-slack",
       "packages/adapter-teams",
       "packages/adapter-telegram",
+      "packages/adapter-tiktok",
       "packages/adapter-twilio",
       "packages/adapter-twitch",
       "packages/adapter-web",
