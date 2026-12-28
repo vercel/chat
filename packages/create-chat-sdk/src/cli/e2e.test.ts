@@ -166,6 +166,24 @@ describe.each([
   }
 });
 
+it("scaffolds concurrent Samva deliveries before the webhook secret exists", async () => {
+  await runCli("mailbox", ["samva", "memory"]);
+  const { config } = loadBot(
+    readProjectFile("mailbox", "src/lib/bot.ts"),
+    getAdapter("samva"),
+    getAdapter("memory"),
+    {
+      "@samva/chat-adapter": {
+        createSamvaAdapter: (options: unknown) => options,
+      },
+    }
+  );
+  expect(config).toMatchObject({
+    adapters: { samva: { webhookSecret: expect.any(Function) } },
+    concurrency: "concurrent",
+  });
+});
+
 describe("CLI Vercel Connect mode", () => {
   it.each([
     ["nuxt", "server/lib/bot.ts", ".env"],

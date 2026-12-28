@@ -152,6 +152,11 @@ export function generateBotTs(config: ProjectConfig): string {
     imports.push('import { getUser } from "./auth-stub";');
   }
 
+  const concurrency = config.platformAdapters.some(
+    (adapter) => getCliScaffoldSpec(adapter.slug).requiresConcurrentDelivery
+  )
+    ? `${INDENT}concurrency: "concurrent",\n`
+    : "";
   const stateSpec = getCliScaffoldSpec(config.stateAdapter.slug);
   const stateCall = renderFactoryCall(
     config.stateAdapter,
@@ -171,5 +176,5 @@ export function generateBotTs(config: ProjectConfig): string {
     handlers.push("", 'useNitroHooks().hook("close", () => bot.shutdown());');
   }
 
-  return `${imports.join("\n")}\n\n${preamble}export const bot = new Chat({\n${INDENT}userName: process.env.BOT_USERNAME ?? ${quote(config.name)},\n${INDENT}adapters: ${adaptersBlock},\n${INDENT}state: ${stateCall},\n});\n\n${handlers.join("\n")}\n`;
+  return `${imports.join("\n")}\n\n${preamble}export const bot = new Chat({\n${INDENT}userName: process.env.BOT_USERNAME ?? ${quote(config.name)},\n${concurrency}${INDENT}adapters: ${adaptersBlock},\n${INDENT}state: ${stateCall},\n});\n\n${handlers.join("\n")}\n`;
 }

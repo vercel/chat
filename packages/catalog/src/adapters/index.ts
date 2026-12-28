@@ -55,6 +55,7 @@ import { photon } from "./vendor-official/photon";
 import { postilon } from "./vendor-official/postilon";
 import { resend } from "./vendor-official/resend";
 import { rizamo } from "./vendor-official/rizamo";
+import { samva } from "./vendor-official/samva";
 import { sendblue } from "./vendor-official/sendblue";
 import { velt } from "./vendor-official/velt";
 import { wati } from "./vendor-official/wati";
@@ -109,6 +110,7 @@ export const ADAPTERS = {
   rizamo,
   postilon,
   jira,
+  samva,
 } as const satisfies Record<string, CatalogAdapter>;
 
 /**
