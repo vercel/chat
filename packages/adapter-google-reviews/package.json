@@ -1,0 +1,63 @@
+{
+  "name": "@chat-adapter/google-reviews",
+  "version": "4.49.0",
+  "description": "Google Business Profile reviews and owner replies for Chat SDK",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "test": "vitest run --coverage",
+    "typecheck": "tsc --noEmit",
+    "clean": "rm -rf dist"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vercel/chat.git",
+    "directory": "packages/adapter-google-reviews"
+  },
+  "homepage": "https://chat-sdk.dev/adapters/official/google-reviews",
+  "bugs": {
+    "url": "https://github.com/vercel/chat/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "chat",
+    "chat-sdk",
+    "google",
+    "reviews",
+    "pubsub",
+    "vercel"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@chat-adapter/shared": "workspace:*",
+    "chat": "workspace:*",
+    "jose": "^6.2.3",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@chat-adapter/state-memory": "workspace:*",
+    "@chat-adapter/tests": "workspace:*",
+    "@types/node": "^25.9.2",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.0.3"
+  }
+}

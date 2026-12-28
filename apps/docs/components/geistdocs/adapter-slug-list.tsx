@@ -43,7 +43,7 @@ export const AdapterSlugList = () => {
   return (
     <details className="rounded-sm border bg-background p-3">
       <summary className="cursor-pointer font-medium text-sm">
-        View available adapter slugs
+        View all adapter catalog slugs
       </summary>
       <div className="mt-4 grid gap-4 md:grid-cols-3">
         {groups.map((group) => (

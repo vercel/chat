@@ -1,0 +1,198 @@
+---
+title: Google Reviews
+description: Respond to new and updated reviews on Google Business Profile.
+packageName: "@chat-adapter/google-reviews"
+slug: google-reviews
+type: platform
+logo: google-reviews
+tagline: Receive new and updated Google Business Profile reviews and manage public owner replies.
+---
+
+## Install
+
+<PackageInstall package="@chat-adapter/google-reviews @chat-adapter/state-memory" />
+
+## Quick start
+
+<Callout type="info">
+The adapter auto-detects credentials from `GOOGLE_REVIEWS_ACCESS_TOKEN` or `GOOGLE_REVIEWS_CLIENT_ID`, `GOOGLE_REVIEWS_CLIENT_SECRET`, and `GOOGLE_REVIEWS_REFRESH_TOKEN`.
+
+For the required account and Pub/Sub settings, see [Environment variables](#environment-variables).
+</Callout>
+
+```typescript title="lib/bot.ts" lineNumbers
+import { Chat } from "chat";
+import { createGoogleReviewsAdapter } from "@chat-adapter/google-reviews";
+import { createMemoryState } from "@chat-adapter/state-memory";
+
+export const bot = new Chat({
+  userName: "my-bot",
+  adapters: {
+    "google-reviews": createGoogleReviewsAdapter(),
+  },
+  state: createMemoryState(),
+});
+
+bot.onNewMessage(async (thread) => {
+  console.info("New review", thread.id);
+});
+
+bot.onMessageUpdated(async (thread) => {
+  console.info("Updated review", thread.id);
+});
+```
+
+The memory state adapter keeps subscriptions and locks in process memory, which suits local development. Use [Redis](/adapters/official/redis) or [PostgreSQL](/adapters/official/postgres) in production.
+
+Then create the webhook route:
+
+```typescript title="app/api/webhooks/google-reviews/route.ts" lineNumbers
+import { bot } from "@/lib/bot";
+
+export async function POST(request: Request): Promise<Response> {
+  return bot.webhooks["google-reviews"](request);
+}
+```
+
+## Platform setup
+
+Use Node.js 20 or later with `chat` installed.
+
+1. Request [Business Profile API access](https://developers.google.com/my-business/content/prereqs). Enable the Google My Business API, My Business Notifications API, and Cloud Pub/Sub API. Use a verified location and an account authorized to manage it.
+2. [Authorize the manager with OAuth](https://developers.google.com/identity/protocols/oauth2/web-server) and request `https://www.googleapis.com/auth/business.manage`. The adapter doesn't run the consent flow.
+3. [Create a Pub/Sub topic](https://developers.google.com/my-business/content/notification-setup) in the same Cloud project as the OAuth client. Grant Pub/Sub Publisher on that topic to `mybusiness-api-pubsub@system.gserviceaccount.com`. Restrict who else can publish.
+4. Create a [wrapped push subscription](https://docs.cloud.google.com/pubsub/docs/push) targeting your endpoint. Enable [push authentication](https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions) with a dedicated service account. Set a unique audience, such as the full HTTPS webhook URL. The push identity is separate from the publisher and OAuth user.
+5. Set the [environment variables](#environment-variables) and deploy the endpoint. Set the subscription's acknowledgment deadline long enough for the review lookup and handler to finish.
+6. Read the account's current [notification settings](https://developers.google.com/my-business/content/notification-setup) before [updating them](https://developers.google.com/my-business/reference/notifications/rest/v1/accounts/updateNotificationSetting). Each account has one topic. Preserve existing notification types and subscribers when enabling `NEW_REVIEW` and `UPDATED_REVIEW`.
+
+When a customer adds a review, look for `New review` and its thread ID in your logs. An edit triggers `Updated review` with the same thread ID. The webhook fetches the current review, so you may see only the latest version if several edits arrive together.
+
+## Authentication
+
+Use one of the following OAuth options to access reviews. Pub/Sub authenticates incoming requests separately.
+
+### Access token
+
+Pass `accessToken` as a string or a function that returns a current token. If you supply a string, replace it when it expires.
+
+### Refresh token
+
+Supply `clientId`, `clientSecret`, and `refreshToken` to let the adapter refresh access tokens. Request offline access when you authorize the manager.
+
+## Configuration
+
+Configure one Business Profile account per `createGoogleReviewsAdapter()` instance.
+
+<TypeTable
+  type={{
+    accountId: {
+      type: "string",
+      description: "Numeric Business Profile account ID without the accounts/ prefix.",
+    },
+    subscription: {
+      type: "string",
+      description: "Full Pub/Sub subscription name, such as projects/my-project/subscriptions/reviews.",
+    },
+    pubsubAudience: {
+      type: "string",
+      description: "Expected audience of the signed Pub/Sub push token.",
+    },
+    pubsubServiceAccountEmail: {
+      type: "string",
+      description: "Email of the service account that authenticates pushes, not the topic publisher.",
+    },
+    accessToken: {
+      type: "string | (() => string | Promise<string>)",
+      description: "OAuth access token or a function that provides one for each request.",
+    },
+    clientId: {
+      type: "string",
+      description: "OAuth client ID for token refresh.",
+    },
+    clientSecret: {
+      type: "string",
+      description: "OAuth client secret for token refresh.",
+    },
+    refreshToken: {
+      type: "string",
+      description: "Refresh token for the authorized Business Profile manager.",
+    },
+    userName: {
+      type: "string",
+      default: '"Owner"',
+      description: "Display name for owner replies in the SDK. This doesn't change the public business name.",
+    },
+    fetch: {
+      type: "typeof globalThis.fetch",
+      description: "Custom fetch implementation for OAuth and review requests.",
+    },
+    logger: {
+      type: "Logger",
+      description: "Logger for delivery errors.",
+    },
+  }}
+/>
+
+Supply `accountId`, `subscription`, `pubsubAudience`, and `pubsubServiceAccountEmail` along with one of the [authentication options](#authentication).
+
+### Environment variables
+
+The adapter reads environment variables for options you omit from `createGoogleReviewsAdapter()`. If you pass any refresh credential in code, the adapter ignores `GOOGLE_REVIEWS_ACCESS_TOKEN`.
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `GOOGLE_REVIEWS_ACCOUNT_ID` | Yes | Numeric Business Profile account ID. |
+| `GOOGLE_REVIEWS_SUBSCRIPTION` | Yes | Full Pub/Sub subscription name. |
+| `GOOGLE_REVIEWS_PUBSUB_AUDIENCE` | Yes | Audience configured on the push subscription. |
+| `GOOGLE_REVIEWS_PUBSUB_SERVICE_ACCOUNT_EMAIL` | Yes | Push service account email. |
+| `GOOGLE_REVIEWS_ACCESS_TOKEN` | With an access token | Manager's OAuth access token. |
+| `GOOGLE_REVIEWS_CLIENT_ID` | With a refresh token | OAuth client ID. |
+| `GOOGLE_REVIEWS_CLIENT_SECRET` | With a refresh token | OAuth client secret. |
+| `GOOGLE_REVIEWS_REFRESH_TOKEN` | With a refresh token | Manager's refresh token. |
+
+## Webhooks
+
+Forward the original request, including the `Authorization` header. The adapter verifies the push token, subscription, and account before fetching the review from Google's v4 API. It routes `NEW_REVIEW` to `onNewMessage` and `UPDATED_REVIEW` to `onMessageUpdated`.
+
+The webhook waits for handlers to finish even if the bot uses a queue. It returns `204` after processing, for unrelated notifications, or when the review no longer exists. If a lookup or handler fails, it returns `503` so Pub/Sub can retry.
+
+The adapter stores delivery receipts for seven days unless you pass `deduplicate: false` to the webhook. Keep handlers idempotent because a process can stop between a write and the receipt. Set up a dead-letter topic to inspect repeated failures.
+
+## Message history
+
+`thread.allMessages` reads the review and any owner reply from Google. A rating without a comment appears as text such as `5/5 stars`. Reviewer IDs identify a review, not a person across reviews.
+
+## Public replies
+
+<Callout type="warn">
+Posting [creates or replaces the public owner reply](https://developers.google.com/my-business/reference/rest/v4/accounts.locations.reviews/updateReply). Get the business owner's [prior specific and express consent](https://developers.google.com/my-business/content/policies) before triggering replies. Follow Google's restrictions on storing review content.
+</Callout>
+
+Call this function after the owner approves the text:
+
+```typescript
+import type { Thread } from "chat";
+
+export async function publishApprovedReply(thread: Thread, text: string) {
+  return await thread.post(text);
+}
+```
+
+You can also pass the customer review message to `thread.reply(message, text)`. Both methods return a sent message. Call `sent.edit(text)` or `sent.delete()` to change or remove the owner reply.
+
+Google [moderates replies](https://developers.google.com/my-business/content/review-data). A successful write means Google received the reply, not that it's already visible. A single review lookup doesn't return moderation status. Use Google's list or batch lookup to check it.
+
+## Thread IDs
+
+Each location is a channel, and each review is a thread. Thread IDs use the format `google-reviews:ACCOUNT_ID:LOCATION_ID:REVIEW_ID`. For example, `google-reviews:123:456:abc` identifies review `abc` at location `456` in account `123`.
+
+Use `bot.getAdapter("google-reviews").decodeThreadId(thread.id)` to get `accountId`, `locationId`, and `reviewId`.
+
+## Limitations
+
+- Each review supports one public owner reply. You can't edit the customer review, reply to the owner's reply, or send private messages.
+- Google [limits replies to 4,096 UTF-8 bytes](https://developers.google.com/my-business/reference/rest/v4/accounts.locations.reviews). The adapter converts Markdown to plain text and buffers streams before publishing. It rejects cards and attachments.
+
+## Feature support
+
+<FeatureSupport />

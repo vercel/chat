@@ -269,6 +269,8 @@ Color output follows the [NO_COLOR standard](https://no-color.org/). Set `NO_COL
 
 The prompt lists official adapters by default. Use `--vendor` to list vendor-official adapters instead. With `--adapter`, you can specify either group directly. The CLI excludes adapters that require a long-running process, such as Matrix and Lark. Add those to an existing app manually.
 
+The CLI also excludes Google Reviews because the starter bot doesn't ask for approval before posting public replies. Follow the [Google Reviews setup guide](/adapters/official/google-reviews) to receive reviews without replying automatically.
+
 <AdapterSlugList />
 
 ### Automation and defaults

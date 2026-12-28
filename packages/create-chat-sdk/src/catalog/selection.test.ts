@@ -24,9 +24,16 @@ describe("resolveAdapterValue", () => {
     expect(resolveAdapterValue("slack")).toBe("slack");
   });
 
-  it("throws on unknown values", () => {
-    expect(() => resolveAdapterValue("not-real")).toThrow(
-      "Unknown adapter value: not-real"
+  it("suggests only supported adapters for unknown values", () => {
+    const resolveUnknown = () => resolveAdapterValue("not-real");
+    expect(resolveUnknown).toThrow("Unknown adapter value: not-real");
+    expect(resolveUnknown).toThrow("slack");
+    expect(resolveUnknown).not.toThrow("google-reviews");
+  });
+
+  it("rejects Google Reviews even alongside a supported adapter", () => {
+    expect(() => resolveAdapterSelection(["slack", "google-reviews"])).toThrow(
+      "approval before posting public review replies"
     );
   });
 

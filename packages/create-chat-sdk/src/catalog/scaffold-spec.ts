@@ -153,6 +153,9 @@ export const CLI_SCAFFOLD_SPEC = {
   gitlab: {
     invocation: { kind: "zero-arg" },
   },
+  "google-reviews": {
+    invocation: { kind: "zero-arg" },
+  },
   hibira: {
     invocation: { kind: "zero-arg" },
   },

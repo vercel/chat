@@ -2,6 +2,7 @@ import type { AdapterListing } from "@chat-adapter/catalog";
 import {
   SiChatwoot,
   SiCloudflare,
+  SiGoogle,
   SiLine,
   SiMatrix,
   SiMattermost,
@@ -47,6 +48,7 @@ const icons: Record<string, ComponentType<{ className: string }>> = {
   github,
   gitlab,
   gmail,
+  "google-reviews": SiGoogle,
   instagram,
   linear,
   memory,

@@ -22,6 +22,7 @@ import { gchat } from "./official/gchat";
 import { github } from "./official/github";
 import { gitlab } from "./official/gitlab";
 import { gmail } from "./official/gmail";
+import { googleReviews } from "./official/google-reviews";
 import { instagram } from "./official/instagram";
 import { ioredis } from "./official/ioredis";
 import { linear } from "./official/linear";
@@ -71,6 +72,7 @@ export const ADAPTERS = {
   teams,
   gchat,
   gmail,
+  "google-reviews": googleReviews,
   discord,
   github,
   gitlab,

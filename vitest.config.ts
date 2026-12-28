@@ -10,6 +10,7 @@ export default defineConfig({
       "packages/adapter-github",
       "packages/adapter-gitlab",
       "packages/adapter-gmail",
+      "packages/adapter-google-reviews",
       "packages/adapter-instagram",
       "packages/adapter-linear",
       "packages/adapter-messenger",

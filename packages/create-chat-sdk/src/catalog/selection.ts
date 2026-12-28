@@ -7,11 +7,15 @@ import {
 } from "@chat-adapter/catalog";
 import { AdapterSelectionError } from "../errors.js";
 import type { AdapterSelection } from "../types.js";
-import { cliIncompatibilityReason } from "./compatibility.js";
+import {
+  cliIncompatibilityReason,
+  isCliCompatibleAdapter,
+} from "./compatibility.js";
 
 const DEFAULT_STATE_SLUG = "memory" satisfies AdapterSlug;
 
-const adapterValues = (): string => ADAPTER_NAMES.join(", ");
+const adapterValues = (): string =>
+  ADAPTER_NAMES.filter(isCliCompatibleAdapter).join(", ");
 
 const getKnownAdapter = (slug: AdapterSlug): CatalogAdapter => ADAPTERS[slug];
 

@@ -3,9 +3,12 @@ import { describe, expect, it } from "vitest";
 import { listCliPlatformAdapters, listCliStateAdapters } from "./display.js";
 
 describe("listCliPlatformAdapters", () => {
-  it("keeps official adapters in catalog order", () => {
+  it("keeps supported official adapters in catalog order", () => {
     expect(listCliPlatformAdapters("official")).toEqual(
-      listPlatformAdapters().filter((adapter) => adapter.group === "official")
+      listPlatformAdapters().filter(
+        (adapter) =>
+          adapter.group === "official" && adapter.slug !== "google-reviews"
+      )
     );
   });
 

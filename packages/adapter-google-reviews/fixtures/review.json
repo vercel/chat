@@ -1,0 +1,9 @@
+{
+  "name": "accounts/123/locations/456/reviews/abc",
+  "reviewId": "abc",
+  "reviewer": { "displayName": "Sample guest" },
+  "starRating": "FIVE",
+  "comment": "Thanks, @owner!",
+  "createTime": "2026-01-01T11:00:00Z",
+  "updateTime": "2026-01-01T11:00:00Z"
+}

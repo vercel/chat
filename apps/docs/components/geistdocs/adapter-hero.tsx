@@ -1,3 +1,4 @@
+import { SiGoogle } from "@icons-pack/react-simple-icons";
 import { ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,6 +37,7 @@ const ICON_MAP: Record<
   github,
   gitlab,
   gmail,
+  "google-reviews": SiGoogle,
   instagram,
   web,
   linear,

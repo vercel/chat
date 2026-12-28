@@ -585,6 +585,14 @@ describe("getSecretEnvVars", () => {
     );
   });
 
+  test("masks Google Reviews tokens and the client secret in both OAuth modes", () => {
+    expect(getSecretEnvVars("google-reviews").map(({ key }) => key)).toEqual([
+      "GOOGLE_REVIEWS_ACCESS_TOKEN",
+      "GOOGLE_REVIEWS_CLIENT_SECRET",
+      "GOOGLE_REVIEWS_REFRESH_TOKEN",
+    ]);
+  });
+
   test("returns an empty array when the adapter has no secrets", () => {
     expect(getSecretEnvVars("memory")).toEqual([]);
   });

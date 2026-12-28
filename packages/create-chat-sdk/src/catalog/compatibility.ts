@@ -9,6 +9,8 @@ import type { AdapterSlug } from "@chat-adapter/catalog";
  */
 const CLI_INCOMPATIBLE_ADAPTERS = {
   "cloudflare-agents": "it requires a Cloudflare Worker with Durable Objects",
+  "google-reviews":
+    "the starter bot does not ask for approval before posting public review replies",
   lark: "it requires a long-running WebSocket connection",
   matrix: "it requires a long-running sync process",
 } as const satisfies Partial<Record<AdapterSlug, string>>;

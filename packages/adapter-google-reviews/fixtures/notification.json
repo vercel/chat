@@ -1,0 +1,5 @@
+{
+  "type": "NEW_REVIEW",
+  "location": "accounts/123/locations/456",
+  "review": "accounts/123/locations/456/reviews/abc"
+}
