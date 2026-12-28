@@ -11,6 +11,11 @@
       "entry": ["fixtures/workflow-serialization.ts"]
     },
     "packages/integration-tests": {
+      "ignoreDependencies": [
+        "@astrojs/node",
+        "@astrojs/vercel",
+        "@vercel/functions"
+      ],
       "entry": [
         "src/exact-optional-adapters.ts",
         "src/exact-optional-config.ts",

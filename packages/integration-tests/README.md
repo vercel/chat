@@ -51,6 +51,7 @@ pnpm --filter @chat-adapter/integration-tests test:watch
 Run `pnpm test:e2e` from the repository root after `pnpm install`. With Docker running, the command starts Redis 7 and PostgreSQL 16 on random loopback ports and removes the containers on exit. No Slack account is required.
 
 - [Distributed delivery](./src/e2e/distributed.test.ts) sends signed Slack events to two Chat instances with independent clients. It checks duplicate deliveries, batching under contention, cancellation, and subscription and thread state after a restart. The cases run against Redis, ioredis, and PostgreSQL.
+- [Astro webhooks](./src/e2e/astro.test.ts) scaffolds a bot with `create-chat-sdk` and sends form-encoded Slack commands and button clicks through the Astro development server. It checks that the Slack adapter verifies signatures and Astro rejects cross-origin forms.
 - [Next.js webhooks](./src/e2e/next.test.ts) builds and starts a production app with in-memory state. It sends HTTP requests to the route, holds the first reply until the response arrives, and checks both replies in the Slack emulator.
 
 The `e2e` CI job runs the same command in parallel with `state-adapters` and starts its own Docker containers. To reuse local test servers, set **both** test URLs. Only use disposable databases: the tests create PostgreSQL tables and write test data under unique prefixes. They don't reset existing databases.
