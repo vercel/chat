@@ -21,6 +21,7 @@ packages/create-chat-sdk/
 │   │   ├── astro.ts
 │   │   ├── bot.ts
 │   │   ├── env-example.ts
+│   │   ├── express.ts
 │   │   ├── next-config.ts
 │   │   ├── nuxt.ts
 │   │   ├── package-json.ts
@@ -46,6 +47,10 @@ packages/create-chat-sdk/
 ├── _frameworks/
 │   ├── astro/
 │   │   └── src/pages/api/webhooks/[platform].ts
+│   ├── express/
+│   │   ├── src/routes/webhooks.ts
+│   │   ├── src/server.ts
+│   │   └── src/webhook.ts
 │   ├── nextjs/
 │   │   └── src/app/api/webhooks/[platform]/route.ts
 │   ├── nuxt/
@@ -83,7 +88,7 @@ index.ts ──► cli/program.ts
                 ├── generators/bot.ts
                 ├── generators/env-example.ts
                 ├── generators/package-json.ts
-                ├── frameworks.ts → framework config and optional routes
+                ├── frameworks.ts → framework config or app entry point and optional routes
                 ├── generators/readme.ts
                 └── generators/routes.ts → auth stub and cron schedule
 ```
@@ -113,11 +118,15 @@ The scaffold spec is declared with `satisfies Record<AdapterSlug, CliScaffoldSpe
 
 `frameworkOptions` in `src/types.ts` supplies both the `--framework` choices and the interactive prompt. `prompts/flow.ts` defaults to Next.js. Each framework template includes a webhook handler, a package manifest, TypeScript configuration, and a `gitignore` file that the CLI renames to `.gitignore`.
 
-`src/frameworks.ts` maps each framework to its file paths, local environment filename, and generators for the framework configuration and optional routes. All frameworks share the same logic for selecting adapters, dependencies, environment variables, and cron jobs.
+`src/frameworks.ts` maps each framework to its file paths, local environment filename, and generators for the framework configuration or app entry point and optional routes. All frameworks share the same logic for selecting adapters, dependencies, environment variables, and cron jobs.
 
 `--ai` selects a reply handler independently of the app framework. `cli/program.ts` normalizes aliases before prompting. `generators/ai.ts` pairs each starter with its imports and dependencies. The handlers live in the generated bot module, so `--force` can switch libraries or restore the echo bot without leaving an extra file.
 
 The Astro template builds a standalone Node.js server locally and selects `@astrojs/vercel` when `VERCEL=1`. Discord sets `maxDuration` on the shared Vercel function. The webhook and Gateway routes export `ALL` and check the request method because Astro falls back to `GET` for `HEAD` requests. The config loads `.env.local` into `process.env` for local development, and the standalone server loads it at startup.
+
+The Express 5 template generates `src/index.ts` instead of a framework config file. The default export is an Express app with routes for the selected adapters. `src/server.ts` starts the HTTP listener separately so importing the app doesn't open a port. With Discord, `vercel.json` sets `maxDuration` for the Express function alongside the Gateway cron schedule.
+
+`express.raw()` preserves the request body for signature verification. `src/webhook.ts` converts the Express request to a Web `Request` and streams the response back to the client. It uses `PUBLIC_URL`, then `VERCEL_PROJECT_PRODUCTION_URL` (production only), then `VERCEL_URL`, then `http://localhost:${PORT}` for the request origin.
 
 The TanStack Start template uses `@tanstack/react-start` with Vite and Nitro. It includes the required router (`src/router.ts`) and root route (`src/routes/__root.ts`) without a client UI. `src/routes/api/webhooks/$platform.ts` registers the same handler for `GET` and `POST`. The `typecheck` script generates the route tree before running TypeScript, so it works before the first build. The bot calls `shutdown()` when Nitro closes to release persistent state connections.
 

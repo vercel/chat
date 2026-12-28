@@ -8,6 +8,7 @@ export const frameworkOptions = [
   { label: "Nuxt", value: "nuxt" },
   { label: "TanStack Start", value: "tanstack-start" },
   { label: "Astro", value: "astro" },
+  { label: "Express", value: "express" },
 ] as const;
 
 export type Framework = (typeof frameworkOptions)[number]["value"];

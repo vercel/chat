@@ -83,6 +83,7 @@ function loadBot(
       { Chat, fromFullStream: (stream: AsyncIterable<string>) => stream },
     ],
     ["./auth-stub", { getUser: vi.fn() }],
+    ["./auth-stub.ts", { getUser: vi.fn() }],
   ]);
   for (const adapter of [platform, state]) {
     modules.set(adapter.importPath ?? adapter.packageName, {
@@ -114,6 +115,7 @@ describe.each([
   ["nuxt", "server/lib/bot.ts", "nuxt"],
   ["tanstack-start", "src/lib/bot.ts", "@tanstack/react-start"],
   ["astro", "src/lib/bot.ts", "astro"],
+  ["express", "src/lib/bot.ts", "express"],
 ])("%s CLI adapter matrix", (framework, botPath, dependency) => {
   for (const slug of ADAPTER_NAMES) {
     const adapter = getAdapter(slug);
@@ -144,7 +146,7 @@ describe.each([
       };
 
       expect(
-        ["next", "nuxt", "@tanstack/react-start", "astro"].filter(
+        ["next", "nuxt", "@tanstack/react-start", "astro", "express"].filter(
           (pkg) => packageJson.dependencies?.[pkg]
         )
       ).toEqual([dependency]);
@@ -190,6 +192,7 @@ describe("CLI Vercel Connect mode", () => {
     ["nuxt", "server/lib/bot.ts", ".env"],
     ["tanstack-start", "src/lib/bot.ts", ".env.local"],
     ["astro", "src/lib/bot.ts", ".env.local"],
+    ["express", "src/lib/bot.ts", ".env"],
   ])("configures Connect and the correct env file for %s", async (framework, botPath, envFile) => {
     await runCli(
       "connected",
@@ -388,10 +391,12 @@ describe("AI starters", () => {
     ["nuxt", "server/lib/bot.ts", ["--ai", "aisdk"], "ai-sdk"],
     ["tanstack-start", "src/lib/bot.ts", ["--ai=ai-sdk"], "ai-sdk"],
     ["astro", "src/lib/bot.ts", ["--ai=ai-sdk"], "ai-sdk"],
+    ["express", "src/lib/bot.ts", ["--ai"], "ai-sdk"],
     ["nextjs", "src/lib/bot.ts", ["--ai", "tanstack-ai"], "ag-ui"],
     ["nuxt", "server/lib/bot.ts", ["--ai=tanstack"], "ag-ui"],
     ["tanstack-start", "src/lib/bot.ts", ["--ai", "tanstack"], "ag-ui"],
     ["astro", "src/lib/bot.ts", ["--ai", "tanstack"], "ag-ui"],
+    ["express", "src/lib/bot.ts", ["--ai", "tanstack"], "ag-ui"],
   ] as const)("runs the %s handlers in %s with %j", async (framework, file, flags, protocol) => {
     await runCli(
       "agent",

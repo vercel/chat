@@ -60,12 +60,12 @@ export async function scaffold(
     const framework = config.framework;
     const spec = frameworks[framework];
     for (const other of Object.values(frameworks)) {
-      if (
-        other !== spec &&
-        fs.existsSync(path.join(projectDir, other.config))
-      ) {
+      // A user-owned src/index.ts alone doesn't identify an Express project.
+      const marker =
+        other === frameworks.express ? other.webhook : other.config;
+      if (other !== spec && fs.existsSync(path.join(projectDir, marker))) {
         throw new Error(
-          `Found ${other.config} in "${config.name}". Choose a new directory to switch frameworks.`
+          `Found ${marker} in "${config.name}". Choose a new directory to switch frameworks.`
         );
       }
     }

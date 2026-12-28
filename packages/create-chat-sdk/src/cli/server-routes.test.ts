@@ -1,9 +1,20 @@
+import { once } from "node:events";
 import fs from "node:fs";
+import type { Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
+import express, { type Express } from "express";
 import ts from "typescript";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { createProgram } from "./program.js";
 
 const frameworks = ["nuxt", "tanstack-start", "astro"] as const;
@@ -28,13 +39,7 @@ interface StartRoute {
   };
 }
 
-function loadRoutes(
-  tmpDir: string,
-  framework: Framework,
-  env: NodeJS.ProcessEnv = {}
-) {
-  const nuxt = framework === "nuxt";
-  const root = path.join(tmpDir, "bot", nuxt ? "server" : "src");
+function mockBot() {
   const waitUntil = vi.fn();
   const response = new Response("accepted", {
     status: 202,
@@ -45,12 +50,26 @@ function loadRoutes(
     discord: vi.fn().mockResolvedValue(response),
     web: vi.fn().mockResolvedValue(response),
   };
-  const webhookHandlers = new Map(Object.entries(webhooks));
   const bot = {
     getAdapter: vi.fn(() => ({ startGatewayListener })),
-    getWebhook: vi.fn((platform: string) => webhookHandlers.get(platform)),
     initialize: vi.fn().mockResolvedValue(undefined),
     webhooks,
+  };
+  return { bot, response, startGatewayListener, waitUntil };
+}
+
+function loadRoutes(
+  tmpDir: string,
+  framework: Framework,
+  env: NodeJS.ProcessEnv = {}
+) {
+  const nuxt = framework === "nuxt";
+  const root = path.join(tmpDir, "bot", nuxt ? "server" : "src");
+  const { bot: base, response, startGatewayListener, waitUntil } = mockBot();
+  const webhookHandlers = new Map(Object.entries(base.webhooks));
+  const bot = {
+    ...base,
+    getWebhook: vi.fn((platform: string) => webhookHandlers.get(platform)),
   };
   const hooks = new Map<string, () => void>();
   const modules = new Map<string, unknown>([
@@ -157,6 +176,31 @@ function gatewayRequest() {
   });
 }
 
+async function scaffoldRoutes(
+  tmpDir: string,
+  framework: Framework | "express"
+) {
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(tmpDir);
+  try {
+    await createProgram().parseAsync([
+      "node",
+      "create-chat-sdk",
+      "bot",
+      "--framework",
+      framework,
+      "--adapter",
+      "web",
+      "discord",
+      "memory",
+      "-yq",
+      "--skip-install",
+      "--no-git",
+    ]);
+  } finally {
+    cwd.mockRestore();
+  }
+}
+
 describe.each(frameworks)("generated %s routes", (framework) => {
   let tmpDir: string;
 
@@ -164,25 +208,7 @@ describe.each(frameworks)("generated %s routes", (framework) => {
     tmpDir = fs.mkdtempSync(
       path.join(os.tmpdir(), `create-chat-sdk-${framework}-`)
     );
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(tmpDir);
-    try {
-      await createProgram().parseAsync([
-        "node",
-        "create-chat-sdk",
-        "bot",
-        "--framework",
-        framework,
-        "--adapter",
-        "web",
-        "discord",
-        "memory",
-        "-yq",
-        "--skip-install",
-        "--no-git",
-      ]);
-    } finally {
-      cwd.mockRestore();
-    }
+    await scaffoldRoutes(tmpDir, framework);
   });
 
   afterAll(() => {
@@ -327,5 +353,170 @@ describe.each(frameworks)("generated %s routes", (framework) => {
       hooks.get("shutdown")?.();
       expect(signal.aborted).toBe(true);
     }
+  });
+});
+
+// Express bridges Node and Fetch requests, so exercise the generated app over HTTP.
+describe("generated Express routes", () => {
+  const { bot, startGatewayListener, waitUntil } = mockBot();
+  let tmpDir: string;
+  let server: Server;
+  let origin: string;
+
+  beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "create-chat-sdk-express-"));
+    await scaffoldRoutes(tmpDir, "express");
+    const src = path.join(tmpDir, "bot/src");
+    // The temporary project has no node_modules. Supply the real Express package.
+    vi.doMock("express", () => ({ default: express }));
+    vi.doMock("@vercel/functions", () => ({ waitUntil }));
+    vi.doMock(path.join(src, "lib/bot.ts"), () => ({ bot }));
+    const { default: app }: { default: Express } = await import(
+      path.join(src, "index.ts")
+    );
+    server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Expected a TCP listener");
+    }
+    origin = `http://127.0.0.1:${address.port}`;
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv("PUBLIC_URL", "https://public.example.com");
+    vi.stubEnv("VERCEL_URL", "preview.example.com");
+    vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "prod.example.com");
+    vi.stubEnv("CRON_SECRET", "test");
+  });
+
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await server?.[Symbol.asyncDispose]();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ["production", "prod.example.com"],
+    ["preview", "preview.example.com"],
+  ])("uses the %s webhook origin when PUBLIC_URL is unset", async (env, host) => {
+    vi.stubEnv("PUBLIC_URL", "");
+    vi.stubEnv("VERCEL_ENV", env);
+    bot.webhooks.discord.mockResolvedValueOnce(
+      new Response(null, { status: 204 })
+    );
+    const route = "/api/webhooks/discord";
+    const response = await fetch(origin + route);
+    expect(response.status).toBe(204);
+    expect(bot.webhooks.discord.mock.calls[0][0].url).toBe(
+      `https://${host}${route}`
+    );
+  });
+
+  it.each([
+    "GET",
+    "POST",
+  ])("preserves the signed %s webhook request", async (method) => {
+    const route = "/api/webhooks/discord?challenge=hello%20world";
+    bot.webhooks.discord.mockResolvedValueOnce(
+      new Response("accepted", {
+        status: 202,
+        headers: { "x-adapter": "discord" },
+      })
+    );
+    const result = await fetch(origin + route, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-host": "other.example.com",
+        "x-signature-ed25519": "test",
+      },
+      body: method === "POST" ? payload : undefined,
+    });
+    expect(result.status).toBe(202);
+    expect(result.headers.get("x-adapter")).toBe("discord");
+    expect(await result.text()).toBe("accepted");
+    expect(bot.webhooks.discord).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Request),
+      { waitUntil }
+    );
+    const request: Request = bot.webhooks.discord.mock.calls[0][0];
+    expect(request.method).toBe(method);
+    expect(request.url).toBe(`https://public.example.com${route}`);
+    expect(request.headers.get("x-signature-ed25519")).toBe("test");
+    expect(Buffer.from(await request.arrayBuffer())).toEqual(
+      Buffer.from(method === "POST" ? payload : "")
+    );
+  });
+
+  it.each([
+    "unknown",
+    "constructor",
+  ])("rejects unknown platform %s", async (platform) => {
+    const result = await fetch(`${origin}/api/webhooks/${platform}`);
+    expect(result.status).toBe(404);
+    expect(await result.text()).toBe(`Unknown platform: ${platform}`);
+  });
+
+  it.each([
+    ["PUT", "/api/webhooks/discord", "GET, POST"],
+    ["HEAD", "/api/webhooks/discord", "GET, POST"],
+    ["GET", "/api/chat", "POST"],
+    ["HEAD", "/api/discord/gateway", "GET"],
+  ])("rejects %s on %s", async (method, route, allow) => {
+    const result = await fetch(origin + route, { method });
+    expect(result.status).toBe(405);
+    expect(result.headers.get("allow")).toBe(allow);
+    expect(bot.webhooks.discord).not.toHaveBeenCalled();
+    expect(bot.webhooks.web).not.toHaveBeenCalled();
+    expect(bot.initialize).not.toHaveBeenCalled();
+  });
+
+  it("streams chat events before the Web adapter finishes", async () => {
+    const stream = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = stream.writable.getWriter();
+    const chunk = new TextEncoder().encode("data: hello\n\n");
+    const written = writer.write(chunk);
+    bot.webhooks.web.mockResolvedValueOnce(
+      new Response(stream.readable, {
+        headers: { "content-type": "text/event-stream" },
+      })
+    );
+    const result = await fetch(`${origin}/api/chat`, {
+      method: "POST",
+      body: payload,
+      signal: AbortSignal.timeout(3000),
+    });
+    expect(result.headers.get("content-type")).toBe("text/event-stream");
+    expect(bot.webhooks.web).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Request),
+      { waitUntil }
+    );
+    expect(await bot.webhooks.web.mock.calls[0][0].text()).toBe(payload);
+    const reader = result.body?.getReader();
+    expect((await reader?.read())?.value).toEqual(chunk);
+    await written;
+    await writer.close();
+    expect((await reader?.read())?.done).toBe(true);
+  });
+
+  it("starts the Discord gateway only for an authenticated cron request", async () => {
+    const url = `${origin}/api/discord/gateway`;
+    expect((await fetch(url)).status).toBe(401);
+    expect(bot.initialize).not.toHaveBeenCalled();
+    const result = await fetch(url, {
+      headers: { authorization: "Bearer test" },
+    });
+    expect(result.status).toBe(202);
+    expect(await result.text()).toBe("accepted");
+    expect(bot.initialize).toHaveBeenCalledBefore(bot.getAdapter);
+    expect(bot.getAdapter).toHaveBeenCalledExactlyOnceWith("discord");
+    expect(startGatewayListener).toHaveBeenCalledExactlyOnceWith(
+      { waitUntil },
+      600000,
+      undefined,
+      "https://prod.example.com/api/webhooks/discord"
+    );
   });
 });

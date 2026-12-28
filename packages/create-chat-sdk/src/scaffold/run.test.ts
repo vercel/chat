@@ -339,11 +339,67 @@ describe("scaffold", () => {
     expect(vitePlugins()).toEqual(["start", { options: undefined }, "react"]);
   });
 
+  it("removes optional Express routes and Discord configuration on reruns", async () => {
+    const config = makeConfig({
+      framework: "express",
+      packageManager: "pnpm",
+      platformAdapters: [getAdapter("web"), getAdapter("discord")],
+    });
+    const options = { force: true, quiet: true, yes: true };
+    const dir = path.join(tmpDir, config.name);
+    const read = (file: string) =>
+      fs.readFileSync(path.join(dir, file), "utf8");
+    await scaffold(config, options);
+    expect(JSON.parse(read("package.json")).scripts).toMatchObject({
+      dev: expect.stringContaining("src/server.ts"),
+      build: expect.stringContaining("tsc"),
+      start: expect.stringContaining("dist/server.js"),
+    });
+    expect(read(".gitignore")).toContain(".env");
+    expect(read(".env.example")).toContain("PUBLIC_URL=");
+    expect(read("src/lib/bot.ts")).toContain('from "./auth-stub.ts"');
+    expect(JSON.parse(read("vercel.json"))).toMatchObject({
+      crons: [{ path: "/api/discord/gateway", schedule: "*/9 * * * *" }],
+      functions: {
+        "index.js": { maxDuration: 800 },
+        "src/index.ts": { maxDuration: 800 },
+      },
+    });
+    const custom = "src/routes/custom.ts";
+    fs.writeFileSync(path.join(dir, custom), "custom");
+    await scaffold(
+      { ...config, platformAdapters: [getAdapter("slack")] },
+      options
+    );
+    for (const file of [
+      "src/routes/chat.ts",
+      "src/lib/auth-stub.ts",
+      "src/routes/discord.ts",
+      "vercel.json",
+    ]) {
+      expect(fs.existsSync(path.join(dir, file))).toBe(false);
+    }
+    expect(read(custom)).toBe("custom");
+    expect(read("src/index.ts")).not.toContain("/api/chat");
+    expect(read("src/index.ts")).not.toContain("/api/discord/gateway");
+  });
+
+  it("keeps a custom src/index.ts when regenerating a non-Express project", async () => {
+    const config = makeConfig({ framework: "astro" });
+    const options = { force: true, quiet: true, yes: true };
+    await scaffold(config, options);
+    const file = path.join(tmpDir, config.name, "src/index.ts");
+    fs.writeFileSync(file, "export const custom = true;");
+    await scaffold(config, options);
+    expect(fs.readFileSync(file, "utf8")).toBe("export const custom = true;");
+  });
+
   it.each([
     "nextjs",
     "nuxt",
     "tanstack-start",
     "astro",
+    "express",
   ] as const)("refuses to overwrite a %s project with a different framework", async (framework) => {
     const options = { force: true, quiet: true, yes: true };
     const config = makeConfig({ framework });

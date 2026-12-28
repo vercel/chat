@@ -149,7 +149,8 @@ export function generateBotTs(config: ProjectConfig): string {
     (adapter) => adapter.slug === "web"
   );
   if (usesWeb) {
-    imports.push('import { getUser } from "./auth-stub";');
+    const extension = config.framework === "express" ? ".ts" : "";
+    imports.push(`import { getUser } from "./auth-stub${extension}";`);
   }
 
   const concurrency = config.platformAdapters.some(
