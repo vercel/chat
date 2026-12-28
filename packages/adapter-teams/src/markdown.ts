@@ -49,7 +49,7 @@ const PLAIN_TEXT_ENTITY_PATTERN = /&(?:lt|gt|amp|quot|#39|nbsp);/g;
 const BLOCK_TAG_PATTERN =
   /^<(?:br\b|\/(?:p|div|li|tr|h[1-6]|blockquote|pre|table|ul|ol)\b)/i;
 const EXTRA_NEWLINES_PATTERN = /\n{3,}/g;
-const SAFE_FALLBACK_LINK_PATTERN = /^(?:https?:\/\/|mailto:|tel:)\S+$/;
+const SAFE_FALLBACK_LINK_PATTERN = /^(?:https?:\/\/|mailto:|tel:)\S+$/i;
 const HREF_PREFIX_LENGTH = 'href="'.length;
 const LINK_END_LENGTH = "</a>".length;
 

@@ -433,6 +433,35 @@ describe("TeamsFormatConverter", () => {
       });
     });
 
+    it("preserves uppercase link schemes when parsing is skipped", () => {
+      const html =
+        '<p>see <a href="HTTPS://example.com/DOCS">the docs</a> or <a href="MAILTO:hi@example.com">email</a></p>';
+      const result = skipping.parseIncoming(html);
+      expect(result.text).toBe("see the docs or email");
+      expect(result.formatted).toEqual({
+        type: "root",
+        children: [
+          {
+            type: "paragraph",
+            children: [
+              { type: "text", value: "see " },
+              {
+                type: "link",
+                url: "HTTPS://example.com/DOCS",
+                children: [{ type: "text", value: "the docs" }],
+              },
+              { type: "text", value: " or " },
+              {
+                type: "link",
+                url: "MAILTO:hi@example.com",
+                children: [{ type: "text", value: "email" }],
+              },
+            ],
+          },
+        ],
+      });
+    });
+
     it("preserves multiple links and decodes entities in link URLs when over budget", () => {
       const html = `<p>See <a href="https://a.example?x=1&amp;y=2">A</a> and <a class="x" href="https://b.example">B</a>.</p>${"[1] ".repeat(130)}`;
       const result = converter.parseIncoming(html);
