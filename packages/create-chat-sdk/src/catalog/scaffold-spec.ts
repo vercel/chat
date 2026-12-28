@@ -56,6 +56,8 @@ export interface CliScaffoldSpec {
    * Factory invocation shape used in the generated bot module.
    */
   invocation: ScaffoldInvocation;
+  /** Keep overlapping deliveries in their own webhook contexts. */
+  requiresConcurrentDelivery?: boolean;
   /**
    * Packages that Next.js should keep external on the server.
    */
@@ -262,6 +264,20 @@ export const CLI_SCAFFOLD_SPEC = {
   },
   rizamo: {
     invocation: { kind: "zero-arg" },
+  },
+  samva: {
+    requiresConcurrentDelivery: true,
+    invocation: {
+      kind: "object",
+      properties: [
+        { key: "apiKey", value: env("SAMVA_API_KEY") },
+        { key: "mailboxId", value: env("SAMVA_MAILBOX_ID") },
+        {
+          key: "webhookSecret",
+          value: literal('() => process.env.SAMVA_WEBHOOK_SECRET ?? ""'),
+        },
+      ],
+    },
   },
   sendblue: {
     invocation: { kind: "zero-arg" },
