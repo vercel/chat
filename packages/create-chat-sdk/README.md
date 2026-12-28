@@ -27,35 +27,15 @@ Choose **Next.js** (the default), **Nuxt**, **TanStack Start**, **Astro**, or **
 
 ## Non-interactive mode
 
-Pass at least one platform adapter with `--adapter` and use `-y` to skip all prompts. For example, create a Slack bot with Redis on Next.js:
-
-```bash
-npm create chat-sdk@latest -- my-bot --adapter slack redis -y
-```
-
-To create the same bot on Nuxt, pass `--framework nuxt`:
-
-```bash
-npm create chat-sdk@latest -- my-bot --framework nuxt --adapter slack redis -y
-```
-
-TanStack Start uses Nitro and requires Node.js 22.22.0 or later. Pass `--framework tanstack-start`:
-
-```bash
-npm create chat-sdk@latest -- my-bot --framework tanstack-start --adapter slack redis -y
-```
-
-Astro requires Node.js 22.23.4 or later. Pass `--framework astro`:
-
-```bash
-npm create chat-sdk@latest -- my-bot --framework astro --adapter slack redis -y
-```
-
-The Express 5 template requires Node.js 22.18.0 or later to run TypeScript directly during development. Pass `--framework express`:
+Pass at least one platform adapter with `--adapter` and use `-y` to skip all prompts. For example, create a Slack bot with Redis on Express:
 
 ```bash
 npm create chat-sdk@latest -- my-bot --framework express --adapter slack redis -y
 ```
+
+Omit `--framework` for Next.js, or pass `nuxt`, `tanstack-start`, `astro`, or `express`. See the [framework examples](https://chat-sdk.dev/docs/create-chat-sdk#non-interactive-usage).
+
+Minimum Node.js versions: **22.22.0** for TanStack Start, **22.23.4** for Astro, and **22.18.0** for Express.
 
 With npm, the `--` separator is required because npm consumes flags before it instead of forwarding them to the CLI. `pnpm create` and `yarn create` forward flags without it.
 
@@ -152,7 +132,7 @@ The Astro template uses server endpoints. The development server and the standal
 
 If you run the standalone server behind a reverse proxy, add your public hostname to `security.allowedDomains` in `astro.config.ts`. Otherwise, Astro can use `localhost` for the request URL, which affects adapters that verify the public URL, such as Twilio.
 
-The Express app is the default export of `src/index.ts`. For local development and standalone deployments, `src/server.ts` listens on port `3000` by default. Set `PORT` to change it. The app uses `express.raw()` to preserve the original bytes for signature verification. Register JSON and form parsers after the webhook routes.
+The Express app is the default export of `src/index.ts`. During development, Node.js runs TypeScript directly. The standalone server in `src/server.ts` listens on port `3000` by default. Set `PORT` to change it. The app uses `express.raw()` to preserve the original bytes for signature verification. Register JSON and form parsers after the webhook routes.
 
 Some adapters, such as Twilio, verify the full webhook URL. If you use a tunnel, reverse proxy, or custom domain, set `PUBLIC_URL` to the public origin without the webhook path, for example `https://bot.example.com`. Without `PUBLIC_URL`, production deployments prefer `VERCEL_PROJECT_PRODUCTION_URL`. The fallback is `VERCEL_URL` (also used for previews), then `http://localhost:${PORT}` for local development.
 

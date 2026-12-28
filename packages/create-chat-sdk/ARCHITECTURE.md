@@ -124,7 +124,7 @@ The scaffold spec is declared with `satisfies Record<AdapterSlug, CliScaffoldSpe
 
 The Astro template builds a standalone Node.js server locally and selects `@astrojs/vercel` when `VERCEL=1`. Discord sets `maxDuration` on the shared Vercel function. The webhook and Gateway routes export `ALL` and check the request method because Astro falls back to `GET` for `HEAD` requests. The config loads `.env.local` into `process.env` for local development, and the standalone server loads it at startup.
 
-The Express 5 template generates `src/index.ts` instead of a framework config file. The default export is an Express app with routes for the selected adapters. `src/server.ts` starts the HTTP listener separately so importing the app doesn't open a port. With Discord, `vercel.json` sets `maxDuration` for the Express function alongside the Gateway cron schedule.
+The Express template generates `src/index.ts` instead of a framework config file. The default export is an Express app with routes for the selected adapters. `src/server.ts` starts the HTTP listener separately so importing the app doesn't open a port. With Discord, `vercel.json` sets `maxDuration` for the Express function alongside the Gateway cron schedule.
 
 `express.raw()` preserves the request body for signature verification. `src/webhook.ts` converts the Express request to a Web `Request` and streams the response back to the client. It uses `PUBLIC_URL`, then `VERCEL_PROJECT_PRODUCTION_URL` (production only), then `VERCEL_URL`, then `http://localhost:${PORT}` for the request origin.
 

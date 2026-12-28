@@ -139,7 +139,7 @@ export function generateReadme(config: ProjectConfig): string {
       "src/webhook.ts    Webhook request and response conversion"
     );
     runtime = [
-      "This Express 5 app requires Node.js 22.18.0 or later. The server listens on port `3000` by default. Set `PORT` to change it.",
+      "This Express app requires Node.js 22.18.0 or later. The server listens on port `3000` by default. Set `PORT` to change it.",
       "",
       "If your adapter verifies the full webhook URL, set `PUBLIC_URL` to the public origin without the webhook path, for example `https://bot.example.com`. Without `PUBLIC_URL`, the app uses `VERCEL_PROJECT_PRODUCTION_URL` in production and falls back to `VERCEL_URL`, then localhost on the configured port.",
       "",
