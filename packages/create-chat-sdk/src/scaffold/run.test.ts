@@ -384,6 +384,35 @@ describe("scaffold", () => {
     expect(read("src/index.ts")).not.toContain("/api/discord/gateway");
   });
 
+  it("preserves a custom webhooks route in a legacy TanStack Start project", async () => {
+    const config = makeConfig({ framework: "tanstack-start" });
+    const options = { force: true, quiet: true, yes: true };
+    await scaffold(config, options);
+    const dir = path.join(tmpDir, config.name);
+    fs.writeFileSync(
+      path.join(dir, ".chat-sdk.json"),
+      '{"version":1,"files":[]}'
+    );
+    const route = path.join(dir, "src/routes/webhooks.ts");
+    fs.writeFileSync(route, "export const custom = true;");
+    await scaffold(config, options);
+    expect(fs.readFileSync(route, "utf8")).toBe("export const custom = true;");
+  });
+
+  it("rejects a switch from a legacy project without a recorded framework", async () => {
+    const dir = path.join(tmpDir, "test-project");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "vite.config.ts"), "custom config");
+    await expect(
+      scaffold(makeConfig({ framework: "express" }), {
+        force: true,
+        quiet: true,
+        yes: true,
+      })
+    ).rejects.toThrow("Found vite.config.ts");
+    expect(fs.existsSync(path.join(dir, "src"))).toBe(false);
+  });
+
   it("keeps a custom src/index.ts when regenerating a non-Express project", async () => {
     const config = makeConfig({ framework: "astro" });
     const options = { force: true, quiet: true, yes: true };

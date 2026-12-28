@@ -132,7 +132,7 @@ The TanStack Start template uses `@tanstack/react-start` with Vite and Nitro. It
 
 Astro, Nuxt, and TanStack Start pass the original Web `Request` to the adapter without reading the body first. Nuxt reads it from `event.req`. Astro and TanStack Start receive it as `request` in the server route handler. All three pass Vercel's `waitUntil` to the SDK so the function can finish background work after acknowledging a webhook.
 
-On `--force` reruns, the CLI removes optional files only if it recorded them in `.chat-sdk.json` and the new selection no longer needs them. Choose a new directory to switch frameworks.
+The CLI records the framework in `.chat-sdk.json` so it can detect framework switches without treating user-created routes as Express files. On `--force` reruns, the CLI removes optional files only if it recorded them in `.chat-sdk.json` and the new selection no longer needs them. Choose a new directory to switch frameworks.
 
 ## Testing
 
