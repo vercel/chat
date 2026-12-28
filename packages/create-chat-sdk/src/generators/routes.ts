@@ -40,7 +40,7 @@ export const generateAuthStub = (): string =>
 export const needsDiscordGateway = (config: ProjectConfig): boolean =>
   config.platformAdapters.some((adapter) => adapter.slug === "discord");
 
-// Nitro-based starters pass the original Web Request and Vercel's waitUntil.
+// Astro and Nitro-based starters pass the original Web Request and Vercel's waitUntil.
 export const discordGatewayHandler = `async function handleGateway(request: Request, signal?: AbortSignal) {
   const cronSecret = process.env.CRON_SECRET;
   if (!cronSecret) {

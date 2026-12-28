@@ -6,7 +6,7 @@ import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProgram } from "./program.js";
 
-const frameworks = ["nuxt", "tanstack-start"] as const;
+const frameworks = ["nuxt", "tanstack-start", "astro"] as const;
 type Framework = (typeof frameworks)[number];
 
 // Expose only the portable Nuxt event fields, not legacy fields like event.method.
@@ -17,12 +17,14 @@ interface NuxtEvent {
 
 type Handler<Event> = (event: Event) => Response | Promise<Response>;
 
+type RouteHandlers = Record<
+  string,
+  Handler<{ request: Request; params: Record<string, string> }>
+>;
+
 interface StartRoute {
   server: {
-    handlers: Record<
-      string,
-      Handler<{ request: Request; params: Record<string, string> }>
-    >;
+    handlers: RouteHandlers;
   };
 }
 
@@ -68,8 +70,13 @@ function loadRoutes(
     ["@vercel/functions", { waitUntil }],
     [path.join(root, "lib/bot"), { bot }],
   ]);
+  const api = {
+    astro: "pages/api",
+    nuxt: "api",
+    "tanstack-start": "routes/api",
+  };
   function load(file: string) {
-    const filename = path.join(root, nuxt ? "api" : "routes/api", file);
+    const filename = path.join(root, api[framework], file);
     const { outputText } = ts.transpileModule(
       fs.readFileSync(filename, "utf8"),
       {
@@ -79,7 +86,10 @@ function loadRoutes(
         },
       }
     );
-    const exports = {} as { default: Handler<NuxtEvent>; Route: StartRoute };
+    const exports = {} as RouteHandlers & {
+      default: Handler<NuxtEvent>;
+      Route: StartRoute;
+    };
     runInNewContext(
       outputText,
       {
@@ -98,6 +108,15 @@ function loadRoutes(
       if (nuxt) {
         return exports.default({ req: request, context: { params } });
       }
+      if (framework === "astro") {
+        const handle =
+          exports[request.method] ??
+          exports.ALL ??
+          (request.method === "HEAD" ? exports.GET : undefined);
+        return handle
+          ? handle({ request, params })
+          : new Response(null, { status: 404 });
+      }
       const { handlers } = exports.Route.server;
       const handle = handlers[request.method] ?? handlers.ANY;
       return handle({ request, params });
@@ -108,7 +127,11 @@ function loadRoutes(
     hooks,
     chat: load(nuxt ? "chat.post.ts" : "chat.ts"),
     gateway: load(nuxt ? "discord/gateway.get.ts" : "discord/gateway.ts"),
-    webhook: load(nuxt ? "webhooks/[platform].ts" : "webhooks/$platform.ts"),
+    webhook: load(
+      framework === "tanstack-start"
+        ? "webhooks/$platform.ts"
+        : "webhooks/[platform].ts"
+    ),
     response,
     startGatewayListener,
     waitUntil,
@@ -203,18 +226,25 @@ describe.each(frameworks)("generated %s routes", (framework) => {
     expect(bot.webhooks.web).not.toHaveBeenCalled();
   });
 
-  if (framework === "nuxt") {
-    it("rejects a missing platform before looking up a webhook", async () => {
+  if (framework !== "tanstack-start") {
+    it("rejects a missing platform without dispatching a webhook", async () => {
       const { bot, webhook } = routes();
       const result = await webhook(webhookRequest("POST", ""));
       expect(result.status).toBe(404);
-      expect(bot.getWebhook).not.toHaveBeenCalled();
+      if (framework === "nuxt") {
+        expect(bot.getWebhook).not.toHaveBeenCalled();
+      }
+      expect(bot.webhooks.discord).not.toHaveBeenCalled();
+      expect(bot.webhooks.web).not.toHaveBeenCalled();
     });
   }
 
-  it("rejects unsupported webhook methods", async () => {
+  it.each([
+    "PUT",
+    "HEAD",
+  ])("rejects %s on the webhook route", async (method) => {
     const { bot, webhook } = routes();
-    const result = await webhook(webhookRequest("PUT", "discord"), {
+    const result = await webhook(webhookRequest(method, "discord"), {
       platform: "discord",
     });
     expect(result.status).toBe(405);
@@ -223,10 +253,12 @@ describe.each(frameworks)("generated %s routes", (framework) => {
     expect(bot.webhooks.web).not.toHaveBeenCalled();
   });
 
-  if (framework === "tanstack-start") {
+  if (framework !== "nuxt") {
     it.each([
       ["chat", "/api/chat", "GET", "POST"],
+      ["chat", "/api/chat", "HEAD", "POST"],
       ["gateway", "/api/discord/gateway", "POST", "GET"],
+      ["gateway", "/api/discord/gateway", "HEAD", "GET"],
     ] as const)("rejects unsupported %s methods", async (route, url, method, allow) => {
       const handlers = routes();
       const result = await handlers[route](

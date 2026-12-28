@@ -113,6 +113,7 @@ describe.each([
   ["nextjs", "src/lib/bot.ts", "next"],
   ["nuxt", "server/lib/bot.ts", "nuxt"],
   ["tanstack-start", "src/lib/bot.ts", "@tanstack/react-start"],
+  ["astro", "src/lib/bot.ts", "astro"],
 ])("%s CLI adapter matrix", (framework, botPath, dependency) => {
   for (const slug of ADAPTER_NAMES) {
     const adapter = getAdapter(slug);
@@ -143,7 +144,7 @@ describe.each([
       };
 
       expect(
-        ["next", "nuxt", "@tanstack/react-start"].filter(
+        ["next", "nuxt", "@tanstack/react-start", "astro"].filter(
           (pkg) => packageJson.dependencies?.[pkg]
         )
       ).toEqual([dependency]);
@@ -170,6 +171,7 @@ describe("CLI Vercel Connect mode", () => {
   it.each([
     ["nuxt", "server/lib/bot.ts", ".env"],
     ["tanstack-start", "src/lib/bot.ts", ".env.local"],
+    ["astro", "src/lib/bot.ts", ".env.local"],
   ])("configures Connect and the correct env file for %s", async (framework, botPath, envFile) => {
     await runCli(
       "connected",
@@ -367,9 +369,11 @@ describe("AI starters", () => {
     ["nextjs", "src/lib/bot.ts", ["--ai"], "ai-sdk"],
     ["nuxt", "server/lib/bot.ts", ["--ai", "aisdk"], "ai-sdk"],
     ["tanstack-start", "src/lib/bot.ts", ["--ai=ai-sdk"], "ai-sdk"],
+    ["astro", "src/lib/bot.ts", ["--ai=ai-sdk"], "ai-sdk"],
     ["nextjs", "src/lib/bot.ts", ["--ai", "tanstack-ai"], "ag-ui"],
     ["nuxt", "server/lib/bot.ts", ["--ai=tanstack"], "ag-ui"],
     ["tanstack-start", "src/lib/bot.ts", ["--ai", "tanstack"], "ag-ui"],
+    ["astro", "src/lib/bot.ts", ["--ai", "tanstack"], "ag-ui"],
   ] as const)("runs the %s handlers in %s with %j", async (framework, file, flags, protocol) => {
     await runCli(
       "agent",

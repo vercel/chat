@@ -51,7 +51,7 @@ describe("templateDir", () => {
     const frameworks = path.join(templateDir(), "..", "_frameworks");
     walk(frameworks);
     expect(found).toEqual([]);
-    for (const name of ["nextjs", "nuxt", "tanstack-start"]) {
+    for (const name of ["nextjs", "nuxt", "tanstack-start", "astro"]) {
       expect(fs.existsSync(path.join(frameworks, name, "gitignore"))).toBe(
         true
       );
