@@ -79,7 +79,10 @@ describe("built CLI package", () => {
     const files = new Set(packed.files.map((file) => file.path));
 
     expect(files).toContain("dist/index.js");
-    for (const framework of ["nuxt", "nextjs", "tanstack-start"]) {
+    expect(files).toContain(
+      "_frameworks/astro/src/pages/api/webhooks/[platform].ts"
+    );
+    for (const framework of ["nuxt", "nextjs", "tanstack-start", "astro"]) {
       for (const file of ["package.json", "gitignore", "tsconfig.json"]) {
         expect(files).toContain(`_frameworks/${framework}/${file}`);
       }

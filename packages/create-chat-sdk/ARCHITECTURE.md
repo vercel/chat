@@ -18,6 +18,7 @@ packages/create-chat-sdk/
 │   │   └── selection.ts
 │   ├── generators/
 │   │   ├── ai.ts
+│   │   ├── astro.ts
 │   │   ├── bot.ts
 │   │   ├── env-example.ts
 │   │   ├── next-config.ts
@@ -43,6 +44,8 @@ packages/create-chat-sdk/
 │   ├── README.md
 │   └── .env.example
 ├── _frameworks/
+│   ├── astro/
+│   │   └── src/pages/api/webhooks/[platform].ts
 │   ├── nextjs/
 │   │   └── src/app/api/webhooks/[platform]/route.ts
 │   ├── nuxt/
@@ -114,9 +117,11 @@ The scaffold spec is declared with `satisfies Record<AdapterSlug, CliScaffoldSpe
 
 `--ai` selects a reply handler independently of the app framework. `cli/program.ts` normalizes aliases before prompting. `generators/ai.ts` pairs each starter with its imports and dependencies. The handlers live in the generated bot module, so `--force` can switch libraries or restore the echo bot without leaving an extra file.
 
+The Astro template builds a standalone Node.js server locally and selects `@astrojs/vercel` when `VERCEL=1`. Discord sets `maxDuration` on the shared Vercel function. The webhook and Gateway routes export `ALL` and check the request method because Astro falls back to `GET` for `HEAD` requests. The config loads `.env.local` into `process.env` for local development, and the standalone server loads it at startup.
+
 The TanStack Start template uses `@tanstack/react-start` with Vite and Nitro. It includes the required router (`src/router.ts`) and root route (`src/routes/__root.ts`) without a client UI. `src/routes/api/webhooks/$platform.ts` registers the same handler for `GET` and `POST`. The `typecheck` script generates the route tree before running TypeScript, so it works before the first build. The bot calls `shutdown()` when Nitro closes to release persistent state connections.
 
-Nuxt and TanStack Start pass the original Web `Request` to the adapter without reading the body first. Nuxt reads it from `event.req`, and TanStack Start receives it as `request` in the server route handler. Both pass Vercel's `waitUntil` to the SDK so the function can finish background work after acknowledging a webhook.
+Astro, Nuxt, and TanStack Start pass the original Web `Request` to the adapter without reading the body first. Nuxt reads it from `event.req`. Astro and TanStack Start receive it as `request` in the server route handler. All three pass Vercel's `waitUntil` to the SDK so the function can finish background work after acknowledging a webhook.
 
 On `--force` reruns, the CLI removes optional files only if it recorded them in `.chat-sdk.json` and the new selection no longer needs them. Choose a new directory to switch frameworks.
 
@@ -126,6 +131,6 @@ Tests use Vitest with v8 coverage and enforce 100% line, branch, function, and s
 
 - `catalog/selection.test.ts` verifies slug resolution and scaffold-spec coverage.
 - `generators/generators.test.ts` verifies code generation for every catalog adapter.
-- `cli/e2e.test.ts` scaffolds every supported catalog adapter across all three frameworks.
-- `cli/server-routes.test.ts` executes the generated Nuxt and TanStack Start route handlers with test adapters.
+- `cli/e2e.test.ts` scaffolds every supported catalog adapter across all frameworks.
+- `cli/server-routes.test.ts` executes the generated Astro, Nuxt, and TanStack Start route handlers with test adapters.
 - `scaffold/run.test.ts` uses real temp directories and verifies spinner cleanup on failures.

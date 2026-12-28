@@ -22,9 +22,10 @@ Thumbs.db
 
 # Test
 coverage/
+packages/integration-tests/.astro-e2e-*/
+packages/integration-tests/.next-e2e-*/
 
 # Next.js
-packages/integration-tests/.next-e2e-*/
 .next/
 out/
 

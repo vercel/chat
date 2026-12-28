@@ -1,3 +1,8 @@
+import {
+  generateAstroConfig,
+  generateAstroDiscordGatewayRoute,
+  generateAstroWebRoute,
+} from "./generators/astro.js";
 import { generateNextConfig } from "./generators/next-config.js";
 import {
   generateNuxtConfig,
@@ -29,6 +34,18 @@ interface FrameworkSpec {
 }
 
 export const frameworks = {
+  astro: {
+    auth: "src/lib/auth-stub.ts",
+    bot: "src/lib/bot.ts",
+    config: "astro.config.ts",
+    discord: "src/pages/api/discord/gateway.ts",
+    env: ".env.local",
+    generateConfig: generateAstroConfig,
+    generateDiscord: generateAstroDiscordGatewayRoute,
+    generateWeb: generateAstroWebRoute,
+    web: "src/pages/api/chat.ts",
+    webhook: "src/pages/api/webhooks/[platform].ts",
+  },
   nextjs: {
     auth: "src/lib/auth-stub.ts",
     bot: "src/lib/bot.ts",
