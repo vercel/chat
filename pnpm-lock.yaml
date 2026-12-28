@@ -1108,12 +1108,18 @@ importers:
       '@chat-adapter/catalog':
         specifier: workspace:*
         version: link:../catalog
+      '@types/express':
+        specifier: ^5.0.6
+        version: 5.0.6
       '@types/node':
         specifier: ^25.9.2
         version: 25.9.2
       '@vitest/coverage-v8':
         specifier: ^5.0.3
         version: 5.0.3(vitest@5.0.3)
+      express:
+        specifier: ^5.2.1
+        version: 5.2.1
       tsup:
         specifier: ^8.3.5
         version: 8.5.1(@swc/core@1.15.3(@swc/helpers@0.5.23))(jiti@2.7.0)(postcss@8.5.35)(tsx@4.22.3)(typescript@6.0.3)(yaml@2.9.0)

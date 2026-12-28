@@ -82,7 +82,16 @@ describe("built CLI package", () => {
     expect(files).toContain(
       "_frameworks/astro/src/pages/api/webhooks/[platform].ts"
     );
-    for (const framework of ["nuxt", "nextjs", "tanstack-start", "astro"]) {
+    for (const file of ["server.ts", "webhook.ts", "routes/webhooks.ts"]) {
+      expect(files).toContain(`_frameworks/express/src/${file}`);
+    }
+    for (const framework of [
+      "nuxt",
+      "nextjs",
+      "tanstack-start",
+      "astro",
+      "express",
+    ]) {
       for (const file of ["package.json", "gitignore", "tsconfig.json"]) {
         expect(files).toContain(`_frameworks/${framework}/${file}`);
       }

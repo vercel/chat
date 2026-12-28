@@ -42,6 +42,7 @@ describe("runPrompts", () => {
           { label: "Nuxt", value: "nuxt" },
           { label: "TanStack Start", value: "tanstack-start" },
           { label: "Astro", value: "astro" },
+          { label: "Express", value: "express" },
         ],
       })
     );

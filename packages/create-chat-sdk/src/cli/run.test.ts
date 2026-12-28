@@ -84,6 +84,7 @@ describe("runCli", () => {
     ["nuxt", "tanstack", true, ".env"],
     ["tanstack-start", "tanstack", false, ".env.local"],
     ["astro", "tanstack", false, ".env.local"],
+    ["express", "ai-sdk", false, ".env"],
   ] as const)("passes the AI provider and shows gateway setup for %s", async (framework, ai, useConnect, envFile) => {
     const aiConfig = { ...config, ai, framework, useConnect };
     vi.mocked(runPrompts).mockResolvedValueOnce(aiConfig);
@@ -138,6 +139,7 @@ describe("runCli", () => {
     ["nuxt", ".env"],
     ["tanstack-start", ".env.local"],
     ["astro", ".env.local"],
+    ["express", ".env"],
   ] as const)("pulls Vercel Connect variables into the %s env file", async (framework, envFile) => {
     vi.mocked(runPrompts).mockResolvedValueOnce({
       ...config,

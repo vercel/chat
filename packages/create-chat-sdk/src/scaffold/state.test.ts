@@ -16,11 +16,28 @@ afterEach(() => {
 
 describe("generated file state", () => {
   it("reads and writes valid state", () => {
-    writeState(dir, ["vercel.json"]);
+    writeState(dir, ["vercel.json"], "express");
     expect(readState(dir)).toEqual({
       files: ["vercel.json"],
+      framework: "express",
       version: 1,
     });
+  });
+
+  it.each([
+    "constructor",
+    "unknown",
+    1,
+  ])("ignores an unrecognized framework %s", (framework) => {
+    fs.writeFileSync(
+      path.join(dir, ".chat-sdk.json"),
+      JSON.stringify({
+        files: ["vercel.json"],
+        framework,
+        version: 1,
+      })
+    );
+    expect(readState(dir)).toEqual({ files: ["vercel.json"], version: 1 });
   });
 
   it.each([
