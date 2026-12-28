@@ -117,7 +117,7 @@ export async function POST(request: Request) {
 
 TikTok sends `comment.update` events for public videos and photo posts to the app's callback. Each adapter handles new text comments and replies (`comment_action: "insert"`) for its configured account. It ignores other accounts, its own messages, deletions, and visibility changes. Keep the owner's `comment.list` authorization active to receive events.
 
-When someone replies to a reply, the adapter follows parent IDs to route the message to the original comment thread.
+For replies, the adapter looks up the original comment before acknowledging the webhook. If a lookup fails, the adapter returns HTTP 503 so TikTok can retry. If the parent is no longer public, the adapter acknowledges the event without dispatching it.
 
 In an unsubscribed thread, `onNewMessage` can match either the top-level comment or a reply. To handle @mentions separately, set `userName` to your TikTok handle without the `@` and register `onNewMention`. Chat SDK detects mentions in the comment text.
 

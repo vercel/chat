@@ -129,48 +129,46 @@ export class TikTokAdapter implements Adapter<TikTokThreadId, TikTokComment> {
       if (!this.chat) {
         return new Response("Adapter not initialized", { status: 503 });
       }
+      let rootId: string | null = raw.comment_id;
       if (raw.parent_comment_id) {
-        // Acknowledge immediately, and track parent resolution and handler work as one task.
-        const { waitUntil, ...dispatchOptions } = options ?? {};
-        const task = this.dispatchReply(this.chat, raw, dispatchOptions);
-        const tracked = task.catch((error) =>
+        // TikTok won't redeliver after a 200. Resolve routing before acknowledging,
+        // but leave handler execution and waitUntil registration to Chat.
+        try {
+          rootId = await this.resolveRoot(raw);
+        } catch (error) {
           this.chat
-            ?.getLogger(this.name)
-            .error("TikTok reply processing failed", { error })
-        );
-        waitUntil?.(options?.propagateHandlerErrors ? task : tracked);
-      } else {
-        const message = this.parseMessage(raw);
+            .getLogger(this.name)
+            .error("TikTok parent lookup failed", { error });
+          return new Response("Parent lookup failed", { status: 503 });
+        }
+      }
+      if (rootId) {
+        const message = this.parseMessage(raw, rootId);
         this.chat.processMessage(this, message.threadId, message, options);
       }
     }
     return new Response("OK");
   }
 
-  private async dispatchReply(
-    chat: ChatInstance,
-    raw: TikTokComment,
-    options?: WebhookOptions
-  ): Promise<void> {
-    // A reply can target another reply. Resolve the public root before Chat takes a thread lock.
+  private async resolveRoot(raw: TikTokComment): Promise<string | null> {
     const seen = new Set([raw.comment_id]);
     let parentId = raw.parent_comment_id;
     while (parentId) {
       if (seen.has(parentId) || seen.size > MAX_PARENT_LOOKUPS) {
-        throw new ValidationError(this.name, "Invalid TikTok comment ancestry");
+        this.chat?.getLogger(this.name).warn("Invalid TikTok comment ancestry");
+        return null;
       }
       seen.add(parentId);
       const parent = await this.api.comment(raw.video_id, parentId);
       if (!parent) {
-        return;
+        return null;
       }
       if (!parent.parent_comment_id) {
-        const message = this.parseMessage(raw, parent.comment_id);
-        await chat.processMessage(this, message.threadId, message, options);
-        return;
+        return parent.comment_id;
       }
       parentId = parent.parent_comment_id;
     }
+    return null;
   }
 
   encodeThreadId({

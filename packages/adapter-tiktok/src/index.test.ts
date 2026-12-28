@@ -77,7 +77,6 @@ describe("TikTok comment webhooks", () => {
       options
     );
     expect(response.status).toBe(200);
-    await options.waitUntil.mock.calls[0][0];
     expect(process).toHaveBeenCalledExactlyOnceWith(
       adapter,
       thread,
@@ -95,7 +94,7 @@ describe("TikTok comment webhooks", () => {
           ],
         }),
       }),
-      {}
+      options
     );
     const raw = (process.mock.calls[0][2] as Message).raw;
     expect(JSON.parse(JSON.stringify(raw))).toMatchObject({
@@ -114,7 +113,6 @@ describe("TikTok comment webhooks", () => {
     };
     const waitUntil = vi.fn();
     await adapter.handleWebhook(request(JSON.stringify(nested)), { waitUntil });
-    await waitUntil.mock.calls[0][0];
     expect(
       fetchMock.mock.calls.map(([url]) =>
         new URL(String(url)).searchParams.get("comment_ids")
@@ -127,7 +125,42 @@ describe("TikTok comment webhooks", () => {
         threadId: thread,
         raw: expect.objectContaining({ parent_comment_id: "22" }),
       }),
-      {}
+      { waitUntil }
+    );
+  });
+
+  it.each([
+    429,
+    503,
+    "timeout",
+    "throttled",
+  ] as const)("requests redelivery after a parent lookup fails (%s) and dispatches the retry once", async (failure) => {
+    const { adapter, process } = await setup();
+    const fetchMock = mockApi();
+    if (failure === "timeout") {
+      fetchMock.mockRejectedValueOnce(
+        new DOMException("Timeout", "TimeoutError")
+      );
+    } else {
+      fetchMock.mockResolvedValueOnce(
+        failure === "throttled"
+          ? Response.json({ code: 40100 })
+          : new Response(null, { status: failure })
+      );
+    }
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ code: 0, data: { comments: [root] } })
+    );
+    const options = { waitUntil: vi.fn() };
+    expect((await adapter.handleWebhook(request(), options)).status).toBe(503);
+    expect(options.waitUntil).not.toHaveBeenCalled();
+    expect(process).not.toHaveBeenCalled();
+    expect((await adapter.handleWebhook(request(), options)).status).toBe(200);
+    expect(process).toHaveBeenCalledExactlyOnceWith(
+      adapter,
+      thread,
+      expect.objectContaining({ id: "7247303576418566915" }),
+      options
     );
   });
 
@@ -140,18 +173,17 @@ describe("TikTok comment webhooks", () => {
     const waitUntil = vi.fn();
     const options = { waitUntil, propagateHandlerErrors: true };
     expect((await adapter.handleWebhook(request(), options)).status).toBe(200);
-    await waitUntil.mock.calls[0][0];
-    await adapter.handleWebhook(request(), options);
-    await expect(waitUntil.mock.calls[1][0]).rejects.toThrow("ancestry");
+    expect((await adapter.handleWebhook(request(), options)).status).toBe(200);
+    expect(waitUntil).not.toHaveBeenCalled();
     expect(process).not.toHaveBeenCalled();
   });
 
-  it("acknowledges replies without a waitUntil hook even if processing fails", async () => {
+  it("acknowledges a routed reply without waiting for the handler", async () => {
     const { adapter, process } = await setup();
     mockApi({ comments: [root] });
-    process.mockRejectedValueOnce(new Error("handler failure"));
+    process.mockReturnValueOnce(new Promise<void>(() => {}));
     expect((await adapter.handleWebhook(request())).status).toBe(200);
-    await vi.waitFor(() => expect(process).toHaveBeenCalledOnce());
+    expect(process).toHaveBeenCalledOnce();
   });
 
   it("rejects non-POST requests and signals when a signed message must be retried after initialization", async () => {
@@ -219,15 +251,13 @@ describe("TikTok comment webhooks", () => {
         ).status
       ).toBe(200);
     }
-    expect(waitUntil).toHaveBeenCalledOnce();
-    await waitUntil.mock.calls[0][0];
     expect(process).toHaveBeenCalledExactlyOnceWith(
       adapter,
       thread,
       expect.objectContaining({
         author: expect.objectContaining({ userId: "+Test/Reader" }),
       }),
-      {}
+      { waitUntil }
     );
   });
 
