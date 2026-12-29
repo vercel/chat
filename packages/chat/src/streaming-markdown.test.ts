@@ -818,6 +818,50 @@ describe("StreamingMarkdownRenderer", () => {
     expect(appendedText).toContain("| 9 |");
   });
 
+  it("append-only: backtick code fence immediately following a table is not closed early", () => {
+    const table = "| A | B |\n|---|---|\n| 1 | 2 |\n";
+    const example = `\`\`\`md\n${table}\`\`\`\n`;
+
+    for (const separator of ["", "\n"]) {
+      const r = new StreamingMarkdownRenderer();
+      r.push(table);
+      if (separator) {
+        r.push(separator);
+      }
+      r.push(example);
+
+      const expected = `\`\`\`\n${table}\`\`\`\n${separator}${example}`;
+      expect(r.getCommittableText()).toBe(expected);
+      expect(r.getCommittableText().endsWith(example)).toBe(true);
+
+      r.finish();
+      expect(r.getCommittableText()).toBe(expected);
+      expect(r.getCommittableText().endsWith(example)).toBe(true);
+    }
+  });
+
+  it("append-only: tilde code fence immediately following a table is not closed early", () => {
+    const table = "| A | B |\n|---|---|\n| 1 | 2 |\n";
+    const example = `~~~md\n${table}~~~\n`;
+
+    for (const separator of ["", "\n"]) {
+      const r = new StreamingMarkdownRenderer();
+      r.push(table);
+      if (separator) {
+        r.push(separator);
+      }
+      r.push(example);
+
+      const expected = `\`\`\`\n${table}\`\`\`\n${separator}${example}`;
+      expect(r.getCommittableText()).toBe(expected);
+      expect(r.getCommittableText().endsWith(example)).toBe(true);
+
+      r.finish();
+      expect(r.getCommittableText()).toBe(expected);
+      expect(r.getCommittableText().endsWith(example)).toBe(true);
+    }
+  });
+
   it("should track dirty flag correctly across push-render-push-render", () => {
     const r = new StreamingMarkdownRenderer();
     r.push("Hello");

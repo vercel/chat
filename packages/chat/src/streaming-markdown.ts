@@ -324,9 +324,15 @@ function wrapTablesForAppend(text: string, closeFences = false): string {
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim();
 
+    const isCodeFence = trimmed.startsWith("```") || trimmed.startsWith("~~~");
+
     // Track existing code fences in the source markdown.
     // Don't detect tables inside user code fences.
-    if (!inTable && (trimmed.startsWith("```") || trimmed.startsWith("~~~"))) {
+    if (isCodeFence) {
+      if (inTable) {
+        result.push("```");
+        inTable = false;
+      }
       inUserCodeFence = !inUserCodeFence;
       result.push(lines[i]);
       continue;
