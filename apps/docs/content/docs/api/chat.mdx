@@ -929,6 +929,8 @@ await bot.initialize();
 await bot.shutdown();
 ```
 
+Concurrent calls share one initialization attempt. If an adapter fails to initialize, the SDK waits for the other adapters to finish, then rejects with the first error. The next webhook or `initialize()` call retries only the failed adapters and reuses the state connection. If the state connection itself failed, the next call retries that connection first.
+
 During shutdown, the SDK calls the optional `disconnect()` method on each adapter before disconnecting the state adapter. Adapters use it to clean up platform connections, close WebSockets, or tear down subscriptions. If one adapter's `disconnect()` fails, the remaining adapters and the state adapter still disconnect.
 
 ### reviver

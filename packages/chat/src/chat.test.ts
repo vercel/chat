@@ -7230,7 +7230,17 @@ describe("Chat", () => {
   });
 });
 
-describe("Chat initialization retry (#922)", () => {
+describe("Chat initialization retry (#922, #1241)", () => {
+  function pendingInitialization() {
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<void>((done, fail) => {
+      resolve = done;
+      reject = fail;
+    });
+    return { promise, resolve, reject };
+  }
+
   it("does not restart an initialized adapter when another adapter fails", async () => {
     const ready = createMockAdapter("ready");
     const failing = createMockAdapter("failing");
@@ -7256,19 +7266,17 @@ describe("Chat initialization retry (#922)", () => {
 
     try {
       await expect(chat.initialize()).rejects.toBe(failed);
-      const results = await Promise.allSettled([
+      const request = new Request("https://example.com");
+      const [response] = await Promise.all([
+        chat.webhooks.ready(request),
         chat.initialize(),
-        chat.webhooks.ready(new Request("https://example.com")),
       ]);
 
+      expect(response.status).toBe(200);
+      expect(ready.handleWebhook).toHaveBeenCalledWith(request, undefined);
       expect(ready.initialize).toHaveBeenCalledOnce();
-      expect(failing.initialize).toHaveBeenCalledOnce();
+      expect(failing.initialize).toHaveBeenCalledTimes(2);
       expect(state.connect).toHaveBeenCalledOnce();
-      expect(ready.handleWebhook).not.toHaveBeenCalled();
-      expect(results).toEqual([
-        { status: "rejected", reason: failed },
-        { status: "rejected", reason: failed },
-      ]);
     } finally {
       await chat.shutdown();
     }
@@ -7284,11 +7292,8 @@ describe("Chat initialization retry (#922)", () => {
     const failing = createMockAdapter("failing");
     const state = createMockState();
     const failed = new Error("Adapter unavailable");
-    let release = () => {};
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    slow.initialize = vi.fn(() => pending);
+    const pending = pendingInitialization();
+    slow.initialize = vi.fn(() => pending.promise);
     failing.initialize = vi
       .fn()
       .mockRejectedValueOnce(failed)
@@ -7300,18 +7305,134 @@ describe("Chat initialization retry (#922)", () => {
       logger: mockLogger,
     });
 
+    const settled = vi.fn();
+    const first = chat.initialize().then(settled, settled);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(slow.initialize).toHaveBeenCalledOnce();
+    expect(failing.initialize).toHaveBeenCalledOnce();
+    expect(settled).not.toHaveBeenCalled();
+
+    const joined = chat.webhooks.slow(new Request("https://example.com"));
+    pending.resolve();
+    await expect(joined).rejects.toBe(failed);
+    await first;
+    expect(settled).toHaveBeenCalledWith(failed);
+    expect(slow.handleWebhook).not.toHaveBeenCalled();
+
+    const response = await chat.webhooks.slow(
+      new Request("https://example.com")
+    );
+    expect(response.status).toBe(200);
+    expect(slow.handleWebhook).toHaveBeenCalledOnce();
+    expect(slow.initialize).toHaveBeenCalledOnce();
+    expect(failing.initialize).toHaveBeenCalledTimes(2);
+    await chat.shutdown();
+  });
+
+  it("shares the retry with a caller triggered by adapter startup", async () => {
+    const adapter = createMockAdapter();
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { slack: adapter },
+      state: createMockState(),
+      logger: mockLogger,
+    });
+    const failed = new Error("Adapter unavailable");
+    let joined: Promise<void> | undefined;
+    vi.mocked(adapter.initialize)
+      .mockRejectedValueOnce(failed)
+      .mockImplementationOnce(() => {
+        joined = chat.initialize();
+        return Promise.resolve();
+      });
+
     await expect(chat.initialize()).rejects.toBe(failed);
-    const retry = Promise.allSettled([chat.initialize()]);
-    try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(slow.initialize).toHaveBeenCalledOnce();
-      expect(failing.initialize).toHaveBeenCalledOnce();
-    } finally {
-      release();
-      await retry;
-      await chat.shutdown();
+    await chat.initialize();
+    await expect(joined).resolves.toBeUndefined();
+    expect(adapter.initialize).toHaveBeenCalledTimes(2);
+    await chat.shutdown();
+  });
+
+  it("reports the first rejection in time, not registration order", async () => {
+    const slow = createMockAdapter("slow");
+    const fast = createMockAdapter("fast");
+    const pending = pendingInitialization();
+    const firstError = new Error("Fast failure");
+    vi.mocked(slow.initialize).mockReturnValueOnce(pending.promise);
+    vi.mocked(fast.initialize).mockRejectedValueOnce(firstError);
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { slow, fast },
+      state: createMockState(),
+      logger: mockLogger,
+    });
+
+    const first = expect(chat.initialize()).rejects.toBe(firstError);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    pending.reject(new Error("Late failure"));
+    await first;
+    await chat.initialize();
+    expect(slow.initialize).toHaveBeenCalledTimes(2);
+    expect(fast.initialize).toHaveBeenCalledTimes(2);
+    await chat.shutdown();
+  });
+
+  it("retries after connect throws synchronously", async () => {
+    const state = createMockState();
+    const failure = new Error("Connection failed");
+    vi.mocked(state.connect).mockImplementationOnce(() => {
+      throw failure;
+    });
+    const adapter = createMockAdapter();
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { slack: adapter },
+      state,
+      logger: mockLogger,
+    });
+
+    await expect(chat.initialize()).rejects.toBe(failure);
+    expect(adapter.initialize).not.toHaveBeenCalled();
+    await chat.initialize();
+    expect(state.connect).toHaveBeenCalledTimes(2);
+    expect(adapter.initialize).toHaveBeenCalledOnce();
+    await chat.shutdown();
+  });
+
+  it.each([
+    "connect",
+    "initialize",
+  ] as const)("ignores a late %s success after shutdown", async (step) => {
+    const state = createMockState();
+    const adapter = createMockAdapter();
+    const pending = pendingInitialization();
+    if (step === "connect") {
+      vi.mocked(state.connect).mockReturnValueOnce(pending.promise);
+    } else {
+      vi.mocked(adapter.initialize).mockReturnValueOnce(pending.promise);
     }
-    expect(await retry).toEqual([{ status: "rejected", reason: failed }]);
+    const chat = new Chat({
+      userName: "testbot",
+      adapters: { slack: adapter },
+      state,
+      logger: mockLogger,
+    });
+
+    const first = chat.initialize();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await chat.shutdown();
+    pending.resolve();
+    await first;
+    expect(adapter.initialize).toHaveBeenCalledTimes(
+      step === "connect" ? 0 : 1
+    );
+
+    await chat.initialize();
+    expect(state.connect).toHaveBeenCalledTimes(2);
+    expect(adapter.initialize).toHaveBeenCalledTimes(
+      step === "connect" ? 1 : 2
+    );
+    await chat.shutdown();
   });
 
   it("recovers through a webhook after repeated state connection failures", async () => {
@@ -7350,18 +7471,11 @@ describe("Chat initialization retry (#922)", () => {
 
   it("keeps a newer attempt when a pre-shutdown state connection rejects", async () => {
     const state = createMockState();
-    let reject = (_error: Error) => {};
-    let resolve = () => {};
-    const previous = new Promise<void>((_resolve, rejectConnection) => {
-      reject = rejectConnection;
-    });
-    const current = new Promise<void>((resolveConnection) => {
-      resolve = resolveConnection;
-    });
-    state.connect = vi
-      .fn()
-      .mockReturnValueOnce(previous)
-      .mockReturnValue(current);
+    const previous = pendingInitialization();
+    const current = pendingInitialization();
+    vi.mocked(state.connect)
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValue(current.promise);
     const chat = new Chat({
       userName: "testbot",
       adapters: {},
@@ -7372,11 +7486,11 @@ describe("Chat initialization retry (#922)", () => {
     const first = expect(chat.initialize()).rejects.toBe(failed);
     await chat.shutdown();
     const second = chat.initialize();
-    reject(failed);
+    previous.reject(failed);
     await first;
     const third = chat.initialize();
     expect(state.connect).toHaveBeenCalledTimes(2);
-    resolve();
+    current.resolve();
     await Promise.all([second, third]);
     await chat.shutdown();
   });

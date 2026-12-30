@@ -110,6 +110,12 @@ const DEFAULT_MAX_LOCK_LIFETIME_MS = 600_000; // 10 minutes
 const ACTIVE_TURN_TTL_MS = 60 * 60 * 1000; // 1 hour
 const ABORT_POLL_INTERVAL_MS = 250;
 
+interface Initialization {
+  attempt?: Promise<void>;
+  /** Created once the state adapter connects. */
+  initializedAdapters?: Set<string>;
+}
+
 /** Handle returned by startLockHeartbeat for the duration of a held lock. */
 interface LockHeartbeat {
   /** True once this instance can no longer assume it still owns the lock. */
@@ -395,9 +401,7 @@ export class Chat<
     Map<string, AbortController>
   >();
 
-  /** Initialization state */
-  private initPromise: Promise<void> | null = null;
-  private initialized = false;
+  private initialization: Initialization = {};
 
   /**
    * Type-safe webhook handlers keyed by adapter name.
@@ -578,50 +582,59 @@ export class Chat<
    * Ensure the chat instance is initialized.
    * This is called automatically before handling webhooks.
    */
-  private async ensureInitialized(): Promise<void> {
-    if (this.initialized) {
+  private ensureInitialized(): Promise<void> {
+    const init = this.initialization;
+    if (!init.attempt) {
+      this.logger.info("Initializing chat instance...");
+      init.attempt = runDetached(this.telemetry, () =>
+        this.doInitialize(init)
+      ).catch((error: unknown) => {
+        // Only forget this lifecycle's attempt, even if shutdown ran meanwhile.
+        init.attempt = undefined;
+        throw error;
+      });
+    }
+    return init.attempt;
+  }
+
+  private async connectState(init: Initialization): Promise<Set<string>> {
+    if (!init.initializedAdapters) {
+      await this._stateAdapter.connect();
+      init.initializedAdapters = new Set();
+      this.logger.debug("State connected");
+    }
+    return init.initializedAdapters;
+  }
+
+  private async doInitialize(init: Initialization): Promise<void> {
+    // Even on retry, publish the shared attempt before calling adapter code.
+    const initializedAdapters = await this.connectState(init);
+    if (init !== this.initialization) {
       return;
     }
 
-    // Avoid concurrent initialization. A failed state connection is forgotten so the
-    // next caller retries once the dependency (e.g. Redis) has recovered,
-    // instead of every later webhook rejecting with the first error (#922).
-    if (!this.initPromise) {
-      this.logger.info("Initializing chat instance...");
-      const attempt: Promise<void> = runDetached(this.telemetry, () =>
-        this._stateAdapter
-          .connect()
-          .catch((error: unknown) => {
-            if (this.initPromise === attempt) {
-              this.initPromise = null;
-            }
-            throw error;
-          })
-          .then(() => this.doInitialize())
-      );
-      this.initPromise = attempt;
+    const pending = Array.from(this.adapters, async ([name, adapter]) => {
+      if (initializedAdapters.has(name)) {
+        return;
+      }
+      this.logger.debug("Initializing adapter", adapter.name);
+      await adapter.initialize(this);
+      initializedAdapters.add(name);
+      this.logger.debug("Adapter initialized", adapter.name);
+    });
+    try {
+      await Promise.all(pending);
+    } catch (error) {
+      // Preserve the first rejection, but don't let a retry race a slow sibling.
+      await Promise.allSettled(pending);
+      throw error;
     }
 
-    await this.initPromise;
-  }
-
-  private async doInitialize(): Promise<void> {
-    this.logger.debug("State connected");
-
-    const initPromises = Array.from(this.adapters.values()).map(
-      async (adapter) => {
-        this.logger.debug("Initializing adapter", adapter.name);
-        const result = await adapter.initialize(this);
-        this.logger.debug("Adapter initialized", adapter.name);
-        return result;
-      }
-    );
-    await Promise.all(initPromises);
-
-    this.initialized = true;
-    this.logger.info("Chat instance initialized", {
-      adapters: Array.from(this.adapters.keys()),
-    });
+    if (init === this.initialization) {
+      this.logger.info("Chat instance initialized", {
+        adapters: Array.from(this.adapters.keys()),
+      });
+    }
   }
 
   /**
@@ -646,8 +659,7 @@ export class Chat<
       }
     }
     await this._stateAdapter.disconnect();
-    this.initialized = false;
-    this.initPromise = null;
+    this.initialization = {};
     this.logger.info("Chat instance shut down");
   }
 
