@@ -173,10 +173,11 @@ warning.
 
 ## Format conversion
 
-`MessengerFormatConverter` (in `markdown.ts`) is a Markdown round
-trip. `fromAst` stringifies the mdast tree to Markdown and trims it,
-and `toAst` parses Markdown. It does not flatten formatting to plain
-text.
+`MessengerFormatConverter.toAst` parses Markdown. `fromAst` calls
+`stringifyLiteralMarkdown` from `@chat-adapter/shared`. It keeps
+Markdown formatting and labeled links, writes hard breaks as newlines,
+and sends bare URLs, `www.` addresses, and email addresses without
+link syntax.
 
 Outbound text has a 2000-character limit. Longer text is truncated to
 1997 characters plus `...`. It is not split across messages. Empty or
