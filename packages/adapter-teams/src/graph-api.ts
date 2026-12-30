@@ -230,66 +230,12 @@ export class TeamsGraphReader {
       }
 
       const chatId = this.chatIdFromContext(graphContext, baseConversationId);
-      let graphMessages: GraphMessage[];
-      let hasMoreMessages = false;
-
-      if (direction === "forward") {
-        const response = await this.deps.graph.call(chats.messages.list, {
-          "chat-id": chatId,
-          $top: limit,
-          $orderby: ["createdDateTime asc"],
-          $filter: cursor ? `createdDateTime gt ${cursor}` : undefined,
-        });
-        graphMessages = (response.value || []) as GraphMessage[];
-        hasMoreMessages = graphMessages.length >= limit;
-      } else {
-        const response = await this.deps.graph.call(chats.messages.list, {
-          "chat-id": chatId,
-          $top: limit,
-          $orderby: ["createdDateTime desc"],
-          $filter: cursor ? `createdDateTime lt ${cursor}` : undefined,
-        });
-        graphMessages = (response.value || []) as GraphMessage[];
-        graphMessages.reverse();
-        hasMoreMessages = graphMessages.length >= limit;
-      }
-
-      if (threadMessageId && !graphContext) {
-        graphMessages = graphMessages.filter((msg) => {
-          return msg.id && msg.id >= threadMessageId;
-        });
-        this.deps.logger.debug("Filtered group chat messages to thread", {
-          threadMessageId,
-          filteredCount: graphMessages.length,
-        });
-      }
-
-      this.deps.logger.debug("Teams Graph API: fetched messages", {
-        count: graphMessages.length,
-        direction,
-        hasMoreMessages,
-      });
-
-      const messages = this.mapGraphMessages(graphMessages, threadId, {
+      return await this.fetchChatHistory(
         chatId,
-      });
-
-      let nextCursor: string | undefined;
-      if (hasMoreMessages && graphMessages.length > 0) {
-        if (direction === "forward") {
-          const lastMsg = graphMessages.at(-1);
-          if (lastMsg?.createdDateTime) {
-            nextCursor = lastMsg.createdDateTime;
-          }
-        } else {
-          const oldestMsg = graphMessages[0];
-          if (oldestMsg?.createdDateTime) {
-            nextCursor = oldestMsg.createdDateTime;
-          }
-        }
-      }
-
-      return { messages, nextCursor };
+        threadId,
+        options,
+        graphContext ? undefined : threadMessageId
+      );
     } catch (error) {
       this.deps.logger.error("Teams Graph API: fetchMessages error", {
         error,
@@ -331,9 +277,6 @@ export class TeamsGraphReader {
         direction,
       });
 
-      let graphMessages: GraphMessage[];
-      let hasMoreMessages = false;
-
       if (graphContext && graphContext.type !== "dm") {
         const allMessages = await this.fetchAllChannelRoots(graphContext);
         return this.pageChannelMessages(
@@ -344,51 +287,7 @@ export class TeamsGraphReader {
         );
       }
       const chatId = this.chatIdFromContext(graphContext, baseConversationId);
-      if (direction === "forward") {
-        const response = await this.deps.graph.call(chats.messages.list, {
-          "chat-id": chatId,
-          $top: limit,
-          $orderby: ["createdDateTime asc"],
-          $filter: options.cursor
-            ? `createdDateTime gt ${options.cursor}`
-            : undefined,
-        });
-        graphMessages = (response.value || []) as GraphMessage[];
-        hasMoreMessages = graphMessages.length >= limit;
-      } else {
-        const response = await this.deps.graph.call(chats.messages.list, {
-          "chat-id": chatId,
-          $top: limit,
-          $orderby: ["createdDateTime desc"],
-          $filter: options.cursor
-            ? `createdDateTime lt ${options.cursor}`
-            : undefined,
-        });
-        graphMessages = (response.value || []) as GraphMessage[];
-        graphMessages.reverse();
-        hasMoreMessages = graphMessages.length >= limit;
-      }
-
-      const messages = this.mapGraphMessages(graphMessages, channelId, {
-        chatId,
-      });
-
-      let nextCursor: string | undefined;
-      if (hasMoreMessages && graphMessages.length > 0) {
-        if (direction === "forward") {
-          const lastMsg = graphMessages.at(-1);
-          if (lastMsg?.createdDateTime) {
-            nextCursor = lastMsg.createdDateTime;
-          }
-        } else {
-          const oldestMsg = graphMessages[0];
-          if (oldestMsg?.createdDateTime) {
-            nextCursor = oldestMsg.createdDateTime;
-          }
-        }
-      }
-
-      return { messages, nextCursor };
+      return await this.fetchChatHistory(chatId, channelId, options);
     } catch (error) {
       this.deps.logger.error("Teams Graph API: fetchChannelMessages error", {
         error,
@@ -544,7 +443,7 @@ export class TeamsGraphReader {
               )
             : await this.deps.graph.call(chats.messages.list, {
                 "chat-id": chatId,
-                $top: limit,
+                $top: Math.min(limit, 50),
                 $orderby: ["createdDateTime desc"],
               })
         );
@@ -594,6 +493,97 @@ export class TeamsGraphReader {
       this.deps.logger.error("Teams Graph API: listThreads error", { error });
       throw error;
     }
+  }
+
+  /**
+   * Read a chat's messages, newest first. Graph lists chat messages only in that
+   * order, at most 50 per request, and filters `createdDateTime` only with `lt`.
+   */
+  private async listChatMessages(
+    chatId: string,
+    options: {
+      /** Stop once a page reaches messages older than this time in milliseconds. */
+      after?: number;
+      before?: string;
+      limit?: number;
+      singleNativePage?: boolean;
+    }
+  ): Promise<{ hasMore: boolean; messages: GraphMessage[] }> {
+    const {
+      after = Number.NEGATIVE_INFINITY,
+      limit = Number.POSITIVE_INFINITY,
+    } = options;
+    const pageSize = Math.min(limit, 50);
+    const listBefore = (before?: string | null): Promise<GraphMessagePage> =>
+      this.deps.graph.call(chats.messages.list, {
+        "chat-id": chatId,
+        $top: pageSize,
+        $orderby: ["createdDateTime desc"],
+        $filter: before ? `createdDateTime lt ${before}` : undefined,
+      });
+
+    const messages: GraphMessage[] = [];
+    let page = await listBefore(options.before);
+    while (true) {
+      const value = page.value ?? [];
+      messages.push(...value);
+      const nextLink = page["@odata.nextLink"];
+      const oldest = value.at(-1)?.createdDateTime;
+      const hasOlder = !!nextLink || (!!oldest && value.length >= pageSize);
+      if (
+        !hasOlder ||
+        messages.length >= limit ||
+        options.singleNativePage ||
+        Date.parse(oldest ?? "") < after
+      ) {
+        return {
+          hasMore: hasOlder || messages.length > limit,
+          messages: messages.slice(0, limit),
+        };
+      }
+      page = nextLink
+        ? await this.graphGetNextLink<GraphMessagePage>(nextLink)
+        : await listBefore(oldest);
+    }
+  }
+
+  /**
+   * Fetch one page of DM or group chat history. Graph can't start from the oldest
+   * message, so a forward page is cut from every message after the cursor.
+   */
+  private async fetchChatHistory(
+    chatId: string,
+    threadId: string,
+    options: FetchOptions,
+    threadMessageId?: string
+  ): Promise<FetchResult<unknown>> {
+    const { cursor, singleNativePage } = options;
+    const forward = options.direction === "forward";
+    const { hasMore, messages } = await this.listChatMessages(
+      chatId,
+      forward
+        ? {
+            after: cursor
+              ? this.parseChannelHistoryCursor(cursor).timestamp
+              : undefined,
+          }
+        : { before: cursor, limit: options.limit || 50, singleNativePage }
+    );
+    const inThread = threadMessageId
+      ? messages.filter((msg) => msg.id && msg.id >= threadMessageId)
+      : messages;
+    this.deps.logger.debug("Teams Graph API: fetched chat messages", {
+      count: messages.length,
+      inThreadCount: inThread.length,
+      hasMore,
+    });
+    if (forward) {
+      return this.pageChannelMessages(inThread, threadId, options, { chatId });
+    }
+    return {
+      messages: this.mapGraphMessages(inThread.reverse(), threadId, { chatId }),
+      nextCursor: (hasMore && inThread[0]?.createdDateTime) || undefined,
+    };
   }
 
   private async fetchChannelThreadMessages(
@@ -712,7 +702,7 @@ export class TeamsGraphReader {
     graphMessages: GraphMessage[],
     channelId: string,
     options: FetchOptions,
-    context: TeamsChannelContext
+    conversation: GraphConversation
   ): FetchResult<unknown> {
     const direction = options.direction ?? "backward";
     const limit = options.limit || 50;
@@ -747,7 +737,7 @@ export class TeamsGraphReader {
       messages: this.mapGraphMessages(
         page.map(({ msg }) => msg),
         channelId,
-        context
+        conversation
       ),
       nextCursor,
     };

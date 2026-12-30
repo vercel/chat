@@ -284,6 +284,8 @@ Channel history is returned in creation order. Pass the returned `nextCursor` un
 
 Microsoft Graph lists channel posts by the latest activity in each reply chain and can't sort them by creation time, so every channel history request reads all of the channel's root posts, 50 per Graph request, before it returns a page. In channels with thousands of posts, each request makes many Graph calls and can be [throttled](https://learn.microsoft.com/en-us/graph/throttling).
 
+In DMs and group chats, Graph [lists messages newest first only](https://learn.microsoft.com/en-us/graph/api/chat-list-messages#optional-query-parameters), 50 per request. Reading newest first requests only the messages you ask for. Reading oldest first with `thread.allMessages`, `thread.getParticipants()`, or `direction: "forward"` starts at the newest message and reads back to the cursor for every page, or through the whole chat when there is no cursor. In long chats, use `thread.messages` when you only need recent history.
+
 ## Receiving all messages
 
 By default, Teams bots only receive messages when directly @-mentioned. The RSC permissions above also enable receiving all messages in channels and group chats as a side effect.
