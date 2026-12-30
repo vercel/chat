@@ -1832,6 +1832,48 @@ describe("TelegramAdapter", () => {
     ).toEqual(["photo-1", "photo-2"]);
   });
 
+  it("updates a pending webhook album without restarting its settle window", async () => {
+    vi.useFakeTimers();
+    mockFetch.mockResolvedValueOnce(telegramOk(BOT_IDENTITY));
+    const adapter = createTelegramAdapter({
+      botToken: "token",
+      mode: "webhook",
+      logger: mockLogger,
+    });
+    const chat = createMockChat();
+    await adapter.initialize(chat);
+    const pending: Promise<unknown>[] = [];
+    const post = (update: TelegramUpdate) =>
+      adapter.handleWebhook(
+        new Request("https://example.com/webhook", {
+          method: "POST",
+          body: JSON.stringify(update),
+        }),
+        { waitUntil: (task) => pending.push(task) }
+      );
+    const message = sampleMessage({
+      media_group_id: "album",
+      caption: "old caption",
+      text: undefined,
+    });
+    await post({ update_id: 1, message });
+    await vi.advanceTimersByTimeAsync(500);
+    await post({
+      update_id: 2,
+      edited_message: { ...message, caption: "new caption" },
+    });
+    expect(chat.processMessageUpdated).toHaveBeenCalledTimes(1);
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(chat.processMessage).toHaveBeenCalledExactlyOnceWith(
+      adapter,
+      "telegram:123",
+      expect.objectContaining({ text: "new caption" }),
+      expect.anything()
+    );
+    await Promise.all(pending);
+  });
+
   it("rejects disallowed and identityless updates before dispatch", async () => {
     mockFetch.mockResolvedValueOnce(
       telegramOk({
@@ -7980,24 +8022,31 @@ describe("polling checkpoint bounds", () => {
     }
   });
 
-  it("retries a failed polled caption edit without delivering its album again", async () => {
+  it.each([
+    true,
+    false,
+  ])("updates a pending album and retries only its edit (same poll: %s)", async (samePoll) => {
     vi.useFakeTimers();
+    const first = albumUpdate(10, 123, "album");
+    const second = albumUpdate(11, 123, "album");
+    const original = sampleMessage({
+      ...first.message,
+      caption: "old caption",
+    });
+    first.message = original;
     const edit: TelegramUpdate = {
       update_id: 12,
       edited_message: {
-        ...albumUpdate(12, 123, "album").message,
-        message_id: 10,
+        ...original,
         caption: "new caption",
         edit_date: 1735689700,
       },
-    } as TelegramUpdate;
-    routeFetch([
-      [albumUpdate(10, 123, "album"), albumUpdate(11, 123, "album"), edit],
-    ]);
+    };
+    routeFetch(samePoll ? [[first, second, edit]] : [[first, second], [edit]]);
     const { adapter, chat, state } = await createRealChat();
     const albums: string[] = [];
     chat.onNewMention((_thread, message) => {
-      albums.push(message.id);
+      albums.push(message.text);
     });
     let editAttempts = 0;
     chat.onMessageUpdated(() => {
@@ -8012,7 +8061,7 @@ describe("polling checkpoint bounds", () => {
     try {
       await vi.advanceTimersByTimeAsync(5000);
 
-      expect(albums).toHaveLength(1);
+      expect(albums).toEqual(["new caption"]);
       expect(editAttempts).toBe(2);
       expect(
         pendingIds(await state.get<SeededCheckpoint>(CHECKPOINT_KEY))
