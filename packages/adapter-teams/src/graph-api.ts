@@ -486,24 +486,18 @@ export class TeamsGraphReader {
       let nextCursor: string | undefined;
 
       if (graphContext && graphContext.type !== "dm") {
-        let response: GraphMessagePage = options.cursor
-          ? await this.fetchChannelRootContinuation(
-              options.cursor,
-              graphContext
-            )
-          : await this.deps.graph.call(teams.channels.messages.list, {
-              "team-id": graphContext.teamId,
-              "channel-id": graphContext.channelId,
-              $top: Math.min(limit, 50),
-            });
-        while (
-          !(response.value ?? []).some((msg) => !!msg.id) &&
-          response["@odata.nextLink"]
-        ) {
-          response = await this.graphGetNextLink<GraphMessagePage>(
-            response["@odata.nextLink"]
-          );
-        }
+        const response = await this.skipEmptyPages(
+          options.cursor
+            ? await this.fetchThreadContinuation(
+                options.cursor,
+                `teams/${graphContext.teamId}/channels/${graphContext.channelId}/messages`
+              )
+            : await this.deps.graph.call(teams.channels.messages.list, {
+                "team-id": graphContext.teamId,
+                "channel-id": graphContext.channelId,
+                $top: Math.min(limit, 50),
+              })
+        );
         nextCursor = response["@odata.nextLink"] ?? undefined;
         const messages = response.value || [];
 
@@ -542,11 +536,19 @@ export class TeamsGraphReader {
         }
       } else {
         const chatId = this.chatIdFromContext(graphContext, baseConversationId);
-        const response = await this.deps.graph.call(chats.messages.list, {
-          "chat-id": chatId,
-          $top: limit,
-          $orderby: ["createdDateTime desc"],
-        });
+        const response = await this.skipEmptyPages(
+          options.cursor
+            ? await this.fetchThreadContinuation(
+                options.cursor,
+                `chats/${chatId}/messages`
+              )
+            : await this.deps.graph.call(chats.messages.list, {
+                "chat-id": chatId,
+                $top: limit,
+                $orderby: ["createdDateTime desc"],
+              })
+        );
+        nextCursor = response["@odata.nextLink"] ?? undefined;
         const messages = response.value || [];
         const threadConversationType =
           conversationType ??
@@ -772,9 +774,10 @@ export class TeamsGraphReader {
     return messages;
   }
 
-  private async fetchChannelRootContinuation(
+  /** Follow a `listThreads` cursor after checking that it stays in `collection`. */
+  private async fetchThreadContinuation(
     cursor: string,
-    context: TeamsChannelContext
+    collection: string
   ): Promise<GraphMessagePage> {
     let url: URL;
     let pathname: string;
@@ -787,14 +790,13 @@ export class TeamsGraphReader {
         "Invalid channel thread continuation cursor"
       );
     }
-    const expectedPath = `/v1.0/teams/${context.teamId}/channels/${context.channelId}/messages`;
     if (
       url.protocol !== "https:" ||
       !TRUSTED_GRAPH_HOSTS.has(url.hostname.toLowerCase()) ||
       url.username ||
       url.password ||
       url.port ||
-      pathname.toLowerCase() !== expectedPath.toLowerCase()
+      pathname.toLowerCase() !== `/v1.0/${collection}`.toLowerCase()
     ) {
       throw new ValidationError(
         "teams",
@@ -802,6 +804,22 @@ export class TeamsGraphReader {
       );
     }
     return this.graphGetNextLink<GraphMessagePage>(cursor);
+  }
+
+  /** Advance to the next page with messages. Callers stop at an empty page. */
+  private async skipEmptyPages(
+    page: GraphMessagePage
+  ): Promise<GraphMessagePage> {
+    let current = page;
+    while (
+      !(current.value ?? []).some((msg) => !!msg.id) &&
+      current["@odata.nextLink"]
+    ) {
+      current = await this.graphGetNextLink<GraphMessagePage>(
+        current["@odata.nextLink"]
+      );
+    }
+    return current;
   }
 
   private async fetchChannelReplies(

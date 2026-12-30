@@ -662,6 +662,129 @@ describe("channel pagination", () => {
     );
   });
 
+  describe.each([
+    {
+      type: "groupChat",
+      conversationId: "19:group-chat@thread.v2",
+      chatId: "19:group-chat@thread.v2",
+      context: null,
+    },
+    {
+      type: "personal",
+      conversationId: "a:personal-chat",
+      chatId: "19:user_test-app@unq.gbl.spaces",
+      context: {
+        type: "dm",
+        graphChatId: "19:user_test-app@unq.gbl.spaces",
+      },
+    },
+  ] as const)("$type threads", ({
+    type,
+    conversationId,
+    chatId,
+    context: chatContext,
+  }) => {
+    const id = encodeThreadId({
+      conversationId,
+      conversationType: type,
+      serviceUrl: "https://smba.trafficmanager.net/teams/",
+    });
+    // Graph leaves the chat ID unencoded in the links it documents for chats.
+    const chatUrl = `https://graph.microsoft.com/v1.0/chats/${chatId}/messages`;
+
+    function chatFixture() {
+      const pages = [
+        { value: [], "@odata.nextLink": `${chatUrl}?$skiptoken=1` },
+        {
+          value: [roots[3], roots[2]],
+          "@odata.nextLink": `${chatUrl}?$skiptoken=2`,
+        },
+        {
+          value: [{ body: { content: "Missing ID" } }],
+          "@odata.nextLink": `${chatUrl}?$skiptoken=3`,
+        },
+        { value: [roots[1], roots[0]] },
+      ];
+      const graph = {
+        call: vi.fn(async () => structuredClone(pages[0])),
+        http: {
+          get: vi.fn(async (url: string) => ({
+            data: structuredClone(
+              pages[Number(new URL(url).searchParams.get("$skiptoken"))]
+            ),
+          })),
+        },
+      };
+      const reader = new TeamsGraphReader({
+        attachmentFetchers: createAttachmentFetchers(),
+        botId: "test-app",
+        graph: graph as unknown as GraphClient,
+        formatConverter: new TeamsFormatConverter(),
+        getGraphContext: async () => chatContext,
+        logger: new ConsoleLogger("error"),
+      });
+      return { reader, graph };
+    }
+
+    it("continues to the oldest message through empty Graph pages", async () => {
+      const { reader, graph } = chatFixture();
+      const first = await reader.listThreads(id, { limit: 2 });
+      expect(first.threads.map((thread) => thread.rootMessage.id)).toEqual([
+        roots[3].id,
+        roots[2].id,
+      ]);
+      expect(first.nextCursor).toBe(`${chatUrl}?$skiptoken=2`);
+      const second = await reader.listThreads(id, {
+        limit: 2,
+        cursor: first.nextCursor,
+      });
+      expect(second.threads.map((thread) => thread.id)).toEqual(
+        [roots[1], roots[0]].map((message) =>
+          encodeThreadId({
+            conversationId: `${conversationId};messageid=${message.id}`,
+            conversationType: type,
+            serviceUrl: "https://smba.trafficmanager.net/teams/",
+          })
+        )
+      );
+      expect(second.nextCursor).toBeUndefined();
+      expect(graph.call).toHaveBeenCalledExactlyOnceWith(chats.messages.list, {
+        "chat-id": chatId,
+        $top: 2,
+        $orderby: ["createdDateTime desc"],
+      });
+      expect(graph.http.get.mock.calls.map(([url]) => url)).toEqual(
+        [1, 2, 3].map((page) => `${chatUrl}?$skiptoken=${page}`)
+      );
+    });
+
+    it("accepts a percent-encoded chat ID in the continuation", async () => {
+      const { reader, graph } = chatFixture();
+      const cursor = `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(chatId)}/messages?$skiptoken=3`;
+      const result = await reader.listThreads(id, { cursor });
+      expect(result.threads.map((thread) => thread.rootMessage.id)).toEqual([
+        roots[1].id,
+        roots[0].id,
+      ]);
+      expect(graph.http.get).toHaveBeenCalledExactlyOnceWith(cursor);
+    });
+
+    it.each([
+      `https://example.com/v1.0/chats/${chatId}/messages?$skiptoken=3`,
+      `http://graph.microsoft.com/v1.0/chats/${chatId}/messages?$skiptoken=3`,
+      "https://graph.microsoft.com/v1.0/chats/19:another-chat@thread.v2/messages?$skiptoken=3",
+      `${collectionUrl}?$skiptoken=3`,
+      roots[1].createdDateTime,
+    ])("rejects a continuation outside this chat: %s", async (cursor) => {
+      const { reader, graph } = chatFixture();
+      await expect(reader.listThreads(id, { cursor })).rejects.toThrow(
+        ValidationError
+      );
+      expect(graph.call).not.toHaveBeenCalled();
+      expect(graph.http.get).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([
     "groupChat",
     "personal",
