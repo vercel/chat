@@ -280,7 +280,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
   /** Direct state adapter instance (if provided) */
   private _stateAdapterInstance?: StateAdapter;
   private _recentMessages: Message[] = [];
-  private readonly _isSubscribedContext: boolean;
+  private _isSubscribedContext: boolean;
   /** Current message context for streaming - provides userId/teamId */
   private readonly _currentMessage?: Message;
   /** Update interval for fallback streaming */
@@ -585,6 +585,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
 
   async unsubscribe(): Promise<void> {
     await this._stateAdapter.unsubscribe(this.id);
+    this._isSubscribedContext = false;
   }
 
   async post<T extends PostableObject>(message: T): Promise<T>;

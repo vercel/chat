@@ -1373,6 +1373,23 @@ describe("Chat", () => {
   });
 
   describe("thread.isSubscribed()", () => {
+    it("reflects unsubscribe and resubscribe within a subscribed handler", async () => {
+      const message = createTestMessage("msg-1", "Follow up");
+      await mockState.subscribe(message.threadId);
+      const statuses: boolean[] = [];
+      chat.onSubscribedMessage(async (thread) => {
+        statuses.push(await thread.isSubscribed());
+        await thread.unsubscribe();
+        statuses.push(await thread.isSubscribed());
+        await thread.subscribe();
+        statuses.push(await thread.isSubscribed());
+      });
+
+      await chat.handleIncomingMessage(mockAdapter, message.threadId, message);
+
+      expect(statuses).toEqual([true, false, true]);
+    });
+
     it("should return true for subscribed threads", async () => {
       let capturedThread: { isSubscribed: () => Promise<boolean> } | null =
         null;
@@ -6947,6 +6964,38 @@ describe("Chat", () => {
   });
 
   describe("persistThreadHistory", () => {
+    it.each([
+      "persistThreadHistory",
+      "persistMessageHistory",
+    ] as const)("shares channel history across handles when %s is enabled", async (flag) => {
+      const adapter = { ...createMockAdapter("whatsapp"), [flag]: true };
+      const bot = new Chat({
+        userName: "testbot",
+        adapters: { whatsapp: adapter },
+        state: createMockState(),
+        logger: mockLogger,
+      });
+      await bot.initialize();
+      const channel = bot.thread("whatsapp:phone:user1").channel;
+      const direct = bot.channel(channel.id);
+      await channel.post("one");
+      await direct.post("two");
+
+      for (const handle of [channel, direct]) {
+        const texts: string[] = [];
+        for await (const message of handle.messages) {
+          texts.push(message.text);
+        }
+        expect(texts).toEqual(["two", "one"]);
+      }
+    });
+
+    it("does not cache direct channel posts without an opt-in", async () => {
+      const sent = await chat.channel("slack:C123").post("hello");
+      expect(sent.text).toBe("hello");
+      expect(mockState.appendToList).not.toHaveBeenCalled();
+    });
+
     it("caches incoming messages when adapter sets persistThreadHistory", async () => {
       const adapter = createMockAdapter("whatsapp");
       (adapter as { persistThreadHistory: boolean }).persistThreadHistory =
