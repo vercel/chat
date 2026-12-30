@@ -6,7 +6,7 @@ import {
 } from "@chat-adapter/tests";
 import { Client as GraphClient } from "@microsoft/teams.graph";
 import { chats, shares, teams } from "@microsoft/teams.graph-endpoints";
-import { ConsoleLogger } from "chat";
+import { ConsoleLogger, NotImplementedError, ThreadImpl } from "chat";
 import { describe, expect, it, vi } from "vitest";
 import graphReplyMentions from "../fixtures/graph-reply-mentions.json";
 import type { TeamsApp } from "./app";
@@ -14,6 +14,8 @@ import { isGraphHostedContentUrl, TeamsGraphReader } from "./graph-api";
 import { createTeamsAdapter, type TeamsAdapter } from "./index";
 import { TeamsFormatConverter } from "./markdown";
 import { decodeThreadId, encodeThreadId, isDM } from "./thread-id";
+
+const CREATED_BEFORE_PATTERN = /^createdDateTime lt (\S+)$/;
 
 function createAttachmentFetchers() {
   return {
@@ -984,6 +986,242 @@ describe("channel pagination", () => {
     expect(graph.http.get).toHaveBeenCalledExactlyOnceWith(
       `${otherForm}?$skiptoken=3`
     );
+  });
+});
+
+describe("chat history pagination", () => {
+  const chatId = "19:group-chat@thread.v2";
+  const threadId = encodeThreadId({
+    conversationId: chatId,
+    conversationType: "groupChat",
+    serviceUrl: "https://smba.trafficmanager.net/teams/",
+  });
+  const chatMessage = (number: number, minute = number) => {
+    const createdDateTime = new Date(Date.UTC(2026, 0, 1, 0, minute));
+    return {
+      id: String(createdDateTime.getTime() + number),
+      createdDateTime: createdDateTime.toISOString(),
+      body: { content: `${number}`, contentType: "text" },
+      from: { user: { id: `user-${number % 3}`, displayName: "User" } },
+    };
+  };
+  const range = (first: number, last: number) =>
+    Array.from({ length: last - first + 1 }, (_, index) => first + index);
+  const numbers = (messages: { text: string }[]) =>
+    messages.map((message) => Number(message.text));
+
+  /**
+   * Serve chat messages, oldest first in `history`, under the query limits in
+   * https://learn.microsoft.com/en-us/graph/api/chat-list-messages#optional-query-parameters
+   */
+  function fixture(
+    history: ReturnType<typeof chatMessage>[],
+    options: { nextLinks?: boolean; pageSizes?: number[] } = {}
+  ) {
+    const adapter = createTeamsAdapter({
+      appId: "bot-id",
+      appPassword: "test",
+      logger: new ConsoleLogger("silent"),
+    });
+    const { graph } = (adapter as unknown as { app: TeamsApp }).app;
+    const get = vi.spyOn(graph.http, "get").mockImplementation((async (
+      path: string
+    ) => {
+      const url = new URL(
+        path.startsWith("/") ? `https://graph.microsoft.com/v1.0${path}` : path
+      );
+      const query = url.searchParams;
+      const top = Number(query.get("$top"));
+      const before = CREATED_BEFORE_PATTERN.exec(query.get("$filter") ?? "");
+      if (top > 50) {
+        throw new Error("The limit of '50' for Top query has been exceeded");
+      }
+      if (query.get("$orderby") !== "createdDateTime desc") {
+        throw new Error(`Unsupported $orderby: ${query.get("$orderby")}`);
+      }
+      if (query.has("$filter") && !before) {
+        throw new Error(`Unsupported $filter: ${query.get("$filter")}`);
+      }
+      const start = Number(query.get("$skiptoken"));
+      const end =
+        start + (options.pageSizes?.[get.mock.calls.length - 1] ?? top);
+      const matches = history
+        .filter((msg) => !before || msg.createdDateTime < before[1])
+        .reverse();
+      url.searchParams.set("$skiptoken", String(end));
+      return {
+        data: {
+          value: matches.slice(start, end),
+          ...(options.nextLinks !== false &&
+            end < matches.length && { "@odata.nextLink": url.href }),
+        },
+      };
+    }) as never);
+    return { adapter, get };
+  }
+
+  it.each([
+    { name: "following next links", nextLinks: true },
+    { name: "without next links", nextLinks: false },
+  ])("reads a whole chat oldest first through the thread, $name", async ({
+    nextLinks,
+  }) => {
+    const { adapter } = fixture(
+      range(1, 120).map((number) => chatMessage(number)),
+      { nextLinks }
+    );
+    const thread = new ThreadImpl({
+      id: threadId,
+      adapter,
+      channelId: threadId,
+      stateAdapter: createMockState(),
+    });
+
+    const messages: { text: string }[] = [];
+    for await (const message of thread.allMessages) {
+      messages.push(message);
+    }
+    const participants = await thread.getParticipants();
+
+    expect(numbers(messages)).toEqual(range(1, 120));
+    expect(participants.map((author) => author.userId)).toEqual([
+      "user-1",
+      "user-2",
+      "user-0",
+    ]);
+  });
+
+  it.each([
+    "fetchMessages",
+    "fetchChannelMessages",
+  ] as const)("pages %s forward without skipping messages sent at the same time", async (method) => {
+    const { adapter } = fixture([
+      chatMessage(1),
+      chatMessage(2),
+      chatMessage(3, 2),
+      chatMessage(4),
+    ]);
+    const pages: number[][] = [];
+    let cursor: string | undefined;
+    do {
+      const result = await adapter[method](threadId, {
+        direction: "forward",
+        limit: 2,
+        cursor,
+      });
+      pages.push(numbers(result.messages));
+      cursor = result.nextCursor;
+    } while (cursor && pages.length < 4);
+
+    expect(pages).toEqual([
+      [1, 2],
+      [3, 4],
+    ]);
+  });
+
+  it("reads forward from a creation time without fetching older pages", async () => {
+    const history = range(1, 120).map((number) => chatMessage(number));
+    const { adapter, get } = fixture(history);
+
+    const result = await adapter.fetchMessages(threadId, {
+      direction: "forward",
+      cursor: history[116].createdDateTime,
+    });
+
+    expect(numbers(result.messages)).toEqual([118, 119, 120]);
+    expect(result.nextCursor).toBeUndefined();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "fetchMessages",
+    "fetchChannelMessages",
+  ] as const)("splits a %s limit above 50 into several requests", async (method) => {
+    const { adapter } = fixture(
+      range(1, 90).map((number) => chatMessage(number))
+    );
+
+    const newest = await adapter[method](threadId, { limit: 70 });
+    const older = await adapter[method](threadId, {
+      limit: 70,
+      cursor: newest.nextCursor,
+    });
+
+    expect(numbers(newest.messages)).toEqual(range(21, 90));
+    expect(numbers(older.messages)).toEqual(range(1, 20));
+    expect(older.nextCursor).toBeUndefined();
+  });
+
+  it("caps a listThreads limit at 50 and leaves a cursor for the rest", async () => {
+    const { adapter } = fixture(
+      range(1, 90).map((number) => chatMessage(number))
+    );
+
+    const newest = await adapter.listThreads(threadId, { limit: 70 });
+    const older = await adapter.listThreads(threadId, {
+      limit: 70,
+      cursor: newest.nextCursor,
+    });
+
+    expect(numbers(newest.threads.map((thread) => thread.rootMessage))).toEqual(
+      range(41, 90).reverse()
+    );
+    expect(numbers(older.threads.map((thread) => thread.rootMessage))).toEqual(
+      range(1, 40).reverse()
+    );
+    expect(older.nextCursor).toBeUndefined();
+  });
+
+  it("keeps reading past short and empty Graph pages", async () => {
+    const { adapter } = fixture(
+      range(1, 10).map((number) => chatMessage(number)),
+      { pageSizes: [2, 0, 1] }
+    );
+
+    const result = await adapter.fetchMessages(threadId, { limit: 5 });
+
+    expect(numbers(result.messages)).toEqual([6, 7, 8, 9, 10]);
+    expect(result.nextCursor).toBe(chatMessage(6).createdDateTime);
+  });
+
+  it("sends one request for a bounded read and leaves a cursor for the rest", async () => {
+    const { adapter, get } = fixture(
+      range(1, 120).map((number) => chatMessage(number))
+    );
+
+    const result = await adapter.fetchMessages(threadId, {
+      limit: 100,
+      singleNativePage: true,
+    });
+
+    expect(numbers(result.messages)).toEqual(range(71, 120));
+    expect(result.nextCursor).toBe(chatMessage(71).createdDateTime);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts forward history at the root of a group chat thread", async () => {
+    const { adapter } = fixture(
+      range(1, 120).map((number) => chatMessage(number))
+    );
+
+    const result = await adapter.fetchMessages(
+      encodeThreadId({
+        ...decodeThreadId(threadId),
+        conversationId: `${chatId};messageid=${chatMessage(40).id}`,
+      }),
+      { direction: "forward", limit: 3 }
+    );
+
+    expect(numbers(result.messages)).toEqual([40, 41, 42]);
+  });
+
+  it("reports missing permissions on forward reads", async () => {
+    const { adapter, get } = fixture([]);
+    get.mockRejectedValue(new Error("Request failed with status code 403"));
+
+    await expect(
+      adapter.fetchMessages(threadId, { direction: "forward" })
+    ).rejects.toThrow(NotImplementedError);
   });
 });
 
