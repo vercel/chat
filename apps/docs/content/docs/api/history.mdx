@@ -195,7 +195,7 @@ Per-thread message history. Always available, and delegates to the adapter's `fe
 list(threadId: string, options?: FetchOptions): Promise<FetchResult>;
 ```
 
-Fetches messages from a thread. Delegates to `adapter.fetchMessages`. On adapters with `persistThreadHistory: true`, an empty first page is served from the SDK-side cache instead. Continuation pages never fall back: when you pass a `cursor`, you get the adapter's response as-is. The cache honors `direction`: the newest `limit` messages by default, the oldest `limit` with `direction: "forward"`.
+Fetches messages from a thread. Delegates to `adapter.fetchMessages`. On adapters with `persistThreadHistory: true`, an empty first page is served from the SDK-side cache instead. Continuation pages never fall back: when you pass a `cursor`, you get the adapter's response as-is. The cache honors `direction`: the newest `limit` messages by default, the oldest `limit` with `direction: "forward"`. With `limit: 0`, the cache returns no messages in either direction.
 
 #### FetchOptions
 

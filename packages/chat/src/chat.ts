@@ -21,6 +21,7 @@ import {
   runInTracedDelivery,
 } from "./context";
 import { HistoryApiImpl } from "./history";
+import { persistsHistory } from "./history/resolve-adapter";
 import { isJSX, toModalElement } from "./jsx-runtime";
 import { textMentionsBot } from "./mention";
 import { Message, type SerializedMessage, setMessageAdapter } from "./message";
@@ -2762,6 +2763,7 @@ export class Chat<
       id: channelId,
       adapter,
       stateAdapter: this._stateAdapter,
+      threadHistory: persistsHistory(adapter) ? this._threadHistory : undefined,
     });
   }
 
@@ -3067,7 +3069,7 @@ export class Chat<
     // Persist incoming message BEFORE acquiring the lock.
     // If the lock is already held (e.g., bot is processing a previous message),
     // we still want to save this message to history so it's not lost.
-    if (adapter.persistThreadHistory || adapter.persistMessageHistory) {
+    if (persistsHistory(adapter)) {
       const channelId = adapter.channelIdFromThreadId(threadId);
       const appends = [this._threadHistory.append(threadId, message)];
       if (channelId !== threadId) {
@@ -4127,10 +4129,7 @@ export class Chat<
       logger: this.logger,
       streamingUpdateIntervalMs: this._streamingUpdateIntervalMs,
       fallbackStreamingPlaceholderText: this._fallbackStreamingPlaceholderText,
-      threadHistory:
-        adapter.persistThreadHistory || adapter.persistMessageHistory
-          ? this._threadHistory
-          : undefined,
+      threadHistory: persistsHistory(adapter) ? this._threadHistory : undefined,
     });
   }
 

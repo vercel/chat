@@ -119,6 +119,9 @@ describe("ThreadHistoryApiImpl", () => {
       direction: "forward",
     });
     expect(forward.messages.map((m) => m.text)).toEqual(["one", "two"]);
+
+    const empty = await api.list("telegram:C123:42", { limit: 0 });
+    expect(empty.messages).toEqual([]);
   });
 
   it("collect yields adapter messages when available", async () => {
