@@ -3141,10 +3141,6 @@ export class Chat<
 
     this.logger.debug("Incoming message update", {
       adapter: adapter.name,
-      threadId,
-      messageId: message.id,
-      author: message.author.userName,
-      authorUserId: message.author.userId,
       isBot: message.author.isBot,
       isMe: message.author.isMe,
     });
@@ -3156,8 +3152,6 @@ export class Chat<
     if (message.author.isMe) {
       this.logger.debug("Skipping message update from self (isMe=true)", {
         adapter: adapter.name,
-        threadId,
-        author: message.author.userName,
       });
       return;
     }
