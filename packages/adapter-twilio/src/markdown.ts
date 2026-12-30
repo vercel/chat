@@ -1,13 +1,9 @@
+import { stringifyLiteralMarkdown } from "@chat-adapter/shared";
 import {
   type AdapterPostableMessage,
   BaseFormatConverter,
-  type Content,
-  isTableNode,
   parseMarkdown,
   type Root,
-  stringifyMarkdown,
-  tableToAscii,
-  walkAst,
 } from "chat";
 
 export class TwilioFormatConverter extends BaseFormatConverter {
@@ -16,16 +12,7 @@ export class TwilioFormatConverter extends BaseFormatConverter {
   }
 
   fromAst(ast: Root): string {
-    const transformed = walkAst(structuredClone(ast), (node: Content) => {
-      if (isTableNode(node)) {
-        return {
-          type: "code" as const,
-          value: tableToAscii(node),
-        };
-      }
-      return node;
-    });
-    return stringifyMarkdown(transformed).trim();
+    return stringifyLiteralMarkdown(ast, { asciiTables: true });
   }
 
   renderPostable(message: AdapterPostableMessage): string {

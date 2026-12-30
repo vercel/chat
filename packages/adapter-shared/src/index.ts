@@ -115,8 +115,12 @@ export {
   type MetaTemplateElement,
   type MetaTemplatePayload,
 } from "./meta-template";
-// Outbound plain text for platforms without inline links
-export { formatPlainTextLink, toPlainTextWithLinks } from "./plain-text";
+// Outbound text for platforms without inline links
+export {
+  formatPlainTextLink,
+  stringifyLiteralMarkdown,
+  toPlainTextWithLinks,
+} from "./plain-text";
 export { PlainTextFormatConverter } from "./plain-text-converter";
 
 // Retry-After header parsing (delay in seconds or an HTTP date)
