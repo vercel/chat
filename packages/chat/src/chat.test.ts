@@ -7419,15 +7419,27 @@ describe("Chat initialization retry (#922, #1241)", () => {
     });
 
     const first = chat.initialize();
+    const waiting = chat.webhooks.slack(new Request("https://example.com/old"));
     await new Promise<void>((resolve) => setImmediate(resolve));
     await chat.shutdown();
     pending.resolve();
+    await expect(waiting).rejects.toMatchObject({
+      name: "ChatError",
+      code: "CHAT_SHUTDOWN",
+    });
     await first;
+    expect(adapter.handleWebhook).not.toHaveBeenCalled();
     expect(adapter.initialize).toHaveBeenCalledTimes(
       step === "connect" ? 0 : 1
     );
 
-    await chat.initialize();
+    const fresh = new Request("https://example.com/new");
+    const response = await chat.webhooks.slack(fresh);
+    expect(response.status).toBe(200);
+    expect(adapter.handleWebhook).toHaveBeenCalledExactlyOnceWith(
+      fresh,
+      undefined
+    );
     expect(state.connect).toHaveBeenCalledTimes(2);
     expect(adapter.initialize).toHaveBeenCalledTimes(
       step === "connect" ? 1 : 2

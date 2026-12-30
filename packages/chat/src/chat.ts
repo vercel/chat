@@ -533,6 +533,7 @@ export class Chat<
         // Initialize before the span starts: listeners that adapters start
         // during initialize() outlive this request and keep the context they
         // were started in.
+        const init = this.initialization;
         let initFailure: { error: unknown } | undefined;
         try {
           await this.ensureInitialized();
@@ -546,6 +547,12 @@ export class Chat<
           async () => {
             if (initFailure) {
               throw initFailure.error;
+            }
+            if (init !== this.initialization) {
+              throw new ChatError(
+                "Chat shut down before webhook dispatch",
+                "CHAT_SHUTDOWN"
+              );
             }
             return await this.handleWebhook(name, request, options);
           },
