@@ -6555,6 +6555,50 @@ describe("TelegramAdapter", () => {
     expect(await adapter.fetchMessage("telegram:123", "123:1")).toBeNull();
   });
 
+  it("omits sender details from group edit debug logs without an edit handler", async () => {
+    mockFetch.mockResolvedValueOnce(
+      telegramOk(updates.groupReply.message.reply_to_message.from)
+    );
+    const logger = createMockLogger();
+    const adapter = createTelegramAdapter({
+      botToken: "token",
+      mode: "webhook",
+      allowUnverifiedWebhooks: true,
+      logger,
+    });
+    const chat = new Chat({
+      adapters: { telegram: adapter },
+      logger,
+      state: createMockState(),
+      userName: "testbot",
+    });
+    await chat.initialize();
+
+    const { message, update_id } = updates.groupReply;
+    const pending: Promise<unknown>[] = [];
+    await adapter.handleWebhook(
+      new Request("https://example.com/webhook", {
+        method: "POST",
+        body: JSON.stringify({
+          update_id,
+          edited_message: { ...message, edit_date: message.date + 60 },
+        }),
+      }),
+      { waitUntil: (task) => pending.push(task) }
+    );
+    await Promise.all(pending);
+
+    expect(logger.debug).toHaveBeenCalledWith("Incoming message update", {
+      adapter: "telegram",
+      isBot: false,
+      isMe: false,
+    });
+    const logs = JSON.stringify(vi.mocked(logger.debug).mock.calls);
+    expect(logs).not.toContain(message.from.username);
+    expect(logs).not.toContain(message.from.first_name);
+    expect(logs).not.toContain(String(message.from.id));
+  });
+
   it.each([
     {
       chat: REGULAR_SUPERGROUP,
