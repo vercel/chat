@@ -1727,6 +1727,51 @@ describe("agent session cancellation across workers", () => {
     }
   });
 
+  it("keeps a successful legacy stop deduplicated when a completion write fails", async () => {
+    const { a, b, prompt, send, stopped, tasks } = await setup("concurrent");
+    const state = b.getState();
+    state.setMax = undefined;
+    // The test state ignores TTLs. Expire reservations on the fake clock.
+    const reserve = state.setIfNotExists.bind(state);
+    state.setIfNotExists = async (key, value, ttl) => {
+      const claimed = await reserve(key, value, ttl);
+      if (claimed && ttl) {
+        setTimeout(() => state.delete(key), ttl);
+      }
+      return claimed;
+    };
+    const write = state.set.bind(state);
+    state.set = async (key, value, ttl) => {
+      if (key.endsWith(":abort")) {
+        throw new Error("completion write failed");
+      }
+      await write(key, value, ttl);
+    };
+    const signals: AbortSignal[] = [];
+    let finish!: () => void;
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    a.onNewMention(async (thread) => {
+      signals.push(thread.signal);
+      await done;
+    });
+    try {
+      await prompt(1);
+      await send(b, sessionStop);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(signals[0].aborted).toBe(true);
+      await prompt(4);
+      await send(b, sessionStop);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(signals[1].aborted).toBe(false);
+      expect(stopped).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      await Promise.all(tasks);
+    }
+  });
+
   it("holds one host task until the asynchronous stop callback finishes", async () => {
     const { a, send, tasks } = await setup("concurrent");
     const order: string[] = [];
