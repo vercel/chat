@@ -1124,9 +1124,15 @@ Standalone `@chat-adapter/slack/api` functions have their own `options.fetch` pa
 
 ## Thread history
 
+`bot.history.channel.listThreads()` reads one page of channel history and returns messages with replies. A page can contain fewer threads than `limit`, or none at all. Pass `nextCursor` as `cursor` to keep reading until Slack stops returning a cursor. `channel.threads()` does this automatically.
+
 [Slack returns thread replies oldest-first](https://docs.slack.dev/reference/methods/conversations.replies/#pagination), so a backward read follows every Slack API page in the thread before it returns the newest messages in chronological order. Each read makes one `conversations.replies` call per page, even when `limit` is small. Pass `nextCursor` to fetch the preceding messages; each of those reads also starts from the beginning of the thread. See the [History API reference](/docs/api/history#bothistorythread).
 
 Slack limits [new commercially distributed apps outside the Slack Marketplace and new installations of existing apps](https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps/) to one `conversations.replies` request per minute and 15 messages per page. Existing installations, Marketplace apps, and internal customer-built apps are exempt from these stricter limits. For affected installations, a backward read of a 400-message thread can take about 30 minutes, because `@slack/web-api` waits out each rate limit by default. Use `direction: "forward"` to read incrementally through Slack's native pagination.
+
+## Retrying reactions
+
+You can retry `message.addReaction()` if the bot already added that reaction, or `message.removeReaction()` if the bot has no matching reaction. Both calls succeed without changing anyone else's reactions. Other Slack errors still propagate.
 
 ## Direct API client
 

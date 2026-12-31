@@ -6765,6 +6765,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
       this.logger.debug("Slack API: reactions.add response", { ok: true });
     } catch (error) {
+      if (slackPlatformErrorCode(error) === "already_reacted") {
+        return;
+      }
       this.handleSlackError(error);
     }
   }
@@ -6796,6 +6799,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
       this.logger.debug("Slack API: reactions.remove response", { ok: true });
     } catch (error) {
+      if (slackPlatformErrorCode(error) === "no_reaction") {
+        return;
+      }
       this.handleSlackError(error);
     }
   }
@@ -8999,7 +9005,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       );
     }
 
-    const limit = options.limit || 50;
+    // Slack's cursor advances past the entire history page. Request only as
+    // many messages as we can return, even if every message has replies.
+    const limit = Math.min(options.limit || 50, 200);
 
     try {
       this.logger.debug("Slack API: conversations.history (listThreads)", {
@@ -9011,7 +9019,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       const result = await this._client.conversations.history(
         await this.withToken({
           channel,
-          limit: Math.min(limit * 3, 200), // Fetch extra since not all have threads
+          limit,
           cursor: options.cursor,
         })
       );
@@ -9023,11 +9031,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         (msg) => (msg.reply_count ?? 0) > 0
       );
 
-      // Take up to `limit` threads
-      const selected = threadMessages.slice(0, limit);
-
       const threads: ThreadSummary[] = await Promise.all(
-        selected.map(async (msg) => {
+        threadMessages.map(async (msg) => {
           const threadTs = msg.ts || "";
           const threadId = `slack:${channel}:${threadTs}`;
           const rootMessage = await this.parseSlackMessage(msg, threadId);

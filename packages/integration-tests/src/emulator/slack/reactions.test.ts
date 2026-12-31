@@ -21,6 +21,7 @@ import {
 import { createSlackEvent, createSlackWebhookRequest } from "../../slack-utils";
 import { createWaitUntilTracker } from "../../test-scenarios";
 import {
+  addReactionAsHuman,
   createSlackEmulator,
   EMULATOR_BOT_NAME,
   EMULATOR_BOT_TOKEN,
@@ -150,6 +151,37 @@ describe("Slack emulator: reactions round-trip", () => {
           m.channel_id === emulator.channelId && m.user === EMULATOR_BOT_USER_ID
       );
     expect(botMessage?.reactions).toEqual([]);
+  });
+
+  it("accepts repeated writes without changing another user's reaction", async () => {
+    const msg = await chat.channel(`slack:${emulator.channelId}`).post("ready");
+    await addReactionAsHuman(emulator, {
+      channel: emulator.channelId,
+      name: "eyes",
+      timestamp: msg.id,
+    });
+    const reactions = () =>
+      emulator.slackStore.messages.all().find((m) => m.ts === msg.id)
+        ?.reactions;
+
+    await msg.addReaction("eyes");
+    await msg.addReaction("eyes");
+    expect(reactions()).toEqual([
+      {
+        name: "eyes",
+        count: 2,
+        users: expect.arrayContaining([
+          emulator.humanUserId,
+          EMULATOR_BOT_USER_ID,
+        ]),
+      },
+    ]);
+
+    await msg.removeReaction("eyes");
+    await msg.removeReaction("eyes");
+    expect(reactions()).toEqual([
+      { name: "eyes", count: 1, users: [emulator.humanUserId] },
+    ]);
   });
 
   it("supports multi-user reactions on the same message", async () => {
