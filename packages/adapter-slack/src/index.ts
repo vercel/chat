@@ -102,7 +102,7 @@ import {
 import type { SlackFetch } from "./fetch";
 import { isSlackAuthUrl } from "./file";
 import { escapeSlackText, unescapeSlackText } from "./format";
-import { SlackFormatConverter } from "./markdown";
+import { linkBareMentionNames, SlackFormatConverter } from "./markdown";
 import { classifySelfMention, referencesAnyUser } from "./mention";
 import {
   decodeModalMetadata,
@@ -6984,9 +6984,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           // Fence delimiters and fenced content are literal.
           resolvedCommitted += piece;
         } else {
-          resolvedCommitted += await this.resolveOutgoingMentions(
-            piece,
-            threadId
+          resolvedCommitted += linkBareMentionNames(
+            await this.resolveOutgoingMentions(piece, threadId)
           );
         }
         if (newlineAt !== -1) {

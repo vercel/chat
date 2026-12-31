@@ -16128,6 +16128,22 @@ describe("native streaming outgoing mention resolution", () => {
     expect(appendedText(append)).toBe("Thanks, <@U_ALICE_1>");
   });
 
+  it("mentions bare user IDs on the native streaming path", async () => {
+    const { adapter, append } = createMentionStreamAdapter();
+
+    async function* stream() {
+      yield "Hi @U098E8E5WRZ, @W01";
+      yield "23ABCD-san and `@U098E8E5WRZ`\n";
+      yield "```\n@U098E8E5WRZ\n```\n";
+    }
+
+    await adapter.stream("slack:D123:1234567890.000000", stream());
+
+    expect(appendedText(append)).toBe(
+      "Hi <@U098E8E5WRZ>, <@W0123ABCD>-san and `@U098E8E5WRZ`\n```\n@U098E8E5WRZ\n```\n"
+    );
+  });
+
   it("resolves mentions that span source chunks", async () => {
     const { adapter, append, state } = createMentionStreamAdapter();
     await state.appendToList("slack:user-by-name:alice", "U_ALICE_1");
