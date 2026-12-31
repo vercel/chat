@@ -85,6 +85,7 @@ The examples across these docs route model calls through [Vercel AI Gateway](htt
 | [Tools](/docs/ai/tools) | `createChatTools`, `createTanStackTools`, `listChatTools`, and standalone AI SDK factories so an agent can read messages, post replies, send DMs, react, edit, delete, and manage subscriptions with conversation scope and default write approvals. |
 | [Message conversion](/docs/ai/messages) | `toAiMessages` and `toTanStackMessages` to convert Chat SDK [`Message[]`](/docs/api/message) into model history with role mapping, chronological sorting, link fencing, attachments, and custom transforms. |
 | [Decision filters](/docs/ai/decision-filters) | `decide` and its presets (`shouldRespond`, `shouldSubscribe`, `shouldUnsubscribe`) to choose when a bot replies, follows a thread, or stops listening. |
+| [eve](/docs/ai/eve) | Route messages from Chat SDK handlers to an eve agent that manages sessions, streams replies, and handles tool approvals. |
 | [TanStack AI](/docs/ai/tanstack-ai) | Framework differences between `chat/ai` and `chat/ai/tanstack`, `AbortController` bridging, tool-approval interrupts, and browser chat setup. |
 | [Types](/docs/ai/types) | Complete TypeScript reference for every type exported from `chat/ai` and `chat/ai/tanstack`. |
 

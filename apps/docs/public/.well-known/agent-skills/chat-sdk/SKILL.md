@@ -20,6 +20,12 @@ If those paths are missing, check whether `chat` is a direct dependency. An adap
 
 You can also find the docs on the [Chat SDK website](https://chat-sdk.dev/docs) and in the [Vercel knowledge base](https://vercel.com/kb/chat-sdk).
 
+## Connect to an eve agent
+
+Use `chatSdkChannel` from `eve/channels/chat-sdk` when the project uses eve and needs custom Chat SDK handlers or an adapter for a platform without a built-in eve channel. Keep the project's existing agent loop unless the developer asks to change it.
+
+Register handlers on the returned `bot`, pass `thread` and `idempotencyKey: message.id` to `send`, and export `channel` as the default. See the [eve integration guide](https://chat-sdk.dev/docs/ai/eve) and the [Slack and Linear example](https://github.com/vercel/chat/tree/main/examples/eve-with-chat-sdk).
+
 ## Available resources
 
 <!-- RESOURCES:START -->
