@@ -34,6 +34,8 @@ await thread.post({
 
 The SDK parses the markdown into an mdast AST, and each adapter either handles it natively or converts it to the platform's format.
 
+Discord, Google Chat, and Teams render Markdown images such as `![chart](https://example.com/chart.png)` as links. The alt text becomes the link label. Without alt text, the message shows the URL.
+
 ## Reply to a message
 
 Use `thread.reply()` when the platform should preserve a native reference to a specific message:

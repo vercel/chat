@@ -99,6 +99,13 @@ function findInlineCodeEnd(text: string, index: number): number {
   return text[cursor] === "`" ? cursor + 1 : -1;
 }
 
+function formatLabeledLink(url: string, label: string): string {
+  if (label.includes(">") || label.includes("|")) {
+    return `${label} (${url})`;
+  }
+  return `<${url}|${label}>`;
+}
+
 export class GoogleChatFormatConverter extends BaseFormatConverter {
   /**
    * Render an AST to Google Chat format.
@@ -135,7 +142,7 @@ export class GoogleChatFormatConverter extends BaseFormatConverter {
     return applyEmphasis(gchatText);
   }
 
-  private nodeToGChat(node: Content): string {
+  private nodeToGChat(node: Content, linkUrl?: string): string {
     // Use type guards for type-safe node handling
     if (isParagraphNode(node)) {
       return getNodeChildren(node)
@@ -153,7 +160,7 @@ export class GoogleChatFormatConverter extends BaseFormatConverter {
     if (isStrongNode(node)) {
       // Markdown **text** -> GChat *text*
       const content = getNodeChildren(node)
-        .map((child) => this.nodeToGChat(child))
+        .map((child) => this.nodeToGChat(child, linkUrl))
         .join("");
       return `*${content}*`;
     }
@@ -161,7 +168,7 @@ export class GoogleChatFormatConverter extends BaseFormatConverter {
     if (isEmphasisNode(node)) {
       // Both use _text_
       const content = getNodeChildren(node)
-        .map((child) => this.nodeToGChat(child))
+        .map((child) => this.nodeToGChat(child, linkUrl))
         .join("");
       return `_${content}_`;
     }
@@ -169,7 +176,7 @@ export class GoogleChatFormatConverter extends BaseFormatConverter {
     if (isDeleteNode(node)) {
       // Markdown ~~text~~ -> GChat ~text~
       const content = getNodeChildren(node)
-        .map((child) => this.nodeToGChat(child))
+        .map((child) => this.nodeToGChat(child, linkUrl))
         .join("");
       return `~${content}~`;
     }
@@ -182,10 +189,21 @@ export class GoogleChatFormatConverter extends BaseFormatConverter {
       return `\`\`\`\n${node.value}\n\`\`\``;
     }
 
+    if (node.type === "image") {
+      const alt = node.alt?.trim();
+      if (linkUrl !== undefined || !node.url) {
+        return alt || linkUrl || "";
+      }
+      if (!alt || alt === node.url) {
+        return node.url;
+      }
+      return formatLabeledLink(node.url, alt);
+    }
+
     if (isLinkNode(node)) {
       // Google Chat supports custom link labels using <url|text> syntax.
       const linkText = getNodeChildren(node)
-        .map((child) => this.nodeToGChat(child))
+        .map((child) => this.nodeToGChat(child, node.url))
         .join("");
       if (linkText === node.url) {
         return node.url;
@@ -200,7 +218,7 @@ export class GoogleChatFormatConverter extends BaseFormatConverter {
           return bareValue;
         }
       }
-      return `<${node.url}|${linkText}>`;
+      return formatLabeledLink(node.url, linkText);
     }
 
     if (isBlockquoteNode(node)) {

@@ -35,6 +35,7 @@ import {
   tableToAscii,
 } from "chat";
 
+const IMAGE_LABEL_PATTERN = /[\\[\]]/g;
 const SUPPRESSED_AUTOLINK_REGEX = /^<https?:\/\/[^<>\s]+>$/i;
 const SUPPRESSED_MASKED_LINK_REGEX = /\]\(<https?:\/\/[^<>\s]+>\)$/i;
 // biome-ignore lint/style/noEnum: Link styles must use an enum.
@@ -182,7 +183,7 @@ export class DiscordFormatConverter extends BaseFormatConverter {
     }
   }
 
-  private nodeToDiscordMarkdown(node: Content): string {
+  private nodeToDiscordMarkdown(node: Content, linkUrl?: string): string {
     // Use type guards for type-safe node handling
     if (isParagraphNode(node)) {
       return getNodeChildren(node)
@@ -198,7 +199,7 @@ export class DiscordFormatConverter extends BaseFormatConverter {
     if (isStrongNode(node)) {
       // Standard markdown **text**
       const content = getNodeChildren(node)
-        .map((child) => this.nodeToDiscordMarkdown(child))
+        .map((child) => this.nodeToDiscordMarkdown(child, linkUrl))
         .join("");
       return `**${content}**`;
     }
@@ -206,7 +207,7 @@ export class DiscordFormatConverter extends BaseFormatConverter {
     if (isEmphasisNode(node)) {
       // Standard markdown *text*
       const content = getNodeChildren(node)
-        .map((child) => this.nodeToDiscordMarkdown(child))
+        .map((child) => this.nodeToDiscordMarkdown(child, linkUrl))
         .join("");
       return `*${content}*`;
     }
@@ -214,7 +215,7 @@ export class DiscordFormatConverter extends BaseFormatConverter {
     if (isDeleteNode(node)) {
       // Standard GFM ~~text~~
       const content = getNodeChildren(node)
-        .map((child) => this.nodeToDiscordMarkdown(child))
+        .map((child) => this.nodeToDiscordMarkdown(child, linkUrl))
         .join("");
       return `~~${content}~~`;
     }
@@ -227,10 +228,21 @@ export class DiscordFormatConverter extends BaseFormatConverter {
       return `\`\`\`${node.lang || ""}\n${node.value}\n\`\`\``;
     }
 
+    if (node.type === "image") {
+      const alt = node.alt?.trim().replace(IMAGE_LABEL_PATTERN, "\\$&");
+      if (linkUrl !== undefined || !node.url) {
+        return alt || linkUrl || "";
+      }
+      if (!alt || alt === node.url) {
+        return node.url;
+      }
+      return `[${alt}](${node.url})`;
+    }
+
     if (isLinkNode(node)) {
       const children = getNodeChildren(node);
       const linkText = children
-        .map((child) => this.nodeToDiscordMarkdown(child))
+        .map((child) => this.nodeToDiscordMarkdown(child, node.url))
         .join("");
       const discordLinkStyle = (node.data as DiscordLinkData | undefined)
         ?.discordLinkStyle;

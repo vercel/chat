@@ -17,6 +17,18 @@ describe("GoogleChatFormatConverter", () => {
   });
   renderPostableContract({ name: "gchat", converter, expectedBold: "*bold*" });
 
+  const image = "https://example.com/a.png";
+  it.each([
+    [`See ![chart](${image}) now`, `See <${image}|chart> now`],
+    [`![](${image})`, image],
+    [`[![chart](${image})](https://x.test)`, "<https://x.test|chart>"],
+    [`![a > b](${image})`, `a > b (${image})`],
+    [`[![a > b](${image})](https://x.test)`, "a > b (https://x.test)"],
+    [`[**![a | b](${image})**](https://x.test)`, "*a | b* (https://x.test)"],
+  ])("renders the image in %s", (markdown, expected) => {
+    expect(converter.renderPostable({ markdown })).toBe(expected);
+  });
+
   describe("fromAst (AST -> Google Chat format)", () => {
     it("should convert bold (**text** -> *text*)", () => {
       const ast = converter.toAst("**bold text**");

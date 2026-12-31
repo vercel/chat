@@ -24,6 +24,16 @@ describe("TeamsFormatConverter", () => {
     expectedBold: "**bold**",
   });
 
+  const image = "https://example.com/a.png";
+  it.each([
+    [`See ![chart](${image}) now`, `See [chart](${image}) now`],
+    [`![](${image})`, image],
+    [`[![chart](${image})](https://x.test)`, "[chart](https://x.test)"],
+    [`![a \\] b](${image})`, `[a \\] b](${image})`],
+  ])("renders the image in %s", (markdown, expected) => {
+    expect(converter.renderPostable({ markdown })).toBe(expected);
+  });
+
   describe("fromAst (AST -> Teams format)", () => {
     it("should convert bold", () => {
       const ast = converter.toAst("**bold text**");

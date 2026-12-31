@@ -36,6 +36,7 @@ import {
   toPlainText,
 } from "chat";
 
+const IMAGE_LABEL_PATTERN = /[\\[\]]/g;
 const MENTION_PATTERN = /<at>([^<]+)<\/at>/gi;
 const BOLD_PATTERN = /<(b|strong)>([^<]+)<\/(b|strong)>/gi;
 const ITALIC_PATTERN = /<(i|em)>([^<]+)<\/(i|em)>/gi;
@@ -430,7 +431,7 @@ export class TeamsFormatConverter extends BaseFormatConverter {
     return super.unparsedIncoming(teamsText);
   }
 
-  private nodeToTeams(node: Content): string {
+  private nodeToTeams(node: Content, linkUrl?: string): string {
     // Use type guards for type-safe node handling
     if (isParagraphNode(node)) {
       return getNodeChildren(node)
@@ -445,7 +446,7 @@ export class TeamsFormatConverter extends BaseFormatConverter {
     if (isStrongNode(node)) {
       // Teams supports **text** markdown
       const content = getNodeChildren(node)
-        .map((child) => this.nodeToTeams(child))
+        .map((child) => this.nodeToTeams(child, linkUrl))
         .join("");
       return `**${content}**`;
     }
@@ -453,7 +454,7 @@ export class TeamsFormatConverter extends BaseFormatConverter {
     if (isEmphasisNode(node)) {
       // Teams supports _text_ markdown
       const content = getNodeChildren(node)
-        .map((child) => this.nodeToTeams(child))
+        .map((child) => this.nodeToTeams(child, linkUrl))
         .join("");
       return `_${content}_`;
     }
@@ -461,7 +462,7 @@ export class TeamsFormatConverter extends BaseFormatConverter {
     if (isDeleteNode(node)) {
       // Teams supports ~~text~~ markdown
       const content = getNodeChildren(node)
-        .map((child) => this.nodeToTeams(child))
+        .map((child) => this.nodeToTeams(child, linkUrl))
         .join("");
       return `~~${content}~~`;
     }
@@ -474,9 +475,20 @@ export class TeamsFormatConverter extends BaseFormatConverter {
       return `\`\`\`${node.lang || ""}\n${node.value}\n\`\`\``;
     }
 
+    if (node.type === "image") {
+      const alt = node.alt?.trim().replace(IMAGE_LABEL_PATTERN, "\\$&");
+      if (linkUrl !== undefined || !node.url) {
+        return alt || linkUrl || "";
+      }
+      if (!alt || alt === node.url) {
+        return node.url;
+      }
+      return `[${alt}](${node.url})`;
+    }
+
     if (isLinkNode(node)) {
       const linkText = getNodeChildren(node)
-        .map((child) => this.nodeToTeams(child))
+        .map((child) => this.nodeToTeams(child, node.url))
         .join("");
       // Standard markdown link format
       return `[${linkText}](${node.url})`;
