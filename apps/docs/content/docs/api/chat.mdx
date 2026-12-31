@@ -551,9 +551,10 @@ The event shape is identical to `onAssistantThreadStarted`.
 
 ### onAgentSessionStopped
 
-Fires after a user clicks Slack's native agent-session stop button. Chat SDK
-aborts the active turn and moves the session out of `processing` before this
-handler runs.
+Fires after a user clicks Slack's native agent-session stop button, or stops a
+[Linear agent session](/adapters/official/linear). Chat SDK requests cancellation
+of the active turn before this handler runs. On Slack, it also moves the session
+out of `processing`.
 
 ```typescript
 bot.onAgentSessionStopped(async (event) => {
@@ -563,7 +564,8 @@ bot.onAgentSessionStopped(async (event) => {
 
 The event contains `threadId`, `channelId`, `threadTs`,
 `streamingMessageTs`, `userId`, and `adapter`. `streamingMessageTs` lists the
-streaming messages Slack stopped and can be empty when no stream was active.
+streaming messages Slack stopped and can be empty when no stream was active. On
+Linear, `threadTs` is `""` and `streamingMessageTs` is `[]`.
 
 ### onAgentSessionTitleChanged
 

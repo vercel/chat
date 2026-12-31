@@ -25,6 +25,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import sessionStop from "../fixtures/agent-session-stop.json";
 import commentUpdate from "../fixtures/comment-update.json";
 import responseWithoutComment from "../fixtures/response-without-comment.json";
 import type {
@@ -1553,6 +1554,220 @@ describe("comment lifecycle", () => {
     expect(updated).not.toHaveBeenCalled();
     expect(created).not.toHaveBeenCalled();
     expect(deleted).not.toHaveBeenCalled();
+  });
+});
+
+describe("agent session stop", () => {
+  async function setup(strategy: "concurrent" | "drop" | "queue") {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const state = createMockState();
+    state.setMax = async (key, value) => {
+      const previous = await state.get<number>(key);
+      if (previous === null || previous < value) {
+        await state.set(key, value);
+      }
+    };
+    async function worker() {
+      const adapter = createMultiTenantAdapter(
+        createMockLogger(),
+        "agent-sessions"
+      );
+      const chat = new Chat({
+        adapters: { linear: adapter },
+        concurrency: { strategy },
+        state,
+        logger: createMockLogger(),
+        userName: "test-bot",
+      });
+      await chat.initialize();
+      onTestFinished(() => chat.shutdown());
+      await adapter.setInstallation("org-123", createInstallation());
+      return chat;
+    }
+    const a = await worker();
+    const b = await worker();
+    const stopped = vi.fn();
+    a.onAgentSessionStopped(stopped);
+    b.onAgentSessionStopped(stopped);
+    const tasks: Promise<unknown>[] = [];
+    const send = async (chat: typeof a, payload: object) => {
+      const body = JSON.stringify({ ...payload, webhookTimestamp: Date.now() });
+      const response = await chat.webhooks.linear(
+        buildWebhookRequest(body, signPayload(body)),
+        {
+          waitUntil: (task) => {
+            // Tests assert on rejections after the timers have advanced.
+            task.catch(() => undefined);
+            tasks.push(task);
+          },
+          propagateHandlerErrors: true,
+        }
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      return response.status;
+    };
+    const prompt = async (second: number) => {
+      const payload = createAgentSessionPayload({
+        action: "prompted",
+        sourceCommentId: `prompt-${second}`,
+      });
+      payload.agentActivity.createdAt = `2025-06-01T12:00:0${second}.000Z`;
+      await send(a, payload);
+    };
+    return { a, b, prompt, send, stopped, tasks };
+  }
+
+  const untilStopped = (signal: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+
+  function mockWrites(chat: Chat) {
+    const createAgentActivity = vi.fn().mockResolvedValue({});
+    vi.spyOn(
+      chat.getAdapter("linear") as unknown as { getClient: () => unknown },
+      "getClient"
+    ).mockReturnValue({ createAgentActivity });
+    return createAgentActivity;
+  }
+
+  it.each([
+    "this",
+    "another",
+  ])("cancels a running reply from %s worker and spares newer prompts", async (where) => {
+    const { a, b, prompt, send, stopped, tasks } = await setup("drop");
+    const target = where === "this" ? a : b;
+    const createAgentActivity = mockWrites(a);
+    const seen: string[] = [];
+    a.onNewMention(async (thread, message) => {
+      seen.push(message.id);
+      if (message.id === "prompt-1") {
+        await thread.post(
+          (async function* () {
+            yield "Partial";
+            await untilStopped(thread.signal);
+            yield " answer";
+          })()
+        );
+      }
+    });
+
+    await prompt(1);
+    await send(target, sessionStop);
+    await vi.advanceTimersByTimeAsync(500);
+    await prompt(4);
+    await send(target, sessionStop);
+    await vi.advanceTimersByTimeAsync(500);
+
+    const results = await Promise.allSettled(tasks);
+    expect(results.every(({ status }) => status === "fulfilled")).toBe(true);
+    expect(createAgentActivity).not.toHaveBeenCalled();
+    expect(seen).toEqual(["prompt-1", "prompt-4"]);
+    expect(stopped).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        threadId: "linear:issue-123:s:agent-session-1",
+        userId: "user-456",
+        streamingMessageTs: [],
+        threadTs: "",
+      })
+    );
+  });
+
+  it("stops every overlapping turn and skips older queued prompts", async () => {
+    for (const strategy of ["concurrent", "queue"] as const) {
+      const { a, b, prompt, send, tasks } = await setup(strategy);
+      const seen: [string, AbortSignal][] = [];
+      a.onNewMention(async (thread, message) => {
+        seen.push([message.id, thread.signal]);
+        await untilStopped(thread.signal);
+      });
+      await prompt(1);
+      await prompt(2);
+      await send(b, sessionStop);
+      await vi.advanceTimersByTimeAsync(1000);
+      await Promise.all(tasks);
+      expect(seen.map(([id, { aborted }]) => [id, aborted])).toEqual(
+        strategy === "queue"
+          ? [["prompt-1", true]]
+          : [
+              ["prompt-1", true],
+              ["prompt-2", true],
+            ]
+      );
+    }
+  });
+
+  it("does not report a stop until the cancellation is stored", async () => {
+    const { a, b, prompt, send, stopped, tasks } = await setup("concurrent");
+    const seen = vi.fn();
+    a.onNewMention(seen);
+    vi.spyOn(b, "abortScope").mockRejectedValueOnce(new Error("unavailable"));
+    await send(b, sessionStop);
+    await expect(tasks.pop()).rejects.toThrow("unavailable");
+    expect(stopped).not.toHaveBeenCalled();
+    await send(b, sessionStop);
+    await prompt(1);
+    await Promise.all(tasks);
+    expect(seen).not.toHaveBeenCalled();
+    expect(stopped).toHaveBeenCalledOnce();
+  });
+
+  it("handles the prompt when its stop check fails", async () => {
+    const { a, prompt, tasks } = await setup("concurrent");
+    const seen = vi.fn();
+    a.onNewMention(seen);
+    vi.spyOn(a, "addCancellationScope").mockRejectedValue(
+      new Error("unavailable")
+    );
+    await prompt(1);
+    await Promise.all(tasks);
+    expect(seen).toHaveBeenCalledOnce();
+  });
+
+  it("propagates handler errors that are not the stop", async () => {
+    const { a, prompt, tasks } = await setup("concurrent");
+    a.onNewMention(() => {
+      throw new Error("handler failed");
+    });
+    await prompt(1);
+    await expect(Promise.all(tasks)).rejects.toThrow("handler failed");
+  });
+
+  it("routes a stop as a message when the state adapter has no setMax", async () => {
+    const { a, send, stopped, tasks } = await setup("concurrent");
+    a.getState().setMax = undefined;
+    const seen = vi.fn();
+    a.onNewMention(seen);
+    await send(a, sessionStop);
+    await Promise.all(tasks);
+    expect(seen).toHaveBeenCalledOnce();
+    expect(stopped).not.toHaveBeenCalled();
+  });
+
+  it("ignores a stop for another app's session", async () => {
+    const { a, send, stopped, tasks } = await setup("concurrent");
+    const abort = vi.spyOn(a, "abortScope");
+    await send(a, {
+      ...sessionStop,
+      agentSession: { ...sessionStop.agentSession, appUserId: "other-app" },
+    });
+    await Promise.all(tasks);
+    expect(abort).not.toHaveBeenCalled();
+    expect(stopped).not.toHaveBeenCalled();
+  });
+
+  it("does not repeat a stop an older worker handled as a message", async () => {
+    const { a, send, stopped, tasks } = await setup("concurrent");
+    const { setMax } = a.getState();
+    a.getState().setMax = undefined;
+    await send(a, sessionStop);
+    a.getState().setMax = setMax;
+    await send(a, sessionStop);
+    await Promise.all(tasks);
+    expect(stopped).not.toHaveBeenCalled();
   });
 });
 

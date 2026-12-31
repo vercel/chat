@@ -273,6 +273,20 @@ Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter tre
 - For both text and streamed replies, `sent.id` is the source comment ID if Linear links the response to a comment. Otherwise, it's the response activity ID.
 - Session threads are append-only; `sent.edit()` / `sent.delete()` are not supported there.
 
+When a user presses **Stop**, Chat SDK aborts `thread.signal` for the session's running prompts, skips turns for older queued ones, and calls `onAgentSessionStopped`. The stop doesn't cancel newer prompts. With the `queue` strategy, a skipped prompt can still appear in a later turn's `context.skipped`. Pass `thread.signal` to your model, and confirm the stop in the handler, because Chat SDK doesn't post a confirmation:
+
+```typescript
+bot.onAgentSessionStopped(async (event) => {
+  if (event.adapter.name === "linear") {
+    await bot.thread(event.threadId).post("Stopped.");
+  }
+});
+```
+
+A stopped stream discards its unsent text, and `thread.post(stream)` rejects with an `AbortError`. If the reply runs on a different worker than the one that receives the stop, it can take about 250 ms to notice, and a reply that finishes in that time still posts.
+
+Stop needs a state adapter that implements `setMax`, which all official state adapters do. With other state adapters, a stop arrives as an ordinary message.
+
 See the [Linear Agents docs](https://linear.app/developers/agents) for full details.
 
 ## Token encryption
