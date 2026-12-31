@@ -286,10 +286,11 @@ Fallback to post-and-edit (`chat.update` deltas, throttled by
 
 Failures after native content has rendered still propagate — mixing the
 two surfaces would duplicate output. The one exception is Slack expiring
-a stream (`message_not_in_streaming_state`): the adapter rewrites the
-expired message with the text Slack had confirmed (Slack otherwise shows
-it as "Something went wrong"), then continues in a new message with the
-rest.
+a stream (`message_not_in_streaming_state`): the adapter makes a
+best-effort `chat.update` to rewrite the expired message with the text
+Slack had confirmed (Slack otherwise shows it as "Something went wrong"),
+leaving task cards and plans out and skipping segments with no confirmed
+text, then continues in a new message with the rest.
 
 Slack rejects appends with `stopped_by_user` once the user presses Stop.
 In a code channel turn the adapter reports that as the stop itself: the

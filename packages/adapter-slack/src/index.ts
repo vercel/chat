@@ -364,6 +364,8 @@ const DEFAULT_STREAM_SEGMENT_MAX_AGE_MS = 240_000;
  * minutes Slack keeps a stream open.
  */
 const STREAM_SEGMENT_ROTATION_GRACE_MS = 30_000;
+/** Slack's limit on markdown_text, in characters. */
+const SLACK_STREAM_MAX_CHARS = 12_000;
 /** Slack's error for appending to or stopping a stream it already expired. */
 const STREAM_EXPIRED_ERROR = "message_not_in_streaming_state";
 /** Slack's error for appending to a stream after the user pressed Stop. */
@@ -7088,12 +7090,18 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     const repairExpiredSegment = async (): Promise<void> => {
       const ts = segment.streamer.ts;
       let markdown = segment.confirmedMarkdown;
-      if (!(ts && markdown)) {
+      // Slack rejects whitespace-only markdown_text with no_text.
+      if (!(ts && markdown.trim())) {
         return;
       }
       const fence = openFenceIn(markdown);
       if (fence) {
-        markdown += `${markdown.endsWith("\n") ? "" : "\n"}${fence.marker}`;
+        const closer = `${markdown.endsWith("\n") ? "" : "\n"}${fence.marker}`;
+        // An unclosed fence renders better than an update Slack rejects as
+        // msg_too_long.
+        if (markdown.length + closer.length <= SLACK_STREAM_MAX_CHARS) {
+          markdown += closer;
+        }
       }
       try {
         await this._client.chat.update(
