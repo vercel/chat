@@ -7104,10 +7104,15 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         }
       }
       try {
-        await this._client.chat.update(
-          await this.withToken({ channel, ts, markdown_text: markdown })
-        );
+        const payload = await this.withWriteToken({
+          channel,
+          ts,
+          markdown_text: markdown,
+        });
+        checkCodeAbort();
+        await this._client.chat.update(payload);
       } catch (error) {
+        checkCodeAbort();
         this.logger.warn("Slack: expired stream segment repair failed", {
           channel,
           messageId: ts,
@@ -7118,6 +7123,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
     /** Record that Slack accepted a call on the current segment. */
     const markSegmentStarted = (): void => {
+      segment.confirmedMarkdown = segment.appendedMarkdown;
       segment.startedAt ??= Date.now();
       segment.flushNextAppend = false;
       fallback.nativeRendered = true;
@@ -7357,7 +7363,6 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           ...(segment.flushNextAppend ? { chunks: [] } : {}),
         });
         if (response) {
-          segment.confirmedMarkdown = segment.appendedMarkdown;
           markSegmentStarted();
           lastFlushed = resolvedCommitted;
         }
@@ -7426,7 +7431,6 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         markSegmentStarted();
         // Sending chunks flushes the streamer's text buffer as well.
         lastFlushed = lastAppended;
-        segment.confirmedMarkdown = segment.appendedMarkdown;
         rememberStructuredChunk(chunk);
       } catch (error) {
         if (slackPlatformErrorCode(error) === STREAM_STOPPED_ERROR) {
@@ -7540,6 +7544,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       // Slack expired the last segment during a trailing idle gap and has
       // already finalized that message.
       await repairExpiredSegment();
+      checkCodeAbort();
       const unconfirmed = lastAppended.slice(lastFlushed.length);
       if (unconfirmed.length === 0) {
         // Every delta was delivered, so the reply is complete; only the

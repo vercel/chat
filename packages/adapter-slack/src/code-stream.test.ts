@@ -157,13 +157,68 @@ describe("Slack Code streaming", () => {
 
   it("does not resend a short reply that Slack finalized before the stop call", async () => {
     const { adapter, start, stop, post } = setup();
+    const update = vi
+      .spyOn(adapter.slackChat, "update")
+      .mockResolvedValue({ ok: true });
     stop.mockRejectedValueOnce(expiredStreamError());
     const result = await adapter.stream(session, text(), recipient);
     expect(result?.id).toBe("123.456");
     expect(result?.messageIds).toEqual(["123.456"]);
+    expect(update).toHaveBeenCalledExactlyOnceWith({
+      channel: "C123",
+      ts: "123.456",
+      token: "xoxb-test-token",
+      markdown_text: "hello",
+    });
     expect(start).toHaveBeenCalledOnce();
     expect(stop).toHaveBeenCalledOnce();
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it("skips repair when the turn stops during rotation", async () => {
+    const { adapter, controller, stop } = setup();
+    const update = vi
+      .spyOn(adapter.slackChat, "update")
+      .mockResolvedValue({ ok: true });
+    stop.mockImplementationOnce(async () => {
+      controller.abort();
+      throw expiredStreamError();
+    });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    async function* longReply() {
+      yield `${"x".repeat(300)}\n`;
+      clock.mockReturnValue(now + 600_001);
+      yield "next paragraph\n\n";
+    }
+    try {
+      await expect(
+        adapter.stream(session, longReply(), recipient)
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(stop).toHaveBeenCalledWith(
+        expect.objectContaining({ session_status: "processing" })
+      );
+      expect(update).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("honors a turn abort while repairing the last segment", async () => {
+    const { adapter, stop, endTyping } = setup();
+    const controller = new AbortController();
+    stop.mockRejectedValueOnce(expiredStreamError());
+    vi.spyOn(adapter.slackChat, "update").mockImplementationOnce(async () => {
+      controller.abort();
+      return { ok: true };
+    });
+    await expect(
+      adapter.stream(session, text(), {
+        ...recipient,
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(endTyping).not.toHaveBeenCalled();
   });
 
   async function interrupt(reason: DOMException) {
