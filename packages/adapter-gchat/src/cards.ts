@@ -431,7 +431,8 @@ function convertSectionToWidgets(
 ): GoogleChatWidget[] {
   if (
     allowLayouts &&
-    (element.layout === "columns" || element.layout === "carousel") &&
+    (element.layout === "carousel" ||
+      (element.layout === "columns" && element.children.length <= 2)) &&
     element.children.length > 0 &&
     element.children.every((child) => child.type === "section")
   ) {
@@ -440,7 +441,6 @@ function convertSectionToWidgets(
     );
     if (
       element.layout === "columns" &&
-      groups.length <= 2 &&
       groups.every(
         (widgets) => widgets.length > 0 && widgets.every(isColumnWidget)
       )

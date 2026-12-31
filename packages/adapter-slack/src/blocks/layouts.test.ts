@@ -56,6 +56,23 @@ describe("portable Slack layouts", () => {
     ]);
   });
 
+  it("keeps 15 columns in five rows and stacks all 16 on overflow", () => {
+    const items = Array.from({ length: 16 }, (_, i) => section([text(`${i}`)]));
+    const render = (children: SlackCardChild[]) =>
+      cardToSlackBlocks(
+        card([{ type: "section", layout: "columns", children }])
+      );
+    const first = items.slice(0, 15);
+    const vertical = cardToSlackBlocks(card(first));
+    const rows = Array.from({ length: 5 }, (_, i) => ({
+      items: vertical.slice(i * 3, i * 3 + 3).map((block) => ({ block })),
+    }));
+    expect(render(first)).toMatchObject([
+      { type: "layout", rows, fallback: vertical },
+    ]);
+    expect(render(items)).toEqual(cardToSlackBlocks(card(items)));
+  });
+
   it("falls back when column wrappers exceed the native block budget", () => {
     const columns: SlackCardChild = {
       type: "section",

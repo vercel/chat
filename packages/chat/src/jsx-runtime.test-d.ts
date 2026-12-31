@@ -30,6 +30,7 @@ import type {
 describe("ChatElement type compatibility", () => {
   it("accepts Section as an array map callback", () => {
     const groups: CardChild[][] = [];
+    expectTypeOf(groups.map(Section)).toMatchTypeOf<ChatElement[]>();
     expectTypeOf(groups.map<SectionElement>(Section)).toEqualTypeOf<
       SectionElement[]
     >();
