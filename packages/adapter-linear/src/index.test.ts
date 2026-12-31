@@ -1834,6 +1834,44 @@ describe("agent session cancellation across workers", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("keeps streaming when a stop check fails", async () => {
+    const { a, prompt, tasks } = await setup("concurrent");
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(async (_url, init) => {
+        const { variables } = JSON.parse(String(init?.body));
+        return variables.input
+          ? Response.json({
+              data: {
+                agentActivityCreate: {
+                  success: true,
+                  agentActivity: { id: "activity-123" },
+                },
+              },
+            })
+          : Response.json(responseWithoutComment);
+      });
+    vi.stubGlobal("fetch", fetch);
+    let posted: string | undefined;
+    a.onNewMention(async (thread) => {
+      async function* stream() {
+        yield "The answer";
+        vi.spyOn(a, "addCancellationScope").mockRejectedValue(
+          new Error("state unavailable")
+        );
+      }
+      posted = (await thread.post(stream())).id;
+    });
+    await prompt(1);
+    await Promise.all(tasks);
+    const bodies = fetch.mock.calls.flatMap(([, init]) => {
+      const { variables } = JSON.parse(String(init?.body));
+      return variables.input ? [variables.input.content.body] : [];
+    });
+    expect(bodies).toEqual(["The answer"]);
+    expect(posted).toBeDefined();
+  });
+
   it("does not apply a stopped turn to another session, installation or detached stream", async () => {
     const { a, prompt, send, tasks } = await setup("concurrent");
     const adapter = a.getAdapter("linear");
@@ -4101,6 +4139,43 @@ describe("fetchMessages", () => {
           expectAgentSessionCommentRawMessage(message.raw).agentActivitySignal
       )
     ).toEqual([undefined, undefined, "stop"]);
+  });
+
+  it("should return session messages when activity signals cannot be fetched", async () => {
+    const adapter = createWebhookAdapter(undefined, "agent-sessions");
+    setDefaultOrganizationId(adapter, "org-xyz");
+    setBotUserId(adapter, "bot-id");
+    const createdAt = new Date("2025-06-01T10:00:00.000Z");
+    const comment = {
+      id: "root-comment",
+      body: "Hello",
+      userId: "user-1",
+      createdAt,
+      updatedAt: createdAt,
+      url: "https://linear.app/comment/root-comment",
+      user: Promise.resolve({ id: "user-1", displayName: "Alice", name: "A" }),
+    };
+    const mockLinearClient = {
+      agentSession: vi.fn().mockResolvedValue({
+        id: "session-789",
+        issueId: "issue-abc",
+        comment: Promise.resolve(comment),
+        activities: vi.fn().mockRejectedValue(new Error("unavailable")),
+      }),
+      comments: vi.fn().mockResolvedValue({
+        nodes: [comment],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      }),
+    };
+    (
+      adapter as unknown as { linearClient: typeof mockLinearClient }
+    ).linearClient = mockLinearClient as never;
+
+    const result = await adapter.fetchMessages(
+      "linear:issue-abc:c:root-comment:s:session-789"
+    );
+
+    expect(result.messages.map((message) => message.text)).toEqual(["Hello"]);
   });
 
   it("should fetch activities for agent sessions without a root comment", async () => {

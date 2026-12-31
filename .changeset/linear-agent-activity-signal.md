@@ -2,7 +2,7 @@
 "@chat-adapter/linear": minor
 ---
 
-Handle Linear agent session stops through `onAgentSessionStopped` instead of message handlers. With a shared state adapter that supports `setMax`, Stop cancels concurrent and queued prompts up to the stop timestamp. Stopped streams discard buffered text so the handler can send the final acknowledgment. Linear sets `threadTs` to `""` and `streamingMessageTs` to `[]`. Slack's event type is unchanged.
+Handle Linear agent session stops through `onAgentSessionStopped` instead of message handlers. Register this handler to confirm the stop to the user, because Chat SDK doesn't post a confirmation itself. With a shared state adapter that supports `setMax`, Stop cancels concurrent and queued prompts up to the stop timestamp. Stopped streams discard buffered text so the handler can send the final acknowledgment. Linear sets `threadTs` to `""` and `streamingMessageTs` to `[]`. Slack's event type is unchanged.
 
 In multi-tenant OAuth mode, `LinearAdapter` scopes thread locks and cancellation to the Linear organization. Use `withInstallation()` to call `abortTurn` outside a webhook.
 

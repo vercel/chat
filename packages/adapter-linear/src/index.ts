@@ -2295,7 +2295,15 @@ export class LinearAdapter
     // A remote stop can arrive between polls, including while a thought is in flight.
     const canWrite = async () => {
       if (turn?.active && !stopped()) {
-        await turn.check();
+        try {
+          await turn.check();
+        } catch (error) {
+          // Chat keeps polling for stops, so a failed check must not lose the reply.
+          this.logger.warn("Failed to check for a Linear session stop", {
+            error,
+            threadId: turn.threadId,
+          });
+        }
       }
       return !stopped();
     };
@@ -2605,7 +2613,13 @@ export class LinearAdapter
     const signals = await this.fetchActivitySignalsByComment(
       agentSession,
       page.messages.map((message) => message.id)
-    );
+    ).catch((error) => {
+      this.logger.warn("Failed to fetch Linear activity signals", {
+        agentSessionId: agentSession.id,
+        error,
+      });
+      return new Map<string, string>();
+    });
     for (const { raw } of page.messages) {
       if (raw.kind === "agent_session_comment") {
         raw.agentActivitySignal = signals.get(raw.comment.id);
