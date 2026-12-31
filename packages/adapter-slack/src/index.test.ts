@@ -16065,6 +16065,96 @@ describe("native stream rotation", () => {
       expect(texts).toEqual([header, "| val |\n"]);
     });
 
+    it("stops retrying when consecutive expiries confirm no new text", async () => {
+      const { adapter, segments, chatStream } = setup();
+      segments[0].stop.mockRejectedValue(expiredStreamError());
+      segments[1].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield "x".repeat(15_000);
+      }
+
+      await expect(adapter.stream(THREAD, stream())).rejects.toThrow(
+        "message_not_in_streaming_state"
+      );
+      expect(chatStream).toHaveBeenCalledTimes(2);
+      expect(segments[1].stop).toHaveBeenCalledWith(
+        expect.objectContaining({ markdown_text: "x".repeat(11_900) })
+      );
+    });
+
+    it("recovers again after a successful rotation advances the reply", async () => {
+      const { adapter, segments } = setup({}, 5);
+      segments[0].stop.mockRejectedValue(expiredStreamError());
+      segments[2].stop.mockRejectedValue(expiredStreamError());
+      const text = `${"a".repeat(11_900)}${"b".repeat(11_900)}end`;
+      async function* stream() {
+        yield text;
+      }
+
+      await adapter.stream(THREAD, stream());
+      expect(
+        segmentTexts([segments[1], segments[3], segments[4]], 3).join("")
+      ).toBe(text);
+    });
+
+    it.each([
+      "```",
+      "~~~",
+    ])("keeps a fragmented %s closer and final blocks together", async (marker) => {
+      const { adapter, segments, chatStream } = setup({
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      });
+      const body = `${marker}ts\n${"c".repeat(11_891)}\n`;
+      const blocks = [{ type: "divider" }];
+      async function* stream() {
+        yield body;
+        yield* marker;
+        yield "\n";
+      }
+
+      await adapter.stream(THREAD, stream(), { stopBlocks: blocks });
+      expect(chatStream).toHaveBeenCalledOnce();
+      expect(segmentTexts(segments, 1)).toEqual([`${body}${marker}\n`]);
+      expect(segments[0].stop).toHaveBeenCalledWith(
+        expect.objectContaining({ blocks })
+      );
+    });
+
+    it.each([
+      "\n",
+      "\n\n",
+      "\r\n",
+    ])("keeps a trailing %j with a line at the soft limit", async (ending) => {
+      const line = `${"x".repeat(11_900)}${ending}`;
+      expect((await streamParts([line])).texts).toEqual([line]);
+    });
+
+    it("keeps a separately streamed blank line with the preceding message", async () => {
+      const line = `${"x".repeat(11_899)}\n`;
+      expect((await streamParts([line, "\n", "next\n"])).texts).toEqual([
+        `${line}\n`,
+        "next\n",
+      ]);
+    });
+
+    it("retains the full continuation after a near-limit fence opening", async () => {
+      const opening = `\`\`\`${"x".repeat(11_895)}\n`;
+      const body = `${"y".repeat(1000)}\n\`\`\`\n`;
+      const { texts } = await streamParts([opening, body]);
+      expect(texts).toEqual([`${opening}\`\`\``, `\`\`\`\n${body}`]);
+    });
+
+    it("keeps half a segment for new text after the longest repeated prefix", async () => {
+      const opening = `\`\`\`${"x".repeat(5946)}\n`;
+      const line = `${"a".repeat(5949)}\n`;
+      const { texts } = await streamParts([opening, line, line, line]);
+      expect(texts).toEqual([
+        `${opening}${line}\`\`\``,
+        `${opening}${line}\`\`\``,
+        `${opening}${line}`,
+      ]);
+    });
+
     it("applies the table header budgeted for a row cut mid-line", async () => {
       const header = `| ${"a".repeat(100)} | ${"b".repeat(100)} |\n|---|---|\n`;
       // The first row fills the first message, so the second, not a table

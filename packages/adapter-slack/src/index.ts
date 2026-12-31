@@ -409,6 +409,8 @@ const VIEW_LIFECYCLE_PAYLOAD_TYPES = new Set([
 ]);
 /** Fenced code block delimiter: up to three spaces, then 3+ backticks or tildes. */
 const FENCE_LINE_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// Only line endings, whitespace and fence markers may use the closing reserve.
+const STREAM_BOUNDARY_PATTERN = /^[\s`~]+/;
 const TABLE_ROW_PATTERN = /^\|.*\|$/;
 const TABLE_SEPARATOR_PATTERN = /^\|[\s:]*-+[\s:]*(?:\|[\s:]*-+[\s:]*)*\|$/;
 
@@ -6970,6 +6972,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
      * resent if the segment turns out to have expired.
      */
     let lastFlushed = "";
+    let lastExpiredOffset: number | undefined;
     const renderer = new StreamingMarkdownRenderer({
       wrapTablesForAppend: false,
     });
@@ -7300,6 +7303,14 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         managesSession ? { session_status: "processing" } : {};
       checkCodeAbort();
       try {
+        // A length rotation can be the first network call. Don't let the SDK
+        // start and stop a Code stream without a cancellation check in between.
+        if (isCodeChannel && !segment.streamer.ts) {
+          await segment.streamer.append({ token, chunks: [] });
+          markSegmentStarted();
+          lastFlushed = lastAppended;
+          checkCodeAbort();
+        }
         let result: Awaited<ReturnType<typeof segment.streamer.stop>>;
         try {
           result = await segment.streamer.stop({
@@ -7342,9 +7353,15 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         if (segment.streamer.ts) {
           fallback.nativeRendered = true;
         }
-        if (!isStreamExpired(error)) {
+        // Retry once per confirmed offset. Otherwise a stream that expires
+        // on every stop would keep rotating the same delta indefinitely.
+        if (
+          !isStreamExpired(error) ||
+          lastExpiredOffset === lastFlushed.length
+        ) {
           throw error;
         }
+        lastExpiredOffset = lastFlushed.length;
         // Slack expired the segment during an idle gap. Nothing after the
         // last confirmed flush reached it, so that text moves to the new
         // segment instead of failing the reply.
@@ -7360,30 +7377,38 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return tail;
     };
 
-    /** Characters of `text` the current segment can still take. */
     const segmentRoom = (text: string): number =>
       STREAM_SEGMENT_MAX_CHARS -
       segment.textLength -
       segmentPrefix(text).length;
 
     /**
-     * Where to cut `text` that does not fit in the current segment: after
-     * the last paragraph or line break that fits. Without one, all of `text`
-     * moves to the next segment, so a line is split only when it is longer
-     * than a whole segment.
+     * Prefer a paragraph or line break. Move a line that doesn't fit to
+     * the next segment whole, unless it exceeds a fresh segment's budget.
      */
-    const overflowCutIndex = (text: string): number => {
-      const room = Math.max(segmentRoom(text), 0);
-      const cutAt = segmentCutIndex(text.slice(0, room));
-      if (cutAt > 0 || segment.textLength > 0) {
-        return cutAt;
+    const overflowCutIndex = (text: string, room: number): number => {
+      let cut = segmentCutIndex(text.slice(0, Math.max(0, room)));
+      if (cut === 0 && segment.textLength === 0) {
+        // A fresh segment always has at least half its budget available,
+        // even with a continuation prefix. Keep surrogate pairs whole.
+        const code = text.charCodeAt(room - 1);
+        cut = code >= 0xd800 && code <= 0xdbff ? room - 1 : room;
       }
-      const splitAt = Math.max(room, 1);
-      const code = text.charCodeAt(splitAt - 1);
-      // Keep a surrogate pair (an emoji, say) whole.
-      return splitAt > 1 && code >= 0xd800 && code <= 0xdbff
-        ? splitAt - 1
-        : splitAt;
+
+      // Spend the closing reserve on a line ending or fence, even when it
+      // arrives in fragments. If that consumes the delta, leave the stream
+      // open for the normal final stop so it can carry the caller's blocks.
+      const limit = room + (SLACK_STREAM_MAX_CHARS - STREAM_SEGMENT_MAX_CHARS);
+      const boundary = STREAM_BOUNDARY_PATTERN.exec(
+        text.slice(cut, limit)
+      )?.[0];
+      if (!boundary) {
+        return cut;
+      }
+      if (cut + boundary.length === text.length) {
+        return text.length;
+      }
+      return cut + boundary.lastIndexOf("\n") + 1;
     };
 
     /**
@@ -7405,8 +7430,16 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       ) {
         text = await rotateSegment(text);
       }
-      while (text.length > 0 && text.length > segmentRoom(text)) {
-        text = await rotateSegment(text, overflowCutIndex(text));
+      while (text.length > 0) {
+        const room = segmentRoom(text);
+        if (text.length <= room) {
+          break;
+        }
+        const cut = overflowCutIndex(text, room);
+        if (cut === text.length) {
+          break;
+        }
+        text = await rotateSegment(text, cut);
       }
       if (text.length > 0) {
         // append() buffers small deltas in memory and returns null until it
@@ -7448,6 +7481,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       try {
         await sendDelta(delta, false);
       } catch (error) {
+        checkCodeAbort();
         if (fallback.nativeRendered) {
           // A native call succeeded earlier; content is already rendering
           // natively, so a mid-stream failure can't be recovered here.
