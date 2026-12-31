@@ -892,7 +892,13 @@ Threads without streaming context fall back to post-and-edit (`chat.update` delt
 const slack = createSlackAdapter({ nativeStreaming: false });
 ```
 
-Slack keeps a native stream open for [10 minutes from its start](https://docs.slack.dev/reference/methods/chat.startStream), however often your bot appends to it. The adapter finalizes a long reply before that limit and continues it in a new message: once a segment is four minutes old (`streamSegmentMaxAgeMs`, default `240000`; `Infinity` disables rotation), the adapter rotates at the next paragraph break, or after at most 30 more seconds if none arrives. Across the boundary an open code fence is closed and reopened, a table that continues gets its header repeated, the plan title and any task cards still in progress are replayed so later updates land on them, and with `agentView` the session stays in `processing`. Because the work continues in the new message, task cards still open at the boundary are marked complete in the finalized message, and later updates to them appear only in the new message. A list split across the boundary restarts its numbering. The `SentMessage` returned by `thread.post()` refers to the last message of the reply. To reach every message, call `adapter.stream()` directly: its result has `messageIds`, which lists the messages of the reply in order. Outside DMs, pass `recipientUserId` and `recipientTeamId` in its options, or it returns `null` without streaming. If a segment still reaches Slack's limit, for example because no text arrived for several minutes, the adapter continues in a new message with any text Slack had not confirmed rather than failing the reply.
+Slack keeps a native stream open for [10 minutes from its start](https://docs.slack.dev/reference/methods/chat.startStream), however often your bot appends to it. The adapter finalizes a long reply before that limit and continues it in a new message: once a segment is four minutes old (`streamSegmentMaxAgeMs`, default `240000`; `Infinity` disables age-based rotation), the adapter rotates at the next paragraph break, or after at most 30 more seconds if none arrives.
+
+Slack also limits each stream to 12,000 characters of text. Before a reply exceeds that limit, the adapter continues it in a new message at a paragraph or line break when possible. Slack shows at most 100 rows of a streamed table, including the header, so the adapter continues a longer table in a new message too.
+
+Across the boundary an open code fence is closed and reopened, a table that continues gets its header repeated, the plan title and any task cards still in progress are replayed so later updates land on them, and with `agentView` the session stays in `processing`. Because the work continues in the new message, task cards still open at the boundary are marked complete in the finalized message, and later updates to them appear only in the new message. A list split across the boundary restarts its numbering. The `SentMessage` returned by `thread.post()` refers to the last message of the reply. To reach every message, call `adapter.stream()` directly: its result has `messageIds`, which lists the messages of the reply in order. Outside DMs, pass `recipientUserId` and `recipientTeamId` in its options, or it returns `null` without streaming.
+
+If Slack reports that a segment expired when the adapter calls `chat.stopStream`, the adapter tries to replace Slack's "Something went wrong" message with the text Slack confirmed for that segment. It calls `chat.update` only for nonblank text and closes an open code fence if the closing marker fits. The update doesn't restore task cards or plans. The adapter makes one attempt without waiting for rate limits to reset. Its HTTP timeout is 2 seconds, or less if you set a shorter positive `webClientOptions.timeout`. Even if the update fails, the adapter sends any unconfirmed text in a new message.
 
 ### Feedback buttons
 
@@ -976,6 +982,10 @@ Forwarded events are authenticated using `socketForwardingSecret` (defaults to `
 ## Card fallback text
 
 Pass `thread.post({ card, fallbackText: "Preview ready" })` to set the text Slack uses for notifications and screen readers without changing the visible blocks. If you omit `fallbackText` or pass an empty string, the adapter generates the text from the card.
+
+## Large action and field groups
+
+Slack accepts up to [25 elements in an actions block](https://docs.slack.dev/reference/block-kit/blocks/actions-block/) and [10 fields in a section block](https://docs.slack.dev/reference/block-kit/blocks/section-block/). When an `Actions` or `Fields` group in a card is larger, the adapter continues it in additional blocks and keeps the original order. A `Fields` group in a modal splits the same way. Each additional block counts toward [Slack's limit of 50 blocks per message or 100 per modal](https://docs.slack.dev/reference/block-kit/blocks/).
 
 ## Select menus and modal labels
 

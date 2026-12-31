@@ -40,7 +40,7 @@ export const generateAuthStub = (): string =>
 export const needsDiscordGateway = (config: ProjectConfig): boolean =>
   config.platformAdapters.some((adapter) => adapter.slug === "discord");
 
-// Nitro-based starters pass the original Web Request and Vercel's waitUntil.
+// Shared by starters that use Vercel's waitUntil.
 export const discordGatewayHandler = `async function handleGateway(request: Request, signal?: AbortSignal) {
   const cronSecret = process.env.CRON_SECRET;
   if (!cronSecret) {
@@ -138,5 +138,16 @@ export const needsVercelJson = (config: ProjectConfig): boolean =>
  * @param config - Resolved project configuration.
  * @returns Formatted `vercel.json` contents.
  */
-export const generateVercelJson = (config: ProjectConfig): string =>
-  `${JSON.stringify({ crons: cronJobs(config) }, null, 2)}\n`;
+export function generateVercelJson(config: ProjectConfig): string {
+  const crons = cronJobs(config);
+  // The Express builder targets index.js, while the backend builder matches
+  // the original entry point. Both serve the Gateway from a single function.
+  const functions =
+    config.framework === "express" && crons.length
+      ? {
+          "index.js": { maxDuration: 800 },
+          "src/index.ts": { maxDuration: 800 },
+        }
+      : undefined;
+  return `${JSON.stringify({ crons, functions }, null, 2)}\n`;
+}

@@ -10,7 +10,7 @@ import {
   threadIdContract,
   unsupportedMessageContract,
 } from "@chat-adapter/tests";
-import type { CardElement, Logger, Message } from "chat";
+import { type CardElement, getEmoji, type Logger, type Message } from "chat";
 import {
   afterEach,
   beforeEach,
@@ -1090,8 +1090,24 @@ describe("handleWebhook - POST message processing", () => {
     expect(mockChat.processReaction).toHaveBeenCalledWith(
       expect.objectContaining({
         added: true,
+        emoji: getEmoji("thumbs_up"),
         rawEmoji: "👍",
         messageId: "wamid.original",
+      }),
+      undefined
+    );
+  });
+
+  it("reports a reaction without an emoji as removed", async () => {
+    const adapter = createTestAdapter();
+    await adapter.initialize(mockChat);
+    await adapter.handleWebhook(webhook(events.reactionRemoved));
+    expect(mockChat.processReaction).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        added: false,
+        rawEmoji: "",
+        messageId: "wamid.original",
+        threadId: "whatsapp:123456789:15551234567",
       }),
       undefined
     );
@@ -4232,7 +4248,7 @@ describe("createWhatsAppAdapter", () => {
 });
 
 describe("inbound markdown parsing", () => {
-  // WhatsApp's single-asterisk bold becomes standard markdown before parsing.
+  // WhatsApp's single-asterisk bold becomes a strong node.
   const markdownBody = "*Ship it* after [review](https://example.com/review)";
   const expectedMarkdownAst = new WhatsAppFormatConverter().toAst(markdownBody);
 
@@ -4266,6 +4282,32 @@ describe("inbound markdown parsing", () => {
     expect(status).toBe(200);
     expect(message?.text).toBe(markdownBody);
     expect(message?.formatted).toEqual(expectedMarkdownAst);
+  });
+
+  it("keeps literal markers in webhook messages", async () => {
+    const adapter = createTestAdapter();
+    const chat = createMockChatInstance();
+    await adapter.initialize(chat);
+
+    await adapter.handleWebhook(webhook(events.literalMarkers));
+
+    const message = vi.mocked(chat.processMessage).mock.calls[0]?.[2];
+    expect(message).toMatchObject({
+      text: "*Total:* 5 * 3 and width*height, ~45 min or ~6",
+      formatted: {
+        children: [
+          {
+            children: [
+              { type: "strong", children: [{ value: "Total:" }] },
+              {
+                type: "text",
+                value: " 5 * 3 and width*height, ~45 min or ~6",
+              },
+            ],
+          },
+        ],
+      },
+    });
   });
 
   it.each(

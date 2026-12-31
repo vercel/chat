@@ -4,7 +4,7 @@ import type { CatalogAdapter } from "../../types";
 export const zernio = {
   author: "Zernio",
   description:
-    "Unified social media DM adapter covering Instagram, Facebook, Telegram, WhatsApp, X/Twitter, Bluesky, and Reddit through a single integration.",
+    "Multi-platform messaging adapter for Chat SDK backed by Zernio. Connects bots to Instagram, Facebook, X (Twitter), Telegram, WhatsApp, Bluesky, and Reddit through the Zernio API.",
   env: {
     optional: [
       secretEnv(

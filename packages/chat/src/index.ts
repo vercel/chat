@@ -25,18 +25,20 @@ export {
   /** @deprecated Import `toAiMessages` from `chat/ai` instead. */
   toAiMessages,
 } from "./ai/messages";
+export { attachmentToFile } from "./attachment";
 export {
   ChannelImpl,
   deriveChannelId,
   type SerializedChannel,
 } from "./channel";
-export { Chat } from "./chat";
+export { Chat, type WebhookHandler } from "./chat";
 export { fromFullStream } from "./from-full-stream";
 export {
   HistoryApiImpl,
   type PromptEntry,
   toPromptEntries,
 } from "./history";
+export { mentionsBot } from "./mention";
 export {
   Message,
   type MessageData,
@@ -64,7 +66,7 @@ export type {
   PostableObject,
   PostableObjectContext,
 } from "./postable-object";
-export { isPostableObject } from "./postable-object";
+export { isPostableObject, POSTABLE_OBJECT } from "./postable-object";
 export { reviver } from "./reviver";
 export { StreamingMarkdownRenderer } from "./streaming-markdown";
 export {
@@ -203,6 +205,8 @@ export type {
   LinkElement,
   PieChartDefinition,
   SectionElement,
+  SectionLayout,
+  SectionOptions,
   SeriesChartDefinition,
   TableAlignment,
   TableElement,
@@ -236,6 +240,8 @@ export type {
   CardLinkComponent,
   CardLinkProps,
   CardProps,
+  ChartComponent,
+  ChartProps,
   ChatElement,
   CheckboxesComponent,
   CheckboxesProps,
@@ -261,10 +267,12 @@ export type {
   NumberInputProps,
   RadioSelectComponent,
   SectionComponent,
+  SectionProps,
   SelectComponent,
   SelectOptionComponent,
   SelectOptionProps,
   SelectProps,
+  TableProps,
   TextComponent,
   TextInputComponent,
   TextInputProps,
@@ -326,6 +334,7 @@ export {
   // Parsing and stringifying
   parseMarkdown,
   root,
+  type StringifyOptions,
   strikethrough,
   stringifyMarkdown,
   strong,

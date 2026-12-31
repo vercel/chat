@@ -1412,8 +1412,8 @@ export interface Thread<TState = Record<string, unknown>, TRawMessage = unknown>
   /**
    * Check if this thread is currently subscribed.
    *
-   * In subscribed message handlers, this is optimized to return true immediately
-   * without a state lookup, since we already know we're in a subscribed context.
+   * In a subscribed message handler, this returns true without a state lookup
+   * until you successfully unsubscribe through this thread.
    *
    * @returns Promise resolving to true if subscribed, false otherwise
    */
@@ -2071,7 +2071,8 @@ export interface MessageHandlerOptions<TState = Record<string, unknown>> {
  * including @-mentions go to `onSubscribedMessage` handlers instead.
  *
  * A mention in `context.skipped` can trigger this handler even when the
- * latest message has `isMention: false`. Check both in subscribed threads:
+ * latest message has `isMention: false`. Use the `mentionsBot` filter to
+ * check both in subscribed threads:
  *
  * @example
  * ```typescript
@@ -2081,12 +2082,9 @@ export interface MessageHandlerOptions<TState = Record<string, unknown>> {
  *   await thread.post("Hello! I'll be watching this thread.");
  * });
  *
- * // Handle all messages in subscribed threads
- * chat.onSubscribedMessage(async (thread, message, context) => {
- *   if (message.isMention || context?.skipped.some((m) => m.isMention)) {
- *     // User @-mentioned us in a thread we're already watching
- *     await thread.post("You mentioned me again!");
- *   }
+ * // Handle mentions in subscribed threads, including skipped messages.
+ * chat.onSubscribedMessage({ filter: mentionsBot }, async (thread) => {
+ *   await thread.post("You mentioned me again!");
  * });
  * ```
  */

@@ -11,6 +11,7 @@ import {
   mockLogger,
 } from "../../mock-adapter";
 import type { Adapter, StateAdapter } from "../../types";
+import { createChatTools } from "../index";
 import type { ChatToolName } from "../toolset";
 import {
   createTanStackTools,
@@ -34,6 +35,7 @@ const ALL_TOOL_NAMES: ChatToolName[] = [
   "getChannelInfo",
   "getThreadParticipants",
   "getUser",
+  "isThreadSubscribed",
   "listThreads",
   "postChannelMessage",
   "postMessage",
@@ -109,6 +111,7 @@ describe("createTanStackTools", () => {
       "getChannelInfo",
       "getThreadParticipants",
       "getUser",
+      "isThreadSubscribed",
       "listThreads",
     ]);
   });
@@ -124,6 +127,58 @@ describe("createTanStackTools", () => {
     expect(names).not.toContain("deleteMessage");
   });
 
+  it("narrows combined presets by name in canonical order", () => {
+    const tools = createTanStackTools({
+      chat,
+      preset: ["reader", "messenger"],
+      include: [
+        "postMessage",
+        "getUser",
+        "listThreads",
+        "deleteMessage",
+        "listThreads",
+      ],
+      exclude: ["getUser"],
+      requireApproval: { postMessage: false },
+    });
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "listThreads",
+      "postMessage",
+    ]);
+    expect(tools[1].needsApproval).toBe(false);
+    expect(createTanStackTools({ chat, include: [] })).toEqual([]);
+  });
+
+  it("removes excluded tools from the full set and lets exclude win on overlap", () => {
+    const tools = createTanStackTools({ chat, exclude: ["sendDirectMessage"] });
+    expect(tools.map((tool) => tool.name).sort()).toEqual(
+      ALL_TOOL_NAMES.filter((name) => name !== "sendDirectMessage").sort()
+    );
+    expect(
+      createTanStackTools({ chat, include: ["getUser"], exclude: ["getUser"] })
+    ).toEqual([]);
+  });
+
+  it("keeps all restrictions when options come from getters", () => {
+    class Options {
+      readonly chat = chat;
+      get preset() {
+        return "reader" as const;
+      }
+      get include() {
+        return ["fetchMessages", "getUser", "postMessage"] as const;
+      }
+      get exclude() {
+        return ["getUser"] as const;
+      }
+    }
+    const options = new Options();
+    expect(Object.keys(createChatTools(options))).toEqual(["fetchMessages"]);
+    expect(createTanStackTools(options).map((t) => t.name)).toEqual([
+      "fetchMessages",
+    ]);
+  });
+
   it("marks write tools and getUser as needing approval by default", () => {
     const tools = byName(createTanStackTools({ chat }));
     for (const name of WRITE_TOOL_NAMES) {
@@ -134,6 +189,7 @@ describe("createTanStackTools", () => {
       "fetchMessages",
       "fetchThread",
       "getChannelInfo",
+      "isThreadSubscribed",
       "startTyping",
     ]) {
       expect(tools[name]).not.toHaveProperty("needsApproval");
@@ -236,6 +292,17 @@ describe("createTanStackTools", () => {
     expect(result).toMatchObject({ messageId: "msg-1" });
   });
 
+  it("reads the bot's subscription in the active conversation", async () => {
+    const threadId = "slack:C123:1234.5678";
+    const tools = byName(createTanStackTools({ chat, preset: "reader" }));
+    await mockState.subscribe(threadId);
+    await expect(
+      runInConversation(threadId, () =>
+        tools.isThreadSubscribed?.execute({ threadId })
+      )
+    ).resolves.toEqual({ threadId, subscribed: true });
+  });
+
   it("blocks reading a thread outside the scoped channel", async () => {
     const tools = byName(
       createTanStackTools({ chat, scope: "slack:C123:1234.5678" })
@@ -263,6 +330,7 @@ describe("createTanStackTools", () => {
     ["fetchThread", { threadId: "slack:C123:1234.5678" }],
     ["listThreads", { channelId: "slack:C123", limit: 1 }],
     ["getThreadParticipants", { threadId: "slack:C123:1234.5678" }],
+    ["isThreadSubscribed", { threadId: "slack:C123:1234.5678" }],
     ["getChannelInfo", { channelId: "slack:C123" }],
     ["startTyping", { threadId: "slack:C123:1234.5678" }],
     ["postMessage", { threadId: "slack:C123:1234.5678", message: "hello" }],
@@ -312,6 +380,7 @@ describe("createTanStackTools", () => {
     expect(mockAdapter.addReaction).not.toHaveBeenCalled();
     expect(mockAdapter.removeReaction).not.toHaveBeenCalled();
     expect(mockAdapter.startTyping).not.toHaveBeenCalled();
+    expect(mockState.isSubscribed).not.toHaveBeenCalled();
     expect(mockState.subscribe).not.toHaveBeenCalled();
     expect(mockState.unsubscribe).not.toHaveBeenCalled();
   });

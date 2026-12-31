@@ -1,16 +1,13 @@
 import { after } from "next/server";
 import { bot } from "@/lib/bot";
 
-type Platform = keyof typeof bot.webhooks;
-
 interface Context {
   params: Promise<{ platform: string }>;
 }
 
 async function handleRequest(request: Request, context: Context) {
   const { platform } = await context.params;
-
-  const handler = bot.webhooks[platform as Platform];
+  const handler = bot.getWebhook(platform);
 
   if (!handler) {
     return new Response(`Unknown platform: ${platform}`, { status: 404 });

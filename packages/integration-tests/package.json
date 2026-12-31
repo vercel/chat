@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.exact-optional.json --noEmit"
   },
   "devDependencies": {
+    "@astrojs/node": "11.2.2",
+    "@astrojs/vercel": "12.0.3",
     "@changesets/config": "^3.1.2",
     "@chat-adapter/state-ioredis": "workspace:*",
     "@chat-adapter/state-pg": "workspace:*",
@@ -26,8 +28,11 @@
     "@linear/sdk": "^76.0.0",
     "@manypkg/get-packages": "^1.1.3",
     "@types/node": "^25.3.2",
+    "@vercel/functions": "3.13.0",
     "ai": "^7.1.4",
     "ajv": "8.20.0",
+    "astro": "7.5.3",
+    "create-chat-sdk": "workspace:*",
     "next": "16.5.3",
     "react": "19.2.3",
     "react-dom": "19.2.3",

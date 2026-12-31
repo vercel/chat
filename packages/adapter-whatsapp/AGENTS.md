@@ -164,8 +164,10 @@ thread ID unchanged. `openDM` encodes the user ID with the configured
        `decodeWhatsAppCallbackData`.
      - `button` (a template quick reply): `chat.processAction` with
        the button payload as the action ID.
-     - `reaction`: `chat.processReaction`. An empty emoji means the
-       reaction was removed.
+     - `reaction`: `chat.processReaction`. The Unicode emoji becomes a
+       normalized name such as `thumbs_up` through
+       `defaultEmojiResolver`. Meta omits `emoji` when the reaction was
+       removed, so `added` is `false` and `rawEmoji` is empty.
      - `system` (`user_changed_number`, `user_changed_user_id`):
        updates identity state, then skips dispatch.
      - Anything else is logged at debug level and ignored.
@@ -216,10 +218,19 @@ WhatsApp uses a small set of formatting markers: `*bold*`, `_italic_`,
 
 - mdast → WhatsApp formatting. Headings become bold lines, thematic
   breaks become `━━━`, and tables become an ASCII table in a code
-  block. Lists stay Markdown lists with `-` bullets.
+  block. Lists stay Markdown lists with `-` bullets. Links become
+  `Label: url` with the URL unescaped, or only the address when the
+  label is the address. Blank lines in a block quote have no `>`,
+  because WhatsApp shows a lone `>` as text.
 - WhatsApp formatting → mdast. `toAst` runs `normalizeCodeFences`
   from `@chat-adapter/shared` first, so text after an opening fence
   is code and not an info string.
+  Markdown reads a single-marker pair as emphasis or strikethrough, so
+  `resolvePairs` corrects the parsed tree. A `*` or `~` pair becomes
+  bold or strikethrough when it is on one line and has the same
+  boundaries as `INLINE_PAIRS`. Otherwise its markers go back into the
+  text. Don't rewrite markers before parsing: that changes inline code
+  and links.
 
 The converter has no mention handling.
 
@@ -243,9 +254,9 @@ chunk carries the reply context and the last message ID is returned.
   a non-empty label and an `http://` or `https://` URL. Promotion
   is skipped when the card has a header `imageUrl` or any image,
   table, chart, or inline link children (the interactive body
-  cannot carry them), or when the post includes files or
-  attachments (the captioned media send wins). Text, fields,
-  sections, and dividers are fine.
+  leaves out images and can shorten tables and charts), or when the
+  post includes files or attachments (the captioned media send
+  wins). Text, fields, sections, and dividers are fine.
 - **Text** otherwise, built by `cardToWhatsAppText`, where link
   buttons render as `Label: url` and reply buttons as `[Label]`.
 
@@ -253,6 +264,13 @@ Limits, applied by truncating with `truncateWithEllipsis`: 20
 characters for a button title or CTA `display_text`, 60 for the
 header, and 1024 for the body. `cards.ts` never throws for a card
 that exceeds them.
+
+Tables and charts render as ASCII tables in code blocks, in both the
+text fallback and the reply button body. In the body they get only the
+space the other text leaves. `renderAscii` drops rows from the end to
+fit and always closes the code block, so a long table can't push out
+the question or the link button URLs. Card images and `TextInput` are
+left out of the body.
 
 The adapter does not build list messages. The `list` interactive
 shape exists only as a type, and inbound `list_reply` events are
@@ -351,7 +369,8 @@ completes. There is no post-then-edit mode.
   message ID. `startTyping` also marks the latest inbound message as
   read, because the typing indicator is attached to that call. It
   warns and returns when the thread has no inbound message yet.
-- **Reactions.** Removing a reaction sends an empty emoji.
+- **Reactions.** `removeReaction` sends an empty emoji. An inbound
+  removal has no `emoji` field and doesn't say which emoji was removed.
 - **Stickers and voice notes** arrive as their own message types.
   PDFs arrive as `document`.
 - **Malformed payloads.** `handleWebhook` doesn't guard against a

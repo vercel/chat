@@ -1,0 +1,11 @@
+{
+  "title": "Guides",
+  "pages": [
+    "tool-progress",
+    "ambient-assistant",
+    "durable-agent",
+    "mcp-and-connect",
+    "generative-ui",
+    "sandbox"
+  ]
+}

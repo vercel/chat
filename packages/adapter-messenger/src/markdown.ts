@@ -1,14 +1,14 @@
+import { stringifyLiteralMarkdown } from "@chat-adapter/shared";
 import {
   type AdapterPostableMessage,
   BaseFormatConverter,
   parseMarkdown,
   type Root,
-  stringifyMarkdown,
 } from "chat";
 
 export class MessengerFormatConverter extends BaseFormatConverter {
   fromAst(ast: Root): string {
-    return stringifyMarkdown(ast).trim();
+    return stringifyLiteralMarkdown(ast);
   }
 
   toAst(text: string): Root {

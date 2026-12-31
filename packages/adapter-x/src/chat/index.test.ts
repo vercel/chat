@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { markdownFallbackCases } from "@chat-adapter/tests";
-import { type ChatInstance, parseMarkdown } from "chat";
+import { type ChatInstance, getEmoji, parseMarkdown } from "chat";
 import { describe, expect, it, vi } from "vitest";
 
 const createChatMock = vi.hoisted(() => vi.fn());
@@ -1733,6 +1733,7 @@ describe("inbound reaction routing", () => {
         .mock.calls[0];
       expect(event.messageId).toBe("msg-r2");
       expect(event.added).toBe(true);
+      expect(event.emoji).toBe(getEmoji("thumbs_up"));
       expect(event.rawEmoji).toBe("👍");
     } finally {
       restore();

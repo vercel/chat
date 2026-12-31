@@ -46,6 +46,20 @@ describe("Message", () => {
     });
   });
 
+  it("renders Markdown from the current formatted tree, including after serialization", () => {
+    const message = makeMessage({
+      text: "Ship docs",
+      formatted: parseMarkdown("**Ship** [docs](https://example.com)"),
+    });
+    expect(message.toMarkdown()).toBe("**Ship** [docs](https://example.com)\n");
+    const restored = Message.fromJSON(message.toJSON());
+    expect(restored.toMarkdown()).toBe(
+      "**Ship** [docs](https://example.com)\n"
+    );
+    restored.formatted = parseMarkdown("~~old~~");
+    expect(restored.toMarkdown()).toBe("~~old~~\n");
+  });
+
   describe("toJSON()", () => {
     it("should produce correct type tag", () => {
       const json = makeMessage().toJSON();

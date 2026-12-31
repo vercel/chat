@@ -5,28 +5,30 @@ type: guide
 prerequisites:
   - /docs/usage
 related:
+  - /docs/ai
+  - /docs/ai/types
   - /docs/handling-events
   - /docs/api/chat
   - /docs/api/thread
 ---
 
-When your bot subscribes to a thread, it can receive replies meant for someone else. Use `decide.shouldRespond()` from `chat/ai` to skip the reply handler for side conversations and acknowledgments.
+When your bot subscribes to a thread, it receives replies meant for other participants as well. Use `decide.shouldRespond()` from `chat/ai` to skip your reply handler for side conversations and brief acknowledgments.
 
-If you can express the rule in code, use a [custom message filter](/docs/handling-events#filtering-messages) instead. Checks like matching a channel ID or looking up a sender's permissions don't need a model.
+If you can express the rule in code, use a [custom message filter](/docs/handling-events#filtering-messages) instead. Checks such as matching a channel ID or verifying sender permissions don't need a model.
+
+`decide` returns a standard [`MessageFilter`](/docs/api/chat#message-filters), so you can use it in any Chat SDK bot (including bots whose replies run on TanStack AI) as long as `ai@^7.1.4` is installed.
 
 ## Set up the decision model
 
-In your [bot project](/docs/usage), install AI SDK 7 and Zod. Decision filters require [`experimental_decide`](https://vercel.com/docs/ai-gateway/getting-started/decision), available in `ai` starting with 7.0.128.
+In your [bot project](/docs/usage), install AI SDK 7 and Zod. Decision filters call [`experimental_decide`](https://vercel.com/docs/ai-gateway/getting-started/decision), introduced in `ai@7.0.128` (Chat SDK recommends `ai@^7.1.4`).
 
 <PackageInstall package="ai@^7.1.4 zod" />
 
-The default model, [Gemini Decision 2](https://vercel.com/ai-gateway/models/google/gemini-decision-2) (`google/gemini-decision-2`), requires purchased AI Gateway credits. Free credits don't cover this model.
-
-For local development, set `AI_GATEWAY_API_KEY` in your server environment. On Vercel, the AI SDK [authenticates with your project's OIDC token](https://vercel.com/docs/ai-gateway/authentication-and-byok) when you omit the key.
+The default model, [Gemini Decision 2](https://vercel.com/ai-gateway/models/google/gemini-decision-2) (`google/gemini-decision-2`), requires purchased AI Gateway credits. Free credits don't cover this model. Configure `AI_GATEWAY_API_KEY` locally or rely on Vercel OIDC as described in [AI setup](/docs/ai#setup).
 
 ## Filter replies
 
-Add this handler to a bot that already subscribes to threads. Chat SDK checks the filter before calling `generateText`, so the reply model only runs when the filter returns `true`.
+Pass `decide.shouldRespond()` as the handler filter. Chat SDK runs the filter before invoking your handler, so your reply model only runs when the filter returns `true`.
 
 ```typescript title="lib/bot.ts" lineNumbers
 import { generateText } from "ai";
@@ -45,17 +47,17 @@ bot.onSubscribedMessage(
 );
 ```
 
-By default, `shouldRespond()` accepts direct messages and messages marked [`isMention`](/docs/api/message#properties) without fetching history or calling the model. With automatic history, this includes mentions in [messages grouped into the same turn](/docs/concurrency#messagecontext). Custom `instructions` disable this shortcut. No other decision helper uses it.
+By default, `shouldRespond()` accepts direct messages and messages marked [`isMention`](/docs/api/message#properties) without fetching history or calling the model. When automatic history is active, it also accepts mentions inside [messages grouped into the same turn](/docs/concurrency#messagecontext). Supplying custom `instructions` disables both shortcuts. No other decision helper uses them.
 
 You can pass `{ filter }` before the handler on `onNewMention`, `onSubscribedMessage`, `onNewMessage`, and `onDirectMessage`.
 
-To try this in the [Next.js example](https://github.com/vercel/chat/tree/main/examples/nextjs-chat#try-decision-filters), set `ENABLE_DECISION_API=true` in the app's `.env.local` and restart the server. The example checks unmentioned follow-ups in subscribed threads that it would otherwise ignore. The flag is specific to the example, not a Chat SDK setting.
+To test this in the [Next.js example](https://github.com/vercel/chat/tree/main/examples/nextjs-chat#try-decision-filters), set `ENABLE_DECISION_API=true` in `.env.local` and restart the server. That flag belongs to the example app, not Chat SDK.
 
 ## Decide when to follow a thread
 
-Each helper returns an async function with the signature `(thread, message, context?) => Promise<boolean>`. Call it directly when you want to make a decision inside a handler. The helpers don't change subscriptions. Call `thread.subscribe()` or `thread.unsubscribe()` to change which [handler receives future messages](/docs/handling-events#how-routing-works).
+Each helper returns a [`DecisionFilter`](/docs/ai/types#decisionfilter) async function taking `thread`, `message`, and optional `context`, resolving to a boolean. Call it directly to branch inside a handler. The helpers don't modify subscriptions: call `thread.subscribe()` or `thread.unsubscribe()` to change which [handler receives future messages](/docs/handling-events#how-routing-works).
 
-`shouldSubscribe()` favors ongoing tasks over one-off requests. `shouldUnsubscribe()` checks whether someone asked the bot to leave or the conversation clearly ended. A side conversation alone isn't a reason to stop listening.
+`shouldSubscribe()` favors ongoing tasks over one-off requests. `shouldUnsubscribe()` checks whether someone asked the bot to leave or the conversation ended. A side conversation alone isn't a reason to stop listening.
 
 ```typescript title="lib/bot.ts" lineNumbers
 import { decide } from "chat/ai";
@@ -80,7 +82,7 @@ bot.onSubscribedMessage({ filter: shouldUnsubscribe }, async (thread) => {
 
 ## Ask your own question
 
-Pass a yes-or-no question to `decide()` when the built-in decisions don't fit. For example, respond to requests for deployment help even when nobody mentions your bot:
+Pass a yes-or-no question to `decide()` when the built-in presets don't fit. This filter answers deployment questions even when nobody mentions the bot:
 
 ```typescript title="lib/bot.ts" lineNumbers
 import { decide } from "chat/ai";
@@ -96,9 +98,9 @@ bot.onNewMessage({ filter: needsDeployHelp }, async (thread) => {
 
 ## Choose a different model
 
-To switch models, pass an AI Gateway decision model ID such as [Jev](https://vercel.com/ai-gateway/models/typesafe-ai/jev) (`typesafe-ai/jev`) or [GPT-6 Luna Decisions](https://vercel.com/ai-gateway/models/openai/gpt-6-luna-decisions) (`openai/gpt-6-luna-decisions`).
+Pass an AI Gateway decision model ID such as [Jev](https://vercel.com/ai-gateway/models/typesafe-ai/jev) (`typesafe-ai/jev`) or [GPT-6 Luna Decisions](https://vercel.com/ai-gateway/models/openai/gpt-6-luna-decisions) (`openai/gpt-6-luna-decisions`).
 
-All four helpers accept the same [options](/docs/ai/types#decideoptions). For example, use a different model for `shouldRespond` and narrow its criteria with `instructions`:
+All four helpers accept the same `DecideOptions` object. For example, switch models for `shouldRespond` and narrow its criteria with `instructions`:
 
 ```typescript
 import { decide } from "chat/ai";
@@ -111,29 +113,55 @@ const filter = decide.shouldRespond({
 
 ## Choose which messages to include
 
-By default, the model receives the current message and up to 7 earlier messages, including any [grouped messages](/docs/concurrency#messagecontext). Chat SDK includes the bot's username, DM and mention flags, speaker labels, and up to 2,000 characters of text per message. It doesn't send raw platform payloads or attachment data to the decision model.
+By default, the model receives the current message and up to 7 earlier messages, including any [grouped messages](/docs/concurrency#messagecontext). Chat SDK sends the bot's username, DM and mention flags, speaker labels, and up to 2,000 characters of text per message. Raw platform payloads and attachment bytes are never sent.
 
-Set `history: false` to send only the current message. This skips the history read and excludes grouped messages. It's the default for adapters that [mix audiences](/docs/contributing/building#fetching-and-typing), including [Gmail](/adapters/official/gmail#replies-and-private-delivery), where one thread can contain both private and group email.
+Set `history: false` to send only the current message, skipping the history read and grouped messages. That's the default for adapters with [`hasMixedThreadHistory`](/docs/contributing/building#fetching-and-typing), such as [Gmail](/adapters/official/gmail#replies-and-private-delivery), where one thread can mix private and group email.
 
-To choose the earlier messages yourself, return them in chronological order from `history`. This callback replaces automatic history, including grouped messages. For example, you can include only messages from the current sender in the same burst:
+To select earlier messages yourself, return them oldest first from a `history` callback. Chat SDK filters the returned list to `entry.threadId === thread.id`, slices before the incoming `message.id` if present, and keeps at most the last 7 messages. The callback replaces automatic history, including grouped messages:
 
 ```typescript
 import { decide } from "chat/ai";
 
 const isBug = decide("Is the sender reporting a bug?", {
   history: (_thread, message, context) =>
-    context?.skipped.filter((entry) => entry.author.userId === message.author.userId) ?? [],
+    context?.skipped.filter(
+      (entry) => entry.author.userId === message.author.userId
+    ) ?? [],
 });
 ```
 
-Filters on the same turn share the first automatic history read. Chat SDK requests up to two pages of 8 messages to locate the incoming message and its predecessors. If it can't find the incoming message by ID, it only includes fetched messages from earlier seconds. This avoids treating a later reply as earlier when a platform rounds timestamps.
+Filters running on the same turn share the first automatic history read. Chat SDK fetches up to two pages of 8 messages to find the incoming message and its predecessors. If it can't locate the incoming message by ID, it includes only messages from earlier seconds so timestamp rounding never includes a later reply. If an adapter can't reach the latest replies in one platform page, it may omit history rather than passing stale messages. Each decision that requires inference makes its own model call.
 
-Platform page sizes vary. If the adapter can't reach the latest replies in one platform page, it may omit history rather than send stale messages. Each decision that needs inference still makes its own model call.
+## Options
+
+`decide` and its three presets (`shouldRespond`, `shouldSubscribe`, `shouldUnsubscribe`) share `DecideOptions`. See [Types](/docs/ai/types#decision-filters) for the TypeScript definitions.
+
+<TypeTable
+  type={{
+    model: {
+      type: "DecisionModel",
+      default: '"google/gemini-decision-2"',
+      description: 'Defaults to "google/gemini-decision-2". Pass an AI Gateway decision model ID or AI SDK decision model instance.',
+    },
+    instructions: {
+      type: "string",
+      description: "Extra decision criteria appended to the prompt. On shouldRespond, supplying instructions disables the DM and mention shortcuts.",
+    },
+    history: {
+      type: "false | ((thread, message, context?) => readonly Message[] | Promise<readonly Message[]>)",
+      description: "Defaults to up to 7 earlier messages (false for mixed-audience adapters such as Gmail). Set false for the current message only, or return custom prior messages oldest first.",
+    },
+    onError: {
+      type: "(error: unknown) => void | Promise<void>",
+      description: "Replaces the default console warning when fetching history or calling the model fails. Errors thrown by onError propagate.",
+    },
+  }}
+/>
 
 ## Results and failures
 
-The filter passes only if the probability of "yes" is greater than `0.5`.
+Chat SDK calls `experimental_decide` with `maxRetries: 0` and passes `thread.signal` for cancellation. The filter returns `true` only when the turn is not aborted and the probability of "yes" is greater than `0.5`.
 
-If fetching history or calling the model fails, the filter returns `false`. Pass an `onError` callback to handle failures yourself. Chat SDK awaits the callback and propagates any error it throws. Otherwise, Chat SDK logs a generic warning. Aborted turns return `false` without reporting an error.
+If fetching history or calling the model fails, the filter logs a generic warning and returns `false`. Pass `onError` to handle failures yourself; Chat SDK awaits the callback and propagates any error it throws. Aborted turns return `false` without calling `onError`.
 
-An empty question throws when you create the filter. Chat SDK checks for the AI SDK decision API only when a decision needs the model. If your version lacks `experimental_decide`, the filter throws on the first message that needs inference, not on a DM or mention that takes the `shouldRespond()` shortcut.
+An empty or whitespace-only question throws when you create the filter. Chat SDK imports `experimental_decide` lazily when a turn needs inference, so an older `ai` version throws on the first message that calls the model rather than on a DM or mention handled by `shouldRespond()`.

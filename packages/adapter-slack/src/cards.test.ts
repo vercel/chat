@@ -710,6 +710,60 @@ describe("cardToBlockKit Slack length limits for other fields", () => {
   });
 });
 
+describe("cardToBlockKit Slack item count limits", () => {
+  it.each([
+    [25, [25]],
+    [26, [25, 1]],
+    [51, [25, 25, 1]],
+  ])("renders %i actions in blocks of %j", (count, sizes) => {
+    const ids = Array.from({ length: count }, (_, i) => `b${i}`);
+    const blocks = cardToBlockKit(
+      Card({
+        children: [
+          Actions(ids.map((id) => Button({ id, label: id }))),
+          Divider(),
+        ],
+      })
+    );
+
+    const groups = blocks.slice(0, -1).map((block) => {
+      expect(block.type).toBe("actions");
+      return (block.elements as { action_id: string }[]).map(
+        (element) => element.action_id
+      );
+    });
+    expect(groups.map((group) => group.length)).toEqual(sizes);
+    expect(groups.flat()).toEqual(ids);
+    expect(blocks.at(-1)).toEqual({ type: "divider" });
+  });
+
+  it.each([
+    [10, [10]],
+    [11, [10, 1]],
+    [21, [10, 10, 1]],
+  ])("renders %i fields in blocks of %j", (count, sizes) => {
+    const labels = Array.from({ length: count }, (_, i) => `L${i}`);
+    const blocks = cardToBlockKit(
+      Card({
+        children: [
+          Section([
+            Fields(labels.map((label) => Field({ label, value: "v" }))),
+          ]),
+          Divider(),
+        ],
+      })
+    );
+
+    const groups = blocks.slice(0, -1).map((block) => {
+      expect(block.type).toBe("section");
+      return (block.fields as { text: string }[]).map((field) => field.text);
+    });
+    expect(groups.map((group) => group.length)).toEqual(sizes);
+    expect(groups.flat()).toEqual(labels.map((label) => `*${label}*\nv`));
+    expect(blocks.at(-1)).toEqual({ type: "divider" });
+  });
+});
+
 describe("cardToBlockKit with select elements", () => {
   it("converts actions with select element", () => {
     const card = Card({
@@ -1507,5 +1561,108 @@ describe("cardToBlockKit with charts", () => {
     const text = cardToFallbackText(card);
     expect(text).toContain("Candy Bars");
     expect(text).toContain("Kit Kat");
+  });
+});
+
+describe("portable Section layouts", () => {
+  it("falls back vertically for unknown literal JSON layout hints", () => {
+    const stacked = Card({
+      children: [
+        Section([Section([CardText("First")]), Section([CardText("Second")])]),
+      ],
+    });
+    const future = JSON.parse(JSON.stringify(stacked));
+    future.children[0].layout = "grid";
+    expect(cardToBlockKit(future)).toEqual(cardToBlockKit(stacked));
+  });
+
+  it("renders column hints in the runtime converter", () => {
+    const blocks = cardToBlockKit(
+      Card({
+        children: [
+          Section([Section([CardText("One")]), Section([CardText("Two")])], {
+            layout: "columns",
+          }),
+        ],
+      })
+    );
+    expect(blocks).toMatchObject([
+      {
+        type: "layout",
+        rows: [
+          {
+            items: [
+              { block: { type: "section", text: { text: "One" } } },
+              { block: { type: "section", text: { text: "Two" } } },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("falls back when a column renders as no block or several", () => {
+    const fields = (count: number) =>
+      Section([
+        Fields(
+          Array.from({ length: count }, (_, i) =>
+            Field({ label: `Label ${i}`, value: `Value ${i}` })
+          )
+        ),
+      ]);
+    const columns = [fields(0), fields(11)];
+    expect(
+      cardToBlockKit(
+        Card({ children: [Section(columns, { layout: "columns" })] })
+      )
+    ).toEqual(cardToBlockKit(Card({ children: columns })));
+  });
+
+  it("retains carousel buttons and falls back for radio controls", () => {
+    const item = Section([
+      CardText("Item", { style: "bold" }),
+      Actions([
+        Button({
+          id: "approve",
+          label: "Approve",
+          value: "item-1",
+          visibleTo: ["U123"],
+        }),
+      ]),
+    ]);
+    const blocks = cardToBlockKit(
+      Card({ children: [Section([item], { layout: "carousel" })] })
+    );
+    expect(blocks).toMatchObject([
+      {
+        type: "carousel",
+        elements: [
+          {
+            type: "card",
+            actions: [
+              {
+                action_id: "approve",
+                value: "item-1",
+                visible_to_user_ids: ["U123"],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    const selection = Section([
+      Actions([
+        RadioSelect({
+          id: "priority",
+          label: "Priority",
+          options: [{ label: "High", value: "high" }],
+        }),
+      ]),
+    ]);
+    expect(
+      cardToBlockKit(
+        Card({ children: [Section([selection], { layout: "carousel" })] })
+      )
+    ).toEqual(cardToBlockKit(Card({ children: [selection] })));
   });
 });

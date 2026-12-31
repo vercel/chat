@@ -56,6 +56,8 @@ Channel IDs are derived from thread IDs by dropping the thread-specific part. By
 
 Iterate top-level channel messages, newest first. Thread replies are not included. Pages are fetched lazily as you iterate.
 
+If your adapter persists history in the SDK, `chat.channel(id)` and `thread.channel` share the same cache for that channel. Both handles save channel posts and read cached messages when the adapter returns no messages.
+
 ```typescript
 for await (const msg of channel.messages) {
   console.log(msg.text);

@@ -518,7 +518,7 @@ bot.onAction("agent-demo", async (event) => {
 
   const tools = createChatTools({
     chat: bot,
-    preset: "messenger",
+    include: ["fetchMessages", "addReaction", "postMessage"],
     requireApproval: false,
   });
 
@@ -533,7 +533,7 @@ bot.onAction("agent-demo", async (event) => {
         "You are demoing the Chat SDK `chat/ai` tools inside a chat thread.",
         `The active thread id is "${thread.id}".`,
         "Do exactly the following, in order:",
-        "1. Add a `:eyes:` reaction to the most recent message in this thread using `addReaction`.",
+        `1. Call addReaction with messageId "${event.messageId}" and emoji "eyes" on the card that triggered this action.`,
         "2. Call `fetchMessages` to load up to the 5 most recent messages in this thread.",
         "3. Call `postMessage` with a single short markdown summary (one to three sentences) of what you saw, prefixed with `Agent demo summary:`.",
         "Stop after posting the summary. Do not ask follow-up questions.",

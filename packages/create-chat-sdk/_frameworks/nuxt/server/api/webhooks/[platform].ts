@@ -2,11 +2,10 @@ import { waitUntil } from "@vercel/functions";
 import { defineHandler, getRouterParam } from "nuxt/server";
 import { bot } from "../../lib/bot";
 
-type Platform = keyof typeof bot.webhooks;
-
 export default defineHandler((event) => {
-  const platform = getRouterParam(event, "platform") as Platform;
-  if (!Object.hasOwn(bot.webhooks, platform)) {
+  const platform = getRouterParam(event, "platform");
+  const handler = platform ? bot.getWebhook(platform) : undefined;
+  if (!handler) {
     return new Response(`Unknown platform: ${platform}`, { status: 404 });
   }
 
@@ -18,5 +17,5 @@ export default defineHandler((event) => {
     });
   }
 
-  return bot.webhooks[platform](event.req, { waitUntil });
+  return handler(event.req, { waitUntil });
 });

@@ -438,6 +438,89 @@
           }
         ]
       }
+    },
+    {
+      "name": "unspaced-operators",
+      "description": "Multiplication signs between words are text, so the handler must receive them instead of bold or italic formatting.",
+      "source": "synthetic",
+      "input": {
+        "contentType": "application/json",
+        "body": {
+          "team_id": "T00FAKE00AA",
+          "api_app_id": "A00FAKEAPP01",
+          "event": {
+            "type": "app_mention",
+            "user": "U00FAKEUSER1",
+            "ts": "1789700000.000400",
+            "text": "<@U00FAKEBOT01> Compare width*height and cost*count.",
+            "team": "T00FAKE00AA",
+            "blocks": [
+              {
+                "type": "rich_text",
+                "block_id": "op3rA",
+                "elements": [
+                  {
+                    "type": "rich_text_section",
+                    "elements": [
+                      {
+                        "type": "user",
+                        "user_id": "U00FAKEBOT01"
+                      },
+                      {
+                        "type": "text",
+                        "text": " Compare width*height and cost*count."
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "channel": "C00FAKECHAN1",
+            "event_ts": "1789700000.000400"
+          },
+          "type": "event_callback",
+          "event_id": "Ev00FAKE0400",
+          "event_time": 1789700000,
+          "authorizations": [
+            {
+              "enterprise_id": null,
+              "team_id": "T00FAKE00AA",
+              "user_id": "U00FAKEBOT01",
+              "is_bot": true,
+              "is_enterprise_install": false
+            }
+          ],
+          "is_ext_shared_channel": false
+        }
+      },
+      "expected": {
+        "parser": {
+          "kind": "app_mention",
+          "text": "<@U00FAKEBOT01> Compare width*height and cost*count.",
+          "isMention": true
+        },
+        "sdk": [
+          {
+            "name": "unsubscribed",
+            "response": {
+              "status": 200
+            },
+            "handlers": [
+              {
+                "name": "onNewMention",
+                "threadId": "slack:C00FAKECHAN1:1789700000.000400",
+                "message": {
+                  "isMention": true,
+                  "text": "@Test User Compare width*height and cost*count.",
+                  "author": {
+                    "userId": "U00FAKEUSER1"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

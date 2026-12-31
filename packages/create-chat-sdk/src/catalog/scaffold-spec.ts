@@ -56,6 +56,8 @@ export interface CliScaffoldSpec {
    * Factory invocation shape used in the generated bot module.
    */
   invocation: ScaffoldInvocation;
+  /** Keep overlapping deliveries in their own webhook contexts. */
+  requiresConcurrentDelivery?: boolean;
   /**
    * Packages that Next.js should keep external on the server.
    */
@@ -166,6 +168,9 @@ export const CLI_SCAFFOLD_SPEC = {
   instagram: {
     invocation: { kind: "zero-arg" },
   },
+  jira: {
+    invocation: { kind: "zero-arg" },
+  },
   kapso: {
     invocation: {
       kind: "object",
@@ -235,6 +240,20 @@ export const CLI_SCAFFOLD_SPEC = {
     invocation: { kind: "zero-arg" },
     stateHint: "production - PostgreSQL",
   },
+  postilon: {
+    invocation: {
+      kind: "object",
+      properties: [
+        {
+          key: "fromAddress",
+          value: placeholder(
+            '"bot@reply.example.com"',
+            "Replace with an address on your Postilon inbound domain."
+          ),
+        },
+      ],
+    },
+  },
   redis: {
     invocation: { kind: "zero-arg" },
     stateHint: "production - node-redis driver",
@@ -242,6 +261,23 @@ export const CLI_SCAFFOLD_SPEC = {
   resend: {
     connectProperties: resendProperties,
     invocation: { kind: "object", properties: resendProperties },
+  },
+  rizamo: {
+    invocation: { kind: "zero-arg" },
+  },
+  samva: {
+    requiresConcurrentDelivery: true,
+    invocation: {
+      kind: "object",
+      properties: [
+        { key: "apiKey", value: env("SAMVA_API_KEY") },
+        { key: "mailboxId", value: env("SAMVA_MAILBOX_ID") },
+        {
+          key: "webhookSecret",
+          value: literal('() => process.env.SAMVA_WEBHOOK_SECRET ?? ""'),
+        },
+      ],
+    },
   },
   sendblue: {
     invocation: { kind: "zero-arg" },

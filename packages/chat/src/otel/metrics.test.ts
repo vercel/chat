@@ -213,7 +213,8 @@ describe("Chat SDK metrics without a tracer provider", () => {
       min: 1,
       max: 2,
     });
-    expect(busy["chat.lock.contention"].dataPoints[0].value).toBe(3);
+    // Three busy arrivals, plus one retry for each of the two accepted entries.
+    expect(busy["chat.lock.contention"].dataPoints[0].value).toBe(5);
     expect(busy["chat.message.dropped"].dataPoints).toMatchObject([
       { value: 1, attributes: { "chat.reason": "queue_full" } },
     ]);

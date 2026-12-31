@@ -22,10 +22,13 @@ import type {
   ButtonElement,
   CardChild,
   CardElement,
+  ChartElement,
   FieldsElement,
   LinkButtonElement,
+  TableElement,
   TextElement,
 } from "chat";
+import { chartElementToFallbackText, tableElementToAscii } from "chat";
 import type { WhatsAppInteractiveMessage } from "./types";
 
 /** cta_url URLs must be web links — Meta rejects other schemes. */
@@ -103,9 +106,7 @@ export function cardToWhatsApp(
   if (actionButtons) {
     // Link buttons can't be WhatsApp reply buttons and cta_url can't mix
     // with them — keep their URLs reachable by appending them to the body.
-    const bodyText = [buildBodyText(card), ...cardLinkButtonLines(card)]
-      .filter(Boolean)
-      .join("\n");
+    const bodyText = buildBodyText(card, cardLinkButtonLines(card));
 
     return {
       type: "interactive",
@@ -212,27 +213,19 @@ export function cardLinkButtonLines(card: CardElement): string[] {
 }
 
 /**
- * Generate plain text fallback from a card (no formatting).
+ * Generate plain text fallback from a card. The only formatting is the code
+ * block around each table and chart.
  */
 export function cardToPlainText(card: CardElement): string {
-  const parts: string[] = [];
-
-  if (card.title) {
-    parts.push(card.title);
-  }
-
-  if (card.subtitle) {
-    parts.push(card.subtitle);
-  }
-
-  for (const child of card.children) {
-    const text = childToPlainText(child);
-    if (text) {
-      parts.push(text);
-    }
-  }
-
-  return parts.join("\n");
+  return [
+    card.title,
+    card.subtitle,
+    ...card.children
+      .flatMap(childToBodyParts)
+      .map((part) => (typeof part === "string" ? part : renderAscii(part))),
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 // =============================================================================
@@ -262,9 +255,51 @@ function renderChild(child: CardChild): string[] {
     case "divider":
       return ["---"];
 
+    case "link":
+      return [`${escapeWhatsApp(child.label)}: ${child.url}`];
+
+    case "table":
+    case "chart":
+      return [renderAscii(child)].filter(Boolean);
+
+    case "text_input":
+      // WhatsApp cards can't take typed input.
+      return [];
+
     default:
+      child satisfies never;
       return [];
   }
+}
+
+/**
+ * Render a table or chart as an ASCII table in a code block, which keeps the
+ * columns aligned. Drops rows from the end when the block would be longer than
+ * `maxLength`, and returns an empty string when not even one line fits.
+ */
+function renderAscii(
+  element: ChartElement | TableElement,
+  maxLength = Number.POSITIVE_INFINITY
+): string {
+  const ascii =
+    element.type === "table"
+      ? tableElementToAscii(element.headers, element.rows)
+      : chartElementToFallbackText(element);
+  if (!ascii) {
+    return "";
+  }
+  const block = codeBlock(ascii);
+  if (block.length <= maxLength) {
+    return block;
+  }
+
+  const omitted = "\n…";
+  const end = ascii.lastIndexOf("\n", maxLength - codeBlock(omitted).length);
+  return end > 0 ? codeBlock(ascii.slice(0, end) + omitted) : "";
+}
+
+function codeBlock(text: string): string {
+  return `\`\`\`\n${text}\n\`\`\``;
 }
 
 function renderText(text: TextElement): string[] {
@@ -296,18 +331,33 @@ function renderActions(actions: ActionsElement): string[] {
   return [buttonTexts.join(" | ")];
 }
 
-function childToPlainText(child: CardChild): string | null {
+/**
+ * Flatten a card child into the parts of an interactive body. Tables and
+ * charts stay unrendered so buildBodyText can fit them to the space left.
+ */
+function childToBodyParts(
+  child: CardChild
+): (ChartElement | TableElement | string)[] {
   switch (child.type) {
     case "text":
-      return child.content;
+      return [child.content];
     case "fields":
-      return child.children.map((f) => `${f.label}: ${f.value}`).join("\n");
-    case "actions":
-      return null;
+      return child.children.map((f) => `${f.label}: ${f.value}`);
+    case "link":
+      return [`${child.label}: ${child.url}`];
     case "section":
-      return child.children.map(childToPlainText).filter(Boolean).join("\n");
+      return child.children.flatMap(childToBodyParts);
+    case "table":
+    case "chart":
+      return [child];
+    case "actions":
+    case "divider":
+    case "image":
+    case "text_input":
+      return [];
     default:
-      return null;
+      child satisfies never;
+      return [];
   }
 }
 
@@ -397,9 +447,9 @@ function findPromotableCtaLink(card: CardElement): LinkButtonElement | null {
 }
 
 /**
- * Whether buildBodyText can carry every child without loss. Images,
- * tables, charts, and inline links would be silently dropped from an
- * interactive body, so cards containing them keep the text fallback.
+ * Whether a card's children suit a cta_url body. An interactive body leaves
+ * out images and may drop table and chart rows to fit its length limit, so
+ * cards with those or inline links keep the text fallback.
  */
 function childrenFitCtaBody(children: CardChild[]): boolean {
   return children.every((child) => {
@@ -445,26 +495,37 @@ function collectLinkButtons(children: CardChild[]): LinkButtonElement[] {
 }
 
 /**
- * Build body text from card content (excluding actions).
+ * Build body text from card content (excluding actions), followed by
+ * `extraLines`. Tables and charts get the space the other text leaves, so a
+ * long table can't push out the question that the buttons answer.
  */
-function buildBodyText(card: CardElement): string {
-  const parts: string[] = [];
+function buildBodyText(card: CardElement, extraLines: string[] = []): string {
+  const parts = [
+    card.subtitle ?? "",
+    ...card.children.flatMap(childToBodyParts),
+    ...extraLines,
+  ].filter((part) => part !== "");
 
-  if (card.subtitle) {
-    parts.push(card.subtitle);
-  }
-
-  for (const child of card.children) {
-    if (child.type === "actions") {
-      continue;
-    }
-    const text = childToPlainText(child);
-    if (text) {
-      parts.push(text);
+  let available = MAX_BODY_LENGTH;
+  for (const part of parts) {
+    if (typeof part === "string") {
+      available -= part.length + 1;
     }
   }
 
-  return parts.join("\n");
+  return parts
+    .map((part) => {
+      if (typeof part === "string") {
+        return part;
+      }
+      const block = renderAscii(part, available);
+      if (block) {
+        available -= block.length + 1;
+      }
+      return block;
+    })
+    .filter(Boolean)
+    .join("\n");
 }
 
 /**

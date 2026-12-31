@@ -2016,7 +2016,11 @@ export class LinearAdapter
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<LinearRawMessage>> {
-    const renderer = new StreamingMarkdownRenderer();
+    // Linear renders tables, and code fences would offset `lastAppended`
+    // from the text returned by `finish()`.
+    const renderer = new StreamingMarkdownRenderer({
+      wrapTablesForAppend: false,
+    });
     const client = this.getClient();
     assertAgentSessionThread(decoded);
 

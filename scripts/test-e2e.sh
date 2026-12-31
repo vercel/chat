@@ -41,7 +41,7 @@ fi
 # Keep disposable database URLs out of the build cache key.
 (
   unset REDIS_TEST_URL POSTGRES_TEST_URL
-  pnpm turbo run build --filter=@chat-adapter/slack --filter='@chat-adapter/state-*'
+  pnpm turbo run build --filter=create-chat-sdk --filter=@chat-adapter/slack --filter='@chat-adapter/state-*'
 )
 # Never restore test outcomes from Turbo's cache.
 pnpm --filter @chat-adapter/integration-tests exec vitest run --config vitest.e2e.config.ts "$@"

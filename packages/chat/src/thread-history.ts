@@ -138,7 +138,7 @@ export class ThreadHistoryCache {
     const stored = await this.state.getList<SerializedMessage>(key);
 
     const sliced =
-      limit && stored.length > limit
+      limit !== undefined && stored.length > limit
         ? stored.slice(stored.length - limit)
         : stored;
 

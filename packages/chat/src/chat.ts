@@ -21,6 +21,7 @@ import {
   runInTracedDelivery,
 } from "./context";
 import { HistoryApiImpl } from "./history";
+import { persistsHistory } from "./history/resolve-adapter";
 import { isJSX, toModalElement } from "./jsx-runtime";
 import { textMentionsBot } from "./mention";
 import { Message, type SerializedMessage, setMessageAdapter } from "./message";
@@ -109,6 +110,12 @@ const DEFAULT_MAX_LOCK_LIFETIME_MS = 600_000; // 10 minutes
 const ACTIVE_TURN_TTL_MS = 60 * 60 * 1000; // 1 hour
 const ABORT_POLL_INTERVAL_MS = 250;
 
+interface Initialization {
+  attempt?: Promise<void>;
+  /** Created once the state adapter connects. */
+  initializedAdapters?: Set<string>;
+}
+
 /** Handle returned by startLockHeartbeat for the duration of a held lock. */
 interface LockHeartbeat {
   /** True once this instance can no longer assume it still owns the lock. */
@@ -116,6 +123,16 @@ interface LockHeartbeat {
   /** Stop renewing. Waits for any in-flight extend so it cannot land after release. */
   stop: () => Promise<void>;
 }
+
+interface HandlerFailure {
+  error?: unknown;
+}
+
+type QueueDispatch = (
+  threadId: string,
+  message: Message,
+  context?: MessageContext
+) => Promise<void>;
 
 function isQueuedStrategy(strategy: ConcurrencyStrategy) {
   return (
@@ -237,7 +254,7 @@ interface SlashCommandPattern<TState = Record<string, unknown>> {
 /**
  * Type-safe webhook handler that is available for each adapter.
  */
-type WebhookHandler = (
+export type WebhookHandler = (
   request: Request,
   options?: WebhookOptions
 ) => Promise<Response>;
@@ -394,14 +411,12 @@ export class Chat<
     Map<string, AbortController>
   >();
 
-  /** Initialization state */
-  private initPromise: Promise<void> | null = null;
-  private initialized = false;
+  private initialization: Initialization = {};
 
   /**
    * Type-safe webhook handlers keyed by adapter name.
    * @example
-   * chat.webhooks.slack(request, { backgroundTask: waitUntil });
+   * chat.webhooks.slack(request, { waitUntil });
    */
   readonly webhooks: Webhooks<TAdapters>;
 
@@ -513,7 +528,7 @@ export class Chat<
     });
 
     // Register adapters and create webhook handlers
-    const webhooks = {} as Record<string, WebhookHandler>;
+    const webhooks: [string, WebhookHandler][] = [];
     for (const [name, adapter] of Object.entries(config.adapters)) {
       this.adapters.set(name, adapter);
       if (
@@ -524,10 +539,11 @@ export class Chat<
         );
       }
       // Create webhook handler for each adapter
-      webhooks[name] = async (request: Request, options?: WebhookOptions) => {
+      const handler: WebhookHandler = async (request, options) => {
         // Initialize before the span starts: listeners that adapters start
         // during initialize() outlive this request and keep the context they
         // were started in.
+        const init = this.initialization;
         let initFailure: { error: unknown } | undefined;
         try {
           await this.ensureInitialized();
@@ -542,13 +558,20 @@ export class Chat<
             if (initFailure) {
               throw initFailure.error;
             }
+            if (init !== this.initialization) {
+              throw new ChatError(
+                "Chat shut down before webhook dispatch",
+                "CHAT_SHUTDOWN"
+              );
+            }
             return await this.handleWebhook(name, request, options);
           },
           (response) => ({ "http.response.status_code": response.status })
         );
       };
+      webhooks.push([name, handler]);
     }
-    this.webhooks = webhooks as Webhooks<TAdapters>;
+    this.webhooks = Object.fromEntries(webhooks) as Webhooks<TAdapters>;
 
     this.logger.debug("Chat instance created", {
       adapters: Object.keys(config.adapters),
@@ -576,50 +599,59 @@ export class Chat<
    * Ensure the chat instance is initialized.
    * This is called automatically before handling webhooks.
    */
-  private async ensureInitialized(): Promise<void> {
-    if (this.initialized) {
+  private ensureInitialized(): Promise<void> {
+    const init = this.initialization;
+    if (!init.attempt) {
+      this.logger.info("Initializing chat instance...");
+      init.attempt = runDetached(this.telemetry, () =>
+        this.doInitialize(init)
+      ).catch((error: unknown) => {
+        // Only forget this lifecycle's attempt, even if shutdown ran meanwhile.
+        init.attempt = undefined;
+        throw error;
+      });
+    }
+    return init.attempt;
+  }
+
+  private async connectState(init: Initialization): Promise<Set<string>> {
+    if (!init.initializedAdapters) {
+      await this._stateAdapter.connect();
+      init.initializedAdapters = new Set();
+      this.logger.debug("State connected");
+    }
+    return init.initializedAdapters;
+  }
+
+  private async doInitialize(init: Initialization): Promise<void> {
+    // Even on retry, publish the shared attempt before calling adapter code.
+    const initializedAdapters = await this.connectState(init);
+    if (init !== this.initialization) {
       return;
     }
 
-    // Avoid concurrent initialization. A failed state connection is forgotten so the
-    // next caller retries once the dependency (e.g. Redis) has recovered,
-    // instead of every later webhook rejecting with the first error (#922).
-    if (!this.initPromise) {
-      this.logger.info("Initializing chat instance...");
-      const attempt: Promise<void> = runDetached(this.telemetry, () =>
-        this._stateAdapter
-          .connect()
-          .catch((error: unknown) => {
-            if (this.initPromise === attempt) {
-              this.initPromise = null;
-            }
-            throw error;
-          })
-          .then(() => this.doInitialize())
-      );
-      this.initPromise = attempt;
+    const pending = Array.from(this.adapters, async ([name, adapter]) => {
+      if (initializedAdapters.has(name)) {
+        return;
+      }
+      this.logger.debug("Initializing adapter", adapter.name);
+      await adapter.initialize(this);
+      initializedAdapters.add(name);
+      this.logger.debug("Adapter initialized", adapter.name);
+    });
+    try {
+      await Promise.all(pending);
+    } catch (error) {
+      // Preserve the first rejection, but don't let a retry race a slow sibling.
+      await Promise.allSettled(pending);
+      throw error;
     }
 
-    await this.initPromise;
-  }
-
-  private async doInitialize(): Promise<void> {
-    this.logger.debug("State connected");
-
-    const initPromises = Array.from(this.adapters.values()).map(
-      async (adapter) => {
-        this.logger.debug("Initializing adapter", adapter.name);
-        const result = await adapter.initialize(this);
-        this.logger.debug("Adapter initialized", adapter.name);
-        return result;
-      }
-    );
-    await Promise.all(initPromises);
-
-    this.initialized = true;
-    this.logger.info("Chat instance initialized", {
-      adapters: Array.from(this.adapters.keys()),
-    });
+    if (init === this.initialization) {
+      this.logger.info("Chat instance initialized", {
+        adapters: Array.from(this.adapters.keys()),
+      });
+    }
   }
 
   /**
@@ -644,8 +676,7 @@ export class Chat<
       }
     }
     await this._stateAdapter.disconnect();
-    this.initialized = false;
-    this.initPromise = null;
+    this.initialization = {};
     this.logger.info("Chat instance shut down");
   }
 
@@ -705,7 +736,7 @@ export class Chat<
    * Once a thread is subscribed (via `thread.subscribe()`), subsequent messages
    * including @-mentions go to `onSubscribedMessage` handlers instead.
    *
-   * To detect mentions in subscribed threads, check `message.isMention`:
+   * Use `mentionsBot` in subscribed threads to include mentions in `context.skipped`:
    *
    * @example
    * ```typescript
@@ -715,12 +746,9 @@ export class Chat<
    *   await thread.post("Hello! I'll be watching this thread.");
    * });
    *
-   * // Handle all messages in subscribed threads
-   * chat.onSubscribedMessage(async (thread, message) => {
-   *   if (message.isMention) {
-   *     // User @-mentioned us in a thread we're already watching
-   *     await thread.post("You mentioned me again!");
-   *   }
+   * // Handle mentions in subscribed threads
+   * chat.onSubscribedMessage({ filter: mentionsBot }, async (thread) => {
+   *   await thread.post("You mentioned me again!");
    * });
    * ```
    */
@@ -1236,6 +1264,14 @@ export class Chat<
   onMemberJoinedChannel(handler: MemberJoinedChannelHandler): void {
     this.memberJoinedChannelHandlers.push(handler);
     this.logger.debug("Registered member joined channel handler");
+  }
+
+  /**
+   * Look up a webhook handler by its configured adapter key, for example
+   * from a route parameter. Returns `undefined` for unknown keys.
+   */
+  getWebhook(name: string): WebhookHandler | undefined {
+    return Object.hasOwn(this.webhooks, name) ? this.webhooks[name] : undefined;
   }
 
   /**
@@ -2756,6 +2792,7 @@ export class Chat<
       id: channelId,
       adapter,
       stateAdapter: this._stateAdapter,
+      threadHistory: persistsHistory(adapter) ? this._threadHistory : undefined,
     });
   }
 
@@ -3061,7 +3098,7 @@ export class Chat<
     // Persist incoming message BEFORE acquiring the lock.
     // If the lock is already held (e.g., bot is processing a previous message),
     // we still want to save this message to history so it's not lost.
-    if (adapter.persistThreadHistory || adapter.persistMessageHistory) {
+    if (persistsHistory(adapter)) {
       const channelId = adapter.channelIdFromThreadId(threadId);
       const appends = [this._threadHistory.append(threadId, message)];
       if (channelId !== threadId) {
@@ -3114,10 +3151,6 @@ export class Chat<
 
     this.logger.debug("Incoming message update", {
       adapter: adapter.name,
-      threadId,
-      messageId: message.id,
-      author: message.author.userName,
-      authorUserId: message.author.userId,
       isBot: message.author.isBot,
       isMe: message.author.isMe,
     });
@@ -3129,8 +3162,6 @@ export class Chat<
     if (message.author.isMe) {
       this.logger.debug("Skipping message update from self (isMe=true)", {
         adapter: adapter.name,
-        threadId,
-        author: message.author.userName,
       });
       return;
     }
@@ -3282,9 +3313,22 @@ export class Chat<
     const { maxQueueSize, queueEntryTtlMs, onQueueFull, debounceMs } =
       this._concurrencyConfig;
 
-    // Try to acquire lock
-    const lock = await this.acquireLock(adapter, lockKey);
+    const enqueue = async () => {
+      const depth = await this._stateAdapter.enqueue(
+        lockKey,
+        {
+          message,
+          enqueuedAt: Date.now(),
+          expiresAt: Date.now() + queueEntryTtlMs,
+        },
+        maxQueueSize
+      );
+      this.recordEnqueued(adapter, depth);
+      return depth;
+    };
 
+    let lock = await this.acquireLock(adapter, lockKey);
+    let processIncoming = Boolean(lock);
     if (!lock) {
       // Lock is busy — enqueue this message for later processing
       if (
@@ -3308,17 +3352,7 @@ export class Chat<
         return;
       }
 
-      const newDepth = await this._stateAdapter.enqueue(
-        lockKey,
-        {
-          message,
-          enqueuedAt: Date.now(),
-          expiresAt: Date.now() + queueEntryTtlMs,
-        },
-        maxQueueSize
-      );
-      this.recordEnqueued(adapter, newDepth);
-
+      const newDepth = await enqueue();
       this.logger.info(
         strategy === "debounce" ? "message-debounce-reset" : "message-queued",
         {
@@ -3328,67 +3362,109 @@ export class Chat<
           queueDepth: newDepth,
         }
       );
-      return;
+
+      // The holder may have released before our enqueue landed. If the lock
+      // is still busy, the holder will check the queue after releasing it.
+      lock = await this.acquireLock(adapter, lockKey);
     }
 
-    // We hold the lock
-    this.logger.debug("Lock acquired", {
-      threadId,
-      lockKey,
-      token: lock.token,
-    });
-
-    await this.withHeldLock(
-      adapter,
-      lock,
-      threadId,
-      lockKey,
-      async (heartbeat) => {
-        if (strategy === "debounce") {
-          // Debounce: enqueue our own message and enter the debounce loop
-          const depth = await this._stateAdapter.enqueue(
-            lockKey,
-            {
-              message,
-              enqueuedAt: Date.now(),
-              expiresAt: Date.now() + queueEntryTtlMs,
-            },
-            maxQueueSize
-          );
-          this.recordEnqueued(adapter, depth);
-          this.logger.info("message-debouncing", {
-            threadId,
-            lockKey,
-            messageId: message.id,
-            debounceMs,
+    // A failed handler must not strand messages that arrived while it ran.
+    // Keep the first rejection for the caller, but never retry the failed turn.
+    const outcome: HandlerFailure = {};
+    const dispatch: QueueDispatch = async (id, entry, context) => {
+      const failure: HandlerFailure = {};
+      try {
+        await this.dispatchToHandlers(
+          adapter,
+          id,
+          entry,
+          scope,
+          context,
+          failure
+        );
+      } catch (error) {
+        // Only a registered handler's own rejection is safe to drain past.
+        // Routing or adapter failures can affect every remaining entry.
+        if (!("error" in failure && Object.is(failure.error, error))) {
+          throw error;
+        }
+        if ("error" in outcome) {
+          this.logger.error("Queued message handler failed", {
+            error,
+            threadId: id,
           });
-          await this.debounceLoop(heartbeat, adapter, lockKey, scope);
-        } else if (strategy === "burst") {
-          const depth = await this._stateAdapter.enqueue(
-            lockKey,
-            {
-              message,
-              enqueuedAt: Date.now(),
-              expiresAt: Date.now() + queueEntryTtlMs,
-            },
-            maxQueueSize
-          );
-          this.recordEnqueued(adapter, depth);
-          this.logger.info("message-debouncing", {
-            threadId,
-            lockKey,
-            messageId: message.id,
-            debounceMs,
-          });
-          await sleep(debounceMs);
-          await this.drainQueue(heartbeat, adapter, lockKey, scope);
         } else {
-          // Queue: process our message immediately, then drain any queued messages
-          await this.dispatchToHandlers(adapter, threadId, message, scope);
-          await this.drainQueue(heartbeat, adapter, lockKey, scope);
+          outcome.error = error;
         }
       }
-    );
+    };
+
+    let ownershipLost = false;
+    const processBatch = async (heartbeat: LockHeartbeat) => {
+      if (processIncoming && strategy === "queue") {
+        await dispatch(threadId, message);
+      } else if (processIncoming) {
+        await enqueue();
+        this.logger.info("message-debouncing", {
+          threadId,
+          lockKey,
+          messageId: message.id,
+          debounceMs,
+        });
+      } else if (
+        strategy !== "queue" &&
+        (await this._stateAdapter.queueDepth(lockKey)) === 0
+      ) {
+        // Another worker drained the queue before we got the lock. Starting
+        // a timer now would shorten the next batch's collection window.
+        ownershipLost = heartbeat.isOwnershipLost();
+        return;
+      }
+
+      if (strategy === "debounce") {
+        await this.debounceLoop(heartbeat, adapter, lockKey, dispatch);
+      } else {
+        if (strategy === "burst") {
+          await sleep(debounceMs);
+        }
+        await this.drainQueue(heartbeat, adapter, lockKey, dispatch);
+      }
+      ownershipLost = heartbeat.isOwnershipLost();
+    };
+
+    try {
+      while (lock) {
+        this.logger.debug("Lock acquired", {
+          threadId,
+          lockKey,
+          token: lock.token,
+        });
+        await this.withHeldLock(adapter, lock, threadId, lockKey, processBatch);
+
+        // An enqueue can race the last empty dequeue and lock release. Only
+        // drain queued entries on reacquisition, never replay our own message.
+        if (
+          ownershipLost ||
+          (await this._stateAdapter.queueDepth(lockKey)) === 0
+        ) {
+          break;
+        }
+        processIncoming = false;
+        lock = await this.acquireLock(adapter, lockKey);
+      }
+    } catch (error) {
+      // Stop on state errors rather than looping on a broken adapter.
+      if (!("error" in outcome)) {
+        throw error;
+      }
+      this.logger.error("Queue drain failed after handler error", {
+        error,
+        lockKey,
+      });
+    }
+    if ("error" in outcome) {
+      throw outcome.error;
+    }
   }
 
   /**
@@ -3521,7 +3597,7 @@ export class Chat<
     heartbeat: LockHeartbeat,
     adapter: Adapter,
     lockKey: string,
-    scope: string | undefined
+    dispatch: QueueDispatch
   ): Promise<void> {
     const { debounceMs } = this._concurrencyConfig;
     const skipped: Message[] = [];
@@ -3590,16 +3666,10 @@ export class Chat<
         messageId: latest.message.id,
       });
       await runInConversation(messageThreadId, () =>
-        this.dispatchToHandlers(
-          adapter,
-          messageThreadId,
-          latest.message,
-          scope,
-          {
-            skipped: messageSkipped,
-            totalSinceLastHandler: messageSkipped.length + 1,
-          }
-        )
+        dispatch(messageThreadId, latest.message, {
+          skipped: messageSkipped,
+          totalSinceLastHandler: messageSkipped.length + 1,
+        })
       );
       skipped.length = 0;
       // Loop again: a message enqueued while the handler ran must be
@@ -3615,7 +3685,7 @@ export class Chat<
     heartbeat: LockHeartbeat,
     adapter: Adapter,
     lockKey: string,
-    scope: string | undefined
+    dispatch: QueueDispatch
   ): Promise<void> {
     while (true) {
       if (heartbeat.isOwnershipLost()) {
@@ -3674,13 +3744,7 @@ export class Chat<
       };
 
       await runInConversation(messageThreadId, () =>
-        this.dispatchToHandlers(
-          adapter,
-          messageThreadId,
-          latest.message,
-          scope,
-          context
-        )
+        dispatch(messageThreadId, latest.message, context)
       );
 
       // After processing, check if MORE messages arrived during this handler
@@ -3758,7 +3822,8 @@ export class Chat<
     threadId: string,
     message: Message,
     scope: string | undefined,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<void> {
     const turnId = randomUUID();
     const controller = new AbortController();
@@ -3815,7 +3880,8 @@ export class Chat<
             threadId,
             message,
             controller.signal,
-            context
+            context,
+            failure
           )
       );
       failed = false;
@@ -3916,7 +3982,8 @@ export class Chat<
     threadId: string,
     message: Message,
     signal: AbortSignal,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<boolean> {
     const hasMention = this.setMentionFlags(adapter, message, context);
 
@@ -3945,7 +4012,8 @@ export class Chat<
         message,
         hasMention,
         isSubscribed,
-        context
+        context,
+        failure
       );
     return adapter.runMessageTurn
       ? adapter.runMessageTurn(thread, message, hasMention, dispatch)
@@ -3957,7 +4025,8 @@ export class Chat<
     message: Message,
     hasMention: boolean,
     isSubscribed: boolean,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<boolean> {
     const { adapter, id: threadId } = thread;
     // Check for DM first - always route to direct message handlers
@@ -3972,7 +4041,8 @@ export class Chat<
         this.directMessageHandlers,
         thread,
         message,
-        context
+        context,
+        failure
       );
     }
 
@@ -3994,7 +4064,8 @@ export class Chat<
         this.subscribedMessageHandlers,
         thread,
         message,
-        context
+        context,
+        failure
       );
     }
 
@@ -4009,7 +4080,8 @@ export class Chat<
         this.mentionHandlers,
         thread,
         message,
-        context
+        context,
+        failure
       );
     }
 
@@ -4024,7 +4096,8 @@ export class Chat<
       this.messagePatterns,
       thread,
       message,
-      context
+      context,
+      failure
     );
     if (!matched) {
       this.logger.debug("No handlers matched message", {
@@ -4121,10 +4194,7 @@ export class Chat<
       logger: this.logger,
       streamingUpdateIntervalMs: this._streamingUpdateIntervalMs,
       fallbackStreamingPlaceholderText: this._fallbackStreamingPlaceholderText,
-      threadHistory:
-        adapter.persistThreadHistory || adapter.persistMessageHistory
-          ? this._threadHistory
-          : undefined,
+      threadHistory: persistsHistory(adapter) ? this._threadHistory : undefined,
     });
   }
 
@@ -4233,7 +4303,8 @@ export class Chat<
     handlers: MessageRegistration<TState>[],
     thread: Thread<TState>,
     message: Message,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<boolean> {
     let matched = false;
     for (const registration of handlers) {
@@ -4255,9 +4326,16 @@ export class Chat<
         continue;
       }
       matched = true;
-      await this.traceHandler(name, thread.adapter, () =>
-        handler(thread, message, context)
-      );
+      await this.traceHandler(name, thread.adapter, async () => {
+        try {
+          await handler(thread, message, context);
+        } catch (error) {
+          if (failure) {
+            failure.error = error;
+          }
+          throw error;
+        }
+      });
     }
     return matched;
   }

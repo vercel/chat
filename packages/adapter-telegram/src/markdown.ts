@@ -339,7 +339,11 @@ function renderMarkdownV2(node: Nodes): string {
     }
 
     case "blockquote": {
-      const inner = node.children.map(renderMarkdownV2).join("\n");
+      // Children that render to nothing, such as definitions, get no separator.
+      const inner = node.children
+        .map(renderMarkdownV2)
+        .filter(Boolean)
+        .join("\n\n");
       return inner
         .split("\n")
         .map((line) => `>${line}`)

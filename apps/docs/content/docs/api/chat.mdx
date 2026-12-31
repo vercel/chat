@@ -104,6 +104,8 @@ bot.onDirectMessage({ filter: hasText }, async (thread, message) => {
 
 `MessageFilter<TState>` takes `(thread: Thread<TState>, message: Message, context?: MessageContext)` and returns `boolean` or `Promise<boolean>`. The third argument is always the optional [message context](/docs/concurrency#messagecontext), even for DMs. Read the DM channel from `thread.channel` inside the filter.
 
+The built-in [`mentionsBot` filter](/docs/handling-events#handling-subscribed-messages) returns `true` if the latest message or any message in `context.skipped` has `isMention: true`. It checks only the normalized flags, not the message text.
+
 For examples of reusing filters, checking permissions, and reading thread state, see [Filtering messages](/docs/handling-events#filtering-messages).
 
 If your filter throws or rejects, Chat SDK propagates the error without calling the handler. The built-in [decision filters](/docs/ai/decision-filters) from `chat/ai` return `false` when the model call fails.
@@ -172,9 +174,13 @@ bot.onDirectMessage(async (thread, message, channel, context) => {
 
 Fires for new messages in subscribed threads, including @-mentions. DMs still route to `onDirectMessage` if you registered a direct message handler.
 
+To handle both mentions and other replies, call `mentionsBot` inside the handler:
+
 ```typescript
+import { mentionsBot } from "chat";
+
 bot.onSubscribedMessage(async (thread, message, context) => {
-  if (message.isMention || context?.skipped.some((m) => m.isMention)) {
+  if (mentionsBot(thread, message, context)) {
     await thread.post("Thanks for the mention!");
   } else {
     await thread.post(`Got: ${message.text}`);
@@ -709,6 +715,33 @@ bot.webhooks.slack(request, { waitUntil });
 bot.webhooks.teams(request, { waitUntil });
 ```
 
+If you wrap an adapter's webhook handler, import the `WebhookHandler` type from `chat`. Its signature is `(request: Request, options?: WebhookOptions) => Promise<Response>`.
+
+### getWebhook
+
+Use `bot.getWebhook(platform)` when a route parameter selects the adapter. Pass the exact key from `adapters` in your `Chat` config. You get the same handler as `bot.webhooks.slack` for `"slack"`, or `undefined` if the key isn't registered.
+
+```typescript title="app/api/webhooks/[platform]/route.ts" lineNumbers
+import { after } from "next/server";
+import { bot } from "@/lib/bot";
+
+async function handleRequest(
+  request: Request,
+  { params }: { params: Promise<{ platform: string }> }
+) {
+  const { platform } = await params;
+  const handler = bot.getWebhook(platform);
+  if (!handler) {
+    return new Response("Unknown platform", { status: 404 });
+  }
+  return handler(request, { waitUntil: (task) => after(() => task) });
+}
+
+export { handleRequest as GET, handleRequest as POST };
+```
+
+This Next.js route forwards both `GET` verification requests and `POST` events. Looking up the handler doesn't initialize the bot. Calling it does.
+
 ### getAdapter
 
 Get a typed adapter instance by name.
@@ -895,6 +928,10 @@ await bot.initialize();
 // ... do work ...
 await bot.shutdown();
 ```
+
+Concurrent calls share one initialization attempt. If an adapter fails to initialize, the SDK waits for the other adapters to finish, then rejects with the first error. The next webhook or `initialize()` call retries only the failed adapters and reuses the state connection. If the state connection itself failed, the next call retries that connection first.
+
+If initialization succeeds after `shutdown()` completes, the SDK rejects waiting webhooks with `CHAT_SHUTDOWN` instead of passing them to a disconnected adapter. The next webhook starts initialization again.
 
 During shutdown, the SDK calls the optional `disconnect()` method on each adapter before disconnecting the state adapter. Adapters use it to clean up platform connections, close WebSockets, or tear down subscriptions. If one adapter's `disconnect()` fails, the remaining adapters and the state adapter still disconnect.
 

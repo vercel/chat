@@ -9,11 +9,12 @@ function handleRequest({
   request: Request;
   params: { platform: string };
 }) {
-  const platform = params.platform as keyof typeof bot.webhooks;
-  if (!Object.hasOwn(bot.webhooks, platform)) {
+  const { platform } = params;
+  const handler = bot.getWebhook(platform);
+  if (!handler) {
     return new Response(`Unknown platform: ${platform}`, { status: 404 });
   }
-  return bot.webhooks[platform](request, { waitUntil });
+  return handler(request, { waitUntil });
 }
 
 export const Route = createFileRoute("/api/webhooks/$platform")({

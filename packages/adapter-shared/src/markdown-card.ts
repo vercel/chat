@@ -6,6 +6,9 @@ import {
 import { renderGfmTable } from "./card-utils";
 
 const MARKDOWN_SPECIAL = /[\\*_[\]]/g;
+// Children that need a blank line around them: "---" right after text makes
+// that text a heading, and text right after a table becomes a table row.
+const BLOCK_CHILD_TYPES = new Set(["chart", "divider", "section", "table"]);
 
 type EscapeUrl = (url: string) => string;
 
@@ -69,7 +72,16 @@ function renderChild(child: CardChild, escapeUrl: EscapeUrl): string[] {
       return [buttons.join(" • ")];
     }
     case "section":
-      return child.children.flatMap((item) => renderChild(item, escapeUrl));
+      return child.children.flatMap((item, index) => {
+        const lines = renderChild(item, escapeUrl);
+        const previous = child.children[index - 1];
+        const separate =
+          previous &&
+          lines.length > 0 &&
+          (BLOCK_CHILD_TYPES.has(item.type) ||
+            BLOCK_CHILD_TYPES.has(previous.type));
+        return separate ? ["", ...lines] : lines;
+      });
     case "image":
       return [`![${escapeMarkdown(child.alt ?? "")}](${escapeUrl(child.url)})`];
     case "link":

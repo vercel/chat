@@ -6,7 +6,7 @@ prerequisites:
   - /docs/cards
   - /docs/actions
 related:
-  - /docs/ai/ai-sdk-tools
+  - /docs/ai/tools
 ---
 
 `requestApproval` from `chat/workflow` posts a card with Approve/Deny buttons and suspends a [Workflow SDK](https://workflow-sdk.dev) workflow until a user clicks. The wait can last seconds or days and survives deploys and restarts. You don't need an approvals table, an `onAction` handler, or a polling loop.
@@ -183,9 +183,9 @@ Set `approvers` for anything consequential.
 
 ## Approving AI tool calls
 
-Ask a reviewer before letting a model subscribe the bot to every message in a thread. The [`subscribeThread` tool](/docs/ai/ai-sdk-tools#approval-control) defaults to `needsApproval: true`, so you can show the proposed call in a card before it runs.
+Ask a reviewer before letting a model subscribe the bot to every message in a thread. The [`subscribeThread` tool](/docs/ai/tools#approval-control) defaults to `needsApproval: true`, so you can show the proposed call in a card before it runs.
 
-Complete the [workflow setup](#setup), [install your AI framework](/docs/ai), and [configure AI Gateway](/docs/ai/tanstack-ai#install). Export your bot from `lib/bot.ts` and call `bot.registerSingleton()` there. Run `await bot.initialize()` at startup in each step worker, including workers that never handle webhooks.
+Complete the [workflow setup](#setup) and [AI setup](/docs/ai#setup) for your framework and AI Gateway. Export your bot from `lib/bot.ts` and call `bot.registerSingleton()` there. Run `await bot.initialize()` at startup in each step worker, including workers that never handle webhooks.
 
 Replace `U_ALICE` with a trusted reviewer's platform ID. In your mention handler, call `await start(reviewSubscription, [thread, message.text])`.
 

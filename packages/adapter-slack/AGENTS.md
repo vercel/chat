@@ -206,6 +206,9 @@ writes themselves if they need to round-trip them.
   in-flight call. Unknown IDs and failed calls are retried at most every
   five minutes, and the token is left unlabeled. It needs the
   `usergroups:read` scope.
+  A `*` or `~` inside a word (`2*3`) is text. CommonMark can pair one, so
+  `toAst` swaps it for a placeholder while parsing. Don't escape it with a
+  backslash instead: code and bare URLs would show the backslash.
 - `fromAst(ast)` — mdast → mrkdwn. Lists, blockquotes, inline emphasis,
   links and code blocks all round-trip. Tables are flattened to fenced
   text because Slack mrkdwn has no table primitive.
@@ -283,8 +286,11 @@ Fallback to post-and-edit (`chat.update` deltas, throttled by
 
 Failures after native content has rendered still propagate — mixing the
 two surfaces would duplicate output. The one exception is Slack expiring
-a stream (`message_not_in_streaming_state`): the adapter continues in a
-new message with any text Slack had not confirmed.
+a stream (`message_not_in_streaming_state`): the adapter makes a
+best-effort `chat.update` to rewrite the expired message with the text
+Slack had confirmed (Slack otherwise shows it as "Something went wrong"),
+leaving task cards and plans out and skipping segments with no confirmed
+text, then continues in a new message with the rest.
 
 Slack rejects appends with `stopped_by_user` once the user presses Stop.
 In a code channel turn the adapter reports that as the stop itself: the
@@ -297,7 +303,12 @@ does not extend that, so `stream()` works in segments: once a segment is
 `streamSegmentMaxAgeMs` old (the clock starts at the first call Slack
 accepts, not at construction), the next paragraph break (or, after a 30 s
 grace, the next line break) finalizes it and a new `chatStream` continues
-the reply. Rotation closes
+the reply. Slack also caps a stream's `markdown_text` at 12,000 characters
+in total, so a segment rotates early at a paragraph or line break that fits
+under `STREAM_SEGMENT_MAX_CHARS`. Slack renders only the first 100 rows of a
+streamed table, header included, and drops the rest without an error, so a
+segment also rotates before a table's 101st row
+(`SLACK_STREAM_MAX_TABLE_ROWS`). Rotation closes
 open task cards in the retired segment, replays them into the new segment,
 closes and reopens an open code fence, repeats a table header, replays the
 plan, and keeps `session_status: "processing"` with

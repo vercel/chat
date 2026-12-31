@@ -265,6 +265,25 @@ describe("TwilioAdapter", () => {
     expect(body.get("To")).toBe("+15550000002");
   });
 
+  it("sends literal Markdown text and bare addresses in the SMS body", async () => {
+    const fetch = mockFetch({ sid: "SM123" });
+    const adapter = createTwilioAdapter({
+      accountSid: "AC123",
+      authToken: "token",
+      fetch,
+    });
+
+    await adapter.postMessage("twilio:%2B15550000001:%2B15550000002", {
+      markdown:
+        "#1 snake_case: 3 * 4  \nhttps://example.com WWW.example.com help@example.com",
+    });
+
+    const body = fetch.mock.calls[0]?.[1]?.body as URLSearchParams;
+    expect(body.get("Body")).toBe(
+      "#1 snake_case: 3 * 4\nhttps://example.com WWW.example.com help@example.com"
+    );
+  });
+
   it("keeps messaging service threads stable after sending", async () => {
     const fetch = mockFetch({
       body: "hello",
@@ -2062,7 +2081,7 @@ function formRequest(fields: Record<string, string>): Request {
 }
 
 function mockFetch(body: unknown) {
-  return vi.fn(
+  return vi.fn<typeof fetch>(
     async () =>
       new Response(typeof body === "string" ? body : JSON.stringify(body), {
         headers: { "content-type": "application/json" },

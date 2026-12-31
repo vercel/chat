@@ -60,6 +60,8 @@ export interface AiAssistantMessage {
  * Options for converting messages to AI SDK format.
  */
 export interface ToAiMessagesOptions {
+  /** Set to false to skip attachment downloads and warnings. Defaults to true. */
+  includeAttachments?: boolean;
   /** When true, prefixes user messages with "[username]: " for multi-user context */
   includeNames?: boolean;
   /**
@@ -130,6 +132,7 @@ export async function toAiMessages(
   messages: Message[],
   options?: ToAiMessagesOptions
 ): Promise<AiMessage[]> {
+  const includeAttachments = options?.includeAttachments ?? true;
   const includeNames = options?.includeNames ?? false;
   const transformMessage = options?.transformMessage;
   const onUnsupported =
@@ -145,7 +148,7 @@ export async function toAiMessages(
 
       // Build attachment parts for images and text files (only for user messages)
       let aiMessage: AiMessage;
-      if (role === "user") {
+      if (role === "user" && includeAttachments) {
         const attachmentParts: AiMessagePart[] = [];
         for (const att of msg.attachments ?? []) {
           const part = await attachmentToPart(att);

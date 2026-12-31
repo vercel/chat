@@ -311,13 +311,13 @@ jobs:
       - name: Install end-to-end test dependencies
         run: pnpm --filter . --filter '@chat-adapter/integration-tests...' install --frozen-lockfile
 
-      - name: Test distributed delivery and Next.js webhooks
+      - name: Test distributed delivery, Astro, and Next.js webhooks
         run: |
           pnpm test:e2e --reporter=default --reporter=json --outputFile.json=e2e-results.json
           node --input-type=commonjs <<'NODE'
           const assert = require('node:assert/strict');
           const report = require('./packages/integration-tests/e2e-results.json');
-          for (const suite of ['distributed', 'next']) {
+          for (const suite of ['astro', 'distributed', 'next']) {
             const file = report.testResults.find(result => result.name.endsWith(`/e2e/${suite}.test.ts`));
             assert(file?.assertionResults.length, `Missing ${suite} end-to-end tests`);
           }

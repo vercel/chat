@@ -4,7 +4,7 @@ import type { CatalogAdapter } from "../../types";
 export const resend = {
   author: "Resend",
   description:
-    "Bidirectional email adapter for Chat SDK with threading, rich HTML emails, and attachment support via Resend.",
+    "Bidirectional email adapter for Chat SDK backed by Resend. Receive inbound emails via webhooks, thread replies with standard email headers, and send HTML emails through the Resend API.",
   env: {
     config: ["fromAddress", "fromName"],
     required: [

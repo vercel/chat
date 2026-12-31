@@ -41,6 +41,8 @@ describe("runPrompts", () => {
           { label: "Next.js", value: "nextjs" },
           { label: "Nuxt", value: "nuxt" },
           { label: "TanStack Start", value: "tanstack-start" },
+          { label: "Astro", value: "astro" },
+          { label: "Express", value: "express" },
         ],
       })
     );

@@ -326,7 +326,12 @@ function wrapTablesForAppend(text: string, closeFences = false): string {
 
     // Track existing code fences in the source markdown.
     // Don't detect tables inside user code fences.
-    if (!inTable && (trimmed.startsWith("```") || trimmed.startsWith("~~~"))) {
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      // A user fence can directly follow a table, so close the table first.
+      if (inTable) {
+        result.push("```");
+        inTable = false;
+      }
       inUserCodeFence = !inUserCodeFence;
       result.push(lines[i]);
       continue;

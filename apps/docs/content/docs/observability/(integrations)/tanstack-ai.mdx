@@ -25,7 +25,7 @@ When you pass a TanStack AI stream to `thread.post()`, the post waits for the mo
 
 Start with a [bot configured for OpenTelemetry](/docs/observability/opentelemetry#enable-opentelemetry). Register one tracer provider and context manager at server startup so both SDKs use the same active trace. To collect metrics, configure a meter provider and reader as well.
 
-This example uses Node.js 22 or later and [AI Gateway](/docs/ai/tanstack-ai#install). Install the packages in your bot project and set `AI_GATEWAY_API_KEY` on the server. Model calls can incur charges. To test without credentials, [use the local example](#try-it-without-a-model-key).
+This example uses Node.js 22 or later and [AI Gateway](/docs/ai#setup). Install the packages in your bot project and set `AI_GATEWAY_API_KEY` on the server. Model calls can incur charges. To test without credentials, [use the local example](#try-it-without-a-model-key).
 
 ```bash
 pnpm add @tanstack/ai@1.15.0 @tanstack/ai-vercel-gateway@1.3.0 @opentelemetry/api@1.9.0

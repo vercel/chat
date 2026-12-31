@@ -26,39 +26,38 @@ const isInput = (child: unknown): boolean =>
  * button, the bar would pull that button away from what it acts on. Every
  * `Actions` then renders in place as an `ActionSet`, the way Slack places an
  * actions block, and a card whose buttons all come last keeps the action bar it
- * always had. Inputs in an `Actions` render in the body either way, so a select
- * after a button counts as content. `rendersBody` says whether any other leaf
- * child emits an element.
+ * always had. Probe sections as a whole after the first button: a native
+ * ColumnSet can emit body content even if it contains only buttons. A section
+ * that falls back to footer actions emits no body in the non-inline probe.
  */
 export function hasContentAfterButtons<Child extends PlacementNode>(
   children: readonly Child[],
-  rendersBody: (leaf: Child) => boolean
+  rendersBody: (node: Child) => boolean
 ): boolean {
-  const leaves: Child[] = [];
-  const flatten = (nodes: readonly Child[]) => {
+  let sawButton = false;
+  const visit = (nodes: readonly Child[]): boolean => {
     for (const node of nodes) {
-      if (node.type === "section") {
-        flatten((node.children ?? []) as readonly Child[]);
+      if (sawButton) {
+        const hasBody =
+          node.type === "actions"
+            ? (node.children ?? []).some(isInput)
+            : rendersBody(node);
+        if (hasBody) {
+          return true;
+        }
+      } else if (node.type === "section") {
+        if (visit((node.children ?? []) as readonly Child[])) {
+          return true;
+        }
       } else {
-        leaves.push(node);
+        sawButton =
+          node.type === "actions" && (node.children ?? []).some(isButton);
       }
     }
+    return false;
   };
-  flatten(children);
 
-  const first = leaves.findIndex(
-    (leaf) => leaf.type === "actions" && (leaf.children ?? []).some(isButton)
-  );
-  return (
-    first !== -1 &&
-    leaves
-      .slice(first + 1)
-      .some((leaf) =>
-        leaf.type === "actions"
-          ? (leaf.children ?? []).some(isInput)
-          : rendersBody(leaf)
-      )
-  );
+  return visit(children);
 }
 
 /**
