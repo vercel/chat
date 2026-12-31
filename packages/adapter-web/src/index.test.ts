@@ -900,6 +900,29 @@ describe("WebAdapter — end-to-end handler dispatch", () => {
     expect(messages.map((message) => message.text)).toEqual(["trigger"]);
   });
 
+  it("streams the text around blocks chunks without them", async () => {
+    const { chat } = buildChat({});
+    chat.onDirectMessage(async (thread) => {
+      async function* gen(): AsyncGenerator<string | StreamChunk> {
+        yield "before ";
+        yield { type: "blocks", blocks: [{ type: "divider" }] };
+        yield "after";
+      }
+      await thread.post(gen());
+    });
+
+    const response = await chat.webhooks.web(
+      makeWebRequest({
+        id: "conv-blocks",
+        messages: [makeUserMessage("trigger")],
+      })
+    );
+    const body = await response.text();
+    expect(body).toContain('"delta":"before "');
+    expect(body).toContain('"delta":"after"');
+    expect(body).not.toContain("divider");
+  });
+
   it("streams task_update and plan_update chunks as data parts in order", async () => {
     const { chat } = buildChat({});
     const captured: { id?: string } = {};

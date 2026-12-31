@@ -404,6 +404,7 @@ export type {
   AssistantThreadStartedHandler,
   Attachment,
   Author,
+  BlocksChunk,
   Channel,
   ChannelHistoryApi,
   ChannelInfo,

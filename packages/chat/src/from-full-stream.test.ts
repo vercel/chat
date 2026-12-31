@@ -335,6 +335,7 @@ describe("fromFullStream", () => {
         { type: "reasoning", text: "thinking" },
         { type: "plan_update", title: "Plan" },
         { type: "task_update", id: "t1", title: "Task", status: "pending" },
+        { type: "blocks", blocks: [{ type: "divider" }] },
         { type: "markdown_text", text: "answer" },
       ];
       const seen: unknown[] = [];
@@ -342,6 +343,16 @@ describe("fromFullStream", () => {
         seen.push(chunk);
       }
       expect(seen).toEqual(chunks);
+    });
+
+    it("skips a blocks chunk without a blocks array", async () => {
+      const seen: unknown[] = [];
+      for await (const chunk of fromFullStream(
+        events([{ type: "blocks", blocks: "nope" }, "answer"])
+      )) {
+        seen.push(chunk);
+      }
+      expect(seen).toEqual(["answer"]);
     });
 
     it("skips AI SDK v4 reasoning events, which have no text field", async () => {

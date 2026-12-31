@@ -4,6 +4,7 @@ const STREAM_CHUNK_TYPES = new Set([
   "markdown_text",
   "task_update",
   "plan_update",
+  "blocks",
   "reasoning",
 ]);
 
@@ -21,7 +22,7 @@ const STREAM_CHUNK_TYPES = new Set([
  *   `"\n\n"` between messages that emit text (`TEXT_MESSAGE_END` marks a
  *   message boundary).
  * - **StreamChunk objects** (`task_update`, `plan_update`, `markdown_text`,
- *   `reasoning`) —
+ *   `blocks`, `reasoning`) —
  *   passed through as-is for adapters with native structured chunk support.
  *
  * This is used internally by `thread.post()`, so you can pass any of these
@@ -50,6 +51,7 @@ export async function* fromFullStream(
       continue;
     }
     const typed = event as {
+      blocks?: unknown;
       delta?: unknown;
       text?: unknown;
       textDelta?: unknown;
@@ -63,8 +65,12 @@ export async function* fromFullStream(
       continue;
     }
 
+    if (typed.type === "blocks" && !Array.isArray(typed.blocks)) {
+      continue;
+    }
+
     // Pass through StreamChunk objects (task_update, plan_update,
-    // markdown_text, reasoning)
+    // markdown_text, blocks, reasoning)
     if (STREAM_CHUNK_TYPES.has(typed.type)) {
       yield event as StreamChunk;
       continue;

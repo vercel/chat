@@ -882,6 +882,31 @@ await thread.post(
 );
 ```
 
+### Stream blocks
+
+To show Block Kit blocks between streamed text, yield a `blocks` chunk. Slack keeps the text and blocks in the order you yield them, in the same message:
+
+```typescript
+import type { StreamChunk } from "chat";
+
+async function* reply(): AsyncGenerator<string | StreamChunk> {
+  yield "Here's the latest deployment:\n\n";
+  yield {
+    type: "blocks",
+    blocks: [
+      { type: "section", text: { type: "mrkdwn", text: "*web* is ready" } },
+    ],
+  };
+  yield "Let me know if you want to roll it back.";
+}
+
+await thread.post(reply());
+```
+
+Slack shows at most 50 streamed blocks in one message, and the text inside them counts toward its 12,000-character limit. The adapter continues the reply in a new message before either limit. To replace a block that's already in the current message, yield another one with the same `block_id`. Replaced blocks don't count toward the limits, so you can update a status block as often as you need.
+
+If Slack rejects the blocks as invalid or too long, the adapter logs a warning, skips them, and continues the reply. Other errors, such as a timeout, fail the reply because Slack may or may not have shown the blocks. The adapter also skips blocks when it falls back to post-and-edit, and other adapters ignore them, so include anything the reader needs as text too.
+
 ### Native streaming
 
 Streamed posts (`thread.post(asyncIterable)`) use Slack's native streaming API (`chat.startStream` / `chat.appendStream` / `chat.stopStream`) whenever the thread has streaming context: any DM thread, or a channel thread where the recipient user/team is known (derived automatically from the incoming message). Structured `task_update` / `plan_update` chunks render as native task cards, and plain text renders token-by-token with safe incremental markdown.
@@ -898,7 +923,7 @@ Slack also limits each stream to 12,000 characters of text. Before a reply excee
 
 Across the boundary an open code fence is closed and reopened, a table that continues gets its header repeated, the plan title and any task cards still in progress are replayed so later updates land on them, and with `agentView` the session stays in `processing`. Because the work continues in the new message, task cards still open at the boundary are marked complete in the finalized message, and later updates to them appear only in the new message. A list split across the boundary restarts its numbering. The `SentMessage` returned by `thread.post()` refers to the last message of the reply. To reach every message, call `adapter.stream()` directly: its result has `messageIds`, which lists the messages of the reply in order. Outside DMs, pass `recipientUserId` and `recipientTeamId` in its options, or it returns `null` without streaming.
 
-If Slack reports that a segment expired when the adapter calls `chat.stopStream`, the adapter tries to replace Slack's "Something went wrong" message with the text Slack confirmed for that segment. It calls `chat.update` only for nonblank text and closes an open code fence if the closing marker fits. The update doesn't restore task cards or plans. The adapter makes one attempt without waiting for rate limits to reset. Its HTTP timeout is 2 seconds, or less if you set a shorter positive `webClientOptions.timeout`. Even if the update fails, the adapter sends any unconfirmed text in a new message.
+If Slack reports that a segment expired when the adapter calls `chat.stopStream`, the adapter tries to replace Slack's "Something went wrong" message with the text and streamed blocks Slack confirmed for that segment. It calls `chat.update` only when there is nonblank text or a block to restore, and closes an open code fence if the closing marker fits. The update doesn't restore task cards or plans. The adapter makes one attempt without waiting for rate limits to reset. Its HTTP timeout is 2 seconds, or less if you set a shorter positive `webClientOptions.timeout`. Even if the update fails, the adapter sends any unconfirmed text in a new message.
 
 ### Feedback buttons
 
