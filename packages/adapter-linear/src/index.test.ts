@@ -41,9 +41,14 @@ const BYTES_32_PATTERN = /32 bytes/;
 const NO_LINEAR_TOKEN_PATTERN = /No Linear access token available/;
 const ISSUE_UUID = "2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9";
 
+beforeEach(() => {
+  vi.stubEnv("LINEAR_MODE", undefined);
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 function createRawCommentMessage(
@@ -1057,10 +1062,13 @@ describe("Vercel Connect mode", () => {
   });
 
   it.each([
-    undefined,
-    "agent-sessions",
-    "comments",
-  ] as const)("routes Connect webhooks with mode %s", async (mode) => {
+    [undefined, undefined, "comments"],
+    [undefined, "agent-sessions", "agent-sessions"],
+    [undefined, "comments", "comments"],
+    ["comments", "agent-sessions", "comments"],
+    ["agent-sessions", "comments", "agent-sessions"],
+  ] as const)("routes Connect webhooks with mode %s and LINEAR_MODE %s", async (mode, envMode, expected) => {
+    vi.stubEnv("LINEAR_MODE", envMode);
     const logger = createMockLogger();
     const verifier = vi.fn(() => true);
     const adapter = createLinearAdapter({
@@ -1088,7 +1096,7 @@ describe("Vercel Connect mode", () => {
     expect(chat.processMessage).toHaveBeenCalledOnce();
     const message = chat.processMessage.mock.calls[0][2];
     expect(message.threadId).toBe(
-      mode === "agent-sessions"
+      expected === "agent-sessions"
         ? "linear:issue-123:s:agent-session-1"
         : "linear:issue-123:c:comment-abc"
     );
@@ -5603,9 +5611,10 @@ describe("multi-tenant installations", () => {
 // =============================================================================
 
 describe("createLinearAdapter", () => {
-  const savedEnv = { ...process.env };
+  const savedEnv = process.env;
 
   beforeEach(() => {
+    process.env = { ...savedEnv };
     // Clean Linear env vars
     for (const key of Object.keys(process.env)) {
       if (key.startsWith("LINEAR_")) {
@@ -5615,7 +5624,7 @@ describe("createLinearAdapter", () => {
   });
 
   afterEach(() => {
-    process.env = { ...savedEnv };
+    process.env = savedEnv;
   });
 
   it("should create adapter with apiKey config", () => {
@@ -5643,6 +5652,11 @@ describe("createLinearAdapter", () => {
       webhookSecret: "secret",
     });
     expect(adapter).toBeInstanceOf(LinearAdapter);
+  });
+
+  it("rejects an invalid LINEAR_MODE", () => {
+    process.env.LINEAR_MODE = "sessions";
+    expect(() => createTestAdapter()).toThrow("LINEAR_MODE");
   });
 
   it("should accept explicit comment mode", () => {
@@ -5887,6 +5901,31 @@ describe("getUser", () => {
 });
 
 describe("fetchSubject", () => {
+  it("starts all three issue detail reads before any finishes", async () => {
+    const adapter = createTestAdapter();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const assignee = vi.fn(() => pending);
+    const labels = vi.fn(async () => ({ nodes: [] }));
+    setDefaultClient(adapter, {
+      issue: async () => ({
+        state: pending,
+        get assignee() {
+          return assignee();
+        },
+        labels,
+      }),
+    });
+
+    const subject = adapter.fetchSubject(createRawCommentMessage());
+    await vi.waitFor(() => expect(labels).toHaveBeenCalledOnce());
+    expect(assignee).toHaveBeenCalledOnce();
+    release();
+    expect(await subject).not.toBeNull();
+  });
+
   it("should return issue data from a comment raw message", async () => {
     const adapter = createLinearAdapter({
       apiKey: "lin_api_test",

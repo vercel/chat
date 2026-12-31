@@ -316,10 +316,21 @@ export class LinearAdapter
     this.webhookSecret = webhookSecret;
     this.webhookVerifier = webhookVerifier;
     this.logger = config.logger ?? new ConsoleLogger("info").child("linear");
-    this.mode = config.mode ?? "comments";
+    const mode = config.mode ?? (process.env.LINEAR_MODE?.trim() || undefined);
+    if (
+      mode !== undefined &&
+      mode !== "comments" &&
+      mode !== "agent-sessions"
+    ) {
+      throw new ValidationError(
+        "linear",
+        'LINEAR_MODE must be "comments" or "agent-sessions".'
+      );
+    }
+    this.mode = mode ?? "comments";
     this.supportsTurnCancellation = this.mode === "agent-sessions";
     this.shouldRecommendAgentSessions =
-      config.mode === undefined &&
+      mode === undefined &&
       typeof config.accessToken === "function" &&
       Boolean(webhookVerifier);
     this.userName =
@@ -2814,9 +2825,11 @@ export class LinearAdapter
     try {
       await this.ensureValidToken();
       const issue = await this.getClient().issue(issueId);
-      const state = await issue.state;
-      const assignee = await issue.assignee;
-      const labelsConnection = await issue.labels();
+      const [state, assignee, labelsConnection] = await Promise.all([
+        issue.state,
+        issue.assignee,
+        issue.labels(),
+      ]);
 
       return {
         type: "issue",

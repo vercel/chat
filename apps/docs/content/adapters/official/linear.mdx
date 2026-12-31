@@ -235,6 +235,7 @@ One of `apiKey`, `accessToken` (string or Vercel Connect resolver), top-level
 | `LINEAR_CLIENT_CREDENTIALS_SCOPES` | No | Comma-separated scopes for single-tenant client credentials. |
 | `LINEAR_ENCRYPTION_KEY` | No | Base64-encoded 32-byte key for encrypting stored OAuth tokens. |
 | `LINEAR_WEBHOOK_SECRET` | Yes, unless using a `webhookVerifier` | Webhook signing secret. |
+| `LINEAR_MODE` | No | Webhook mode: `comments` (default) or `agent-sessions`. The `mode` option takes precedence. |
 | `LINEAR_BOT_USERNAME` | No | Bot display name. Defaults to `linear-bot`. |
 
 ## Webhooks
