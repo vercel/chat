@@ -1559,6 +1559,76 @@ describe("comment lifecycle", () => {
   });
 });
 
+describe("OAuth delivery deduplication during upgrades", () => {
+  it.each([
+    "comments",
+    "agent-sessions",
+  ] as const)("shares %s reservations with older workers without merging organizations", async (mode) => {
+    const state = createMockState();
+    const seen: string[] = [];
+    async function worker(legacy: boolean) {
+      const adapter = createMultiTenantAdapter(createMockLogger(), mode);
+      if (legacy) {
+        vi.spyOn(adapter, "getConcurrencyScope").mockReturnValue(undefined);
+      }
+      const chat = new Chat({
+        userName: "test-bot",
+        adapters: { linear: adapter },
+        state,
+        concurrency: "concurrent",
+        logger: createMockLogger(),
+      });
+      await chat.initialize();
+      onTestFinished(() => chat.shutdown());
+      for (const organizationId of ["org-123", "org-b"]) {
+        await adapter.setInstallation(
+          organizationId,
+          createInstallation({ organizationId })
+        );
+      }
+      chat.onNewMention(async (_thread, message) => {
+        const raw = message.raw as
+          | LinearCommentRawMessage
+          | LinearAgentSessionCommentRawMessage;
+        seen.push(`${raw.organizationId}:${message.id}`);
+      });
+      return async (id: string, organizationId = "org-123") => {
+        const payload =
+          mode === "comments"
+            ? createCommentPayload({ commentId: id, body: "@test-bot hi" })
+            : createAgentSessionPayload({
+                action: "prompted",
+                sourceCommentId: id,
+              });
+        const body = JSON.stringify({ ...payload, organizationId });
+        const tasks: Promise<unknown>[] = [];
+        await chat.webhooks.linear(
+          buildWebhookRequest(body, signPayload(body)),
+          {
+            waitUntil: (task) => tasks.push(task),
+            propagateHandlerErrors: true,
+          }
+        );
+        await Promise.all(tasks);
+      };
+    }
+    const old = await worker(true);
+    const current = await worker(false);
+    await old("before");
+    await current("before");
+    await current("after");
+    await old("after");
+    await Promise.all([old("race"), current("race")]);
+    await Promise.all([current("after", "org-b"), current("after", "org-b")]);
+    expect(seen).toEqual([
+      "org-123:before",
+      "org-123:after",
+      "org-123:race",
+      "org-b:after",
+    ]);
+  });
+});
+
 describe("agent session cancellation across workers", () => {
   async function setup(strategy: "concurrent" | "debounce" | "queue") {
     vi.useFakeTimers();

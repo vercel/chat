@@ -273,6 +273,9 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
   /** Decode thread ID string back to platform-specific data */
   decodeThreadId(threadId: string): TThreadId;
 
+  /** Also reserve the previous unscoped message key while upgrading to installation scopes. */
+  readonly deduplicateAcrossScopeMigration?: boolean;
+
   /** Delete a message */
   deleteMessage(threadId: string, messageId: string): Promise<void>;
 

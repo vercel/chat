@@ -231,6 +231,7 @@ export class LinearAdapter
   implements Adapter<LinearThreadId, LinearRawMessage>
 {
   readonly name = "linear";
+  readonly deduplicateAcrossScopeMigration = true;
   readonly userName: string;
 
   /**

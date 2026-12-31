@@ -3031,6 +3031,33 @@ export class Chat<
     );
   }
 
+  private async reserveMessage(
+    adapter: Adapter,
+    messageId: string,
+    scope: string | undefined
+  ): Promise<boolean> {
+    const key = `dedupe:${adapter.name}:${messageId}`;
+    const state = this._stateAdapter;
+    if (scope !== undefined && adapter.deduplicateAcrossScopeMigration) {
+      // Race older workers on their original atomic key. They store true and
+      // cannot identify the installation. Our marker only blocks old workers;
+      // current workers still compete on the installation-specific key below.
+      const claimed = await state.setIfNotExists(
+        key,
+        "scoped",
+        this._dedupeTtlMs
+      );
+      if (!claimed && (await state.get(key)) !== "scoped") {
+        return false;
+      }
+    }
+    return await state.setIfNotExists(
+      this.concurrencyKey(adapter, key, scope),
+      true,
+      this._dedupeTtlMs
+    );
+  }
+
   private async routeIncomingMessage(
     adapter: Adapter,
     threadId: string,
@@ -3073,17 +3100,11 @@ export class Chat<
 
     // Deduplicate messages atomically - same message can arrive via multiple paths
     // (e.g., Slack message + app_mention events, GChat direct webhook + Pub/Sub)
-    const dedupeKey = this.concurrencyKey(
-      adapter,
-      `dedupe:${adapter.name}:${message.id}`,
-      scope
-    );
     const isFirstProcess = await traceOperation(
       this.telemetry,
       "chat.deduplicate",
       { "chat.platform": adapter.name },
-      () =>
-        this._stateAdapter.setIfNotExists(dedupeKey, true, this._dedupeTtlMs),
+      () => this.reserveMessage(adapter, message.id, scope),
       (first) => ({ "chat.duplicate": !first })
     );
     if (!isFirstProcess) {
