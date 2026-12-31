@@ -19,6 +19,7 @@ export {
   type MockStateAdapter,
   mockLogger,
 } from "./factories";
+
 export {
   type MessageHistoryContractDescriptor,
   messageHistoryContract,
@@ -29,6 +30,7 @@ export {
   inboundMarkdownSample,
   markdownFallbackCases,
 } from "./inbound-markdown";
+export { layoutFallbackCard } from "./layout-fallback.fixture";
 export {
   type MarkdownBlocksContractDescriptor,
   type MarkdownConverterContractDescriptor,

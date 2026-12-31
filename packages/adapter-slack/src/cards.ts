@@ -34,6 +34,10 @@ import {
   tableElementToAscii,
 } from "chat";
 import { staticSelectOptions } from "./blocks/controls";
+import {
+  flattenOverBudgetLayouts,
+  sectionToNativeLayout,
+} from "./blocks/layouts";
 import { LIMITS } from "./blocks/limits";
 import type { SlackBlock } from "./event";
 import { escapeSlackText, markdownBoldToSlackMrkdwn } from "./format";
@@ -145,7 +149,7 @@ export function cardToBlockKit(card: CardElement): SlackBlock[] {
     blocks.push(...childBlocks);
   }
 
-  return blocks;
+  return flattenOverBudgetLayouts(blocks, 50);
 }
 
 /** Per-message rendering state for Slack's native block usage limits. */
@@ -171,7 +175,11 @@ function convertChildToBlocks(
     case "actions":
       return convertActionsToBlocks(child);
     case "section":
-      return convertSectionToBlocks(child, state);
+      return (
+        sectionToNativeLayout(child, (nested) =>
+          convertChildToBlocks(nested, state)
+        ) ?? convertSectionToBlocks(child, state)
+      );
     case "fields":
       return convertFieldsToBlocks(child);
     case "link":
