@@ -640,6 +640,12 @@ describe("SlackFormatConverter", () => {
       });
     });
 
+    it("keeps a suffix outside a bare user ID mention", () => {
+      expect(
+        converter.toSlackPayload("@U098E8E5WRZ-san and @W0123ABCD.Thanks")
+      ).toEqual({ text: "<@U098E8E5WRZ>-san and <@W0123ABCD>.Thanks" });
+    });
+
     it("does not split dotted or hyphenated names", () => {
       expect(
         converter.toSlackPayload({ markdown: "Hi @jane.doe and @jane-doe." })
