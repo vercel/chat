@@ -16,6 +16,7 @@ import type {
   Comment,
 } from "@linear/sdk";
 import {
+  AgentActivitySignal,
   AgentActivityType,
   InvalidInputLinearError,
   LinearClient,
@@ -40,6 +41,7 @@ import type {
   RawMessage,
   StreamChunk,
   StreamOptions,
+  Thread,
   ThreadInfo,
   UserInfo,
   WebhookOptions,
@@ -76,6 +78,8 @@ const COMMENT_THREAD_PATTERN = /^([^:]+):c:([^:]+)$/;
 const ISSUE_SESSION_THREAD_PATTERN = /^([^:]+):s:([^:]+)$/;
 const ISSUE_IDENTIFIER_PATTERN = /^[A-Z][A-Z0-9]*-\d+$/;
 const ENTITY_NOT_FOUND_PATTERN = /entity not found|could not find referenced/i;
+// Linear's last webhook retry arrives just over seven hours after the first attempt.
+const STOP_DEDUPE_TTL_MS = 8 * 60 * 60 * 1000;
 const INSTALLATION_KEY_PREFIX = "linear:installation";
 const INSTALLATION_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 
@@ -267,6 +271,7 @@ export class LinearAdapter
   }
 
   protected readonly mode: LinearAdapterMode;
+  readonly supportsTurnCancellation: boolean;
   private shouldRecommendAgentSessions: boolean;
   protected readonly webhookSecret?: string;
   protected readonly webhookVerifier?: LinearWebhookVerifier;
@@ -312,6 +317,7 @@ export class LinearAdapter
     this.webhookVerifier = webhookVerifier;
     this.logger = config.logger ?? new ConsoleLogger("info").child("linear");
     this.mode = config.mode ?? "comments";
+    this.supportsTurnCancellation = this.mode === "agent-sessions";
     this.shouldRecommendAgentSessions =
       config.mode === undefined &&
       typeof config.accessToken === "function" &&
@@ -1661,6 +1667,18 @@ export class LinearAdapter
       return;
     }
 
+    // State adapters without setMax cannot tell a late stop from a newer prompt,
+    // so the stop stays an ordinary message there.
+    if (
+      payload.action === "prompted" &&
+      payload.agentActivity?.signal === AgentActivitySignal.Stop &&
+      this.chat.abortScope &&
+      this.chat.getState().setMax
+    ) {
+      this.handleAgentSessionStopped(payload, this.chat, options);
+      return;
+    }
+
     const message = this.parseMessageFromAgentSessionEvent(payload);
     if (!message) {
       this.logger.warn(
@@ -1672,6 +1690,117 @@ export class LinearAdapter
       return;
     }
     this.chat.processMessage(this, message.threadId, message, options);
+  }
+
+  /** Let a stop reach this turn, including one drained from a queue. */
+  async runMessageTurn(
+    thread: Thread<unknown>,
+    message: Message,
+    _hasMention: boolean,
+    dispatch: () => Promise<boolean>
+  ): Promise<boolean> {
+    const { agentSessionId } = this.decodeThreadId(thread.id);
+    if (
+      !(agentSessionId && this.chat?.abortScope && this.chat.getState().setMax)
+    ) {
+      return await dispatch();
+    }
+    try {
+      await this.chat.addCancellationScope?.(
+        this,
+        agentSessionId,
+        message.metadata.dateSent.getTime()
+      );
+    } catch (error) {
+      // The scope is registered before its first check, and Chat keeps polling it.
+      this.logger.warn("Failed to check for a Linear agent session stop", {
+        agentSessionId,
+        error,
+      });
+    }
+    try {
+      thread.signal.throwIfAborted();
+      return await dispatch();
+    } catch (error) {
+      // A stopped turn is handled. Let Chat drain later queued messages.
+      if (
+        thread.signal.aborted &&
+        error instanceof Error &&
+        error.name === "AbortError"
+      ) {
+        return true;
+      }
+      throw error;
+    }
+  }
+
+  protected handleAgentSessionStopped(
+    payload: AgentSessionEventWebhookPayload,
+    chat: ChatInstance,
+    options?: WebhookOptions
+  ): void {
+    const { agentActivity, agentSession } = payload;
+    const issueId = agentSession.issueId ?? agentSession.issue?.id;
+    if (
+      !(issueId && agentActivity && agentSession.appUserId === this.botUserId)
+    ) {
+      this.logger.warn("Ignoring Linear agent session stop", {
+        agentSessionId: agentSession.id,
+        appUserId: agentSession.appUserId,
+      });
+      return;
+    }
+    const threadId = this.encodeThreadId({
+      issueId,
+      agentSessionId: agentSession.id,
+    });
+    const task = (async () => {
+      // Bounded by the stop's own time, so a redelivery cannot reach newer prompts.
+      await chat.abortScope?.(
+        this,
+        agentSession.id,
+        new Date(agentActivity.createdAt).getTime()
+      );
+      // Chat's own message key, so workers on older versions deduplicate too.
+      const isFirst = await chat
+        .getState()
+        .setIfNotExists(
+          `dedupe:${this.name}:${agentActivity.sourceCommentId ?? agentActivity.id}`,
+          true,
+          STOP_DEDUPE_TTL_MS
+        );
+      if (!isFirst) {
+        return;
+      }
+      // Hosts may snapshot their tasks, so this one also covers the callback.
+      let callback: Promise<unknown> | undefined;
+      chat.processAgentSessionStopped(
+        {
+          adapter: this,
+          channelId: this.channelIdFromThreadId(threadId),
+          streamingMessageTs: [],
+          threadId,
+          threadTs: "",
+          userId: agentActivity.user.id,
+        },
+        {
+          ...options,
+          waitUntil: (promise) => {
+            callback = promise;
+          },
+        }
+      );
+      await callback;
+    })().catch((error) => {
+      this.logger.error("Failed to process Linear stop event", {
+        error,
+        threadId,
+      });
+      if (options?.propagateHandlerErrors && options.waitUntil) {
+        throw error;
+      }
+    });
+    options?.waitUntil?.(task);
   }
 
   /**
@@ -2014,7 +2143,7 @@ export class LinearAdapter
   protected async streamInAgentSession(
     decoded: LinearAgentSessionThreadId,
     textStream: AsyncIterable<string | StreamChunk>,
-    _options?: StreamOptions
+    options?: StreamOptions
   ): Promise<RawMessage<LinearRawMessage>> {
     // Linear renders tables, and code fences would offset `lastAppended`
     // from the text returned by `finish()`.
@@ -2025,6 +2154,8 @@ export class LinearAdapter
     assertAgentSessionThread(decoded);
 
     let lastAppended = "";
+    // Nothing may follow the stop handler's acknowledgment.
+    const assertRunning = () => options?.signal?.throwIfAborted();
 
     /** Flush the current markdown buffer into a new agent activity */
     const flushMarkdown = async (
@@ -2034,6 +2165,7 @@ export class LinearAdapter
     ) => {
       const delta = markdown.slice(lastAppended.length).trim();
       if (delta || force) {
+        assertRunning();
         lastAppended = markdown;
         return await client.createAgentActivity({
           agentSessionId: decoded.agentSessionId,
@@ -2061,6 +2193,7 @@ export class LinearAdapter
         // We push it as thought to differentiate it from the main response content
         // This is a design choice and we might want to allow the caller to specify the type in the future
         await flushMarkdown(AgentActivityType.Thought);
+        assertRunning();
 
         if (chunk.status === "error") {
           await client.createAgentActivity({
@@ -2087,6 +2220,7 @@ export class LinearAdapter
       }
 
       if (chunk.type === "plan_update") {
+        assertRunning();
         // https://linear.app/developers/agent-interaction#agent-plans
         await this.getClient().updateAgentSession(decoded.agentSessionId, {
           plan: [

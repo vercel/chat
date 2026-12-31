@@ -439,7 +439,8 @@ For button clicks, slash commands, and modal forms, see the dedicated guides:
 
 ## Handling Slack-specific events
 
-These handlers are specific to the Slack platform and require the Slack adapter.
+These handlers require the Slack adapter, except `onAgentSessionStopped`, which
+also fires when a user stops a [Linear agent session](/adapters/official/linear).
 
 ### Handling agent session stop and title changes
 

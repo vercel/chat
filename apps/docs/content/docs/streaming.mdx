@@ -104,6 +104,8 @@ Slack sends a separate `agent_session_stopped` event. The adapter calls [`bot.ab
 
 To test it, send a new top-level DM and click **Stop** while text is streaming. The stream can end without throwing, so the check after `thread.post()` skips the separate "Done!" message. Let a second DM finish and you should see "Done!" once.
 
+In [Linear](/adapters/official/linear) agent sessions, **Stop** also aborts `thread.signal` and calls `onAgentSessionStopped`, but `thread.post(stream)` rejects with an `AbortError`.
+
 On [Web](/adapters/official/web#streaming), use the client's `stop()` instead. If your server aborts `request.signal` on disconnect, Chat SDK aborts only that request's `thread.signal`.
 
 ## AI SDK integration
