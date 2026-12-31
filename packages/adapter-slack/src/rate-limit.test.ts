@@ -111,6 +111,84 @@ const operations: [
 ];
 
 describe("Slack rate limits through the installed WebClient", () => {
+  it.each([
+    { failure: limited("0"), timeout: 0, repairTimeout: 2000 },
+    { failure: { status: 503 }, timeout: 10_000, repairTimeout: 2000 },
+    { failure: { status: 503 }, timeout: 1000, repairTimeout: 1000 },
+  ])("limits an expired stream repair to one attempt ($failure.status, timeout $timeout)", async ({
+    failure,
+    timeout,
+    repairTimeout,
+  }) => {
+    const timeouts: (number | undefined)[] = [];
+    let starts = 0;
+    let stops = 0;
+    const { adapter, methods, requests } = await slackReplying(
+      (method) => {
+        if (method === "chat.startStream") {
+          return { status: 200, body: { ok: true, ts: `100.${++starts}` } };
+        }
+        if (method === "chat.stopStream" && ++stops === 1) {
+          return {
+            status: 200,
+            body: { ok: false, error: "message_not_in_streaming_state" },
+          };
+        }
+        if (method === "chat.update") {
+          return failure;
+        }
+        return { status: 200, body: { ok: true, ts: "100.2" } };
+      },
+      {
+        timeout,
+        retryConfig: { retries: 1, minTimeout: 0, maxTimeout: 0 },
+        requestInterceptor: (config) => {
+          timeouts.push(config.timeout);
+          return config;
+        },
+      }
+    );
+    const confirmed = `${"x".repeat(255)}\n`;
+    async function* reply() {
+      yield confirmed;
+      yield "pending\n";
+    }
+    const result = await adapter.stream("slack:D123:100.0", reply());
+    expect(result?.messageIds).toEqual(["100.1", "100.2"]);
+    expect(methods()).toEqual([
+      "chat.startStream",
+      "chat.stopStream",
+      "chat.update",
+      "chat.startStream",
+      "chat.stopStream",
+    ]);
+    expect(requests[2].body).toMatchObject({
+      ts: "100.1",
+      markdown_text: confirmed,
+    });
+    expect(JSON.parse(requests[4].body.chunks)).toEqual([
+      { type: "markdown_text", text: "pending\n" },
+    ]);
+    if (failure.status === 429) {
+      // Exhausting a retry policy after waiting produces a plain Error.
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        "Slack: expired stream segment repair failed",
+        expect.objectContaining({
+          error: expect.objectContaining({
+            code: "slack_webapi_rate_limited_error",
+          }),
+        })
+      );
+    }
+    expect(timeouts).toEqual([
+      timeout,
+      timeout,
+      repairTimeout,
+      timeout,
+      timeout,
+    ]);
+  });
+
   it.each(
     operations
   )("reports a rejected 429 from %s as a rate limit with Slack's delay", async (_name, method, run) => {

@@ -411,6 +411,8 @@ export interface SlackAdapterConfig {
    * turn) will typically want a bounded policy and/or a timeout. `timeout` applies to
    * each HTTP request attempt, not the total retry period. Set
    * `rejectRateLimitedCalls` to reject 429 responses without waiting for `Retry-After`.
+   * The best-effort edit of an expired stream always skips retries and rejects
+   * 429s immediately. Its HTTP timeout is 2 seconds or your shorter positive timeout.
    * Adapter methods that report rate limits, such as `postMessage()` and
    * `editMessage()`, then throw an `AdapterRateLimitError`. Its `retryAfter` holds
    * Slack's delay in seconds and is undefined when Slack reports no delay. Two

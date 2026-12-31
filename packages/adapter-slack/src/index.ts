@@ -371,7 +371,7 @@ const STREAM_SEGMENT_ROTATION_GRACE_MS = 30_000;
  * rotation may add.
  */
 const STREAM_SEGMENT_MAX_CHARS = 11_900;
-/** Slack's limit on a native stream's markdown_text, in characters. */
+/** Slack's limit on markdown_text, in characters. */
 const SLACK_STREAM_MAX_CHARS = 12_000;
 /**
  * Rows Slack renders per table in a stream, counting the header. It drops
@@ -385,6 +385,8 @@ const SLACK_STREAM_MAX_TABLE_ROWS = 100;
 const STREAM_SEGMENT_MAX_PREFIX_CHARS = Math.floor(
   STREAM_SEGMENT_MAX_CHARS / 2
 );
+/** Don't hold up the rest of the reply for a best-effort edit. */
+const STREAM_REPAIR_TIMEOUT_MS = 2000;
 /** Slack's error for appending to or stopping a stream it already expired. */
 const STREAM_EXPIRED_ERROR = "message_not_in_streaming_state";
 /** Slack's error for appending to a stream after the user pressed Stop. */
@@ -1375,6 +1377,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   }
 
   protected readonly _client: WebClient;
+  private streamRepairClient?: WebClient;
   protected readonly tokenClientCache = new Map<string, WebClient>();
   private readonly userFetches = new Map<string, Promise<CachedUser | null>>();
   /** In-flight `usergroups.list` calls, keyed like the cached directory. */
@@ -1555,16 +1558,36 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     return this.webClient;
   }
 
+  private clientOptions() {
+    return {
+      ...this.webClientOptions,
+      ...(this.webClientOptions?.headers
+        ? { headers: { ...this.webClientOptions.headers } }
+        : {}),
+      ...(this.slackApiUrl ? { slackApiUrl: this.slackApiUrl } : {}),
+    };
+  }
+
+  // The Slack SDK pauses the whole client's queue on a 429, even with zero
+  // retries. Keep repairs off the queue that delivers the rest of the reply.
+  private getStreamRepairClient(): WebClient {
+    const timeout = this.webClientOptions?.timeout ?? 0;
+    this.streamRepairClient ??= new WebClient(undefined, {
+      ...this.clientOptions(),
+      rejectRateLimitedCalls: true,
+      retryConfig: { retries: 0 },
+      timeout:
+        timeout > 0
+          ? Math.min(timeout, STREAM_REPAIR_TIMEOUT_MS)
+          : STREAM_REPAIR_TIMEOUT_MS,
+    });
+    return this.streamRepairClient;
+  }
+
   private getClientForToken(token: string): WebClient {
     let client = this.tokenClientCache.get(token);
     if (!client) {
-      client = new WebClient(token, {
-        ...this.webClientOptions,
-        ...(this.webClientOptions?.headers
-          ? { headers: { ...this.webClientOptions.headers } }
-          : {}),
-        ...(this.slackApiUrl ? { slackApiUrl: this.slackApiUrl } : {}),
-      });
+      client = new WebClient(token, this.clientOptions());
       this.tokenClientCache.set(token, client);
     }
     return client;
@@ -1623,13 +1646,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     this.configuredFileTransport = config.fileTransport;
     // WebClient token argument is only a fallback; every API call below routes
     // through withToken() which resolves the current provider per-call.
-    this._client = new WebClient(undefined, {
-      ...this.webClientOptions,
-      ...(this.webClientOptions?.headers
-        ? { headers: { ...this.webClientOptions.headers } }
-        : {}),
-      ...(this.slackApiUrl ? { slackApiUrl: this.slackApiUrl } : {}),
-    });
+    this._client = new WebClient(undefined, this.clientOptions());
     // webhookVerifier takes precedence; signingSecret is only used when no
     // verifier is configured.
     this.signingSecret = signingSecret;
@@ -6933,7 +6950,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     // buffers text locally.
     const segment: {
       streamer: ReturnType<typeof createStreamer>;
+      closed: boolean;
       startedAt: number | undefined;
+      /** Prefix of `text` that Slack has accepted. */
+      confirmedMarkdown: string;
       /**
        * Flush the next text append immediately instead of buffering it, so a
        * segment opened by rotation becomes visible with its first text.
@@ -6956,7 +6976,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       text: string;
     } = {
       streamer: createStreamer(),
+      closed: false,
       startedAt: undefined,
+      confirmedMarkdown: "",
       flushNextAppend: false,
       reopenFence: "",
       tableHeader: "",
@@ -6974,7 +6996,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       const turnStopped = [codeSignal, options?.signal].some(
         (signal) => abortSource(signal)?.type === "turn"
       );
-      if (!(isCodeChannel && turnStopped && segment.streamer.ts)) {
+      if (
+        segment.closed ||
+        !(isCodeChannel && turnStopped && segment.streamer.ts)
+      ) {
         return;
       }
       try {
@@ -7154,8 +7179,65 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     const isStreamExpired = (error: unknown): boolean =>
       slackPlatformErrorCode(error) === STREAM_EXPIRED_ERROR;
 
+    // A turn can stop while an expired message is being repaired. Cleanup
+    // should only close streams that Slack may still have open.
+    const stopSegment = async (
+      args: Parameters<typeof segment.streamer.stop>[0]
+    ) => {
+      try {
+        const result = await segment.streamer.stop(args);
+        segment.closed = true;
+        return result;
+      } catch (error) {
+        if (isStreamExpired(error)) {
+          segment.closed = true;
+        }
+        throw error;
+      }
+    };
+
+    /**
+     * Slack shows a stream it expired as "Something went wrong". Rewriting
+     * the message with the text Slack had accepted turns it back into a
+     * normal message. Best effort: the reply continues either way.
+     */
+    const repairExpiredSegment = async (): Promise<void> => {
+      const ts = segment.streamer.ts;
+      let markdown = segment.confirmedMarkdown;
+      // Slack rejects whitespace-only markdown_text with no_text.
+      if (!(ts && markdown.trim())) {
+        return;
+      }
+      const fence = openFenceIn(markdown);
+      if (fence) {
+        const closer = `${markdown.endsWith("\n") ? "" : "\n"}${fence.marker}`;
+        // An unclosed fence renders better than an update Slack rejects as
+        // msg_too_long.
+        if (markdown.length + closer.length <= SLACK_STREAM_MAX_CHARS) {
+          markdown += closer;
+        }
+      }
+      try {
+        const payload = await this.withWriteToken({
+          channel,
+          ts,
+          markdown_text: markdown,
+        });
+        checkCodeAbort();
+        await this.getStreamRepairClient().chat.update(payload);
+      } catch (error) {
+        checkCodeAbort();
+        this.logger.warn("Slack: expired stream segment repair failed", {
+          channel,
+          messageId: ts,
+          error,
+        });
+      }
+    };
+
     /** Record that Slack accepted a call on the current segment. */
     const markSegmentStarted = (): void => {
+      segment.confirmedMarkdown = segment.text;
       segment.startedAt ??= Date.now();
       segment.flushNextAppend = false;
       fallback.nativeRendered = true;
@@ -7232,7 +7314,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         finalizedMessageIds.push(segment.streamer.ts);
       }
       segment.streamer = createStreamer();
+      segment.closed = false;
       segment.startedAt = undefined;
+      segment.confirmedMarkdown = "";
       segment.flushNextAppend = true;
       segment.text = "";
       const fence = openFenceIn(sent);
@@ -7372,7 +7456,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         }
         let result: Awaited<ReturnType<typeof segment.streamer.stop>>;
         try {
-          result = await segment.streamer.stop({
+          result = await stopSegment({
             token,
             ...(finalText.length > 0 ? { markdown_text: finalText } : {}),
             chunks: closingTaskChunks as ChatStopStreamArguments["chunks"],
@@ -7390,7 +7474,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           // Slack rejected the call, so the streamer still holds finalText
           // in its buffer; the retry sends it without the task chunks.
           checkCodeAbort();
-          result = await segment.streamer.stop({
+          result = await stopSegment({
             token,
             ...sessionArgs,
           } as ChatStopStreamArguments);
@@ -7412,6 +7496,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         if (segment.streamer.ts) {
           fallback.nativeRendered = true;
         }
+        checkCodeAbort();
         // Retry once per confirmed offset. Otherwise a stream that expires
         // on every stop would keep rotating the same delta indefinitely.
         if (
@@ -7430,6 +7515,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         );
         tail = lastAppended.slice(lastFlushed.length) + delta;
         sent = lastFlushed;
+        await repairExpiredSegment();
       }
       lastAppended = sent;
       await startNextSegment(sent);
@@ -7684,9 +7770,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         markSegmentStarted();
         lastFlushed = lastAppended;
         checkCodeAbort();
-        return segment.streamer.stop(stopArgs);
+        return stopSegment(stopArgs);
       }
-      return segment.streamer.stop(
+      return stopSegment(
         text ? { ...stopArgs, markdown_text: text } : stopArgs
       );
     };
@@ -7734,6 +7820,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       }
       // Slack expired the last segment during a trailing idle gap and has
       // already finalized that message.
+      await repairExpiredSegment();
+      checkCodeAbort();
       const unconfirmed = lastAppended.slice(lastFlushed.length);
       if (unconfirmed.length === 0) {
         // Every delta was delivered, so the reply is complete; only the

@@ -1,4 +1,4 @@
-import { mockLogger } from "@chat-adapter/tests";
+import { createMockLogger } from "@chat-adapter/tests";
 import { describe, expect, it, vi } from "vitest";
 import { SlackAdapter } from "./index";
 
@@ -10,10 +10,15 @@ class TestAdapter extends SlackAdapter {
 }
 
 function setup(replyThread?: string) {
+  const botToken = vi.fn(async () => "xoxb-test-token");
+  const logger = createMockLogger();
   const adapter = new TestAdapter({
-    botToken: "xoxb-test-token",
+    botToken,
     signingSecret: "test-signing-secret",
-    logger: mockLogger,
+    logger,
+  });
+  Object.defineProperty(adapter, "streamRepairClient", {
+    value: { chat: adapter.slackChat },
   });
   const controller = new AbortController();
   const userStop = stopReason();
@@ -43,6 +48,8 @@ function setup(replyThread?: string) {
   return {
     adapter,
     append,
+    botToken,
+    logger,
     controller,
     start,
     stop,
@@ -181,13 +188,88 @@ describe("Slack Code streaming", () => {
 
   it("does not resend a short reply that Slack finalized before the stop call", async () => {
     const { adapter, start, stop, post } = setup();
+    const update = vi
+      .spyOn(adapter.slackChat, "update")
+      .mockResolvedValue({ ok: true });
     stop.mockRejectedValueOnce(expiredStreamError());
     const result = await adapter.stream(session, text(), recipient);
     expect(result?.id).toBe("123.456");
     expect(result?.messageIds).toEqual(["123.456"]);
+    expect(update).toHaveBeenCalledExactlyOnceWith({
+      channel: "C123",
+      ts: "123.456",
+      token: "xoxb-test-token",
+      markdown_text: "hello",
+    });
     expect(start).toHaveBeenCalledOnce();
     expect(stop).toHaveBeenCalledOnce();
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "channel",
+    "signal",
+  ])("skips token resolution and cleanup when %s stops an expiring rotation", async (source) => {
+    const { adapter, botToken, controller, logger, stop } = setup();
+    const external = new AbortController();
+    const reason = stopReason({ type: "turn" });
+    const update = vi
+      .spyOn(adapter.slackChat, "update")
+      .mockResolvedValue({ ok: true });
+    stop.mockImplementationOnce(async () => {
+      const target = source === "channel" ? controller : external;
+      target.abort(reason);
+      throw expiredStreamError();
+    });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    async function* longReply() {
+      yield `${"x".repeat(300)}\n`;
+      clock.mockReturnValue(now + 600_001);
+      yield "next paragraph\n\n";
+    }
+    try {
+      await expect(
+        adapter.stream(session, longReply(), {
+          ...recipient,
+          signal: external.signal,
+        })
+      ).rejects.toBe(reason);
+      expect(botToken).toHaveBeenCalledOnce();
+      expect(stop).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ session_status: "processing" })
+      );
+      expect(update).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([
+    true,
+    false,
+  ])("does not stop an expired segment again on turn abort during repair (success: %s)", async (success) => {
+    const { adapter, stop, endTyping, logger } = setup();
+    const controller = new AbortController();
+    const reason = stopReason({ type: "turn" });
+    stop.mockRejectedValueOnce(expiredStreamError());
+    vi.spyOn(adapter.slackChat, "update").mockImplementationOnce(async () => {
+      controller.abort(reason);
+      if (!success) {
+        throw new Error("repair failed");
+      }
+      return { ok: true };
+    });
+    await expect(
+      adapter.stream(session, text(), {
+        ...recipient,
+        signal: controller.signal,
+      })
+    ).rejects.toBe(reason);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(endTyping).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   async function interrupt(reason: DOMException) {

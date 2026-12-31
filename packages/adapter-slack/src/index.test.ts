@@ -15198,7 +15198,11 @@ describe("native stream rotation", () => {
       .fn()
       .mockImplementation(() => segments[chatStream.mock.calls.length - 1]);
     mockClientMethod(adapter, "chatStream", chatStream);
-    return { adapter, segments, chatStream };
+    const update = vi.fn().mockResolvedValue({ ok: true });
+    Object.defineProperty(adapter, "streamRepairClient", {
+      value: { chat: { update } },
+    });
+    return { adapter, segments, chatStream, update };
   }
 
   /** Runs `run` with a controllable Date.now(); `tick(ms)` sets the clock. */
@@ -15409,7 +15413,7 @@ describe("native stream rotation", () => {
 
   it("continues in a new message when Slack expired the segment before rotation", async () => {
     await withClock(async (tick) => {
-      const { adapter, segments } = setup();
+      const { adapter, segments, update } = setup();
       segments[0].append
         .mockResolvedValueOnce({ ok: true })
         .mockResolvedValueOnce(null);
@@ -15424,6 +15428,14 @@ describe("native stream rotation", () => {
 
       const result = await adapter.stream(THREAD, stream());
 
+      // The expired message is rewritten with what Slack already had, so it
+      // does not stay on Slack's "Something went wrong" error.
+      expect(update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.0",
+        token: TOKEN,
+        markdown_text: "first\n",
+      });
       // Everything after the last confirmed flush is resent.
       expect(segments[1].append).toHaveBeenNthCalledWith(1, {
         markdown_text: "second\nthird\n\nfourth\n",
@@ -15442,7 +15454,7 @@ describe("native stream rotation", () => {
   });
 
   it("delivers unconfirmed text in a new message when the last segment expired before stop", async () => {
-    const { adapter, segments } = setup();
+    const { adapter, segments, update } = setup();
     segments[0].append
       .mockResolvedValueOnce({ ok: true })
       .mockResolvedValueOnce(null);
@@ -15454,6 +15466,12 @@ describe("native stream rotation", () => {
 
     const result = await adapter.stream(THREAD, stream());
 
+    expect(update).toHaveBeenCalledExactlyOnceWith({
+      channel: "D123",
+      ts: "1234567890.0",
+      token: TOKEN,
+      markdown_text: "first\n",
+    });
     expect(segments[1].append).not.toHaveBeenCalled();
     expect(segments[1].stop).toHaveBeenCalledWith({
       token: TOKEN,
@@ -15466,7 +15484,7 @@ describe("native stream rotation", () => {
   });
 
   it("returns the finalized message when the last segment expired with everything delivered", async () => {
-    const { adapter, segments, chatStream } = setup({
+    const { adapter, segments, chatStream, update } = setup({
       feedbackButtons: true,
     });
     segments[0].stop.mockRejectedValue(expiredStreamError());
@@ -15478,6 +15496,12 @@ describe("native stream rotation", () => {
 
     // No empty message is posted just to carry the feedback buttons.
     expect(chatStream).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledExactlyOnceWith({
+      channel: "D123",
+      ts: "1234567890.0",
+      token: TOKEN,
+      markdown_text: "first\n",
+    });
     expect(result).toMatchObject({
       id: "1234567890.0",
       messageIds: ["1234567890.0"],
@@ -15486,6 +15510,245 @@ describe("native stream rotation", () => {
       expect.stringContaining("stream-end blocks skipped"),
       expect.objectContaining({ skippedBlocks: 1 })
     );
+  });
+
+  it("still continues when repairing the expired message fails", async () => {
+    const { adapter, segments, update } = setup();
+    const failure = new Error("update failed");
+    update.mockRejectedValue(failure);
+    segments[0].append
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce(null);
+    segments[0].stop.mockRejectedValue(expiredStreamError());
+    async function* stream() {
+      yield "first\n";
+      yield "second\n";
+    }
+
+    const result = await adapter.stream(THREAD, stream());
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(segments[1].stop).toHaveBeenCalledWith({
+      token: TOKEN,
+      markdown_text: "second\n",
+    });
+    expect(result).toMatchObject({
+      id: "1234567890.1",
+      messageIds: ["1234567890.0", "1234567890.1"],
+    });
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("expired stream segment repair failed"),
+      expect.objectContaining({ error: failure })
+    );
+  });
+
+  it("closes an unfinished code fence when repairing an expired segment", async () => {
+    const { adapter, segments, update } = setup();
+    segments[0].append
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce(null);
+    segments[0].stop.mockRejectedValue(expiredStreamError());
+    async function* stream() {
+      yield "```ts\nconst ok = true;\n";
+      yield "const pending = true;\n";
+    }
+
+    await adapter.stream(THREAD, stream());
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ts: "1234567890.0",
+        markdown_text: "```ts\nconst ok = true;\n```",
+      })
+    );
+    expect(segments[1].stop).toHaveBeenCalledWith({
+      token: TOKEN,
+      markdown_text: "```ts\nconst pending = true;\n",
+    });
+  });
+
+  it("repairs an expired segment that still has an open task card", async () => {
+    await withClock(async (tick) => {
+      const { adapter, segments, update } = setup();
+      const task = {
+        type: "task_update" as const,
+        id: "t1",
+        title: "One",
+        status: "in_progress" as const,
+      };
+      // The text is buffered until the task chunk flushes it.
+      segments[0].append.mockResolvedValueOnce(null);
+      segments[0].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield "first\n";
+        yield task;
+        tick(MAX_AGE + 1);
+        yield "second\n\nthird\n";
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      // The repair keeps only the text; the open task card is replayed into
+      // the next segment as on any rotation.
+      expect(update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.0",
+        token: TOKEN,
+        markdown_text: "first\n",
+      });
+      expect(segments[1].append).toHaveBeenNthCalledWith(1, {
+        chunks: [task],
+        token: TOKEN,
+      });
+      expect(result).toMatchObject({
+        id: "1234567890.1",
+        messageIds: ["1234567890.0", "1234567890.1"],
+      });
+    });
+  });
+
+  it("repairs a later segment with only its own text and its reopened fence", async () => {
+    await withClock(async (tick) => {
+      const { adapter, segments, update } = setup();
+      segments[1].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield "```ts\nconst first = true;\n";
+        tick(MAX_AGE + 1);
+        yield "const second = true;\n\nconst third = true;\n";
+      }
+
+      await adapter.stream(THREAD, stream());
+
+      expect(update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.1",
+        token: TOKEN,
+        markdown_text: "```ts\nconst third = true;\n```",
+      });
+    });
+  });
+
+  it("does not repair an expired segment Slack accepted no text for", async () => {
+    await withClock(async (tick) => {
+      const { adapter, segments, update } = setup();
+      segments[1].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield "first\n";
+        yield {
+          type: "task_update" as const,
+          id: "t1",
+          title: "One",
+          status: "in_progress" as const,
+        };
+        tick(MAX_AGE + 1);
+        yield "second\n\n";
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      // The second segment holds only the replayed task card.
+      expect(update).not.toHaveBeenCalled();
+      expect(result?.id).toBe("1234567890.1");
+    });
+  });
+
+  /**
+   * Stream `parts` where Slack accepts only the first append and has expired
+   * the stream by the time it is stopped.
+   */
+  async function streamExpiringAfterFirstAppend(
+    parts: string[],
+    segments: ReturnType<typeof setup>["segments"],
+    adapter: ReturnType<typeof setup>["adapter"]
+  ) {
+    segments[0].append
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValue(null);
+    segments[0].stop.mockRejectedValue(expiredStreamError());
+    async function* stream() {
+      yield* parts;
+    }
+    return await adapter.stream(THREAD, stream());
+  }
+
+  it("does not repair an expired segment Slack accepted only whitespace for", async () => {
+    const { adapter, segments, update } = setup();
+
+    const result = await streamExpiringAfterFirstAppend(
+      ["   \n", "second\n"],
+      segments,
+      adapter
+    );
+
+    expect(update).not.toHaveBeenCalled();
+    expect(result?.id).toBe("1234567890.1");
+  });
+
+  it("leaves an open fence unclosed when the closer would pass Slack's limit", async () => {
+    const { adapter, segments, update } = setup();
+    const marker = "`".repeat(150);
+    const confirmed = `${marker}\n${"c".repeat(11_740)}\n`;
+
+    await streamExpiringAfterFirstAppend(
+      [confirmed, "more\n"],
+      segments,
+      adapter
+    );
+
+    expect(confirmed.length + marker.length).toBeGreaterThan(12_000);
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ markdown_text: confirmed })
+    );
+  });
+
+  it("closes an open fence on a new line when the confirmed text ends mid-line", async () => {
+    const { adapter, segments, update } = setup();
+
+    await streamExpiringAfterFirstAppend(
+      ["```ts\nconst a", " = 1;\n"],
+      segments,
+      adapter
+    );
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ markdown_text: "```ts\nconst a\n```" })
+    );
+  });
+
+  it("repairs a later segment with the table header it repeated", async () => {
+    await withClock(async (tick) => {
+      const { adapter, segments, update } = setup();
+      segments[1].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield "| a | b |\n|---|---|\n| 1 | 2 |\n";
+        tick(PAST_GRACE);
+        yield "| 3 | 4 |\n";
+        yield "| 5 | 6 |\n";
+      }
+
+      await adapter.stream(THREAD, stream());
+
+      expect(update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.1",
+        token: TOKEN,
+        markdown_text: "| a | b |\n|---|---|\n| 5 | 6 |\n",
+      });
+    });
+  });
+
+  it("does not repair an expired segment without a message ts", async () => {
+    const { adapter, segments, update } = setup();
+    (segments[0] as { ts?: string }).ts = undefined;
+
+    const result = await streamExpiringAfterFirstAppend(
+      ["first\n", "second\n"],
+      segments,
+      adapter
+    );
+
+    expect(update).not.toHaveBeenCalled();
+    expect(result?.id).toBe("1234567890.1");
   });
 
   it("still propagates non-expiry failures during rotation", async () => {
@@ -16227,6 +16490,28 @@ describe("native stream rotation", () => {
         "message_not_in_streaming_state"
       );
       expect(chatStream).toHaveBeenCalledTimes(2);
+    });
+
+    it("repairs a segment that expired before a rotation for length", async () => {
+      const { adapter, segments, update } = setup();
+      segments[0].stop.mockRejectedValue(expiredStreamError());
+      const first = `${"a".repeat(7000)}\n\n`;
+      const second = `${"b".repeat(7000)}\n\n`;
+      async function* stream() {
+        yield first;
+        yield second;
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      expect(update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.0",
+        token: TOKEN,
+        markdown_text: first,
+      });
+      expect(segmentTexts([segments[1]], 1)).toEqual([second]);
+      expect(result?.messageIds).toEqual(["1234567890.0", "1234567890.1"]);
     });
 
     it("stops retrying when consecutive expiries confirm no new text", async () => {
