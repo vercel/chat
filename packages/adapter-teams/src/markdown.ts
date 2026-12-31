@@ -28,9 +28,12 @@ import {
   isStrongNode,
   isTableNode,
   isTextNode,
+  type Link,
   type MdastTable,
   parseMarkdown,
   type Root,
+  type Text,
+  toPlainText,
 } from "chat";
 
 const MENTION_PATTERN = /<at>([^<]+)<\/at>/gi;
@@ -47,6 +50,13 @@ const PLAIN_TEXT_ENTITY_PATTERN = /&(?:lt|gt|amp|quot|#39|nbsp);/g;
 const BLOCK_TAG_PATTERN =
   /^<(?:br\b|\/(?:p|div|li|tr|h[1-6]|blockquote|pre|table|ul|ol)\b)/i;
 const EXTRA_NEWLINES_PATTERN = /\n{3,}/g;
+const SAFE_FALLBACK_LINK_PATTERN = /^(?:https?:\/\/|mailto:|tel:)\S+$/i;
+// Match only at the current tag. A quoted `>` belongs to the attribute,
+// but the next `<` always ends the search, even when a quote is missing.
+const ANCHOR_TAG_PATTERN = /<a(?=\s)(?:[^<>"']|"[^"<]*"|'[^'<]*')*>/iy;
+const ANCHOR_END_PATTERN = /^<\/a>$/i;
+// Skip quoted attribute values so a title containing `href="..."` isn't a link.
+const ANCHOR_ATTRIBUTE_PATTERN = /\shref="([^"]*)"|"[^"]*"|'[^']*'/gi;
 const HREF_PREFIX_LENGTH = 'href="'.length;
 const LINK_END_LENGTH = "</a>".length;
 
@@ -118,24 +128,31 @@ function closedHrefs(html: string): ClosedHref[] {
   return hrefs;
 }
 
+interface HtmlLinkMatch {
+  end: number;
+  start: number;
+  text: string;
+  url: string;
+}
+
 /**
- * Convert `<a … href="url" …>text</a>` to `[text](url)` in linear time. For
- * each `<a`, the link uses the last `href="` before the first `>` that
- * completes one. The URL may contain `>`, and the attribute list may contain
- * `<` or other `href=` attributes.
+ * Find `<a … href="url" …>text</a>` matches in linear time. For each `<a`,
+ * the link uses the last `href="` before the first `>` that completes one.
+ * The URL may contain `>`, and the attribute list may contain `<` or other
+ * `href=` attributes.
  */
-function replaceLinks(html: string): string {
+function findHtmlLinks(html: string): HtmlLinkMatch[] {
   const hrefs = closedHrefs(html);
   if (hrefs.length === 0) {
-    return html;
+    return [];
   }
   const nextTagEnd = forwardFinder(html, ">");
-  let result = "";
-  let copied = 0;
+  const matches: HtmlLinkMatch[] = [];
+  let lastEnd = 0;
   let candidates = 0;
   for (const match of html.matchAll(LINK_START_PATTERN)) {
     const start = match.index;
-    if (start < copied) {
+    if (start < lastEnd) {
       continue;
     }
     const tagEnd = nextTagEnd(start + 2);
@@ -152,21 +169,38 @@ function replaceLinks(html: string): string {
     if (!href || href.start < start + 3) {
       continue;
     }
-    const text = html.slice(href.tagEnd + 1, href.textEnd);
     const url = html.slice(href.start + HREF_PREFIX_LENGTH, href.quote);
-    result += `${html.slice(copied, start)}[${text}](${url})`;
-    copied = href.textEnd + LINK_END_LENGTH;
+    const end = href.textEnd + LINK_END_LENGTH;
+    matches.push({
+      start,
+      end,
+      text: html.slice(href.tagEnd + 1, href.textEnd),
+      url,
+    });
+    lastEnd = end;
+  }
+  return matches;
+}
+
+/**
+ * Convert `<a … href="url" …>text</a>` to `[text](url)` in linear time.
+ */
+function replaceLinks(html: string): string {
+  const links = findHtmlLinks(html);
+  if (links.length === 0) {
+    return html;
+  }
+  let result = "";
+  let copied = 0;
+  for (const link of links) {
+    result += `${html.slice(copied, link.start)}[${link.text}](${link.url})`;
+    copied = link.end;
   }
   return result + html.slice(copied);
 }
 
-/**
- * Replace each `<…>` tag with what `replace` returns for it, in linear time.
- * A tag runs from a `<` to the next `>` with at least one character between,
- * as `/<[^>]+>/g` matches. One pass leaves no tags behind, so the result
- * matches stripping until nothing changes.
- */
-function replaceTags(html: string, replace: (tag: string) => string): string {
+/** Strip tags in one forward pass, optionally retaining anchors and breaks. */
+function replaceTags(html: string, mode: "strip" | "fallback"): string {
   let result = "";
   let copied = 0;
   let start = html.indexOf("<");
@@ -175,27 +209,33 @@ function replaceTags(html: string, replace: (tag: string) => string): string {
       start = html.indexOf("<", start + 2);
       continue;
     }
+    if (mode === "fallback") {
+      ANCHOR_TAG_PATTERN.lastIndex = start;
+      const anchor = ANCHOR_TAG_PATTERN.exec(html);
+      if (anchor) {
+        result += html.slice(copied, start) + fallbackAnchor(anchor[0]);
+        copied = ANCHOR_TAG_PATTERN.lastIndex;
+        start = html.indexOf("<", copied);
+        continue;
+      }
+    }
     const end = html.indexOf(">", start + 2);
     if (end === -1) {
       break;
     }
-    result += html.slice(copied, start) + replace(html.slice(start, end + 1));
+    result += html.slice(copied, start);
+    if (mode === "fallback") {
+      const tag = html.slice(start, end + 1);
+      if (ANCHOR_END_PATTERN.test(tag)) {
+        result += tag;
+      } else if (BLOCK_TAG_PATTERN.test(tag)) {
+        result += "\n";
+      }
+    }
     copied = end + 1;
     start = html.indexOf("<", copied);
   }
   return result + html.slice(copied);
-}
-
-function trimNewlines(value: string): string {
-  let start = 0;
-  let end = value.length;
-  while (start < end && value[start] === "\n") {
-    start++;
-  }
-  while (end > start && value[end - 1] === "\n") {
-    end--;
-  }
-  return value.slice(start, end);
 }
 
 /**
@@ -209,26 +249,110 @@ function teamsHtmlToMarkdown(teamsText: string): string {
   markdown = replaceLinks(markdown);
   markdown = markdown.replace(CODE_PATTERN, "`$1`");
   markdown = markdown.replace(PRE_PATTERN, "```\n$1\n```");
-  markdown = replaceTags(markdown, () => "");
+  markdown = replaceTags(markdown, "strip");
   // Decode in a single pass so `&amp;lt;` becomes `&lt;`, not `<`.
   return markdown.replace(ENTITY_PATTERN, (match) => ENTITIES[match] ?? match);
 }
 
-/**
- * Convert Teams HTML to plain text without parsing it as markdown: mentions
- * become `@Name`, line breaks and block ends become newlines, other tags are
- * dropped, and entities are decoded. Runs in linear time.
- */
-function teamsHtmlToPlainText(teamsText: string): string {
-  const withMentions = teamsText.replace(MENTION_PATTERN, "@$1");
-  const stripped = replaceTags(withMentions, (tag) =>
-    BLOCK_TAG_PATTERN.test(tag) ? "\n" : ""
-  );
-  const decoded = stripped.replace(
+/** Pass only the explicit destination to the shared link scan. */
+function fallbackAnchor(tag: string): string {
+  for (const match of tag.matchAll(ANCHOR_ATTRIBUTE_PATTERN)) {
+    if (match[1] !== undefined) {
+      return `<a href="${match[1]}">`;
+    }
+  }
+  return "";
+}
+
+function decodePlainText(value: string): string {
+  return value.replace(
     PLAIN_TEXT_ENTITY_PATTERN,
     (match) => ENTITIES[match] ?? match
   );
-  return trimNewlines(decoded.replace(EXTRA_NEWLINES_PATTERN, "\n\n"));
+}
+
+/**
+ * Defer boundary newlines until the next visible segment so they stay
+ * outside link labels. Only normalize new input, never accumulated text.
+ */
+function teamsHtmlFallback(teamsText: string): {
+  formatted: Root;
+  text: string;
+} {
+  const html = replaceTags(
+    teamsText.replace(MENTION_PATTERN, "@$1"),
+    "fallback"
+  );
+  const children: (Text | Link)[] = [];
+  const plain: string[] = [];
+  let pendingNewlines = 0;
+
+  function flushText(): void {
+    if (plain.length > 0) {
+      children.push({ type: "text", value: plain.join("") });
+      plain.length = 0;
+    }
+  }
+
+  function append(segment: string, url?: string): void {
+    const value = decodePlainText(replaceTags(segment, "strip")).replace(
+      EXTRA_NEWLINES_PATTERN,
+      "\n\n"
+    );
+    let start = 0;
+    while (value[start] === "\n") {
+      start++;
+    }
+    pendingNewlines = Math.min(2, pendingNewlines + start);
+    if (start === value.length) {
+      return;
+    }
+    if (pendingNewlines && (children.length || plain.length)) {
+      plain.push("\n".repeat(pendingNewlines));
+    }
+    let end = value.length;
+    while (value[end - 1] === "\n") {
+      end--;
+    }
+    pendingNewlines = value.length - end;
+    const content = value.slice(start, end);
+    if (url) {
+      flushText();
+      children.push({
+        type: "link",
+        url,
+        children: [{ type: "text", value: content }],
+      });
+    } else {
+      plain.push(content);
+    }
+  }
+
+  let copied = 0;
+  for (const link of findHtmlLinks(html)) {
+    if (link.start > copied) {
+      append(html.slice(copied, link.start));
+    }
+    const url = decodePlainText(link.url).trim();
+    append(
+      link.text,
+      SAFE_FALLBACK_LINK_PATTERN.test(url) && URL.canParse(url)
+        ? url
+        : undefined
+    );
+    copied = link.end;
+  }
+  append(html.slice(copied));
+
+  flushText();
+  if (children.length === 0) {
+    children.push({ type: "text", value: "" });
+  }
+  const formatted: Root = {
+    type: "root",
+    children: [{ type: "paragraph", children }],
+  };
+  return { text: toPlainText(formatted), formatted };
 }
 
 export class TeamsFormatConverter extends BaseFormatConverter {
@@ -284,7 +408,26 @@ export class TeamsFormatConverter extends BaseFormatConverter {
   }
 
   protected override incomingFallbackText(teamsText: string): string {
-    return teamsHtmlToPlainText(teamsText);
+    return teamsHtmlFallback(teamsText).text;
+  }
+
+  /**
+   * Keep link nodes only while `incomingFallbackText` is not overridden. A
+   * subclass that overrides it gets its text in a single text node, so the
+   * tree never carries content, such as a link destination, that the override
+   * removed.
+   */
+  protected override unparsedIncoming(teamsText: string): {
+    formatted: Root;
+    text: string;
+  } {
+    if (
+      this.incomingFallbackText ===
+      TeamsFormatConverter.prototype.incomingFallbackText
+    ) {
+      return teamsHtmlFallback(teamsText);
+    }
+    return super.unparsedIncoming(teamsText);
   }
 
   private nodeToTeams(node: Content): string {
