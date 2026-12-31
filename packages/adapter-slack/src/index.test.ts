@@ -8194,6 +8194,32 @@ describe("app_context_changed", () => {
 });
 
 describe("setSuggestedPrompts thread_ts optional", () => {
+  it("sends at most four prompts", async () => {
+    const logger = createMockLogger();
+    const adapter = createSlackAdapter({
+      botToken: "xoxb-test-token",
+      signingSecret: "test-signing-secret",
+      logger,
+    });
+    const setPrompts = vi.fn().mockResolvedValue({ ok: true });
+    mockClientMethod(
+      adapter,
+      "assistant.threads.setSuggestedPrompts",
+      setPrompts
+    );
+    const prompts = Array.from({ length: 5 }, (_, i) => ({
+      title: `Prompt ${i}`,
+      message: `Message ${i}`,
+    }));
+
+    await adapter.setSuggestedPrompts("C1", "111.222", prompts);
+
+    expect(setPrompts).toHaveBeenCalledWith(
+      expect.objectContaining({ prompts: prompts.slice(0, 4) })
+    );
+    expect(logger.warn).toHaveBeenCalledOnce();
+  });
+
   const secret = "test-signing-secret";
 
   it("omits thread_ts when not provided", async () => {
