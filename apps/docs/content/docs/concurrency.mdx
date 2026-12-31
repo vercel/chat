@@ -125,6 +125,10 @@ const bot = new Chat({
 });
 ```
 
+## When a handler fails
+
+With `queue`, `burst`, and `debounce`, the SDK continues processing pending messages even if a handler throws. It doesn't retry the failed message. Once the SDK finishes draining the queue or another worker takes over, the processing task rejects with the first handler error.
+
 ## Configuration
 
 To tune queue size, eviction, and timing, pass a `ConcurrencyConfig` object instead of a strategy string:

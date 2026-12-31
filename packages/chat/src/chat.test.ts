@@ -6343,7 +6343,7 @@ describe("Chat", () => {
       return { open, opened };
     }
 
-    async function setupGatedChat(strategy: (typeof strategies)[number]) {
+    async function setupQueue(strategy: (typeof strategies)[number]) {
       const state = createMockState();
       const adapter = createMockAdapter("slack");
       const chat = new Chat({
@@ -6353,14 +6353,22 @@ describe("Chat", () => {
         logger: mockLogger,
         concurrency: { strategy, debounceMs: 1 },
       });
-      await chat.webhooks.slack(
-        new Request("http://test.com", { method: "POST" })
-      );
+      await chat.initialize();
+      const send = (id: string) =>
+        chat.handleIncomingMessage(
+          adapter,
+          threadId,
+          createTestMessage(id, `Hey @slack-bot ${id}`)
+        );
+      return { adapter, chat, send, state };
+    }
 
-      const acquireLock = state.acquireLock.getMockImplementation();
-      const dequeue = state.dequeue.getMockImplementation();
-      const enqueue = state.enqueue.getMockImplementation();
-      const releaseLock = state.releaseLock.getMockImplementation();
+    async function setupGatedChat(strategy: (typeof strategies)[number]) {
+      const { adapter, chat, state } = await setupQueue(strategy);
+      const acquireLock = vi.mocked(state.acquireLock).getMockImplementation();
+      const dequeue = vi.mocked(state.dequeue).getMockImplementation();
+      const enqueue = vi.mocked(state.enqueue).getMockImplementation();
+      const releaseLock = vi.mocked(state.releaseLock).getMockImplementation();
       if (!(acquireLock && dequeue && enqueue && releaseLock)) {
         throw new Error("Expected state methods to have mock implementations");
       }
@@ -6413,6 +6421,103 @@ describe("Chat", () => {
         state,
       };
     }
+
+    it.each(
+      strategies
+    )("keeps draining %s after consecutive failures and rejects with the first error", async (strategy) => {
+      const { chat, send, state } = await setupQueue(strategy);
+      const firstError = new Error("first failed");
+      const secondError = new Error("second failed");
+      const handled: string[] = [];
+      chat.onNewMention(async (_thread, message) => {
+        handled.push(message.id);
+        if (message.id === "first") {
+          await send("second");
+          throw firstError;
+        }
+        if (message.id === "second") {
+          await send("third");
+          throw secondError;
+        }
+      });
+
+      await expect(send("first")).rejects.toBe(firstError);
+      expect(handled).toEqual(["first", "second", "third"]);
+      expect(await state.queueDepth(threadId)).toBe(0);
+      expect(await state.acquireLock(threadId, 30_000)).not.toBeNull();
+    });
+
+    it("checks again after a failing re-drain without replaying the first turn", async () => {
+      const { chat, send, state } = await setupQueue("queue");
+      const release = vi.mocked(state.releaseLock).getMockImplementation();
+      if (!release) {
+        throw new Error("Expected a lock implementation");
+      }
+      const pending = ["second", "third"];
+      vi.mocked(state.releaseLock).mockImplementation(async (lock) => {
+        const next = pending.shift();
+        if (next) {
+          await send(next);
+        }
+        await release(lock);
+      });
+      const failure = new Error("second failed");
+      const handled: string[] = [];
+      chat.onNewMention(async (_, message) => {
+        handled.push(message.id);
+        if (message.id === "second") {
+          throw failure;
+        }
+      });
+      await expect(send("first")).rejects.toBe(failure);
+      expect(handled).toEqual(["first", "second", "third"]);
+      expect(await state.queueDepth(threadId)).toBe(0);
+    });
+
+    it("does not retry a failed dequeue in a loop", async () => {
+      const { send, state } = await setupQueue("queue");
+      const error = new Error("state unavailable");
+      vi.mocked(state.dequeue).mockRejectedValueOnce(error);
+      await expect(send("first")).rejects.toBe(error);
+      expect(state.dequeue).toHaveBeenCalledTimes(1);
+      expect(await state.acquireLock(threadId, 30_000)).not.toBeNull();
+    });
+
+    it("preserves the handler error if the post-release check fails", async () => {
+      const { chat, send, state } = await setupQueue("queue");
+      const failure = new Error("handler failed");
+      chat.onNewMention(async () => {
+        throw failure;
+      });
+      vi.mocked(state.queueDepth).mockRejectedValueOnce(
+        new Error("read failed")
+      );
+      await expect(send("first")).rejects.toBe(failure);
+      expect(state.queueDepth).toHaveBeenCalledOnce();
+      expect(await state.acquireLock(threadId, 30_000)).not.toBeNull();
+    });
+
+    it("leaves pending work to the next holder after losing ownership", async () => {
+      const { chat, send, state } = await setupQueue("queue");
+      const handled: string[] = [];
+      chat.onNewMention(async (_, message) => {
+        handled.push(message.id);
+        if (message.id === "first") {
+          await send("second");
+        }
+      });
+      vi.mocked(state.acquireLock)
+        .mockResolvedValueOnce({
+          threadId,
+          token: "expired",
+          expiresAt: Date.now() - 1,
+        })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null);
+      await send("first");
+      expect(handled).toEqual(["first"]);
+      expect((await state.dequeue(threadId))?.message.id).toBe("second");
+    });
 
     it.each(
       strategies
