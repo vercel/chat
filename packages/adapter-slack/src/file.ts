@@ -1,3 +1,5 @@
+import type { SlackEvent } from "./event";
+
 const origins = new Set([
   "https://files.slack.com",
   "https://files.slack-gov.com",
@@ -15,4 +17,19 @@ export function isSlackAuthUrl(url: string, apiUrl?: string): boolean {
   } catch {
     return false;
   }
+}
+
+// Slack sets url_private on remote files too, so the URL alone is insufficient.
+export function isSlackHostedFile(
+  file: NonNullable<SlackEvent["files"]>[number]
+): boolean {
+  return (
+    file.is_external !== true &&
+    file.mode !== "external" &&
+    file.filetype !== "remote" &&
+    (file.is_external === false ||
+      file.mode === "hosted" ||
+      file.mode === "snippet" ||
+      file.mode === "post")
+  );
 }

@@ -281,6 +281,31 @@ describe("outbound transports", () => {
     expect(botToken).toHaveBeenCalledTimes(hosted ? 2 : 0);
   });
 
+  it("matches older queued attachments by both position and URL", async () => {
+    const fileTransport = vi
+      .fn<AttachmentTransport>()
+      .mockImplementation(async () => incomingMessage());
+    const adapter = createSlackAdapter({ ...auth, fileTransport });
+    const url = "https://files.slack.com/file.pdf";
+    const raw = {
+      files: [
+        { mode: "hosted", url_private: url },
+        { mode: "external", url_private: url },
+        { mode: "hosted", url_private: "https://files.slack.com/other.pdf" },
+      ],
+    };
+    for (const index of [0, 1, 2]) {
+      const attachment = adapter.rehydrateAttachment(
+        { type: "file", fetchMetadata: { url } },
+        { raw, index }
+      );
+      await attachment.fetchData?.();
+    }
+    expect(
+      fileTransport.mock.calls.map((call) => call[2]?.authorization)
+    ).toEqual([`Bearer ${auth.botToken}`, undefined, undefined]);
+  });
+
   it("downloads older attachments without assuming Slack hosts them", async () => {
     const fileTransport = vi
       .fn<AttachmentTransport>()

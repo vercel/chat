@@ -568,7 +568,10 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
    * Called during message rehydration for queue/debounce strategies.
    * Uses fetchMetadata and adapter auth context to rebuild the download closure.
    */
-  rehydrateAttachment?(attachment: Attachment): Attachment;
+  rehydrateAttachment?(
+    attachment: Attachment,
+    context?: { raw: TRawMessage; index: number }
+  ): Attachment;
 
   /** Remove a reaction from a message */
   removeReaction(

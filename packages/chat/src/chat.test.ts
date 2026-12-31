@@ -5243,7 +5243,12 @@ describe("Chat", () => {
         expect.objectContaining({
           type: "file",
           fetchMetadata: { url: "https://example.com/f.pdf" },
-        })
+        }),
+        { raw: msg.raw, index: 0 }
+      );
+      expect(adapter.rehydrateAttachment).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "reply.pdf" }),
+        { raw: { reply: true }, index: 0 }
       );
 
       // The handler should receive the attachment with fetchData restored

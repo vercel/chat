@@ -100,7 +100,7 @@ import {
   tableData,
 } from "./event";
 import type { SlackFetch } from "./fetch";
-import { isSlackAuthUrl } from "./file";
+import { isSlackAuthUrl, isSlackHostedFile } from "./file";
 import { escapeSlackText, unescapeSlackText } from "./format";
 import { linkBareMentionNames, SlackFormatConverter } from "./markdown";
 import { classifySelfMention, referencesAnyUser } from "./mention";
@@ -5720,15 +5720,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     teamId?: string
   ): Attachment {
     const url = file.url_private;
-    // Slack also sets url_private on remote files, so the URL alone is insufficient.
-    const slackHosted =
-      file.is_external !== true &&
-      file.mode !== "external" &&
-      file.filetype !== "remote" &&
-      (file.is_external === false ||
-        file.mode === "hosted" ||
-        file.mode === "snippet" ||
-        file.mode === "post");
+    const slackHosted = isSlackHostedFile(file);
     // Capture per-request context (token + Enterprise Grid info) from the
     // active webhook context so fetchData can run later without being inside
     // the AsyncLocalStorage frame, and rehydrateAttachment can resolve tokens
@@ -5751,9 +5743,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     const fetchMeta: Record<string, string> = {};
     if (url) {
       fetchMeta.url = url;
-      if (slackHosted) {
-        fetchMeta.slackHosted = "true";
-      }
+      fetchMeta.slackHosted = String(slackHosted);
     }
     if (teamId) {
       fetchMeta.teamId = teamId;
@@ -5834,9 +5824,22 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     return this.configuredFileTransport;
   }
 
-  rehydrateAttachment(attachment: Attachment): Attachment {
+  rehydrateAttachment(
+    attachment: Attachment,
+    context?: { raw: unknown; index: number }
+  ): Attachment {
     const url = attachment.fetchMetadata?.url ?? attachment.url;
-    const slackHosted = attachment.fetchMetadata?.slackHosted === "true";
+    const marker = attachment.fetchMetadata?.slackHosted;
+    // Older queue entries retain the original files in attachment order.
+    const file =
+      context &&
+      (context.raw as SlackEvent | undefined)?.files?.[context.index];
+    const slackHosted =
+      marker === "true" ||
+      (marker === undefined &&
+        file &&
+        file.url_private === url &&
+        isSlackHostedFile(file));
     const teamId = attachment.fetchMetadata?.teamId;
     const enterpriseId = attachment.fetchMetadata?.enterpriseId;
     const isEnterpriseInstall =
