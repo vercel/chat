@@ -7646,21 +7646,11 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     if (
       lastFinalizedId &&
       segment.startedAt === undefined &&
-      segment.textLength === 0
+      segment.textLength === 0 &&
+      stopBlocks.length === 0
     ) {
-      // The reply ended right at a rotation, so the new segment holds
-      // nothing. Report the finalized message rather than posting an empty
-      // one just to carry the stream-end blocks.
-      if (stopBlocks.length > 0) {
-        this.logger.warn(
-          "Slack: reply ended at a stream rotation, stream-end blocks skipped",
-          {
-            channel,
-            messageId: lastFinalizedId,
-            skippedBlocks: stopBlocks.length,
-          }
-        );
-      }
+      // Skip a truly empty continuation. A blocks-only message still needs
+      // the normal final stop for caller actions and feedback buttons.
       finalizedMessageIds.pop();
       await this.endTyping(threadId, options?.sessionStatus ?? "active");
       return toStreamResult({

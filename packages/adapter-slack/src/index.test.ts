@@ -15364,6 +15364,49 @@ describe("native stream rotation", () => {
     });
   });
 
+  it.each([
+    { caller: true, feedback: false },
+    { caller: false, feedback: true },
+    { caller: true, feedback: true },
+    { caller: false, feedback: false },
+  ])("preserves final controls after age rotation (caller: $caller, feedback: $feedback)", async ({
+    caller,
+    feedback,
+  }) => {
+    await withClock(async (tick) => {
+      const { adapter, segments } = setup({ feedbackButtons: feedback });
+      const stopBlocks = caller ? [{ type: "divider" }] : [];
+      async function* stream() {
+        yield "First paragraph.\n\n";
+        tick(MAX_AGE + 1);
+        yield "Final paragraph.\n\n";
+      }
+      const result = await adapter.stream(THREAD, stream(), { stopBlocks });
+      expect(segments[0].stop).toHaveBeenCalledWith({
+        token: TOKEN,
+        markdown_text: "Final paragraph.\n\n",
+      });
+      if (!(caller || feedback)) {
+        expect(segments[1].stop).not.toHaveBeenCalled();
+        expect(result?.messageIds).toEqual([segments[0].ts]);
+        return;
+      }
+      expect(segments[1].stop).toHaveBeenCalledExactlyOnceWith({
+        token: TOKEN,
+        blocks: [
+          ...stopBlocks,
+          ...(feedback
+            ? [expect.objectContaining({ type: "context_actions" })]
+            : []),
+        ],
+      });
+      expect(result).toMatchObject({
+        id: segments[1].ts,
+        messageIds: [segments[0].ts, segments[1].ts],
+      });
+    });
+  });
+
   it("continues in a new message when Slack expired the segment before rotation", async () => {
     await withClock(async (tick) => {
       const { adapter, segments } = setup();
