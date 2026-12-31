@@ -1,0 +1,58 @@
+---
+title: Route messages to an eve agent
+navTitle: eve
+description: Use eve's Chat SDK channel to send mentions and follow-up messages to an agent and keep replies in the same thread.
+type: guide
+related:
+  - /docs/ai
+  - /docs/handling-events
+  - /docs/concurrency
+---
+
+Use [eve's Chat SDK channel](https://eve.dev/docs/channels/chat-sdk) when you want to reuse Chat SDK handlers or connect an eve agent to a platform without a built-in eve channel, such as WhatsApp. Your handlers choose which messages reach the agent. The adapter verifies webhooks and delivers messages, while eve manages sessions, streams replies, and handles tool approvals.
+
+If your bot already runs its own agent loop, you can keep using the [AI SDK or TanStack AI helpers](/docs/ai) without adding eve.
+
+## Send Slack mentions and replies to eve
+
+In an existing eve project, install Chat SDK and the Slack and Redis adapters:
+
+<PackageInstall package="chat @chat-adapter/slack @chat-adapter/state-redis" />
+
+Set `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` for your [Slack app](/adapters/official/slack#platform-setup) and `REDIS_URL` for the [Redis state adapter](/adapters/official/redis). Redis stores thread subscriptions so the bot keeps receiving follow-ups after a restart.
+
+Create `agent/channels/chat.ts`. Register handlers on the `bot` that `chatSdkChannel` returns and export `channel` as the default:
+
+```typescript title="agent/channels/chat.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createRedisState } from "@chat-adapter/state-redis";
+import { chatSdkChannel } from "eve/channels/chat-sdk";
+
+const { bot, channel, send } = chatSdkChannel({
+  userName: "my-agent",
+  adapters: { slack: createSlackAdapter() },
+  state: createRedisState(),
+  concurrency: "concurrent",
+});
+
+bot.onNewMention(async (thread, message) => {
+  await thread.subscribe();
+  await send(message.text, { thread, idempotencyKey: message.id });
+});
+
+bot.onSubscribedMessage(async (thread, message) => {
+  await send(message.text, { thread, idempotencyKey: message.id });
+});
+
+export default channel;
+```
+
+Passing `thread` to `send` keeps follow-ups in the same eve session. The message ID lets eve recognize retries, and `concurrency: "concurrent"` lets eve handle new messages that arrive while the agent is working.
+
+## Test a conversation
+
+Deploy with `eve deploy`. Set the request URL for Slack events and interactivity to `/eve/v1/slack` on your deployment. The `slack` key in `adapters` determines the path. Don't register eve's built-in Slack channel on the same path.
+
+Mention the bot in a channel it has joined, then reply in the thread without mentioning it again. The agent should answer both messages in that thread.
+
+For managed Slack credentials, follow the [Vercel Connect setup guide](https://vercel.com/docs/chat-sdk/eve). The [Slack and Linear example](https://github.com/vercel/chat/tree/main/examples/eve-with-chat-sdk) shows how to handle direct messages and send scheduled digests.
