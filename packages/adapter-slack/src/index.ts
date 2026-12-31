@@ -409,8 +409,8 @@ const VIEW_LIFECYCLE_PAYLOAD_TYPES = new Set([
 ]);
 /** Fenced code block delimiter: up to three spaces, then 3+ backticks or tildes. */
 const FENCE_LINE_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-// Only line endings, whitespace and fence markers may use the closing reserve.
-const STREAM_BOUNDARY_PATTERN = /^[\s`~]+/;
+const PARTIAL_FENCE_PATTERN = /^ {0,3}(?:`+|~+)?[ \t]*\r?$/;
+const LINE_ENDINGS_PATTERN = /^(?:\r?\n)+/;
 const TABLE_ROW_PATTERN = /^\|.*\|$/;
 const TABLE_SEPARATOR_PATTERN = /^\|[\s:]*-+[\s:]*(?:\|[\s:]*-+[\s:]*)*\|$/;
 
@@ -6996,7 +6996,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
      * every bare mention reaches the resolver whole even when it spans
      * source chunks.
      */
-    const resolveCommitted = async (committable: string): Promise<void> => {
+    const resolveCommitted = async (
+      committable: string,
+      holdPartialFence: boolean
+    ): Promise<void> => {
       while (resolvedSourceDone < committable.length) {
         const lineStart =
           committable.lastIndexOf("\n", resolvedSourceDone - 1) + 1;
@@ -7007,6 +7010,17 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           lineStart,
           newlineAt === -1 ? lineEnd : newlineAt
         );
+        // Inside a fence the renderer exposes incomplete lines. Wait until we
+        // can distinguish a closer from indentation or a literal backtick.
+        if (
+          holdPartialFence &&
+          fences.open &&
+          newlineAt === -1 &&
+          lineStart === resolvedSourceDone &&
+          PARTIAL_FENCE_PATTERN.test(line)
+        ) {
+          break;
+        }
         if (fences.open || FENCE_LINE_PATTERN.test(line)) {
           // Fence delimiters and fenced content are literal.
           resolvedCommitted += piece;
@@ -7395,20 +7409,27 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         cut = code >= 0xd800 && code <= 0xdbff ? room - 1 : room;
       }
 
-      // Spend the closing reserve on a line ending or fence, even when it
-      // arrives in fragments. If that consumes the delta, leave the stream
-      // open for the normal final stop so it can carry the caller's blocks.
+      // Only spend the reserve on line endings or an actual closing fence.
+      // Keep the stream open for the final stop if the whole delta fits.
       const limit = room + (SLACK_STREAM_MAX_CHARS - STREAM_SEGMENT_MAX_CHARS);
-      const boundary = STREAM_BOUNDARY_PATTERN.exec(
-        text.slice(cut, limit)
-      )?.[0];
-      if (!boundary) {
+      const rest = text.slice(cut, limit);
+      const breaks = LINE_ENDINGS_PATTERN.exec(rest)?.[0] ?? "";
+      if (!(breaks || FENCE_LINE_PATTERN.test(rest.trimEnd()))) {
         return cut;
       }
-      if (cut + boundary.length === text.length) {
+      const sent = lastAppended + text.slice(0, cut);
+      const fence = openFenceIn(sent);
+      if (
+        fence &&
+        text.length <= limit &&
+        (breaks || sent.endsWith("\n")) &&
+        closesFence(fence, rest.slice(breaks.length).trimEnd())
+      ) {
         return text.length;
       }
-      return cut + boundary.lastIndexOf("\n") + 1;
+      // A still-open block needs its own synthetic closing marker.
+      const available = limit - cut - (fence?.marker.length ?? 0);
+      return breaks.length <= available ? cut + breaks.length : cut;
     };
 
     /**
@@ -7425,7 +7446,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       // A delta that does not fit rotates in the loop below instead, at a cut
       // that fits.
       if (
-        text.length <= segmentRoom(text) &&
+        (text.length === 0 || text.length <= segmentRoom(text)) &&
         rotationDue(atBlockBoundary || delta.includes("\n\n"))
       ) {
         text = await rotateSegment(text);
@@ -7468,12 +7489,18 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
      * mode (postMessage/editMessage resolve mentions themselves). A failure
      * of the FIRST native flush (chat.startStream) switches to fallback mode.
      */
-    const flushCommitted = async (force = false): Promise<void> => {
+    const flushCommitted = async (
+      trigger: "text" | "structured" | "end" = "text"
+    ): Promise<void> => {
+      const force = trigger === "end";
       if (fallback.mode === "fallback") {
         await flushFallback(force);
         return;
       }
-      await resolveCommitted(renderer.getCommittableText());
+      await resolveCommitted(
+        renderer.getCommittableText(),
+        trigger === "text" && !rotationDue(false)
+      );
       const delta = resolvedCommitted.slice(lastAppended.length);
       if (delta.length === 0) {
         return;
@@ -7501,7 +7528,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
      */
     const sendStructuredChunk = async (chunk: StreamChunk): Promise<void> => {
       // Flush any buffered markdown before sending the structured chunk
-      await flushCommitted();
+      await flushCommitted("structured");
 
       if (fallback.mode === "fallback" || !structuredChunksSupported) {
         this.logger.debug("Slack: structured chunk skipped", {
@@ -7524,6 +7551,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         markSegmentStarted();
         // Sending chunks flushes the streamer's text buffer as well.
         lastFlushed = lastAppended;
+        // A new task or plan is progress even without text. Replaying old
+        // cards in startNextSegment must not reset the expiry guard.
+        lastExpiredOffset = undefined;
         rememberStructuredChunk(chunk);
       } catch (error) {
         if (slackPlatformErrorCode(error) === STREAM_STOPPED_ERROR) {
@@ -7557,7 +7587,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     // Flush any remaining buffered content (e.g. held table rows at end of stream).
     checkCodeAbort();
     renderer.finish();
-    await flushCommitted(true);
+    await flushCommitted("end");
     checkCodeAbort();
 
     if (fallback.mode === "fallback") {

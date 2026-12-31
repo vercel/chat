@@ -16019,8 +16019,7 @@ describe("native stream rotation", () => {
 
       const texts = segmentTexts(segments, chatStream.mock.calls.length);
       expect(texts[0]).toBe(body + closing);
-      // The reply ended at the rotation: no empty trailing message.
-      expect(segments[1].stop).not.toHaveBeenCalled();
+      expect(chatStream).toHaveBeenCalledOnce();
       expect(result).toMatchObject({
         id: "1234567890.0",
         messageIds: ["1234567890.0"],
@@ -16063,6 +16062,128 @@ describe("native stream rotation", () => {
 
       expect(longest(texts)).toBeLessThanOrEqual(12_000);
       expect(texts).toEqual([header, "| val |\n"]);
+    });
+
+    it.each([
+      ["    ", "return x"],
+      ["`", "hello world`;"],
+      ["~~", "literal"],
+    ])("keeps a streamed %j token with the rest of its code line", async (prefix, rest) => {
+      const body = `\`\`\`py\n${"x".repeat(11_893)}\n`;
+      const { texts } = await streamParts([body, prefix, `${rest}\n\`\`\`\n`]);
+      expect(texts).toEqual([
+        `${body}\`\`\``,
+        `\`\`\`py\n${prefix}${rest}\n\`\`\`\n`,
+      ]);
+    });
+
+    it.each([
+      "```",
+      "~~~",
+    ])("moves an opening %s fence with its block", async (marker) => {
+      const prose = `${"a".repeat(11_898)}\n\n`;
+      const block = `${marker}\nconst x = 1;\n${marker}\n`;
+      const split = await streamParts([
+        prose,
+        `${marker}\n`,
+        `const x = 1;\n${marker}\n`,
+      ]);
+      expect(split.texts).toEqual([prose, block]);
+      const paragraph = `${"a".repeat(11_800)}\n\n`;
+      const longBlock = `${marker}\n${"const x = 1;\n".repeat(20)}${marker}\n`;
+      expect((await streamParts([`${paragraph}${longBlock}`])).texts).toEqual([
+        paragraph,
+        longBlock,
+      ]);
+    });
+
+    it("reserves a closer when the next line uses a different marker", async () => {
+      const body = `\`\`\`ts\n${"c".repeat(11_893)}\n`;
+      const literal = `${"~".repeat(99)}\n`;
+      const { texts } = await streamParts([body, literal, "after\n```\n"]);
+      expect(texts).toEqual([
+        `${body}\`\`\``,
+        `\`\`\`ts\n${literal}after\n\`\`\`\n`,
+      ]);
+    });
+
+    it("rotates for an aged task boundary after using the closing reserve", async () => {
+      await withClock(async (tick) => {
+        const { adapter, segments } = setup();
+        const task = {
+          type: "task_update" as const,
+          id: "t1",
+          title: "One",
+          status: "in_progress" as const,
+        };
+        async function* stream() {
+          yield `${"x".repeat(11_900)}\n`;
+          tick(MAX_AGE + 1);
+          yield task;
+          yield { ...task, status: "complete" as const };
+        }
+        await adapter.stream(THREAD, stream());
+        expect(segments[0].stop).toHaveBeenCalledWith({ token: TOKEN });
+        expect(segments[1].append).toHaveBeenNthCalledWith(1, {
+          chunks: [task],
+          token: TOKEN,
+        });
+        expect(segments[1].append).toHaveBeenNthCalledWith(2, {
+          chunks: [{ ...task, status: "complete" }],
+          token: TOKEN,
+        });
+      });
+    });
+
+    it("recovers after separate expiries with only task progress between them", async () => {
+      await withClock(async (tick) => {
+        const { adapter, segments } = setup();
+        segments[0].stop.mockRejectedValue(expiredStreamError());
+        segments[1].stop.mockRejectedValue(expiredStreamError());
+        const plan = { type: "plan_update" as const, title: "Plan" };
+        const task = {
+          type: "task_update" as const,
+          id: "t1",
+          title: "One",
+          status: "in_progress" as const,
+        };
+        const next = { ...task, id: "t2", title: "Two" };
+        async function* stream() {
+          yield plan;
+          yield task;
+          tick(605_000);
+          yield { ...task, status: "complete" as const };
+          yield next;
+          tick(1_210_000);
+          yield "Final answer.\n\n";
+        }
+        const result = await adapter.stream(THREAD, stream());
+        expect(result?.messageIds).toEqual(
+          segments.map((segment) => segment.ts)
+        );
+        expect(segments[2].append).toHaveBeenNthCalledWith(1, {
+          chunks: [plan, next],
+          token: TOKEN,
+        });
+        expect(segments[2].append).toHaveBeenNthCalledWith(2, {
+          markdown_text: "Final answer.\n\n",
+          token: TOKEN,
+        });
+      });
+    });
+
+    it("does not treat replaying the same plan as progress during expiry retries", async () => {
+      const { adapter, segments, chatStream } = setup();
+      segments[0].stop.mockRejectedValue(expiredStreamError());
+      segments[1].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield { type: "plan_update" as const, title: "Plan" };
+        yield "x".repeat(15_000);
+      }
+      await expect(adapter.stream(THREAD, stream())).rejects.toThrow(
+        "message_not_in_streaming_state"
+      );
+      expect(chatStream).toHaveBeenCalledTimes(2);
     });
 
     it("stops retrying when consecutive expiries confirm no new text", async () => {
