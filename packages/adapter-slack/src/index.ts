@@ -5098,10 +5098,16 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     prompts: Array<{ title: string; message: string }>,
     title?: string
   ): Promise<void> {
+    if (prompts.length > MAX_SUGGESTED_PROMPTS) {
+      this.logger.warn(
+        `Slack shows at most ${MAX_SUGGESTED_PROMPTS} suggested prompts; dropping the rest`,
+        { count: prompts.length }
+      );
+    }
     await this._client.assistant.threads.setSuggestedPrompts(
       await this.withToken({
         channel_id: channelId,
-        prompts,
+        prompts: prompts.slice(0, MAX_SUGGESTED_PROMPTS),
         ...(threadTs ? { thread_ts: threadTs } : {}),
         ...(title ? { title } : {}),
       })
@@ -5127,18 +5133,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       if (!resolved || resolved.prompts.length === 0) {
         return;
       }
-      let prompts = resolved.prompts;
-      if (prompts.length > MAX_SUGGESTED_PROMPTS) {
-        this.logger.warn(
-          `Slack shows at most ${MAX_SUGGESTED_PROMPTS} suggested prompts; dropping the rest`,
-          { configured: prompts.length }
-        );
-        prompts = prompts.slice(0, MAX_SUGGESTED_PROMPTS);
-      }
       await this.setSuggestedPrompts(
         context.channelId,
         context.threadTs,
-        prompts,
+        resolved.prompts,
         resolved.title
       );
     } catch (error) {

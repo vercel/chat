@@ -488,11 +488,11 @@ const CONTEXT_TEXT_MAX_CHARS = 3000;
 // Slack's image block alt_text limit
 const IMAGE_ALT_TEXT_MAX_CHARS = 2000;
 // Slack's option object text and description limit
-const OPTION_TEXT_MAX_CHARS = 75;
+export const OPTION_TEXT_MAX_CHARS = 75;
 // Slack's static select placeholder limit
 const SELECT_PLACEHOLDER_MAX_CHARS = 150;
 
-function truncateSlackText(text: string, maxLength: number): string {
+export function truncateSlackText(text: string, maxLength: number): string {
   if (text.length <= maxLength) {
     return text;
   }

@@ -6,6 +6,7 @@ import {
   Field,
   Fields,
   Modal,
+  type ModalElement,
   MultiSelect,
   NumberInput,
   RadioSelect,
@@ -865,6 +866,48 @@ describe("modalToSlackView with select option descriptions", () => {
       type: "mrkdwn",
       text: "For _teams_",
     });
+  });
+});
+
+describe("modalToSlackView option text limits", () => {
+  const long = {
+    label: "L".repeat(80),
+    description: "D".repeat(80),
+    value: "long",
+  };
+  const label = `${"L".repeat(74)}…`;
+  const description = `${"D".repeat(74)}…`;
+
+  it.each([
+    ["select", "plain_text", { initialOption: "long" }],
+    ["multi_select", "plain_text", { initialOptions: ["long"] }],
+    ["radio_select", "mrkdwn", { initialOption: "long" }],
+    ["checkboxes", "mrkdwn", { initialOptions: ["long"] }],
+  ])("limits %s option text only when it is plain text", (type, textType, initial) => {
+    const view = modalToSlackView({
+      type: "modal",
+      callbackId: "test",
+      title: "Test",
+      children: [
+        { type, id: "field", label: "Field", options: [long], ...initial },
+      ],
+    } as ModalElement);
+    const shortened = textType === "plain_text";
+    const option = {
+      text: { type: textType, text: shortened ? label : long.label },
+      description: {
+        type: textType,
+        text: shortened ? description : long.description,
+      },
+      value: "long",
+    };
+    const { element } = view.blocks[0] as unknown as {
+      element: Record<string, unknown>;
+    };
+    expect(element.options).toEqual([option]);
+    expect(
+      element.initial_option ?? (element.initial_options as unknown[])[0]
+    ).toEqual(option);
   });
 });
 

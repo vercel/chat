@@ -18,7 +18,12 @@ import type {
   TextInputElement,
 } from "chat";
 import { modalLabel, staticSelectOptions } from "./blocks/controls";
-import { convertFieldsToBlocks, convertTextToBlock } from "./cards";
+import {
+  convertFieldsToBlocks,
+  convertTextToBlock,
+  OPTION_TEXT_MAX_CHARS,
+  truncateSlackText,
+} from "./cards";
 import type { SlackBlock } from "./event";
 
 export interface SlackView {
@@ -148,11 +153,21 @@ function formatOption<T extends "plain_text" | "mrkdwn">(
   option: SelectOptionElement,
   type: T
 ) {
+  // Slack accepts longer mrkdwn options, which radio buttons and checkboxes use.
+  const limit = (text: string) =>
+    type === "plain_text"
+      ? truncateSlackText(text, OPTION_TEXT_MAX_CHARS)
+      : text;
   return {
-    text: { type, text: option.label },
+    text: { type, text: limit(option.label) },
     value: option.value,
     ...(option.description
-      ? { description: { type, text: option.description } }
+      ? {
+          description: {
+            type,
+            text: limit(option.description),
+          },
+        }
       : {}),
   };
 }
