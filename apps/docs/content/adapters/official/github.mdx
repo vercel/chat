@@ -235,6 +235,7 @@ required, plus either `webhookSecret` or a `webhookVerifier`.
 | `GITHUB_WEBHOOK_SECRET` | Yes, unless using a `webhookVerifier` | Webhook secret. |
 | `GITHUB_BOT_USERNAME` | No | Bot username for @mention detection. Defaults to `github-bot`. |
 | `GITHUB_BOT_USER_ID` | Recommended with Vercel Connect | Numeric ID of the bot user, so the adapter can recognize its own issues and comments. |
+| `GITHUB_API_URL` | No | GitHub API base URL when `apiUrl` is unset, for example `https://github.example.com/api/v3` for GitHub Enterprise Server. |
 
 ## Webhooks
 
