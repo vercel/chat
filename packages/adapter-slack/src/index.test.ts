@@ -24,6 +24,7 @@ import type {
   Logger,
   Message,
   StateAdapter,
+  StreamChunk,
 } from "chat";
 import {
   Actions,
@@ -16650,6 +16651,244 @@ describe("native stream rotation", () => {
 
       expect(longest(texts)).toBeLessThanOrEqual(12_000);
       expect(texts[1].startsWith("| x")).toBe(true);
+    });
+  });
+
+  describe("blocks chunks", () => {
+    const section = (text: string, block_id?: string) => ({
+      type: "section",
+      ...(block_id ? { block_id } : {}),
+      text: { type: "mrkdwn", text },
+    });
+    const blocksChunk = (...blocks: unknown[]) => ({
+      type: "blocks" as const,
+      blocks,
+    });
+    const sections = (count: number) =>
+      Array.from({ length: count }, (_, i) => section(`${i}`));
+    const NO_AGE_LIMIT = { streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY };
+
+    async function streamParts(
+      parts: (string | StreamChunk)[],
+      context = setup(NO_AGE_LIMIT)
+    ) {
+      async function* stream() {
+        yield* parts;
+      }
+      const result = await context.adapter.stream(THREAD, stream());
+      /** What each segment received: text as strings, blocks as arrays. */
+      const sent = context.segments
+        .slice(0, context.chatStream.mock.calls.length)
+        .map((segment) =>
+          [...segment.append.mock.calls, ...segment.stop.mock.calls].flatMap(
+            ([args]) => [
+              ...(args.markdown_text ? [args.markdown_text] : []),
+              ...(args.chunks ?? []).map(
+                (chunk: { blocks?: unknown[] }) => chunk.blocks ?? chunk
+              ),
+            ]
+          )
+        );
+      return { ...context, result, sent };
+    }
+
+    it("sends blocks between the surrounding text", async () => {
+      const block = section("result");
+      const { sent } = await streamParts([
+        "Before\n",
+        blocksChunk(block),
+        "After\n",
+      ]);
+      expect(sent).toEqual([["Before\n", [block], "After\n"]]);
+    });
+
+    it.each([
+      ["Before ", "after.\n"],
+      ["Total: **4", "2**\n"],
+      ["| a | b |", "\n"],
+    ])("sends the unfinished line %j before the blocks", async (before, after) => {
+      const block = section("result");
+      const { sent } = await streamParts([before, blocksChunk(block), after]);
+      expect(sent).toEqual([[before, [block], after]]);
+    });
+
+    it("closes a code fence before blocks and reopens it after", async () => {
+      const block = section("inside");
+      const { sent } = await streamParts([
+        "```ts\nconst a = 1;\n",
+        blocksChunk(block),
+        "const b = 2;\n```\n",
+      ]);
+      expect(sent).toEqual([
+        [
+          "```ts\nconst a = 1;\n",
+          { type: "markdown_text", text: "```\n" },
+          [block],
+          "```ts\nconst b = 2;\n```\n",
+        ],
+      ]);
+    });
+
+    it("does not close a fence twice when rotating right after blocks", async () => {
+      const { sent } = await streamParts([
+        "```\na\n",
+        blocksChunk(...sections(50)),
+        blocksChunk(section("next")),
+        "b\n```\n",
+      ]);
+      expect(sent).toEqual([
+        ["```\na\n", { type: "markdown_text", text: "```\n" }, sections(50)],
+        [[section("next")], "```\nb\n```\n"],
+      ]);
+    });
+
+    it("repeats the table header when blocks split a table", async () => {
+      const block = section("inside");
+      const { sent } = await streamParts([
+        "| a |\n|---|\n| 1 |\n",
+        blocksChunk(block),
+        "| 2 |\n",
+      ]);
+      expect(sent).toEqual([
+        ["| a |\n|---|\n| 1 |\n", [block], "| a |\n|---|\n| 2 |\n"],
+      ]);
+    });
+
+    it("continues in a new message before the 51st block", async () => {
+      const { sent, result } = await streamParts([
+        "Intro\n",
+        blocksChunk(...sections(30)),
+        blocksChunk(...sections(20)),
+        blocksChunk(section("last")),
+      ]);
+      expect(sent).toEqual([
+        ["Intro\n", sections(30), sections(20)],
+        [[section("last")]],
+      ]);
+      expect(result?.messageIds).toEqual(["1234567890.0", "1234567890.1"]);
+    });
+
+    it("does not count replaced blocks towards either limit", async () => {
+      const updates = Array.from({ length: 60 }, (_, i) =>
+        section(`${i} ${"x".repeat(2000)}`, "status")
+      );
+      const { sent } = await streamParts([
+        "Working\n",
+        ...updates.map((update) => blocksChunk(update)),
+        "Done\n",
+      ]);
+      expect(sent).toEqual([
+        ["Working\n", ...updates.map((update) => [update]), "Done\n"],
+      ]);
+    });
+
+    it("splits one chunk of more than 50 blocks", async () => {
+      const blocks = sections(60);
+      const { sent } = await streamParts([blocksChunk(...blocks)]);
+      expect(sent).toEqual([[blocks.slice(0, 50)], [blocks.slice(50)]]);
+    });
+
+    it("counts block text towards the length limit", async () => {
+      const text = `${"a".repeat(6000)}\n`;
+      const block = section("b".repeat(2900));
+      const more = `${"c".repeat(4000)}\n`;
+      const { sent } = await streamParts([text, blocksChunk(block), more]);
+      expect(sent).toEqual([[text, [block]], [more]]);
+    });
+
+    it("moves blocks that do not fit after the text to a new message", async () => {
+      const text = `${"a".repeat(10_000)}\n`;
+      const block = section("b".repeat(2900));
+      const { sent } = await streamParts([text, blocksChunk(block)]);
+      expect(sent).toEqual([[text], [[block]]]);
+    });
+
+    it("skips only the rejected blocks", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      const failure = Object.assign(new Error("invalid_blocks"), {
+        code: "slack_webapi_platform_error",
+        data: { error: "invalid_blocks" },
+      });
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockRejectedValueOnce(failure);
+      const task = {
+        type: "task_update" as const,
+        id: "t1",
+        title: "One",
+        status: "complete" as const,
+      };
+      const block = section("good");
+      const { sent } = await streamParts(
+        [
+          "Before\n",
+          blocksChunk({ type: "section" }),
+          task,
+          blocksChunk(block),
+          "After\n",
+        ],
+        context
+      );
+      expect(sent).toEqual([
+        ["Before\n", [{ type: "section" }], task, [block], "After\n"],
+      ]);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        "Slack: streamed blocks skipped",
+        expect.objectContaining({ error: failure })
+      );
+    });
+
+    it("keeps blocks when repairing an expired message", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      await streamParts(
+        [
+          "First\n",
+          blocksChunk(section("old", "status"), { type: "divider" }),
+          "```ts\nconst a = 1;\n",
+          blocksChunk(section("new", "status"), section("inside")),
+          "const b = 2;\n```\n",
+        ],
+        context
+      );
+      expect(context.update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.0",
+        token: TOKEN,
+        text: "First\n```ts\nconst a = 1;\n```\n```ts\nconst b = 2;\n```\n",
+        blocks: [
+          { type: "markdown", text: "First\n" },
+          section("new", "status"),
+          { type: "divider" },
+          { type: "markdown", text: "```ts\nconst a = 1;\n```\n" },
+          section("inside"),
+          { type: "markdown", text: "```ts\nconst b = 2;\n```\n" },
+        ],
+      });
+    });
+
+    it("repairs an expired message that holds only blocks", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      await streamParts([blocksChunk(section("only"))], context);
+      expect(context.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ blocks: [section("only")], text: " " })
+      );
+    });
+
+    it("does not repeat blocks from an earlier message in a repair", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[1].stop.mockRejectedValue(expiredStreamError());
+      await streamParts(
+        [blocksChunk(...sections(50)), blocksChunk(section("next"))],
+        context
+      );
+      expect(context.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ts: "1234567890.1",
+          blocks: [section("next")],
+        })
+      );
     });
   });
 

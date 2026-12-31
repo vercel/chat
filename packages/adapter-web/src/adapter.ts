@@ -797,6 +797,9 @@ function streamChunkToDataEvent(
       // A response has one plan, keyed by the assistant message id.
       return { type: "data-plan", id: messageId, data };
     }
+    case "blocks":
+      // Slack Block Kit has no counterpart in the wire protocols.
+      return null;
     default:
       // Chunk types added to core later reach here before this adapter
       // maps them.

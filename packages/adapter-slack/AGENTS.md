@@ -263,7 +263,13 @@ markdown stays valid (no half-formed tags); structured `task_update` /
 `plan_update` chunks are passed through as native chunk payloads
 (`task_display_mode: "plan"` groups them into a plan). `stopBlocks`
 (the `StreamingPlan` `endWith` option) attach Block Kit to the final
-message on `chat.stopStream`.
+message on `chat.stopStream`. `blocks` chunks go out in order with the text
+(`sendBlocks`). Slack keeps 50 of them per message, rejects a single chunk
+with more, and counts the text inside them toward the 12,000-character limit,
+so a segment rotates before either limit. A block that reuses a `block_id`
+replaces the earlier one in place and doesn't count again. The adapter budgets their JSON
+length, which is never less than what Slack counts. A rejected `blocks` chunk
+is skipped without turning off task and plan chunks.
 
 With `agentView` enabled, `startTyping` and stream completion manage the
 Agent Sessions lifecycle through `agents.sessions.setStatus`, and
@@ -287,10 +293,10 @@ Fallback to post-and-edit (`chat.update` deltas, throttled by
 Failures after native content has rendered still propagate — mixing the
 two surfaces would duplicate output. The one exception is Slack expiring
 a stream (`message_not_in_streaming_state`): the adapter makes a
-best-effort `chat.update` to rewrite the expired message with the text
-Slack had confirmed (Slack otherwise shows it as "Something went wrong"),
-leaving task cards and plans out and skipping segments with no confirmed
-text, then continues in a new message with the rest.
+best-effort `chat.update` to rewrite the expired message with the text and
+streamed blocks Slack had confirmed (Slack otherwise shows it as "Something
+went wrong"), leaving task cards and plans out and skipping segments with
+neither, then continues in a new message with the rest.
 
 Slack rejects appends with `stopped_by_user` once the user presses Stop.
 In a code channel turn the adapter reports that as the stop itself: the
