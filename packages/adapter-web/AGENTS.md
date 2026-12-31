@@ -209,7 +209,8 @@ circuited as soon as the browser disconnects.
 `streamChunkToDataEvent` in `adapter.ts` maps `task_update` and
 `plan_update` chunks to `data-task` and `data-plan` events; keep it in
 sync with `WebDataParts` in `types.ts` and `WebStreamEvent` in
-`protocol.ts`. It returns `null` for a chunk it can't map, and
+`protocol.ts`. It returns `null` for a chunk it can't map, such as
+Slack `blocks`, and
 `stream()` skips those. `reasoning` chunks stream as `reasoning-*`
 events, which core only passes on because the adapter sets
 `supportsReasoningChunks`. At most one text or reasoning part is open

@@ -378,6 +378,14 @@ const SLACK_STREAM_MAX_CHARS = 12_000;
  * any further rows without returning an error.
  */
 const SLACK_STREAM_MAX_TABLE_ROWS = 100;
+/** Slack counts every block in a chunk, even updates with the same block_id. */
+const SLACK_STREAM_MAX_BLOCKS_PER_CHUNK = 50;
+/**
+ * Blocks a segment may hold, counting each run of text as one. Slack keeps 50
+ * streamed blocks per message and accepts 50 in the edit that repairs an
+ * expired one, text included. One is reserved for text after the last block.
+ */
+const STREAM_SEGMENT_MAX_BLOCKS = 49;
 /**
  * Longest code fence opening or table header a rotation repeats at the start
  * of the next segment, so that segment keeps room for content.
@@ -563,6 +571,46 @@ function tableOverflowIndex(before: string, text: string): number | undefined {
   return undefined;
 }
 
+interface StreamedBlocks {
+  /** Length of the segment's text when the blocks were sent. */
+  at: number;
+  blocks: unknown[];
+}
+
+/**
+ * Rebuild a segment's content as message blocks: its text as `markdown` blocks
+ * with the streamed blocks in between.
+ */
+function segmentToBlocks(markdown: string, inserts: StreamedBlocks[]) {
+  const output: unknown[] = [];
+  const indexById = new Map<string, number>();
+  let from = 0;
+  for (const { at, blocks } of [
+    ...inserts,
+    { at: markdown.length, blocks: [] },
+  ]) {
+    const text = markdown.slice(from, at);
+    from = at;
+    if (text.trim()) {
+      output.push({ type: "markdown", text });
+    }
+    for (const block of blocks) {
+      const id = (block as { block_id?: string } | null)?.block_id;
+      const index = id === undefined ? undefined : indexById.get(id);
+      // Slack replaces a streamed block when a later one reuses its block_id.
+      if (index !== undefined) {
+        output[index] = block;
+        continue;
+      }
+      if (id !== undefined) {
+        indexById.set(id, output.length);
+      }
+      output.push(block);
+    }
+  }
+  return output;
+}
+
 export type { AttachmentTransport } from "@chat-adapter/shared";
 export type {
   SlackAdapterConfig,
@@ -627,6 +675,14 @@ export function buildFeedbackButtonsBlock(
 
 /** Slack displays at most this many suggested prompts per thread. */
 const MAX_SUGGESTED_PROMPTS = 4;
+
+/** Slack's errors for blocks it cannot show. The stream stays usable. */
+const BLOCKS_REJECTED_ERRORS = new Set([
+  "invalid_arguments",
+  "invalid_blocks",
+  "invalid_chunks",
+  "msg_too_long",
+]);
 
 /**
  * Slack platform errors indicating the workspace will never accept the native
@@ -6954,6 +7010,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       startedAt: number | undefined;
       /** Prefix of `text` that Slack has accepted. */
       confirmedMarkdown: string;
+      /** Blocks Slack accepted from `blocks` chunks, in order. */
+      blocks: StreamedBlocks[];
+      /**
+       * Upper bound on what `blocks` use of Slack's character limit. Slack
+       * counts the text inside them, which their JSON always covers.
+       */
+      blocksLength: number;
       /**
        * Flush the next text append immediately instead of buffering it, so a
        * segment opened by rotation becomes visible with its first text.
@@ -6979,6 +7042,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       closed: false,
       startedAt: undefined,
       confirmedMarkdown: "",
+      blocks: [],
+      blocksLength: 0,
       flushNextAppend: false,
       reopenFence: "",
       tableHeader: "",
@@ -7197,14 +7262,14 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
     /**
      * Slack shows a stream it expired as "Something went wrong". Rewriting
-     * the message with the text Slack had accepted turns it back into a
+     * the message with the text and blocks Slack had accepted turns it back into a
      * normal message. Best effort: the reply continues either way.
      */
     const repairExpiredSegment = async (): Promise<void> => {
       const ts = segment.streamer.ts;
       let markdown = segment.confirmedMarkdown;
       // Slack rejects whitespace-only markdown_text with no_text.
-      if (!(ts && markdown.trim())) {
+      if (!(ts && (markdown.trim() || segment.blocks.length > 0))) {
         return;
       }
       const fence = openFenceIn(markdown);
@@ -7216,11 +7281,20 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           markdown += closer;
         }
       }
+      const blocks =
+        segment.blocks.length > 0
+          ? segmentToBlocks(markdown, segment.blocks)
+          : undefined;
       try {
         const payload = await this.withWriteToken({
           channel,
           ts,
-          markdown_text: markdown,
+          ...(blocks
+            ? {
+                blocks: blocks as ChatStopStreamArguments["blocks"],
+                text: markdown.trim() ? markdown : " ",
+              }
+            : { markdown_text: markdown }),
         });
         checkCodeAbort();
         await this.getStreamRepairClient().chat.update(payload);
@@ -7300,24 +7374,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     };
 
     /**
-     * Open a new segment that continues from `sent`, the resolved text Slack
-     * holds so far. Open task cards and the plan title are replayed right
-     * away; when `sent` ends inside a code fence or a table, the fence
-     * opening or the table header is queued to precede the segment's first
-     * text (see `withSegmentPrefix`) rather than sent on its own.
+     * Queue the prefix that lets the next text continue a code fence or table
+     * left open at the end of `sent` (see `withSegmentPrefix`).
      */
-    const startNextSegment = async (sent: string): Promise<void> => {
-      checkCodeAbort();
-      // A segment that expired before Slack accepted any call has no message.
-      if (segment.streamer.ts) {
-        finalizedMessageIds.push(segment.streamer.ts);
-      }
-      segment.streamer = createStreamer();
-      segment.closed = false;
-      segment.startedAt = undefined;
-      segment.confirmedMarkdown = "";
-      segment.flushNextAppend = true;
-      segment.text = "";
+    const queueContinuation = (sent: string): void => {
       const fence = openFenceIn(sent);
       // A long info string is dropped rather than repeated, and a prefix
       // still too long is left out.
@@ -7337,6 +7397,30 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         tableHeader.length <= STREAM_SEGMENT_MAX_PREFIX_CHARS
           ? tableHeader
           : "";
+    };
+
+    /**
+     * Open a new segment that continues from `sent`, the resolved text Slack
+     * holds so far. Open task cards and the plan title are replayed right
+     * away; when `sent` ends inside a code fence or a table, the fence
+     * opening or the table header is queued to precede the segment's first
+     * text (see `withSegmentPrefix`) rather than sent on its own.
+     */
+    const startNextSegment = async (sent: string): Promise<void> => {
+      checkCodeAbort();
+      // A segment that expired before Slack accepted any call has no message.
+      if (segment.streamer.ts) {
+        finalizedMessageIds.push(segment.streamer.ts);
+      }
+      segment.streamer = createStreamer();
+      segment.closed = false;
+      segment.startedAt = undefined;
+      segment.confirmedMarkdown = "";
+      segment.blocks = [];
+      segment.blocksLength = 0;
+      segment.flushNextAppend = true;
+      segment.text = "";
+      queueContinuation(sent);
       rotations++;
       const replay: StreamChunk[] = [
         ...(currentPlan ? [currentPlan] : []),
@@ -7405,7 +7489,11 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       const prefixLength = head.length > 0 ? segmentPrefix(delta).length : 0;
       /** Whether `text` still fits in the segment after `head`. */
       const fits = (text: string): boolean =>
-        segment.text.length + prefixLength + head.length + text.length <=
+        segment.text.length +
+          segment.blocksLength +
+          prefixLength +
+          head.length +
+          text.length <=
         SLACK_STREAM_MAX_CHARS;
       if (fence && sent.endsWith("\n") && tail.length > 0) {
         const lineEnd = tail.indexOf("\n");
@@ -7422,9 +7510,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           fence = undefined;
         }
       }
-      const closer = fence
-        ? `${sent.endsWith("\n") ? "" : "\n"}${fence.marker}`
-        : "";
+      // Blocks close an open fence themselves, and it stays closed until more
+      // text reopens it.
+      const fenceClosed = head.length === 0 && segment.reopenFence.length > 0;
+      const closer =
+        fence && !fenceClosed
+          ? `${sent.endsWith("\n") ? "" : "\n"}${fence.marker}`
+          : "";
       // `head` may be this segment's first text, so it takes any prefix a
       // previous rotation queued for it. A closer too long to fit is left
       // out: Slack would reject the whole stop call.
@@ -7524,6 +7616,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     const segmentRoom = (text: string): number =>
       STREAM_SEGMENT_MAX_CHARS -
       segment.text.length -
+      segment.blocksLength -
       segmentPrefix(text).length;
 
     /**
@@ -7532,7 +7625,11 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
      */
     const overflowCutIndex = (text: string, room: number): number => {
       let cut = segmentCutIndex(text.slice(0, Math.max(0, room)));
-      if (cut === 0 && segment.text.length === 0) {
+      if (
+        cut === 0 &&
+        segment.text.length === 0 &&
+        segment.blocks.length === 0
+      ) {
         // A fresh segment always has at least half its budget available,
         // even with a continuation prefix. Keep surrogate pairs whole.
         const code = text.charCodeAt(room - 1);
@@ -7563,25 +7660,62 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     };
 
     /**
+     * Length of the closing fence at the start of `text` when blocks already
+     * closed that fence. Reopening it there would show an empty code block.
+     */
+    const redundantCloserLength = (text: string): number => {
+      const afterBlocks = segment.blocks.at(-1)?.at === segment.text.length;
+      const fence =
+        afterBlocks && segment.reopenFence
+          ? openFenceIn(lastAppended)
+          : undefined;
+      if (!fence) {
+        return 0;
+      }
+      const breaks = LINE_ENDINGS_PATTERN.exec(text)?.[0].length ?? 0;
+      if (breaks === 0 && !lastAppended.endsWith("\n")) {
+        return 0;
+      }
+      const lineEnd = text.indexOf("\n", breaks);
+      const line = text.slice(breaks, lineEnd === -1 ? undefined : lineEnd);
+      if (!closesFence(fence, line)) {
+        return 0;
+      }
+      return lineEnd === -1 ? text.length : lineEnd + 1;
+    };
+
+    /**
      * Send a resolved-text delta to the native stream, rotating the segment
      * first when it is due for its age, or the delta would not fit in it or
      * would give a table more rows than Slack renders.
      * Rotation carries the leading part of the delta out with the old
-     * segment, so only what it returns goes to the new one.
+     * segment, so only what it returns goes to the new one. `forceRotation`
+     * rotates even when neither applies.
      */
     const sendDelta = async (
       delta: string,
-      atBlockBoundary: boolean
+      atBlockBoundary: boolean,
+      forceRotation = false
     ): Promise<void> => {
       let text = delta;
+      const closerLength = redundantCloserLength(text);
+      if (closerLength > 0) {
+        lastAppended += text.slice(0, closerLength);
+        // Slack already accepted this closer with the blocks. Any text after
+        // it may still be buffered when the segment expires.
+        lastFlushed = lastAppended;
+        text = text.slice(closerLength);
+        segment.reopenFence = "";
+      }
       const rowOverflow = (): number | undefined =>
         tableOverflowIndex(segment.text + segmentPrefix(text), text);
       // A delta that does not fit rotates in the loop below instead, at a cut
       // that fits.
       if (
-        (text.length === 0 || text.length <= segmentRoom(text)) &&
-        rotationDue(atBlockBoundary || delta.includes("\n\n")) &&
-        rowOverflow() === undefined
+        forceRotation ||
+        ((text.length === 0 || text.length <= segmentRoom(text)) &&
+          rotationDue(atBlockBoundary || delta.includes("\n\n")) &&
+          rowOverflow() === undefined)
       ) {
         text = await rotateSegment(text);
       }
@@ -7623,7 +7757,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
      * of the FIRST native flush (chat.startStream) switches to fallback mode.
      */
     const flushCommitted = async (
-      trigger: "text" | "structured" | "end" = "text"
+      trigger: "text" | "structured" | "blocks" | "end" = "text"
     ): Promise<void> => {
       const force = trigger === "end";
       if (fallback.mode === "fallback") {
@@ -7631,7 +7765,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         return;
       }
       await resolveCommitted(
-        renderer.getCommittableText(),
+        // Blocks end the line before them, so nothing on it is held back.
+        trigger === "blocks"
+          ? renderer.getText()
+          : renderer.getCommittableText(),
         trigger === "text" && !rotationDue(false)
       );
       const delta = resolvedCommitted.slice(lastAppended.length);
@@ -7696,6 +7833,109 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       }
     };
 
+    /** Whether the current segment has room for `blocks`. */
+    const blocksFit = (blocks: unknown[]): boolean => {
+      const inserts = [...segment.blocks, { at: segment.text.length, blocks }];
+      return (
+        segmentToBlocks(segment.text, inserts).length <=
+          STREAM_SEGMENT_MAX_BLOCKS &&
+        // Without text this leaves only the blocks, minus the replaced ones,
+        // which Slack does not count.
+        JSON.stringify(segmentToBlocks("", inserts)).length <=
+          segmentRoom("") + segment.blocksLength
+      );
+    };
+
+    /** Send blocks on the current segment, closing an open code fence first. */
+    const appendBlocks = async (blocks: unknown[]): Promise<void> => {
+      const fence = openFenceIn(segment.text);
+      const closer = fence
+        ? `${segment.text.endsWith("\n") ? "" : "\n"}${fence.marker}\n`
+        : "";
+      try {
+        await segment.streamer.append({
+          chunks: [
+            ...(closer ? [{ type: "markdown_text", text: closer }] : []),
+            { type: "blocks", blocks },
+          ] as ChatAppendStreamArguments["chunks"],
+          token,
+        });
+      } catch (error) {
+        checkCodeAbort();
+        const code = slackPlatformErrorCode(error);
+        if (!(code && BLOCKS_REJECTED_ERRORS.has(code))) {
+          throw error;
+        }
+        this.logger.warn("Slack: streamed blocks skipped", { channel, error });
+        return;
+      }
+      segment.text += closer;
+      markSegmentStarted();
+      lastFlushed = lastAppended;
+      lastExpiredOffset = undefined;
+      queueContinuation(lastAppended);
+      segment.blocks.push({ at: segment.text.length, blocks });
+      segment.blocksLength = JSON.stringify(
+        segmentToBlocks("", segment.blocks)
+      ).length;
+    };
+
+    /**
+     * Send Block Kit blocks at the current point in the reply. Blocks that
+     * would pass a limit of the current message go to a new segment. A
+     * rejection only skips the blocks it applies to.
+     */
+    const sendBlocks = async (allBlocks: unknown[]): Promise<void> => {
+      await flushCommitted("blocks");
+      let rest = allBlocks;
+      while (rest.length > 0) {
+        if (fallback.mode === "fallback") {
+          this.logger.warn(
+            "Slack: streamed blocks skipped - post-and-edit fallback cannot show them",
+            { channel }
+          );
+          return;
+        }
+        await sendDelta("", true);
+        checkCodeAbort();
+        const limit = Math.min(rest.length, SLACK_STREAM_MAX_BLOCKS_PER_CHUNK);
+        let count = 0;
+        while (count < limit && blocksFit(rest.slice(0, count + 1))) {
+          count++;
+        }
+        // Keep the blocks together when a message of their own can hold them.
+        const fitOnOwn =
+          rest.length <= STREAM_SEGMENT_MAX_BLOCKS &&
+          JSON.stringify(rest).length <= STREAM_SEGMENT_MAX_CHARS;
+        const isEmpty =
+          segment.text.length === 0 && segment.blocks.length === 0;
+        if (!isEmpty && count < rest.length && (count === 0 || fitOnOwn)) {
+          await sendDelta("", true, true);
+          checkCodeAbort();
+          continue;
+        }
+        // A block too long for any message is sent alone for Slack to judge.
+        const blocks = rest.slice(0, Math.max(count, 1));
+        rest = rest.slice(blocks.length);
+        try {
+          await appendBlocks(blocks);
+        } catch (error) {
+          if (!fallback.nativeRendered) {
+            // Nothing has rendered, so the text can still be delivered.
+            switchToFallback(error);
+            await flushFallback(false);
+            continue;
+          }
+          if (!isStreamExpired(error)) {
+            throw error;
+          }
+          await sendDelta("", true, true);
+          checkCodeAbort();
+          await appendBlocks(blocks);
+        }
+      }
+    };
+
     for await (const chunk of textStream) {
       checkCodeAbort();
       if (options?.signal?.aborted) {
@@ -7711,6 +7951,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         // Reasoning is never posted as text, and Slack's streaming API has
         // no reasoning chunk type. A rejected append would also disable task
         // and plan chunks for the rest of the stream.
+      } else if (chunk.type === "blocks") {
+        await sendBlocks(chunk.blocks);
       } else {
         // Structured chunk (task_update, plan_update) — send directly to Slack
         await sendStructuredChunk(chunk);

@@ -667,6 +667,7 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
  * - `markdown_text`: Streamed text content
  * - `task_update`: Tool/step progress cards (pending → in_progress → complete → error)
  * - `plan_update`: Plan title updates
+ * - `blocks`: Block Kit blocks shown between the surrounding text (Slack only)
  *
  * `reasoning` chunks carry the model's reasoning. `thread.post()` passes them
  * only to adapters that set `supportsReasoningChunks` (the Web adapter, which
@@ -680,6 +681,7 @@ export type StreamChunk =
   | MarkdownTextChunk
   | TaskUpdateChunk
   | PlanUpdateChunk
+  | BlocksChunk
   | ReasoningChunk;
 
 export interface MarkdownTextChunk {
@@ -699,6 +701,17 @@ export interface TaskUpdateChunk {
 export interface PlanUpdateChunk {
   title: string;
   type: "plan_update";
+}
+
+/**
+ * Platform-native blocks to show at this point in the stream. Slack renders
+ * them as Block Kit. Other adapters ignore the chunk, so stream anything the
+ * reader needs as text too.
+ */
+export interface BlocksChunk {
+  /** Slack Block Kit blocks. */
+  blocks: unknown[];
+  type: "blocks";
 }
 
 /**

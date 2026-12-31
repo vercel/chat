@@ -259,6 +259,7 @@ await thread.post(stream);
 | `markdown_text` | `text` | Streamed text content |
 | `task_update` | `id`, `title`, `status`, `details?`, `output?` | Tool/step progress updates (`pending`, `in_progress`, `complete`, `error`) with optional extra task context |
 | `plan_update` | `title` | Plan title updates on supported platforms |
+| `blocks` | `blocks` | Slack Block Kit blocks shown between the surrounding text. Other adapters ignore them. See [Stream blocks](/adapters/official/slack#stream-blocks) |
 | `reasoning` | `text` | A delta of the model's reasoning. Only the Web adapter displays it, as a [reasoning part](/adapters/official/web#reasoning) |
 
 ### Reasoning
