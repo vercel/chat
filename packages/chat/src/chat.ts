@@ -124,6 +124,16 @@ interface LockHeartbeat {
   stop: () => Promise<void>;
 }
 
+interface HandlerFailure {
+  error?: unknown;
+}
+
+type QueueDispatch = (
+  threadId: string,
+  message: Message,
+  context?: MessageContext
+) => Promise<void>;
+
 function isQueuedStrategy(strategy: ConcurrencyStrategy) {
   return (
     strategy === "queue" || strategy === "debounce" || strategy === "burst"
@@ -3303,9 +3313,22 @@ export class Chat<
     const { maxQueueSize, queueEntryTtlMs, onQueueFull, debounceMs } =
       this._concurrencyConfig;
 
-    // Try to acquire lock
-    const lock = await this.acquireLock(adapter, lockKey);
+    const enqueue = async () => {
+      const depth = await this._stateAdapter.enqueue(
+        lockKey,
+        {
+          message,
+          enqueuedAt: Date.now(),
+          expiresAt: Date.now() + queueEntryTtlMs,
+        },
+        maxQueueSize
+      );
+      this.recordEnqueued(adapter, depth);
+      return depth;
+    };
 
+    let lock = await this.acquireLock(adapter, lockKey);
+    let processIncoming = Boolean(lock);
     if (!lock) {
       // Lock is busy — enqueue this message for later processing
       if (
@@ -3329,17 +3352,7 @@ export class Chat<
         return;
       }
 
-      const newDepth = await this._stateAdapter.enqueue(
-        lockKey,
-        {
-          message,
-          enqueuedAt: Date.now(),
-          expiresAt: Date.now() + queueEntryTtlMs,
-        },
-        maxQueueSize
-      );
-      this.recordEnqueued(adapter, newDepth);
-
+      const newDepth = await enqueue();
       this.logger.info(
         strategy === "debounce" ? "message-debounce-reset" : "message-queued",
         {
@@ -3349,67 +3362,109 @@ export class Chat<
           queueDepth: newDepth,
         }
       );
-      return;
+
+      // The holder may have released before our enqueue landed. If the lock
+      // is still busy, the holder will check the queue after releasing it.
+      lock = await this.acquireLock(adapter, lockKey);
     }
 
-    // We hold the lock
-    this.logger.debug("Lock acquired", {
-      threadId,
-      lockKey,
-      token: lock.token,
-    });
-
-    await this.withHeldLock(
-      adapter,
-      lock,
-      threadId,
-      lockKey,
-      async (heartbeat) => {
-        if (strategy === "debounce") {
-          // Debounce: enqueue our own message and enter the debounce loop
-          const depth = await this._stateAdapter.enqueue(
-            lockKey,
-            {
-              message,
-              enqueuedAt: Date.now(),
-              expiresAt: Date.now() + queueEntryTtlMs,
-            },
-            maxQueueSize
-          );
-          this.recordEnqueued(adapter, depth);
-          this.logger.info("message-debouncing", {
-            threadId,
-            lockKey,
-            messageId: message.id,
-            debounceMs,
+    // A failed handler must not strand messages that arrived while it ran.
+    // Keep the first rejection for the caller, but never retry the failed turn.
+    const outcome: HandlerFailure = {};
+    const dispatch: QueueDispatch = async (id, entry, context) => {
+      const failure: HandlerFailure = {};
+      try {
+        await this.dispatchToHandlers(
+          adapter,
+          id,
+          entry,
+          scope,
+          context,
+          failure
+        );
+      } catch (error) {
+        // Only a registered handler's own rejection is safe to drain past.
+        // Routing or adapter failures can affect every remaining entry.
+        if (!("error" in failure && Object.is(failure.error, error))) {
+          throw error;
+        }
+        if ("error" in outcome) {
+          this.logger.error("Queued message handler failed", {
+            error,
+            threadId: id,
           });
-          await this.debounceLoop(heartbeat, adapter, lockKey, scope);
-        } else if (strategy === "burst") {
-          const depth = await this._stateAdapter.enqueue(
-            lockKey,
-            {
-              message,
-              enqueuedAt: Date.now(),
-              expiresAt: Date.now() + queueEntryTtlMs,
-            },
-            maxQueueSize
-          );
-          this.recordEnqueued(adapter, depth);
-          this.logger.info("message-debouncing", {
-            threadId,
-            lockKey,
-            messageId: message.id,
-            debounceMs,
-          });
-          await sleep(debounceMs);
-          await this.drainQueue(heartbeat, adapter, lockKey, scope);
         } else {
-          // Queue: process our message immediately, then drain any queued messages
-          await this.dispatchToHandlers(adapter, threadId, message, scope);
-          await this.drainQueue(heartbeat, adapter, lockKey, scope);
+          outcome.error = error;
         }
       }
-    );
+    };
+
+    let ownershipLost = false;
+    const processBatch = async (heartbeat: LockHeartbeat) => {
+      if (processIncoming && strategy === "queue") {
+        await dispatch(threadId, message);
+      } else if (processIncoming) {
+        await enqueue();
+        this.logger.info("message-debouncing", {
+          threadId,
+          lockKey,
+          messageId: message.id,
+          debounceMs,
+        });
+      } else if (
+        strategy !== "queue" &&
+        (await this._stateAdapter.queueDepth(lockKey)) === 0
+      ) {
+        // Another worker drained the queue before we got the lock. Starting
+        // a timer now would shorten the next batch's collection window.
+        ownershipLost = heartbeat.isOwnershipLost();
+        return;
+      }
+
+      if (strategy === "debounce") {
+        await this.debounceLoop(heartbeat, adapter, lockKey, dispatch);
+      } else {
+        if (strategy === "burst") {
+          await sleep(debounceMs);
+        }
+        await this.drainQueue(heartbeat, adapter, lockKey, dispatch);
+      }
+      ownershipLost = heartbeat.isOwnershipLost();
+    };
+
+    try {
+      while (lock) {
+        this.logger.debug("Lock acquired", {
+          threadId,
+          lockKey,
+          token: lock.token,
+        });
+        await this.withHeldLock(adapter, lock, threadId, lockKey, processBatch);
+
+        // An enqueue can race the last empty dequeue and lock release. Only
+        // drain queued entries on reacquisition, never replay our own message.
+        if (
+          ownershipLost ||
+          (await this._stateAdapter.queueDepth(lockKey)) === 0
+        ) {
+          break;
+        }
+        processIncoming = false;
+        lock = await this.acquireLock(adapter, lockKey);
+      }
+    } catch (error) {
+      // Stop on state errors rather than looping on a broken adapter.
+      if (!("error" in outcome)) {
+        throw error;
+      }
+      this.logger.error("Queue drain failed after handler error", {
+        error,
+        lockKey,
+      });
+    }
+    if ("error" in outcome) {
+      throw outcome.error;
+    }
   }
 
   /**
@@ -3542,7 +3597,7 @@ export class Chat<
     heartbeat: LockHeartbeat,
     adapter: Adapter,
     lockKey: string,
-    scope: string | undefined
+    dispatch: QueueDispatch
   ): Promise<void> {
     const { debounceMs } = this._concurrencyConfig;
     const skipped: Message[] = [];
@@ -3611,16 +3666,10 @@ export class Chat<
         messageId: latest.message.id,
       });
       await runInConversation(messageThreadId, () =>
-        this.dispatchToHandlers(
-          adapter,
-          messageThreadId,
-          latest.message,
-          scope,
-          {
-            skipped: messageSkipped,
-            totalSinceLastHandler: messageSkipped.length + 1,
-          }
-        )
+        dispatch(messageThreadId, latest.message, {
+          skipped: messageSkipped,
+          totalSinceLastHandler: messageSkipped.length + 1,
+        })
       );
       skipped.length = 0;
       // Loop again: a message enqueued while the handler ran must be
@@ -3636,7 +3685,7 @@ export class Chat<
     heartbeat: LockHeartbeat,
     adapter: Adapter,
     lockKey: string,
-    scope: string | undefined
+    dispatch: QueueDispatch
   ): Promise<void> {
     while (true) {
       if (heartbeat.isOwnershipLost()) {
@@ -3695,13 +3744,7 @@ export class Chat<
       };
 
       await runInConversation(messageThreadId, () =>
-        this.dispatchToHandlers(
-          adapter,
-          messageThreadId,
-          latest.message,
-          scope,
-          context
-        )
+        dispatch(messageThreadId, latest.message, context)
       );
 
       // After processing, check if MORE messages arrived during this handler
@@ -3779,7 +3822,8 @@ export class Chat<
     threadId: string,
     message: Message,
     scope: string | undefined,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<void> {
     const turnId = randomUUID();
     const controller = new AbortController();
@@ -3836,7 +3880,8 @@ export class Chat<
             threadId,
             message,
             controller.signal,
-            context
+            context,
+            failure
           )
       );
       failed = false;
@@ -3937,7 +3982,8 @@ export class Chat<
     threadId: string,
     message: Message,
     signal: AbortSignal,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<boolean> {
     const hasMention = this.setMentionFlags(adapter, message, context);
 
@@ -3966,7 +4012,8 @@ export class Chat<
         message,
         hasMention,
         isSubscribed,
-        context
+        context,
+        failure
       );
     return adapter.runMessageTurn
       ? adapter.runMessageTurn(thread, message, hasMention, dispatch)
@@ -3978,7 +4025,8 @@ export class Chat<
     message: Message,
     hasMention: boolean,
     isSubscribed: boolean,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<boolean> {
     const { adapter, id: threadId } = thread;
     // Check for DM first - always route to direct message handlers
@@ -3993,7 +4041,8 @@ export class Chat<
         this.directMessageHandlers,
         thread,
         message,
-        context
+        context,
+        failure
       );
     }
 
@@ -4015,7 +4064,8 @@ export class Chat<
         this.subscribedMessageHandlers,
         thread,
         message,
-        context
+        context,
+        failure
       );
     }
 
@@ -4030,7 +4080,8 @@ export class Chat<
         this.mentionHandlers,
         thread,
         message,
-        context
+        context,
+        failure
       );
     }
 
@@ -4045,7 +4096,8 @@ export class Chat<
       this.messagePatterns,
       thread,
       message,
-      context
+      context,
+      failure
     );
     if (!matched) {
       this.logger.debug("No handlers matched message", {
@@ -4251,7 +4303,8 @@ export class Chat<
     handlers: MessageRegistration<TState>[],
     thread: Thread<TState>,
     message: Message,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<boolean> {
     let matched = false;
     for (const registration of handlers) {
@@ -4273,9 +4326,16 @@ export class Chat<
         continue;
       }
       matched = true;
-      await this.traceHandler(name, thread.adapter, () =>
-        handler(thread, message, context)
-      );
+      await this.traceHandler(name, thread.adapter, async () => {
+        try {
+          await handler(thread, message, context);
+        } catch (error) {
+          if (failure) {
+            failure.error = error;
+          }
+          throw error;
+        }
+      });
     }
     return matched;
   }
