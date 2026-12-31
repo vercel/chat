@@ -101,6 +101,30 @@ describe("turn cancellation scopes", () => {
     expect(results).toEqual([true, false, true]);
   });
 
+  it.each([
+    "local",
+    "remote",
+  ])("bounds a %s abort by the original message timestamp", async (location) => {
+    const state = createMockState();
+    const { chat, adapter } = worker(state);
+    const stoppingChat = location === "local" ? chat : worker(state).chat;
+    const results: boolean[] = [];
+    chat.onNewMention(async (thread) => {
+      await stoppingChat.abortTurn(origin, { through: 100 });
+      await vi.advanceTimersByTimeAsync(500);
+      results.push(thread.signal.aborted);
+    });
+    for (const time of [99, 100, 101]) {
+      const message = createTestMessage(String(time), "hello", {
+        isMention: true,
+        threadId: origin,
+      });
+      message.metadata.dateSent = new Date(time);
+      await chat.processMessage(adapter, origin, message);
+    }
+    expect(results).toEqual([true, true, false]);
+  });
+
   it("records what stopped the turn as an AbortError on the signal", async () => {
     const state = createMockState();
     const { chat, adapter } = worker(state);

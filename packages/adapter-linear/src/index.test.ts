@@ -1750,17 +1750,36 @@ describe("agent session cancellation across workers", () => {
     }
   });
 
-  it("keeps a successful legacy stop deduplicated when a completion write fails", async () => {
+  it.each([
+    true,
+    false,
+  ])("spares a newer legacy turn after redelivery (callback marker available: %s)", async (persisted) => {
     const { a, b, prompt, send, stopped, tasks } = await setup("concurrent");
     const state = b.getState();
     state.setMax = undefined;
     expireReservations(state);
+    const abort = vi.spyOn(b, "abortTurn");
+    const reserve = state.setIfNotExists.bind(state);
     const write = state.set.bind(state);
+    let outage = false;
+    state.setIfNotExists = async (key, value, ttl) => {
+      if (
+        outage &&
+        key.startsWith("linear:stop:") &&
+        (key.endsWith(":abort") || !persisted)
+      ) {
+        throw new Error("storage unavailable after abort");
+      }
+      return await reserve(key, value, ttl);
+    };
     state.set = async (key, value, ttl) => {
-      if (key.endsWith(":abort")) {
-        throw new Error("completion write failed");
+      if (outage && key.startsWith("linear:stop:")) {
+        throw new Error("storage unavailable after abort");
       }
       await write(key, value, ttl);
+      if (key.startsWith("abort-turn:")) {
+        outage = true;
+      }
     };
     const signals: AbortSignal[] = [];
     let finish!: () => void;
@@ -1774,13 +1793,18 @@ describe("agent session cancellation across workers", () => {
     try {
       await prompt(1);
       await send(b, sessionStop);
+      expect(outage).toBe(true);
+      outage = false;
       await vi.advanceTimersByTimeAsync(31_000);
       expect(signals[0].aborted).toBe(true);
       await prompt(4);
       await send(b, sessionStop);
       await vi.advanceTimersByTimeAsync(500);
       expect(signals[1].aborted).toBe(false);
-      expect(stopped).toHaveBeenCalledOnce();
+      expect(abort).toHaveBeenCalledTimes(persisted ? 1 : 2);
+      if (persisted) {
+        expect(stopped).toHaveBeenCalledOnce();
+      }
     } finally {
       finish();
       await Promise.all(tasks);
@@ -2054,7 +2078,8 @@ describe("handleWebhook - agent session events", () => {
     expect(response.status).toBe(200);
     expect(chat.processMessage).not.toHaveBeenCalled();
     expect(chat.abortTurn).toHaveBeenCalledWith(
-      "linear:issue-123:s:agent-session-1"
+      "linear:issue-123:s:agent-session-1",
+      { through: Date.parse(payload.agentActivity.createdAt) }
     );
     expect(chat.processAgentSessionStopped).toHaveBeenCalledWith(
       {

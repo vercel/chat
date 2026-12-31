@@ -1843,7 +1843,20 @@ export class Chat<
     );
   }
 
-  async abortTurn(threadId: string): Promise<void> {
+  async abortTurn(
+    threadId: string,
+    options?: { through?: number }
+  ): Promise<void> {
+    const through = options?.through;
+    // The timestamp travels with the opaque turn ID so a remote abort never
+    // checks one turn's time and publishes a stop for its replacement.
+    const matches = (id: string) => {
+      if (through === undefined) {
+        return true;
+      }
+      const separator = id.indexOf(":");
+      return separator > 0 && Number(id.slice(0, separator)) <= through;
+    };
     const adapter = this.resolveAdapterForThread(threadId);
     const key = this.concurrencyKey(
       adapter,
@@ -1852,15 +1865,17 @@ export class Chat<
     );
     const localControllers = this.activeTurnControllers.get(key);
     if (localControllers) {
-      for (const controller of localControllers.values()) {
-        controller.abort(turnAbortReason({ type: "turn" }));
+      for (const [id, controller] of localControllers) {
+        if (matches(id)) {
+          controller.abort(turnAbortReason({ type: "turn" }));
+        }
       }
     }
 
     const activeTurnId = await this._stateAdapter.get<string>(
       this.activeTurnKey(key)
     );
-    if (activeTurnId) {
+    if (activeTurnId && matches(activeTurnId)) {
       await this._stateAdapter.set(
         this.abortTurnKey(key),
         activeTurnId,
@@ -3825,7 +3840,7 @@ export class Chat<
     context?: MessageContext,
     failure?: HandlerFailure
   ): Promise<void> {
-    const turnId = randomUUID();
+    const turnId = `${message.metadata.dateSent.getTime()}:${randomUUID()}`;
     const controller = new AbortController();
     const messageSignal = adapter.getMessageSignal?.(message);
     const stop = () => controller.abort(messageSignal?.reason);

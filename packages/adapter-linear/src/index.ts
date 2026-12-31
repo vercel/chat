@@ -1758,35 +1758,45 @@ export class LinearAdapter
     }
   }
 
-  private async cancelLegacyTurn(
+  private async cancelSession(
     chat: ChatInstance,
     threadId: string,
-    key: string
+    stoppedAt: number,
+    dedupeKey: string
   ): Promise<boolean> {
     const state = chat.getState();
-    // A lost worker or failed cleanup must only block retries briefly. Never
-    // expire a successful cancellation on the same schedule as an attempt.
-    const attemptKey = `${key}:attempt`;
+    const scoped =
+      chat.addCancellationScope &&
+      chat.abortScope &&
+      state.setMax &&
+      Number.isFinite(stoppedAt);
+    const attemptKey = `${dedupeKey}:abort:attempt`;
     let claimed = false;
-    try {
-      claimed = await state.setIfNotExists(
-        attemptKey,
-        true,
-        STOP_ATTEMPT_TTL_MS
-      );
-      if (!claimed) {
-        return false;
+    if (!scoped) {
+      try {
+        claimed = await state.setIfNotExists(
+          attemptKey,
+          true,
+          STOP_ATTEMPT_TTL_MS
+        );
+        if (!claimed || (await state.get(dedupeKey)) === "aborted") {
+          return false;
+        }
+      } catch (error) {
+        this.logger.warn("Failed to reserve Linear stop", { error, threadId });
       }
-    } catch (error) {
-      this.logger.warn("Failed to reserve Linear stop", { error, threadId });
     }
+
+    let aborted = false;
     try {
-      // Check after claiming so an earlier attempt can't finish between the
-      // completion check and the reservation. Replaying could stop a new turn.
-      if (await state.get<boolean>(key)) {
-        return false;
+      if (scoped) {
+        await chat.abortScope?.(this, threadId, stoppedAt);
+      } else {
+        // Even if storage loses every post-abort write, a redelivery can
+        // only target messages that existed when Linear issued this stop.
+        await chat.abortTurn(threadId, { through: stoppedAt });
       }
-      await chat.abortTurn(threadId);
+      aborted = true;
     } catch (error) {
       this.logger.warn("Failed to abort stopped Linear agent session", {
         error,
@@ -1800,62 +1810,34 @@ export class LinearAdapter
           });
         });
       }
-      return true;
     }
-    try {
-      await state.set(key, true, STOP_DEDUPE_TTL_MS);
-    } catch {
-      // The write may have committed before the error. Retry without
-      // overwriting a successful marker or repeating the abort.
-      await state
-        .setIfNotExists(key, true, STOP_DEDUPE_TTL_MS)
-        .catch((error) => {
-          this.logger.warn("Failed to record Linear stop completion", {
-            error,
-            threadId,
-          });
-        });
-    }
-    return true;
-  }
 
-  private async cancelSession(
-    chat: ChatInstance,
-    threadId: string,
-    stoppedAt: number,
-    dedupeKey: string
-  ): Promise<boolean> {
-    const state = chat.getState();
-    const scoped =
-      chat.addCancellationScope &&
-      chat.abortScope &&
-      state.setMax &&
-      Number.isFinite(stoppedAt);
-    // A retry can repair a failed scope write without stopping newer prompts.
-    if (scoped) {
-      try {
-        await chat.abortScope?.(this, threadId, stoppedAt);
-      } catch (error) {
-        this.logger.warn("Failed to cancel Linear session scope", {
-          error,
-          threadId,
-        });
-      }
-    } else if (
-      !(await this.cancelLegacyTurn(chat, threadId, `${dedupeKey}:abort`))
-    ) {
-      return false;
-    }
-    // A failed abort is retryable, but the callback is still delivered once.
+    // Store the outcome and callback claim together. A failed attempt may
+    // retry cancellation, but must not send a second acknowledgment.
     try {
-      return await state.setIfNotExists(dedupeKey, true, STOP_DEDUPE_TTL_MS);
+      const first = await state.setIfNotExists(
+        dedupeKey,
+        aborted ? "aborted" : "retry",
+        STOP_DEDUPE_TTL_MS
+      );
+      if (!first && aborted && !scoped) {
+        await state
+          .set(dedupeKey, "aborted", STOP_DEDUPE_TTL_MS)
+          .catch((error) => {
+            this.logger.warn("Failed to record Linear stop completion", {
+              error,
+              threadId,
+            });
+          });
+      }
+      return first;
     } catch (error) {
       this.logger.warn("Failed to deduplicate Linear stop", {
         error,
         threadId,
       });
+      return true;
     }
-    return true;
   }
 
   protected handleAgentSessionStopped(

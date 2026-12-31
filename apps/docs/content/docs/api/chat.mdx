@@ -705,6 +705,12 @@ state adapter for another serverless instance to observe.
 await bot.abortTurn(thread.id);
 ```
 
+For a delayed or retried stop event, pass `bot.abortTurn(thread.id, { through: stoppedAt })`.
+Use the platform's original stop timestamp in Unix milliseconds. Only active turns
+whose messages were sent at or before that timestamp are eligible. A worker running
+an older SDK may not publish a timestamp, so a bounded stop skips those turns.
+Omit `through` to cancel active work regardless of message time.
+
 Platform adapters normally invoke this for native cancellation events. Model
 and tool calls must receive `thread.signal` to stop their own upstream work.
 

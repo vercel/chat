@@ -250,7 +250,7 @@ bot.onAgentSessionStopped(async (event) => {
 });
 ```
 
-With a shared state adapter that implements `setMax`, Stop covers concurrent and queued prompts in the session up to the stop activity's timestamp. Newer prompts can still run. Workers check for stops before dispatching handlers and before writing stream updates. The callback doesn't wait for remote handlers to exit. Without `setMax`, the adapter falls back to `abortTurn` for active work.
+With a shared state adapter that implements `setMax`, Stop covers concurrent and queued prompts in the session up to the stop activity's timestamp. Newer prompts can still run. Workers check for stops before dispatching handlers and before writing stream updates. The callback doesn't wait for remote handlers to exit. Without `setMax`, the adapter calls `abortTurn` with the original stop timestamp. This targets active work, not queued prompts, and skips newer messages.
 
 Once a stream observes cancellation, `thread.post(stream)` discards unsent text and returns the last activity, or rejects with `AdapterError` if it hasn't posted an activity. Check `thread.signal.aborted` when handling that error. Requests already sent to Linear can still complete.
 

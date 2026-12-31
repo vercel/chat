@@ -783,9 +783,10 @@ export interface ChatInstance {
 
   /**
    * Abort active work for a conversation, including work running in another
-   * process that shares the configured state adapter.
+   * process that shares the configured state adapter. Set `through` to an
+   * inclusive message timestamp in Unix milliseconds to spare later turns.
    */
-  abortTurn(threadId: string): Promise<void>;
+  abortTurn(threadId: string, options?: { through?: number }): Promise<void>;
 
   /**
    * Bind the current message turn to an additional stop target. Use the
