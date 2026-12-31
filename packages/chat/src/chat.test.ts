@@ -6564,6 +6564,94 @@ describe("Chat", () => {
       expect((await state.dequeue(threadId))?.message.id).toBe("second");
     });
 
+    it.each([
+      "burst",
+      "debounce",
+    ] as const)("does not start a %s window when the holder already drained the sender's message", async (strategy) => {
+      const { chat, send, state } = await setupQueue(strategy);
+      const enqueue = vi.mocked(state.enqueue).getMockImplementation();
+      if (!enqueue) {
+        throw new Error("Expected an enqueue implementation");
+      }
+      const written = gate();
+      const retry = gate();
+      vi.mocked(state.enqueue).mockImplementation(
+        async (key, entry, maxSize) => {
+          const depth = await enqueue(key, entry, maxSize);
+          if (entry.message.id === "second") {
+            // The write is visible, but the sender hasn't received its result.
+            written.open();
+            await retry.opened;
+          }
+          return depth;
+        }
+      );
+      const handled: string[] = [];
+      let second: Promise<void> | undefined;
+      chat.onNewMention(async (_, message) => {
+        handled.push(message.id);
+        if (message.id === "first") {
+          second = send("second");
+          await written.opened;
+        }
+      });
+      await send("first");
+      expect(handled).toEqual(["first", "second"]);
+      expect(await state.queueDepth(threadId)).toBe(0);
+
+      vi.useFakeTimers();
+      try {
+        retry.open();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await state.acquireLock(threadId, 30_000)).not.toBeNull();
+        await second;
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      "burst",
+      "debounce",
+    ] as const)("skips the %s window when another worker drained the queue before reacquisition", async (strategy) => {
+      const { send, state } = await setupQueue(strategy);
+      const release = vi.mocked(state.releaseLock).getMockImplementation();
+      if (!release) {
+        throw new Error("Expected a release implementation");
+      }
+      const checked = gate();
+      const reacquire = gate();
+      vi.mocked(state.releaseLock).mockImplementationOnce(async (lock) => {
+        await send("second");
+        await release(lock);
+        const depth = await state.queueDepth(threadId);
+        vi.mocked(state.queueDepth).mockImplementationOnce(async () => {
+          checked.open();
+          await reacquire.opened;
+          return depth;
+        });
+      });
+
+      const first = send("first");
+      await checked.opened;
+      const other = await state.acquireLock(threadId, 30_000);
+      if (!other) {
+        throw new Error("Expected the lock to be free");
+      }
+      expect((await state.dequeue(threadId))?.message.id).toBe("second");
+      await state.releaseLock(other);
+
+      vi.useFakeTimers();
+      try {
+        reacquire.open();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await state.acquireLock(threadId, 30_000)).not.toBeNull();
+        await first;
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it.each(
       strategies
     )("should drain a %s entry enqueued between the holder's last dequeue and its lock release", async (strategy) => {

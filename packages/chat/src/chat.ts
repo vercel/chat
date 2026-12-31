@@ -3411,6 +3411,14 @@ export class Chat<
           messageId: message.id,
           debounceMs,
         });
+      } else if (
+        strategy !== "queue" &&
+        (await this._stateAdapter.queueDepth(lockKey)) === 0
+      ) {
+        // Another worker drained the queue before we got the lock. Starting
+        // a timer now would shorten the next batch's collection window.
+        ownershipLost = heartbeat.isOwnershipLost();
+        return;
       }
 
       if (strategy === "debounce") {
