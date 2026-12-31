@@ -134,6 +134,19 @@ describe("DiscordFormatConverter", () => {
       ).toBe("[link text](<https://example.com>)");
     });
 
+    it.each([
+      "-san",
+      ".Thanks",
+    ])("should keep a %s suffix outside a bare user ID mention", (suffix) => {
+      const result = converter.renderPostable(
+        `Hi @123456789012345678${suffix}`
+      );
+      expect(result).toBe(`Hi <@123456789012345678>${suffix}`);
+      expect(converter.extractPlainText(result)).toBe(
+        `Hi @123456789012345678${suffix}`
+      );
+    });
+
     it("should convert a bare mention in raw text", () => {
       expect(converter.renderPostable({ raw: "hey @alice" })).toContain(
         "<@alice>"

@@ -12801,6 +12801,40 @@ describe("reverse user lookup", () => {
       expect(result).toBe("Hey <@U_DOM_123>, check this out");
     });
 
+    it("resolves names that contain dots and hyphens", async () => {
+      const { adapter, state } = createAdapterWithState();
+
+      await state.appendToList("slack:user-by-name:jane.doe", "U_JANE_DOT");
+      await state.appendToList("slack:user-by-name:jane-doe", "U_JANE_DASH");
+
+      const result = await (
+        adapter as unknown as MentionAdapter
+      ).resolveOutgoingMentions(
+        "Hi @jane.doe and @jane-doe.",
+        "slack:C123:1234567890.123456"
+      );
+
+      expect(result).toBe("Hi <@U_JANE_DOT> and <@U_JANE_DASH>.");
+    });
+
+    it.each([
+      "@jane.smith",
+      "@jane-smith",
+    ])("leaves %s as text when only the shorter name is known", async (mention) => {
+      const { adapter, state } = createAdapterWithState();
+
+      await state.appendToList("slack:user-by-name:jane", "U00000001");
+
+      const result = await (
+        adapter as unknown as MentionAdapter
+      ).resolveOutgoingMentions(
+        `Ask ${mention} about it`,
+        "slack:C123:1234567890.123456"
+      );
+
+      expect(result).toBe(`Ask ${mention} about it`);
+    });
+
     it("handles case insensitivity", async () => {
       const { adapter, state } = createAdapterWithState();
 
@@ -17020,6 +17054,22 @@ describe("native streaming outgoing mention resolution", () => {
     await adapter.stream("slack:D123:1234567890.000000", stream());
 
     expect(appendedText(append)).toBe("Thanks, <@U_ALICE_1>");
+  });
+
+  it("mentions bare user IDs on the native streaming path", async () => {
+    const { adapter, append } = createMentionStreamAdapter();
+
+    async function* stream() {
+      yield "Hi @U098E8E5WRZ, @W01";
+      yield "23ABCD-san and `@U098E8E5WRZ`\n";
+      yield "```\n@U098E8E5WRZ\n```\n";
+    }
+
+    await adapter.stream("slack:D123:1234567890.000000", stream());
+
+    expect(appendedText(append)).toBe(
+      "Hi <@U098E8E5WRZ>, <@W0123ABCD>-san and `@U098E8E5WRZ`\n```\n@U098E8E5WRZ\n```\n"
+    );
   });
 
   it("resolves mentions that span source chunks", async () => {

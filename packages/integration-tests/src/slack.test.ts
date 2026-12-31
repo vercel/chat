@@ -369,9 +369,9 @@ describe("Slack Integration", () => {
       );
     });
 
-    it("should convert @mentions to Slack format in posted messages", async () => {
+    it("should link @USER_ID mentions and leave unresolved names as text", async () => {
       chat.onNewMention(async (thread) => {
-        await thread.post("Hey @john, check this out!");
+        await thread.post("Hey @john and @U123JOHN, check this out!");
       });
 
       const event = createSlackEvent({
@@ -388,10 +388,10 @@ describe("Slack Integration", () => {
       });
       await tracker.waitForAll();
 
-      // @mentions should be converted to Slack's <@mention> format
+      // Slack renders <@…> only for user IDs, so an unresolved name stays text
       expect(mockClient.chat.postMessage).toHaveBeenCalledWith(
         expect.objectContaining({
-          text: "Hey <@john>, check this out!",
+          text: "Hey @john and <@U123JOHN>, check this out!",
         })
       );
     });

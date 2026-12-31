@@ -14,7 +14,8 @@
  *
  * Only an `@` at a word boundary that is followed by a word character is
  * handed to the `replacer`, which decides how to render it for the target
- * platform.
+ * platform. A name may contain `.` or `-` when a word character follows
+ * (`@jane.doe`), so trailing punctuation (`Thanks @jane.`) stays outside it.
  *
  * `maskCodeSpans` exposes the same code-span scanner on its own, for
  * adapters that classify an existing mention token and need to ignore the
@@ -39,6 +40,16 @@ function isNumber(char: string): boolean {
 function isWord(char: string | undefined): boolean {
   return (
     char !== undefined && (isLetter(char) || isNumber(char) || char === "_")
+  );
+}
+
+function isNameChar(text: string, index: number, end: number): boolean {
+  const char = text[index];
+  if (isWord(char)) {
+    return true;
+  }
+  return (
+    (char === "." || char === "-") && index + 1 < end && isWord(text[index + 1])
   );
 }
 
@@ -190,7 +201,7 @@ function replaceRange(
       isWord(text[index + 1])
     ) {
       let cursor = index + 2;
-      while (cursor < end && isWord(text[cursor])) {
+      while (cursor < end && isNameChar(text, cursor, end)) {
         cursor += 1;
       }
       const mention = text.slice(index, cursor);
