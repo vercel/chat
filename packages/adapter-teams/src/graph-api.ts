@@ -3,7 +3,6 @@ import type { App } from "@microsoft/teams.apps";
 import type { Client as GraphClient } from "@microsoft/teams.graph";
 import { chats, shares, teams } from "@microsoft/teams.graph-endpoints";
 import type {
-  Attachment,
   ChannelInfo,
   FetchOptions,
   FetchResult,
@@ -29,9 +28,9 @@ import type {
 
 const MESSAGEID_STRIP_PATTERN = /;messageid=\d+/;
 const SEMICOLON_MESSAGEID_CAPTURE_PATTERN = /;messageid=(\d+)/;
-const IMG_TAG_PATTERN = /<img(?=[\s/>])/gi;
+const HTML_TAG_PATTERN = /<(!--|[^\s/<>]*)/g;
 // Match one separator, tag end, or complete attribute at the current offset.
-const IMG_TOKEN_PATTERN =
+const HTML_TOKEN_PATTERN =
   /[\s/]+|>|([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?/y;
 const HOSTED_CONTENT_OWNER_PATTERN =
   /^(?:chats\/[^/]+\/messages\/[^/]+|teams\/[^/]+\/channels\/[^/]+\/messages\/[^/]+(?:\/replies\/[^/]+)?)$/;
@@ -106,27 +105,39 @@ export function isGraphHostedContentUrl(value: string): boolean {
   return graphHostedContentOwner(value) !== undefined;
 }
 
-/** The `src` of each `<img>` tag, scanned in linear time. */
-function extractImgSrcs(html: string): string[] {
-  const tags = new RegExp(IMG_TAG_PATTERN);
-  const tokens = new RegExp(IMG_TOKEN_PATTERN);
-  const srcs: string[] = [];
-  while (tags.exec(html)) {
+function parseGraphHtml(html: string) {
+  const tags = new RegExp(HTML_TAG_PATTERN);
+  const tokens = new RegExp(HTML_TOKEN_PATTERN);
+  const imageSources: string[] = [];
+  let text = "";
+  let offset = 0;
+  for (let tag = tags.exec(html); tag; tag = tags.exec(html)) {
+    text += html.slice(offset, tag.index);
+    if (tag[1] === "!--") {
+      const end = html.indexOf("-->", tags.lastIndex);
+      offset = end === -1 ? html.length : end + 3;
+      tags.lastIndex = offset;
+      continue;
+    }
+
+    const isImage = tag[1]?.toLowerCase() === "img";
     tokens.lastIndex = tags.lastIndex;
     let src: string | undefined;
     let token = tokens.exec(html);
     while (token && token[0] !== ">") {
-      if (token[1]?.toLowerCase() === "src") {
+      if (isImage && token[1]?.toLowerCase() === "src") {
         src ??= token[2] ?? token[3] ?? token[4];
       }
       tags.lastIndex = tokens.lastIndex;
       token = tokens.exec(html);
     }
     if (token && src) {
-      srcs.push(src);
+      imageSources.push(src);
     }
+    offset = token ? tokens.lastIndex : tags.lastIndex;
+    tags.lastIndex = offset;
   }
-  return srcs;
+  return { text: (text + html.slice(offset)).trim(), imageSources };
 }
 
 export interface TeamsGraphReaderDeps {
@@ -512,10 +523,7 @@ export class TeamsGraphReader {
             rootMessage: new Message({
               id: msg.id as string,
               threadId,
-              text: this.extractTextFromGraphMessage(msg),
-              formatted: this.deps.formatConverter.parseIncoming(
-                this.extractTextFromGraphMessage(msg)
-              ).formatted,
+              ...this.graphMessageContent(msg, graphContext),
               raw: msg,
               author: {
                 userId:
@@ -537,10 +545,6 @@ export class TeamsGraphReader {
                   : new Date(),
                 edited: !!msg.lastEditedDateTime,
               },
-              attachments: this.extractAttachmentsFromGraphMessage(
-                msg,
-                graphContext
-              ),
             }),
             lastReplyAt: msg.lastModifiedDateTime
               ? new Date(msg.lastModifiedDateTime)
@@ -578,10 +582,7 @@ export class TeamsGraphReader {
             rootMessage: new Message({
               id: msg.id as string,
               threadId,
-              text: this.extractTextFromGraphMessage(msg),
-              formatted: this.deps.formatConverter.parseIncoming(
-                this.extractTextFromGraphMessage(msg)
-              ).formatted,
+              ...this.graphMessageContent(msg, { chatId }),
               raw: msg,
               author: {
                 userId:
@@ -603,9 +604,6 @@ export class TeamsGraphReader {
                   : new Date(),
                 edited: !!msg.lastEditedDateTime,
               },
-              attachments: this.extractAttachmentsFromGraphMessage(msg, {
-                chatId,
-              }),
             }),
           });
         }
@@ -879,45 +877,27 @@ export class TeamsGraphReader {
     return downloadUrl;
   }
 
-  extractTextFromGraphMessage(msg: GraphMessage): string {
+  extractGraphMessageBody(msg: GraphMessage) {
     if (msg.body?.contentType === "text") {
-      return msg.body.content || "";
+      return { text: msg.body.content ?? "", imageSources: [] };
     }
 
-    let text = "";
-    if (msg.body?.content) {
-      let stripped = "";
-      let inTag = false;
-      for (const ch of msg.body.content) {
-        if (ch === "<") {
-          inTag = true;
-        } else if (ch === ">") {
-          inTag = false;
-        } else if (!inTag) {
-          stripped += ch;
-        }
-      }
-      text = stripped.trim();
-    }
-
-    if (!text && msg.attachments?.length) {
+    const body = parseGraphHtml(msg.body?.content ?? "");
+    if (!body.text && msg.attachments?.length) {
       for (const att of msg.attachments) {
         if (att.contentType === "application/vnd.microsoft.card.adaptive") {
           try {
             const card = JSON.parse(att.content || "{}");
-            const title = this.extractCardTitle(card);
-            if (title) {
-              return title;
-            }
-            return "[Card]";
+            body.text = this.extractCardTitle(card) || "[Card]";
           } catch {
-            return "[Card]";
+            body.text = "[Card]";
           }
+          break;
         }
       }
     }
 
-    return text;
+    return body;
   }
 
   extractCardTitle(card: unknown): string | null {
@@ -964,32 +944,35 @@ export class TeamsGraphReader {
     return null;
   }
 
-  private extractAttachmentsFromGraphMessage(
+  private graphMessageContent(
     msg: GraphMessage,
     conversation: GraphConversation
-  ): Attachment[] {
-    const attachments = (msg.attachments ?? []).map(
-      (att: {
-        contentType?: string | null;
-        contentUrl?: string | null;
-        name?: string | null;
-      }) => createTeamsGraphAttachment(att, this.deps.attachmentFetchers)
+  ) {
+    const { text, imageSources } = this.extractGraphMessageBody(msg);
+    const { attachmentFetchers, formatConverter } = this.deps;
+    const attachments = (msg.attachments ?? []).map((att) =>
+      createTeamsGraphAttachment(att, attachmentFetchers)
     );
-    if (msg.body?.contentType !== "html" || !msg.body.content) {
-      return attachments;
+    if (msg.body?.contentType === "html" && imageSources.length) {
+      // An <img> may point at any conversation; the token must only read this message's images.
+      const owner = (
+        "chatId" in conversation
+          ? `chats/${conversation.chatId}/messages/${msg.id}`
+          : `teams/${conversation.teamId}/channels/${conversation.channelId}/messages/${msg.replyToId ? `${msg.replyToId}/replies/` : ""}${msg.id}`
+      ).toLowerCase();
+      for (const src of imageSources) {
+        if (graphHostedContentOwner(src) === owner) {
+          attachments.push(
+            createTeamsGraphInlineImage(src, attachmentFetchers)
+          );
+        }
+      }
     }
-    // An <img> may point at any conversation; the token must only read this message's images.
-    const owner = (
-      "chatId" in conversation
-        ? `chats/${conversation.chatId}/messages/${msg.id}`
-        : `teams/${conversation.teamId}/channels/${conversation.channelId}/messages/${msg.replyToId ? `${msg.replyToId}/replies/` : ""}${msg.id}`
-    ).toLowerCase();
-    const images = extractImgSrcs(msg.body.content)
-      .filter((src) => graphHostedContentOwner(src) === owner)
-      .map((url) =>
-        createTeamsGraphInlineImage(url, this.deps.attachmentFetchers)
-      );
-    return [...attachments, ...images];
+    return {
+      text,
+      formatted: formatConverter.parseIncoming(text).formatted,
+      attachments,
+    };
   }
 
   private mapGraphMessages(
@@ -1007,10 +990,7 @@ export class TeamsGraphReader {
         return new Message({
           id: msg.id as string,
           threadId,
-          text: this.extractTextFromGraphMessage(msg),
-          formatted: this.deps.formatConverter.parseIncoming(
-            this.extractTextFromGraphMessage(msg)
-          ).formatted,
+          ...this.graphMessageContent(msg, conversation),
           raw: msg,
           author: {
             userId:
@@ -1032,10 +1012,6 @@ export class TeamsGraphReader {
               : new Date(),
             edited: !!msg.lastEditedDateTime,
           },
-          attachments: this.extractAttachmentsFromGraphMessage(
-            msg,
-            conversation
-          ),
         });
       });
   }

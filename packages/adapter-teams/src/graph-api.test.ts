@@ -30,14 +30,14 @@ function createTestReader(): TeamsGraphReader {
   });
 }
 
-describe("extractTextFromGraphMessage", () => {
+describe("extractGraphMessageBody", () => {
   it("should extract plain text content", () => {
     const reader = createTestReader();
     const msg = {
       id: "1",
       body: { content: "Hello world", contentType: "text" },
     };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe(
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe(
       "Hello world"
     );
   });
@@ -51,7 +51,7 @@ describe("extractTextFromGraphMessage", () => {
         contentType: "html",
       },
     };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe(
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe(
       "Hello world"
     );
   });
@@ -59,7 +59,7 @@ describe("extractTextFromGraphMessage", () => {
   it("should return empty string for missing body", () => {
     const reader = createTestReader();
     const msg = { id: "1" };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe("");
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe("");
   });
 
   it("should return '[Card]' for adaptive card without title", () => {
@@ -74,7 +74,7 @@ describe("extractTextFromGraphMessage", () => {
         },
       ],
     };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe("[Card]");
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe("[Card]");
   });
 
   it("should extract card title from bolder TextBlock", () => {
@@ -95,7 +95,7 @@ describe("extractTextFromGraphMessage", () => {
         },
       ],
     };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe(
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe(
       "My Card Title"
     );
   });
@@ -112,7 +112,7 @@ describe("extractTextFromGraphMessage", () => {
         },
       ],
     };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe("[Card]");
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe("[Card]");
   });
 });
 
@@ -968,6 +968,7 @@ describe("pasted images", () => {
     const secondImage = `${channelPath}/1/hostedContents/b/$value`;
     const thirdImage = `${channelPath}/1/hostedContents/c/$value`;
     const content = [
+      "<p>screenshots</p>",
       `<img alt="2 > 1" src="${rootImage}">`,
       `<img alt='Example src=file.png' src="${secondImage}">`,
       `<img alt="See src='${secondImage}'" src='${thirdImage}'>`,
@@ -978,11 +979,24 @@ describe("pasted images", () => {
 
     const { messages } = await reader.fetchChannelMessages(channelId);
 
+    expect(messages[0]?.text).toBe("screenshots");
     expect(messages[0]?.attachments.map((a) => a.url)).toEqual([
       rootImage,
       secondImage,
       thirdImage,
     ]);
+  });
+
+  it("ignores image tags inside other attributes and comments", async () => {
+    const content = `<span title='<img src="${rootImage}">'>caption</span><!-- <img src="${rootImage}"> -->`;
+    const reader = createReader(async () => ({
+      value: [{ ...parent, body: { ...parent.body, content } }],
+    }));
+
+    const { messages } = await reader.fetchChannelMessages(channelId);
+
+    expect(messages[0]?.attachments).toEqual([]);
+    expect(messages[0]?.text).toBe("caption");
   });
 
   it("scans img tags in linear time", async () => {
