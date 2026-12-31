@@ -16840,6 +16840,27 @@ describe("native stream rotation", () => {
       expect(sent).toEqual([[updates.slice(0, 50), updates.slice(50)]]);
     });
 
+    it("continues with the next batch when Slack rejects a chunk", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      const failure = Object.assign(new Error("invalid_chunks"), {
+        code: "slack_webapi_platform_error",
+        data: { error: "invalid_chunks" },
+      });
+      context.segments[0].append.mockRejectedValueOnce(failure);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      const updates = Array.from({ length: 50 }, (_, i) =>
+        section(`${i}`, "status")
+      );
+      const accepted = section("result");
+      const { update } = await streamParts(
+        [blocksChunk(...updates, accepted)],
+        context
+      );
+      expect(update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ blocks: [accepted] })
+      );
+    });
+
     it("splits one chunk of more than 50 blocks", async () => {
       const blocks = sections(60);
       const { sent } = await streamParts([blocksChunk(...blocks)]);
