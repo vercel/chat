@@ -78,6 +78,7 @@ const COMMENT_THREAD_PATTERN = /^([^:]+):c:([^:]+)$/;
 const ISSUE_SESSION_THREAD_PATTERN = /^([^:]+):s:([^:]+)$/;
 const ISSUE_IDENTIFIER_PATTERN = /^[A-Z][A-Z0-9]*-\d+$/;
 const ENTITY_NOT_FOUND_PATTERN = /entity not found|could not find referenced/i;
+const STOP_ATTEMPT_TTL_MS = 30_000;
 const STOP_DEDUPE_TTL_MS = 60 * 60 * 1000;
 const INSTALLATION_KEY_PREFIX = "linear:installation";
 const INSTALLATION_REFRESH_BUFFER_MS = 5 * 60 * 1000;
@@ -1763,11 +1764,16 @@ export class LinearAdapter
     key: string
   ): Promise<boolean> {
     const state = chat.getState();
-    // Reserve the activity for the full dedupe window. A successful abort
-    // must not depend on a second write to protect the next prompt.
+    // A lost worker or failed cleanup must only block retries briefly. Never
+    // expire a successful cancellation on the same schedule as an attempt.
+    const attemptKey = `${key}:attempt`;
     let claimed = false;
     try {
-      claimed = await state.setIfNotExists(key, true, STOP_DEDUPE_TTL_MS);
+      claimed = await state.setIfNotExists(
+        attemptKey,
+        true,
+        STOP_ATTEMPT_TTL_MS
+      );
       if (!claimed) {
         return false;
       }
@@ -1775,6 +1781,11 @@ export class LinearAdapter
       this.logger.warn("Failed to reserve Linear stop", { error, threadId });
     }
     try {
+      // Check after claiming so an earlier attempt can't finish between the
+      // completion check and the reservation. Replaying could stop a new turn.
+      if (await state.get<boolean>(key)) {
+        return false;
+      }
       await chat.abortTurn(threadId);
     } catch (error) {
       this.logger.warn("Failed to abort stopped Linear agent session", {
@@ -1782,7 +1793,7 @@ export class LinearAdapter
         threadId,
       });
       if (claimed) {
-        await state.delete(key).catch((cause) => {
+        await state.delete(attemptKey).catch((cause) => {
           this.logger.warn("Failed to release Linear stop attempt", {
             error: cause,
             threadId,
@@ -1791,8 +1802,11 @@ export class LinearAdapter
       }
       return true;
     }
-    if (!claimed) {
-      // The reservation failed. Try to record success if storage recovered.
+    try {
+      await state.set(key, true, STOP_DEDUPE_TTL_MS);
+    } catch {
+      // The write may have committed before the error. Retry without
+      // overwriting a successful marker or repeating the abort.
       await state
         .setIfNotExists(key, true, STOP_DEDUPE_TTL_MS)
         .catch((error) => {

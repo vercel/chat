@@ -1690,10 +1690,33 @@ describe("agent session cancellation across workers", () => {
     ]);
   });
 
-  it("retries a failed legacy abort without acknowledging twice or stopping the next turn", async () => {
+  function expireReservations(state: ReturnType<typeof createMockState>) {
+    // The test state ignores TTLs. Expire reservations on the fake clock.
+    const expire = state.delete.bind(state);
+    const reserve = state.setIfNotExists.bind(state);
+    state.setIfNotExists = async (key, value, ttl) => {
+      const claimed = await reserve(key, value, ttl);
+      if (claimed && ttl) {
+        setTimeout(() => expire(key), ttl);
+      }
+      return claimed;
+    };
+  }
+
+  it.each([
+    { cleanupFails: false, delay: 500 },
+    { cleanupFails: true, delay: 31_000 },
+  ])("retries a failed legacy abort without acknowledging twice (cleanupFails: $cleanupFails)", async ({
+    cleanupFails,
+    delay,
+  }) => {
     const { a, b, prompt, send, stopped, tasks } = await setup("concurrent");
     const state = b.getState();
     state.setMax = undefined;
+    expireReservations(state);
+    if (cleanupFails) {
+      vi.spyOn(state, "delete").mockRejectedValueOnce(new Error("state down"));
+    }
     const abort = vi
       .spyOn(b, "abortTurn")
       .mockRejectedValueOnce(new Error("state down"));
@@ -1709,7 +1732,7 @@ describe("agent session cancellation across workers", () => {
     try {
       await prompt(1);
       await send(b, sessionStop);
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(delay);
       expect(signals[0].aborted).toBe(false);
       expect(stopped).toHaveBeenCalledOnce();
       await send(b, sessionStop);
@@ -1731,15 +1754,7 @@ describe("agent session cancellation across workers", () => {
     const { a, b, prompt, send, stopped, tasks } = await setup("concurrent");
     const state = b.getState();
     state.setMax = undefined;
-    // The test state ignores TTLs. Expire reservations on the fake clock.
-    const reserve = state.setIfNotExists.bind(state);
-    state.setIfNotExists = async (key, value, ttl) => {
-      const claimed = await reserve(key, value, ttl);
-      if (claimed && ttl) {
-        setTimeout(() => state.delete(key), ttl);
-      }
-      return claimed;
-    };
+    expireReservations(state);
     const write = state.set.bind(state);
     state.set = async (key, value, ttl) => {
       if (key.endsWith(":abort")) {
