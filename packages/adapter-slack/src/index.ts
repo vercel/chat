@@ -378,8 +378,12 @@ const SLACK_STREAM_MAX_CHARS = 12_000;
  * any further rows without returning an error.
  */
 const SLACK_STREAM_MAX_TABLE_ROWS = 100;
-/** Blocks Slack keeps from a stream's `blocks` chunks. It drops the rest. */
-const SLACK_STREAM_MAX_BLOCKS = 50;
+/**
+ * Blocks a segment may hold, counting each run of text as one. Slack keeps 50
+ * streamed blocks per message and accepts 50 in the edit that repairs an
+ * expired one, text included. One is reserved for text after the last block.
+ */
+const STREAM_SEGMENT_MAX_BLOCKS = 49;
 /**
  * Longest code fence opening or table header a rotation repeats at the start
  * of the next segment, so that segment keeps room for content.
@@ -7646,6 +7650,31 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     };
 
     /**
+     * Length of the closing fence at the start of `text` when blocks already
+     * closed that fence. Reopening it there would show an empty code block.
+     */
+    const redundantCloserLength = (text: string): number => {
+      const afterBlocks = segment.blocks.at(-1)?.at === segment.text.length;
+      const fence =
+        afterBlocks && segment.reopenFence
+          ? openFenceIn(lastAppended)
+          : undefined;
+      if (!fence) {
+        return 0;
+      }
+      const breaks = LINE_ENDINGS_PATTERN.exec(text)?.[0].length ?? 0;
+      if (breaks === 0 && !lastAppended.endsWith("\n")) {
+        return 0;
+      }
+      const lineEnd = text.indexOf("\n", breaks);
+      const line = text.slice(breaks, lineEnd === -1 ? undefined : lineEnd);
+      if (!closesFence(fence, line)) {
+        return 0;
+      }
+      return lineEnd === -1 ? text.length : lineEnd + 1;
+    };
+
+    /**
      * Send a resolved-text delta to the native stream, rotating the segment
      * first when it is due for its age, or the delta would not fit in it or
      * would give a table more rows than Slack renders.
@@ -7659,6 +7688,12 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       forceRotation = false
     ): Promise<void> => {
       let text = delta;
+      const closerLength = redundantCloserLength(text);
+      if (closerLength > 0) {
+        lastAppended += text.slice(0, closerLength);
+        text = text.slice(closerLength);
+        segment.reopenFence = "";
+      }
       const rowOverflow = (): number | undefined =>
         tableOverflowIndex(segment.text + segmentPrefix(text), text);
       // A delta that does not fit rotates in the loop below instead, at a cut
@@ -7785,18 +7820,63 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       }
     };
 
+    /** Whether the current segment has room for `blocks`. */
+    const blocksFit = (blocks: unknown[]): boolean => {
+      const inserts = [...segment.blocks, { at: segment.text.length, blocks }];
+      return (
+        segmentToBlocks(segment.text, inserts).length <=
+          STREAM_SEGMENT_MAX_BLOCKS &&
+        // Without text this leaves only the blocks, minus the replaced ones,
+        // which Slack does not count.
+        JSON.stringify(segmentToBlocks("", inserts)).length <=
+          segmentRoom("") + segment.blocksLength
+      );
+    };
+
+    /**
+     * Send blocks on the current segment, closing an open code fence first.
+     * Returns the error when Slack did not accept them.
+     */
+    const appendBlocks = async (blocks: unknown[]): Promise<unknown> => {
+      const fence = openFenceIn(segment.text);
+      const closer = fence
+        ? `${segment.text.endsWith("\n") ? "" : "\n"}${fence.marker}\n`
+        : "";
+      try {
+        await segment.streamer.append({
+          chunks: [
+            ...(closer ? [{ type: "markdown_text", text: closer }] : []),
+            { type: "blocks", blocks },
+          ] as ChatAppendStreamArguments["chunks"],
+          token,
+        });
+      } catch (error) {
+        checkCodeAbort();
+        if (slackPlatformErrorCode(error) === STREAM_STOPPED_ERROR) {
+          throw error;
+        }
+        return error;
+      }
+      segment.text += closer;
+      markSegmentStarted();
+      lastFlushed = lastAppended;
+      lastExpiredOffset = undefined;
+      queueContinuation(lastAppended);
+      segment.blocks.push({ at: segment.text.length, blocks });
+      segment.blocksLength = JSON.stringify(
+        segmentToBlocks("", segment.blocks)
+      ).length;
+    };
+
     /**
      * Send Block Kit blocks at the current point in the reply. Blocks that
-     * would pass Slack's limits for one message go to a new segment. A
+     * would pass a limit of the current message go to a new segment. A
      * rejection only skips the blocks it applies to.
      */
     const sendBlocks = async (allBlocks: unknown[]): Promise<void> => {
       await flushCommitted("blocks");
-      for (
-        let index = 0;
-        index < allBlocks.length;
-        index += SLACK_STREAM_MAX_BLOCKS
-      ) {
+      let rest = allBlocks;
+      while (rest.length > 0) {
         if (fallback.mode === "fallback") {
           this.logger.warn(
             "Slack: streamed blocks skipped - post-and-edit fallback cannot show them",
@@ -7804,53 +7884,38 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
           );
           return;
         }
-        const blocks = allBlocks.slice(index, index + SLACK_STREAM_MAX_BLOCKS);
-        // Without text this leaves only the blocks, minus the replaced ones,
-        // which Slack does not count.
-        const shown = segmentToBlocks("", [
-          ...segment.blocks,
-          { at: 0, blocks },
-        ]);
+        await sendDelta("", true);
+        checkCodeAbort();
+        let count = 0;
+        while (count < rest.length && blocksFit(rest.slice(0, count + 1))) {
+          count++;
+        }
+        // Keep the blocks together when a message of their own can hold them.
+        const fitOnOwn =
+          rest.length <= STREAM_SEGMENT_MAX_BLOCKS &&
+          JSON.stringify(rest).length <= STREAM_SEGMENT_MAX_CHARS;
         const isEmpty =
           segment.text.length === 0 && segment.blocks.length === 0;
-        const fits =
-          shown.length <= SLACK_STREAM_MAX_BLOCKS &&
-          JSON.stringify(shown).length <=
-            segmentRoom("") + segment.blocksLength;
-        await sendDelta("", true, !(isEmpty || fits));
-        checkCodeAbort();
-        const fence = openFenceIn(segment.text);
-        const closer = fence
-          ? `${segment.text.endsWith("\n") ? "" : "\n"}${fence.marker}\n`
-          : "";
-        try {
-          await segment.streamer.append({
-            chunks: [
-              ...(closer ? [{ type: "markdown_text", text: closer }] : []),
-              { type: "blocks", blocks },
-            ] as ChatAppendStreamArguments["chunks"],
-            token,
-          });
-        } catch (error) {
+        if (!isEmpty && count < rest.length && (count === 0 || fitOnOwn)) {
+          await sendDelta("", true, true);
           checkCodeAbort();
-          if (slackPlatformErrorCode(error) === STREAM_STOPPED_ERROR) {
-            throw error;
-          }
-          this.logger.warn("Slack: streamed blocks skipped", {
-            channel,
-            error,
-          });
           continue;
         }
-        segment.text += closer;
-        markSegmentStarted();
-        lastFlushed = lastAppended;
-        lastExpiredOffset = undefined;
-        queueContinuation(lastAppended);
-        segment.blocks.push({ at: segment.text.length, blocks });
-        segment.blocksLength = JSON.stringify(
-          segmentToBlocks("", segment.blocks)
-        ).length;
+        // A block too long for any message is sent alone for Slack to judge.
+        const blocks = rest.slice(0, Math.max(count, 1));
+        rest = rest.slice(blocks.length);
+        let failure = await appendBlocks(blocks);
+        if (isStreamExpired(failure)) {
+          await sendDelta("", true, true);
+          checkCodeAbort();
+          failure = await appendBlocks(blocks);
+        }
+        if (failure) {
+          this.logger.warn("Slack: streamed blocks skipped", {
+            channel,
+            error: failure,
+          });
+        }
       }
     };
 

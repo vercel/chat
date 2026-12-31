@@ -16729,15 +16729,35 @@ describe("native stream rotation", () => {
       ]);
     });
 
+    it.each([
+      ["```\nDone\n", "Done\n"],
+      ["\n```\nDone\n", "Done\n"],
+    ])("drops the closer %j when it follows blocks", async (after, expected) => {
+      const block = section("card");
+      const { sent } = await streamParts([
+        "```js\nx\n",
+        blocksChunk(block),
+        after,
+      ]);
+      expect(sent).toEqual([
+        [
+          "```js\nx\n",
+          { type: "markdown_text", text: "```\n" },
+          [block],
+          expected,
+        ],
+      ]);
+    });
+
     it("does not close a fence twice when rotating right after blocks", async () => {
       const { sent } = await streamParts([
         "```\na\n",
-        blocksChunk(...sections(50)),
+        blocksChunk(...sections(48)),
         blocksChunk(section("next")),
         "b\n```\n",
       ]);
       expect(sent).toEqual([
-        ["```\na\n", { type: "markdown_text", text: "```\n" }, sections(50)],
+        ["```\na\n", { type: "markdown_text", text: "```\n" }, sections(48)],
         [[section("next")], "```\nb\n```\n"],
       ]);
     });
@@ -16754,15 +16774,15 @@ describe("native stream rotation", () => {
       ]);
     });
 
-    it("continues in a new message before the 51st block", async () => {
+    it("continues in a new message before text and blocks pass 50", async () => {
       const { sent, result } = await streamParts([
         "Intro\n",
         blocksChunk(...sections(30)),
-        blocksChunk(...sections(20)),
+        blocksChunk(...sections(18)),
         blocksChunk(section("last")),
       ]);
       expect(sent).toEqual([
-        ["Intro\n", sections(30), sections(20)],
+        ["Intro\n", sections(30), sections(18)],
         [[section("last")]],
       ]);
       expect(result?.messageIds).toEqual(["1234567890.0", "1234567890.1"]);
@@ -16785,7 +16805,72 @@ describe("native stream rotation", () => {
     it("splits one chunk of more than 50 blocks", async () => {
       const blocks = sections(60);
       const { sent } = await streamParts([blocksChunk(...blocks)]);
-      expect(sent).toEqual([[blocks.slice(0, 50)], [blocks.slice(50)]]);
+      expect(sent).toEqual([[blocks.slice(0, 49)], [blocks.slice(49)]]);
+    });
+
+    it("fills the current message before splitting a large chunk", async () => {
+      const blocks = sections(60);
+      const { sent } = await streamParts(["Intro\n", blocksChunk(...blocks)]);
+      expect(sent).toEqual([
+        ["Intro\n", blocks.slice(0, 48)],
+        [blocks.slice(48)],
+      ]);
+    });
+
+    it("splits one chunk whose text passes the length limit", async () => {
+      const blocks = Array.from({ length: 5 }, (_, i) =>
+        section(`${i}`.repeat(2900))
+      );
+      const { sent } = await streamParts([blocksChunk(...blocks)]);
+      expect(sent).toEqual([[blocks.slice(0, 4)], [blocks.slice(4)]]);
+    });
+
+    it("sends blocks in a new message when the stream has expired", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockRejectedValueOnce(expiredStreamError());
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      const block = section("card");
+      const { sent, result } = await streamParts(
+        ["Before\n", blocksChunk(block), "After\n"],
+        context
+      );
+      expect(sent[1]).toEqual([[block], "After\n"]);
+      expect(context.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ts: "1234567890.0",
+          markdown_text: "Before\n",
+        })
+      );
+      expect(result?.messageIds).toEqual(["1234567890.0", "1234567890.1"]);
+    });
+
+    it("fails the reply when an expired stream cannot be continued", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockRejectedValueOnce(expiredStreamError());
+      context.segments[0].stop.mockRejectedValue(new Error("network down"));
+      await expect(
+        streamParts(["Before\n", blocksChunk(section("card"))], context)
+      ).rejects.toThrow("network down");
+    });
+
+    it("keeps every message small enough to repair", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      await streamParts(
+        Array.from({ length: 26 }, (_, i) => [
+          `Text ${i}\n\n`,
+          blocksChunk(section(`${i}`)),
+        ]).flat(),
+        context
+      );
+      expect(context.update).toHaveBeenCalledOnce();
+      expect(context.update.mock.calls[0][0].blocks.length).toBeLessThanOrEqual(
+        50
+      );
     });
 
     it("counts block text towards the length limit", async () => {
@@ -16880,7 +16965,7 @@ describe("native stream rotation", () => {
       const context = setup(NO_AGE_LIMIT);
       context.segments[1].stop.mockRejectedValue(expiredStreamError());
       await streamParts(
-        [blocksChunk(...sections(50)), blocksChunk(section("next"))],
+        [blocksChunk(...sections(49)), blocksChunk(section("next"))],
         context
       );
       expect(context.update).toHaveBeenCalledExactlyOnceWith(

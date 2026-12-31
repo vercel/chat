@@ -266,7 +266,9 @@ markdown stays valid (no half-formed tags); structured `task_update` /
 message on `chat.stopStream`. `blocks` chunks go out in order with the text
 (`sendBlocks`). Slack keeps 50 of them per message, rejects a single chunk
 with more, and counts the text inside them toward the 12,000-character limit,
-so a segment rotates before either limit. A block that reuses a `block_id`
+so a segment rotates before either limit. Each run of text counts as a block
+too (`STREAM_SEGMENT_MAX_BLOCKS`), because the edit that repairs an expired
+message is limited to 50 blocks in total. A block that reuses a `block_id`
 replaces the earlier one in place and doesn't count again. The adapter budgets their JSON
 length, which is never less than what Slack counts. A rejected `blocks` chunk
 is skipped without turning off task and plan chunks.
