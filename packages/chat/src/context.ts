@@ -24,6 +24,14 @@ export function runInConversation<T>(
 }
 
 /**
+ * Run an adapter callback that has no conversation, even if the caller has one.
+ * Thread and channel tools in the callback need an explicit scope.
+ */
+export function runInHandlerWithoutConversation<T>(fn: () => T): T {
+  return runInConversation(undefined, fn);
+}
+
+/**
  * The conversation being handled on this async call stack, if any.
  * Returns `undefined` outside a handler, such as in a cron job or a script,
  * and inside a handler that has no conversation.

@@ -28,6 +28,7 @@ import {
   root,
   text,
 } from "chat";
+import { createChatTools } from "chat/ai";
 import {
   afterEach,
   beforeEach,
@@ -5705,6 +5706,54 @@ describe("link unfurling invokes (composeExtension/queryLink)", () => {
       "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     );
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("requires an explicit tool scope after an async hop in onLinkUnfurl", async () => {
+    let results: PromiseSettledResult<unknown>[] = [];
+    const { adapter, bot } = createUnfurlBot(async () => {
+      await Promise.resolve();
+      results = await Promise.allSettled([
+        read(),
+        read(otherChannel),
+        read(threadId),
+      ]);
+      return null;
+    });
+    const { serviceUrl, conversation } = sampleQueryLinkActivity;
+    const threadId = adapter.encodeThreadId({
+      conversationId: conversation.id,
+      serviceUrl,
+    });
+    const otherChannel = adapter.encodeThreadId({
+      conversationId: "19:other@thread.tacv2",
+      serviceUrl,
+    });
+    function read(scope?: string) {
+      const tools = createChatTools({ chat: bot, scope, preset: "reader" });
+      return tools.fetchMessages?.execute?.(
+        { threadId, limit: 1, direction: "backward" },
+        { toolCallId: "unfurl", messages: [], context: {} }
+      );
+    }
+    const fetchMessages = vi
+      .spyOn(adapter, "fetchMessages")
+      .mockResolvedValue({ messages: [] });
+    await bot.initialize();
+
+    await adapter.receive(sampleQueryLinkActivity);
+
+    expect(results).toMatchObject([
+      {
+        status: "rejected",
+        reason: { message: expect.stringContaining("no conversation scope") },
+      },
+      {
+        status: "rejected",
+        reason: { message: expect.stringContaining("tools are scoped to") },
+      },
+      { status: "fulfilled", value: { messages: [] } },
+    ]);
+    expect(fetchMessages).toHaveBeenCalledTimes(1);
   });
 
   it("rejects unverified composeExtension/queryLink invokes without calling onLinkUnfurl", async () => {

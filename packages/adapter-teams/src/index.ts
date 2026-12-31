@@ -62,6 +62,7 @@ import {
   convertEmojiPlaceholders,
   defaultEmojiResolver,
   Message,
+  runInHandlerWithoutConversation,
 } from "chat";
 import { applyAiGeneratedLabel } from "./ai-generated";
 import { TeamsApp } from "./app";
@@ -1035,7 +1036,7 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
 
     try {
       const load = this.withoutNativeStream(() =>
-        Promise.resolve().then(() => onLinkUnfurl(event))
+        runInHandlerWithoutConversation(async () => onLinkUnfurl(event))
       );
       const result = await Promise.race([load, timeout]);
       if (result === timedOut) {

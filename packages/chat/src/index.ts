@@ -32,6 +32,7 @@ export {
   type SerializedChannel,
 } from "./channel";
 export { Chat, type WebhookHandler } from "./chat";
+export { runInHandlerWithoutConversation } from "./context";
 export { fromFullStream } from "./from-full-stream";
 export {
   HistoryApiImpl,

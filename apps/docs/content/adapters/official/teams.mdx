@@ -688,6 +688,8 @@ const teams = createTeamsAdapter({
 });
 ```
 
+`onLinkUnfurl` runs without an active conversation. If you use [Chat SDK tools](/docs/ai/tools#limiting-what-the-agent-can-reach) in the callback, pass an explicit `scope` for tools that target a thread or channel.
+
 `event.raw` holds the full Teams invoke activity, including `channelData.tenant.id` in shared channels and `value.state` during OAuth link-unfurling flows.
 
 The adapter answers every verified link-unfurling invoke with an HTTP 200 response so Teams does not show "Unable to reach app". The `attachments` array is empty in these cases:
