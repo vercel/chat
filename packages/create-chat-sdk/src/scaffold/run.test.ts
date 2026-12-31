@@ -339,9 +339,12 @@ describe("scaffold", () => {
     expect(vitePlugins()).toEqual(["start", { options: undefined }, "react"]);
   });
 
-  it("removes optional Express routes and Discord configuration on reruns", async () => {
+  it.each([
+    "express",
+    "hono",
+  ] as const)("removes optional %s routes and Discord configuration on reruns", async (framework) => {
     const config = makeConfig({
-      framework: "express",
+      framework,
       packageManager: "pnpm",
       platformAdapters: [getAdapter("web"), getAdapter("discord")],
     });
@@ -357,14 +360,22 @@ describe("scaffold", () => {
     });
     expect(read(".gitignore")).toContain(".env");
     expect(read(".env.example")).toContain("PUBLIC_URL=");
+    if (framework === "hono") {
+      expect(
+        JSON.parse(read("package.json")).dependencies["@hono/node-server"]
+      ).toBeDefined();
+    }
     expect(read("src/lib/bot.ts")).toContain('from "./auth-stub.ts"');
-    expect(JSON.parse(read("vercel.json"))).toMatchObject({
-      crons: [{ path: "/api/discord/gateway", schedule: "*/9 * * * *" }],
-      functions: {
+    const vercel = JSON.parse(read("vercel.json"));
+    expect(vercel.crons).toEqual([
+      { path: "/api/discord/gateway", schedule: "*/9 * * * *" },
+    ]);
+    if (framework === "express") {
+      expect(vercel.functions).toMatchObject({
         "index.js": { maxDuration: 800 },
         "src/index.ts": { maxDuration: 800 },
-      },
-    });
+      });
+    }
     const custom = "src/routes/custom.ts";
     fs.writeFileSync(path.join(dir, custom), "custom");
     await scaffold(
@@ -380,6 +391,7 @@ describe("scaffold", () => {
       expect(fs.existsSync(path.join(dir, file))).toBe(false);
     }
     expect(read(custom)).toBe("custom");
+    expect(read("src/index.ts")).not.toContain("maxDuration");
     expect(read("src/index.ts")).not.toContain("/api/chat");
     expect(read("src/index.ts")).not.toContain("/api/discord/gateway");
   });
@@ -413,7 +425,7 @@ describe("scaffold", () => {
     expect(fs.existsSync(path.join(dir, "src"))).toBe(false);
   });
 
-  it("keeps a custom src/index.ts when regenerating a non-Express project", async () => {
+  it("keeps a custom src/index.ts when regenerating an Astro project", async () => {
     const config = makeConfig({ framework: "astro" });
     const options = { force: true, quiet: true, yes: true };
     await scaffold(config, options);
@@ -429,6 +441,7 @@ describe("scaffold", () => {
     "tanstack-start",
     "astro",
     "express",
+    "hono",
   ] as const)("refuses to overwrite a %s project with a different framework", async (framework) => {
     const options = { force: true, quiet: true, yes: true };
     const config = makeConfig({ framework });
@@ -437,7 +450,10 @@ describe("scaffold", () => {
     const original = fs.readFileSync(manifest, "utf8");
     await expect(
       scaffold(
-        { ...config, framework: framework === "nextjs" ? "nuxt" : "nextjs" },
+        {
+          ...config,
+          framework: framework === "hono" ? "express" : "hono",
+        },
         options
       )
     ).rejects.toThrow("Choose a new directory");

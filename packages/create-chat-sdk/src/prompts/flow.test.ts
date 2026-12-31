@@ -43,6 +43,7 @@ describe("runPrompts", () => {
           { label: "TanStack Start", value: "tanstack-start" },
           { label: "Astro", value: "astro" },
           { label: "Express", value: "express" },
+          { label: "Hono", value: "hono" },
         ],
       })
     );

@@ -22,6 +22,7 @@ packages/create-chat-sdk/
 │   │   ├── bot.ts
 │   │   ├── env-example.ts
 │   │   ├── express.ts
+│   │   ├── hono.ts
 │   │   ├── next-config.ts
 │   │   ├── nuxt.ts
 │   │   ├── package-json.ts
@@ -51,6 +52,9 @@ packages/create-chat-sdk/
 │   │   ├── src/routes/webhooks.ts
 │   │   ├── src/server.ts
 │   │   └── src/webhook.ts
+│   ├── hono/
+│   │   ├── src/routes/webhooks.ts
+│   │   └── src/server.ts
 │   ├── nextjs/
 │   │   └── src/app/api/webhooks/[platform]/route.ts
 │   ├── nuxt/
@@ -124,15 +128,17 @@ The scaffold spec is declared with `satisfies Record<AdapterSlug, CliScaffoldSpe
 
 The Astro template builds a standalone Node.js server locally and selects `@astrojs/vercel` when `VERCEL=1`. Discord sets `maxDuration` on the shared Vercel function. The webhook and Gateway routes export `ALL` and check the request method because Astro falls back to `GET` for `HEAD` requests. The config loads `.env.local` into `process.env` for local development, and the standalone server loads it at startup.
 
-The Express template generates `src/index.ts` instead of a framework config file. The default export is an Express app with routes for the selected adapters. `src/server.ts` starts the HTTP listener separately so importing the app doesn't open a port. With Discord, `vercel.json` sets `maxDuration` for the Express function alongside the Gateway cron schedule.
+The Express and Hono templates generate `src/index.ts` instead of a framework config file. The default export is an app with routes for the selected adapters. `src/server.ts` starts the HTTP listener separately so importing the app doesn't open a port. With Discord, both templates schedule the Gateway cron job in `vercel.json`. Express sets `maxDuration` in the same file. Hono exports `config` from `src/index.ts` so the Vercel builder reads the duration from the app entry point.
 
 `express.raw()` preserves the request body for signature verification. `src/webhook.ts` converts the Express request to a Web `Request` and streams the response back to the client. It uses `PUBLIC_URL`, then `VERCEL_PROJECT_PRODUCTION_URL` (production only), then `VERCEL_URL`, then `http://localhost:${PORT}` for the request origin.
+
+Hono passes `c.req.raw` to the adapter unless `PUBLIC_URL` specifies a different origin. In that case, the route constructs a request with the configured origin and the original path, query string, and body stream. The app checks the original method because Hono routes `HEAD` requests to `GET` handlers. `src/server.ts` uses `@hono/node-server` for local development and standalone deployments.
 
 The TanStack Start template uses `@tanstack/react-start` with Vite and Nitro. It includes the required router (`src/router.ts`) and root route (`src/routes/__root.ts`) without a client UI. `src/routes/api/webhooks/$platform.ts` registers the same handler for `GET` and `POST`. The `typecheck` script generates the route tree before running TypeScript, so it works before the first build. The bot calls `shutdown()` when Nitro closes to release persistent state connections.
 
 Astro, Nuxt, and TanStack Start pass the original Web `Request` to the adapter without reading the body first. Nuxt reads it from `event.req`. Astro and TanStack Start receive it as `request` in the server route handler. All three pass Vercel's `waitUntil` to the SDK so the function can finish background work after acknowledging a webhook.
 
-The CLI records the framework in `.chat-sdk.json` so it can detect framework switches without treating user-created routes as Express files. On `--force` reruns, the CLI removes optional files only if it recorded them in `.chat-sdk.json` and the new selection no longer needs them. Choose a new directory to switch frameworks.
+The CLI records the framework in `.chat-sdk.json` so it can detect framework switches without treating user-created routes as Express or Hono files. On `--force` reruns, the CLI removes optional files only if it recorded them in `.chat-sdk.json` and the new selection no longer needs them. Choose a new directory to switch frameworks.
 
 ## Testing
 
@@ -141,5 +147,5 @@ Tests use Vitest with v8 coverage and enforce 100% line, branch, function, and s
 - `catalog/selection.test.ts` verifies slug resolution and scaffold-spec coverage.
 - `generators/generators.test.ts` verifies code generation for every catalog adapter.
 - `cli/e2e.test.ts` scaffolds every supported catalog adapter across all frameworks.
-- `cli/server-routes.test.ts` executes the generated Astro, Nuxt, and TanStack Start route handlers with test adapters.
+- `cli/server-routes.test.ts` executes the generated Astro, Express, Hono, Nuxt, and TanStack Start route handlers with test adapters.
 - `scaffold/run.test.ts` uses real temp directories and verifies spinner cleanup on failures.

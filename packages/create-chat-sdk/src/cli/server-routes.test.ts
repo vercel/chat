@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import express, { type Express } from "express";
+import { Hono } from "hono";
 import ts from "typescript";
 import {
   afterAll,
@@ -17,7 +18,7 @@ import {
 } from "vitest";
 import { createProgram } from "./program.js";
 
-const frameworks = ["nuxt", "tanstack-start", "astro"] as const;
+const frameworks = ["nuxt", "tanstack-start", "astro", "hono"] as const;
 type Framework = (typeof frameworks)[number];
 
 // Expose only the portable Nuxt event fields, not legacy fields like event.method.
@@ -94,8 +95,7 @@ function loadRoutes(
     nuxt: "api",
     "tanstack-start": "routes/api",
   };
-  function load(file: string) {
-    const filename = path.join(root, api[framework], file);
+  function evaluate<T>(filename: string): T {
     const { outputText } = ts.transpileModule(
       fs.readFileSync(filename, "utf8"),
       {
@@ -105,17 +105,16 @@ function loadRoutes(
         },
       }
     );
-    const exports = {} as RouteHandlers & {
-      default: Handler<NuxtEvent>;
-      Route: StartRoute;
-    };
+    const exports = {} as T;
     runInNewContext(
       outputText,
       {
         AbortController,
         exports,
         process: { env },
+        Request,
         Response,
+        URL,
         require: (id: string) =>
           modules.get(
             id.startsWith(".") ? path.resolve(path.dirname(filename), id) : id
@@ -123,6 +122,40 @@ function loadRoutes(
       },
       { filename }
     );
+    return exports;
+  }
+  if (framework === "hono") {
+    modules.set("hono", { Hono });
+    modules.set(path.join(root, "lib/bot.ts"), { bot });
+    for (const file of ["chat.ts", "discord.ts", "webhooks.ts"]) {
+      const filename = path.join(root, "routes", file);
+      modules.set(filename, evaluate(filename));
+    }
+    const { default: app, config } = evaluate<{
+      config: { maxDuration: number };
+      default: Hono;
+    }>(path.join(root, "index.ts"));
+    const dispatch = (request: Request) => app.fetch(request);
+    return {
+      bot,
+      hooks,
+      chat: dispatch,
+      config,
+      gateway: dispatch,
+      webhook: dispatch,
+      response,
+      startGatewayListener,
+      waitUntil,
+    };
+  }
+  const apiDir = path.join(root, api[framework]);
+  function load(file: string) {
+    const exports = evaluate<
+      RouteHandlers & {
+        default: Handler<NuxtEvent>;
+        Route: StartRoute;
+      }
+    >(path.join(apiDir, file));
     return (request: Request, params: Record<string, string> = {}) => {
       if (nuxt) {
         return exports.default({ req: request, context: { params } });
@@ -217,6 +250,40 @@ describe.each(frameworks)("generated %s routes", (framework) => {
 
   const routes = (env?: NodeJS.ProcessEnv) =>
     loadRoutes(tmpDir, framework, env);
+
+  if (framework === "hono") {
+    it.each([
+      "GET",
+      "POST",
+    ])("uses PUBLIC_URL for proxied %s webhooks without consuming the body", async (method) => {
+      const { bot, webhook, waitUntil } = routes({
+        PUBLIC_URL: "https://bot.example.com:8443/",
+      });
+      const path = "/api/webhooks/discord?challenge=hello%20world&v=%2B&v=2";
+      const request = new Request(`http://localhost:3000${path}`, {
+        method,
+        headers: {
+          "x-forwarded-host": "other.example.com",
+          "x-signature": "test",
+        },
+        body: method === "POST" ? payload : undefined,
+      });
+      await webhook(request);
+      expect(bot.webhooks.discord).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Request),
+        { waitUntil }
+      );
+      const forwarded: Request = bot.webhooks.discord.mock.calls[0][0];
+      expect(forwarded.url).toBe(`https://bot.example.com:8443${path}`);
+      expect(forwarded.method).toBe(method);
+      expect(forwarded.headers.get("x-signature")).toBe("test");
+      expect(await forwarded.text()).toBe(method === "POST" ? payload : "");
+    });
+
+    it("allows the shared Hono function to outlive the Discord listener", () => {
+      expect(routes()).toMatchObject({ config: { maxDuration: 800 } });
+    });
+  }
 
   it.each([
     ["GET", "web"],

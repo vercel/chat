@@ -1,6 +1,6 @@
 ---
 title: CLI
-description: Create a webhook-only Chat SDK bot with Next.js, Nuxt, TanStack Start, Astro, or Express.
+description: Create a webhook-only Chat SDK bot with Next.js, Nuxt, TanStack Start, Astro, Express, or Hono.
 related:
   - /docs
   - /docs/getting-started
@@ -42,7 +42,7 @@ bunx create-chat-sdk@latest my-bot
 </CodeBlockTabs>
 
 1. Open the project with `cd my-bot`.
-2. Run `cp .env.example .env.local` and fill in your adapter credentials. For Nuxt and Express, use `cp .env.example .env` instead. If you chose [Vercel Connect](#vercel-connect), follow the connector setup instead of copying the file.
+2. Run `cp .env.example .env.local` and fill in your adapter credentials. For Nuxt, Express, and Hono, use `cp .env.example .env` instead. If you chose [Vercel Connect](#vercel-connect), follow the connector setup instead of copying the file.
 3. Run `npm run dev` to start the server. The bot listens for webhooks, so you won't see a home page.
 4. For native webhooks, expose the server through an HTTPS tunnel and point your platform at `/api/webhooks/{platform}`.
 
@@ -59,6 +59,7 @@ To skip the prompts, pass at least one platform with `--adapter` and add `-y`. C
     <CodeBlockTabsTrigger value="tanstack-start">TanStack Start</CodeBlockTabsTrigger>
     <CodeBlockTabsTrigger value="astro">Astro</CodeBlockTabsTrigger>
     <CodeBlockTabsTrigger value="express">Express</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="hono">Hono</CodeBlockTabsTrigger>
   </CodeBlockTabsList>
   <CodeBlockTab value="nextjs">
 ```bash
@@ -94,6 +95,14 @@ Requires Node.js 22.18.0 or later.
 npm create chat-sdk@latest -- my-bot --framework express --adapter slack redis -y
 ```
   </CodeBlockTab>
+  <CodeBlockTab value="hono">
+
+Requires Node.js 22.18.0 or later.
+
+```bash
+npm create chat-sdk@latest -- my-bot --framework hono --adapter slack redis -y
+```
+  </CodeBlockTab>
 </CodeBlockTabs>
 
 With npm, keep the `--` separator so npm forwards the flags to the CLI. With pnpm or Yarn, omit it. See the [adapter list](#adapters) for other platforms and state stores.
@@ -109,6 +118,7 @@ Each project includes `.env.example` and scripts for `dev`, `typecheck`, `build`
     <CodeBlockTabsTrigger value="tanstack-start">TanStack Start</CodeBlockTabsTrigger>
     <CodeBlockTabsTrigger value="astro">Astro</CodeBlockTabsTrigger>
     <CodeBlockTabsTrigger value="express">Express</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="hono">Hono</CodeBlockTabsTrigger>
   </CodeBlockTabsList>
   <CodeBlockTab value="nextjs">
 ```txt
@@ -203,6 +213,29 @@ If an adapter verifies the full URL, set `PUBLIC_URL` to your public origin, suc
 With Discord, `vercel.json` sets an 800-second `maxDuration` for the function that serves all routes.
 
   </CodeBlockTab>
+  <CodeBlockTab value="hono">
+```txt
+src/
+├── index.ts                        # Hono app
+├── server.ts                       # Standalone listener
+├── lib/
+│   ├── bot.ts
+│   └── auth-stub.ts                # Web only
+└── routes/
+    ├── webhooks.ts
+    ├── chat.ts                     # Web only
+    └── discord.ts                  # Discord only
+```
+
+`src/index.ts` exports the Hono app. For local development, `src/server.ts` uses `@hono/node-server` to listen on port `3000` unless you set `PORT`. Put local credentials in `.env`.
+
+The webhook route passes `c.req.raw` to the adapter by default. Don't read the request body in middleware before the adapter verifies the signature.
+
+If a tunnel or reverse proxy changes the origin, set `PUBLIC_URL` to the public origin, such as `https://bot.example.com`. The route keeps the original path and query string so adapters such as Twilio can verify the full callback URL.
+
+With Discord, `src/index.ts` exports a `config` object that sets an 800-second `maxDuration` for the function that serves all routes.
+
+  </CodeBlockTab>
 </CodeBlockTabs>
 
 The Web and Discord adapters add these routes:
@@ -240,7 +273,7 @@ Choose **Vercel Connect** at the prompt or pass `--connect` to use managed crede
 npm create chat-sdk@latest -- my-bot --adapter slack --connect -y
 ```
 
-Run `vercel link` in the project, then [set up a connector](/docs/vercel-connect#set-up-a-connector). Run `vercel env pull .env.local` (`vercel env pull .env` for Nuxt or Express). Set the connector UIDs listed in `.env.example`, such as `SLACK_CONNECTOR`.
+Run `vercel link` in the project, then [set up a connector](/docs/vercel-connect#set-up-a-connector). Run `vercel env pull .env.local` (`vercel env pull .env` for Nuxt, Express, or Hono). Set the connector UIDs listed in `.env.example`, such as `SLACK_CONNECTOR`.
 
 Test forwarded webhooks on a Vercel deployment, not localhost. Adapters without Connect support keep their native setup. See the [adapter instructions](/docs/vercel-connect#wire-up-the-adapter) for webhook verification and permissions.
 
@@ -250,7 +283,7 @@ Test forwarded webhooks on a Vercel deployment, not localhost. Adapters without 
 | --- | --- |
 | `[name]` | Name of the project. |
 | `-d, --description <text>` | Project description. |
-| `--framework <name>` | Choose `nextjs` (default), `nuxt`, `tanstack-start`, `astro`, or `express`. |
+| `--framework <name>` | Choose `nextjs` (default), `nuxt`, `tanstack-start`, `astro`, `express`, or `hono`. |
 | `--adapter <values...>` | Platform or state adapters to include. |
 | `--vendor` | List only vendor-official adapters in the interactive prompt. |
 | `--ai [provider]` | Generate an [AI agent](#build-an-ai-agent). Defaults to `ai-sdk` when you pass `--ai` without a value. |

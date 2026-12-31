@@ -154,7 +154,7 @@ export function generateEnvExample(config: ProjectConfig): string {
     "# Bot Configuration",
     `BOT_USERNAME=${config.name}`,
     "",
-    ...(config.framework === "express"
+    ...(config.framework === "express" || config.framework === "hono"
       ? [
           "# Optional public origin for webhook URL verification",
           "PUBLIC_URL=",
