@@ -1,6 +1,6 @@
 ---
 title: eve
-description: Use Chat SDK handlers to send Slack mentions and incoming emails to one eve agent and keep each conversation in its own session.
+description: Connect an eve agent to multiple messaging platforms using Chat SDK adapters, event handlers, and interactive cards.
 type: guide
 related:
   - /docs/ai
@@ -8,7 +8,7 @@ related:
   - /docs/concurrency
 ---
 
-Use `chatSdkChannel` to route messages from multiple platforms to one eve agent. [Chat SDK adapters](/docs/adapters) verify webhooks and deliver replies. Your handlers choose which messages to forward. eve keeps the conversation history and manages tool approvals.
+Connect an eve agent to multiple messaging platforms through [Chat SDK's adapters](/docs/adapters). Chat SDK provides a shared API for handling events, managing threads, and rendering interactive messages. eve manages agent sessions, streaming replies, and tool approvals.
 
 ## Why use Chat SDK with eve?
 
