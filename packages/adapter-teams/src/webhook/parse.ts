@@ -12,6 +12,7 @@ import type {
   TeamsParseOptions,
   TeamsWebhookPayload,
 } from "./types";
+import { parseTeamsLinkUnfurlInvoke } from "./unfurl";
 
 export class TeamsWebhookParseError extends Error {
   constructor(message: string) {
@@ -103,6 +104,16 @@ export function parseTeamsWebhookBody(
         ...search,
         continuation,
         kind: "card_search",
+        raw: activity,
+        user,
+      };
+    }
+    if (activity.name === "composeExtension/queryLink") {
+      const unfurl = parseTeamsLinkUnfurlInvoke(activity.value);
+      return {
+        ...unfurl,
+        continuation,
+        kind: "link_unfurl",
         raw: activity,
         user,
       };
