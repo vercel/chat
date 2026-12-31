@@ -4983,6 +4983,7 @@ describe("installationProvider", () => {
       type: "image",
       url: "https://files.slack.com/img.png",
       fetchMetadata: {
+        slackHosted: "true",
         url: "https://files.slack.com/img.png",
         teamId: "T_REHYDRATE",
       },
@@ -5024,6 +5025,7 @@ describe("installationProvider", () => {
       type: "file",
       url: "https://attacker.example/file.txt",
       fetchMetadata: {
+        slackHosted: "true",
         url: "https://attacker.example/file.txt",
         teamId: "T_REHYDRATE",
       },
@@ -5060,6 +5062,7 @@ describe("installationProvider", () => {
       type: "image",
       url: "https://files.slack.com/img.png",
       fetchMetadata: {
+        slackHosted: "true",
         url: "https://files.slack.com/img.png",
         teamId: "T_WORKSPACE",
         enterpriseId: "E_ORG",
@@ -5097,6 +5100,7 @@ describe("installationProvider", () => {
       type: "image",
       url: "https://files.slack.com/img.png",
       fetchMetadata: {
+        slackHosted: "true",
         url: "https://files.slack.com/img.png",
         teamId: "T_MISSING",
       },
@@ -7297,6 +7301,7 @@ describe("Attachment.fetchData token resolution", () => {
       {
         id: "F123",
         mimetype: "application/pdf",
+        mode: "hosted",
         url_private: "https://files.slack.com/file.pdf",
         name: "doc.pdf",
         size: 100,
@@ -13529,6 +13534,7 @@ describe("reverse user lookup", () => {
         type: "image",
         url: "https://files.slack.com/img.png",
         fetchMetadata: {
+          slackHosted: "true",
           url: "https://files.slack.com/img.png",
           teamId: "T_MULTI_1",
         },
@@ -13554,7 +13560,10 @@ describe("reverse user lookup", () => {
       const rehydrated = adapter.rehydrateAttachment({
         type: "image",
         url: "https://files.slack.com/img.png",
-        fetchMetadata: { url: "https://files.slack.com/img.png" },
+        fetchMetadata: {
+          slackHosted: "true",
+          url: "https://files.slack.com/img.png",
+        },
       });
 
       expect(await rehydrated.fetchData?.()).toEqual(Buffer.from("file-bytes"));
