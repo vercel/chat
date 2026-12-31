@@ -1,0 +1,65 @@
+---
+title: Mastra
+description: Send direct messages to a Mastra agent and stream its text back to the same Chat SDK thread.
+type: guide
+prerequisites:
+  - /docs/usage
+related:
+  - /docs/ai
+  - /docs/direct-messages
+  - /docs/streaming
+  - /docs/history
+---
+
+Call [Mastra's `agent.stream()`](https://mastra.ai/reference/streaming/agents/stream) from your existing Chat SDK bot. Chat SDK receives the direct message (DM) and delivers the reply. Mastra runs the model and returns a stream of text.
+
+If you'd rather have Mastra register the webhooks and manage the adapters, use [Mastra channels](https://mastra.ai/docs/channels) instead.
+
+## Set up Mastra
+
+Start with a [configured bot](/docs/usage) that can receive [DMs](/docs/direct-messages). Use Node.js 22.13 or later and install Mastra and its Zod peer dependency in your bot project:
+
+<PackageInstall package="@mastra/core@1 zod@4" />
+
+Set `AI_GATEWAY_API_KEY` to a [Vercel AI Gateway API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys) in your server environment. The `vercel/` prefix tells Mastra to route the model request through AI Gateway.
+
+## Answer a direct message
+
+In `lib/bot.ts`, add the import and register the handler after you create `bot`. Replace any existing DM handler to avoid duplicate replies. Each DM with nonblank text triggers a model request that can incur charges.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { Agent } from "@mastra/core/agent";
+
+const agent = new Agent({
+  id: "dm-assistant",
+  name: "DM assistant",
+  instructions: "Answer the user's question in a few sentences.",
+  model: "vercel/openai/gpt-4o-mini",
+});
+
+bot.onDirectMessage(async (thread, message) => {
+  const prompt = message.text.trim();
+  if (!prompt || thread.signal.aborted) return;
+
+  const result = await agent.stream(prompt, {
+    abortSignal: thread.signal,
+  });
+  await thread.post(result.textStream);
+  if (result.error) throw result.error;
+});
+```
+
+`thread.post()` consumes the [text stream](/docs/streaming) and sends the reply to the original thread. Passing [`thread.signal`](/docs/api/thread#signal) lets Mastra stop generation when Chat SDK cancels the turn. The handler checks `result.error` after streaming because the text stream omits error events.
+
+Send the bot a DM such as "How does a solar eclipse happen?" You should see one answer in the same conversation. Send a second question without mentioning the bot. It should answer again without a thread subscription.
+
+## Add conversation history
+
+The handler sends only the current message's text, without attachments or earlier turns. To give the agent context for follow-up questions, choose one source of history:
+
+- **Mastra memory:** Configure [memory and storage](https://mastra.ai/docs/memory/overview) on the agent. Pass a stable user ID as `memory.resource` and the conversation ID as `memory.thread` on each `agent.stream()` call. Scope both IDs to the platform and workspace. Check [when DMs share a thread ID](/docs/direct-messages#when-do-two-dms-share-state) before using `thread.id`.
+- **Chat SDK history:** Read [recent messages with `bot.history.thread.list()`](/docs/history#thread-history). Include the incoming message once, deduplicating by message ID. Map the bot's replies to the `assistant` role and incoming messages to `user`, then pass the array to `agent.stream()` in chronological order instead of `prompt`.
+
+## Handle tool approvals
+
+This handler doesn't give the agent [Chat SDK tools](/docs/ai/tools). If you add [Mastra tools](https://mastra.ai/docs/agents/tools) that require approval, `textStream` won't show the request or collect a decision. Configure storage for suspended runs and handle `tool-call-approval` events from `result.fullStream` in your app. Verify the approver before [resuming the run with Mastra](https://mastra.ai/docs/agents/human-in-the-loop).

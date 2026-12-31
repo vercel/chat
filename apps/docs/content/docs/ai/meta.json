@@ -5,8 +5,7 @@
     "tools",
     "messages",
     "decision-filters",
-    "eve",
-    "tanstack-ai",
+    "(frameworks)",
     "(guides)",
     "types"
   ]
