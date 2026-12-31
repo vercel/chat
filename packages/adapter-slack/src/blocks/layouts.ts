@@ -43,10 +43,11 @@ export function sectionToNativeLayout<T extends LayoutNode>(
     ) {
       return null;
     }
-    const blocks = section.children.flatMap(render);
-    if (blocks.length !== section.children.length) {
+    const rendered = section.children.map((child) => render(child));
+    if (rendered.some((blocks) => blocks.length !== 1)) {
       return null;
     }
+    const blocks = rendered.flat();
     const rows: { items: { block: SlackBlock }[] }[] = [];
     for (let index = 0; index < blocks.length; index += 3) {
       rows.push({

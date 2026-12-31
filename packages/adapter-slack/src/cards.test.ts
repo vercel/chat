@@ -1601,6 +1601,23 @@ describe("portable Section layouts", () => {
     ]);
   });
 
+  it("falls back when a column renders as no block or several", () => {
+    const fields = (count: number) =>
+      Section([
+        Fields(
+          Array.from({ length: count }, (_, i) =>
+            Field({ label: `Label ${i}`, value: `Value ${i}` })
+          )
+        ),
+      ]);
+    const columns = [fields(0), fields(11)];
+    expect(
+      cardToBlockKit(
+        Card({ children: [Section(columns, { layout: "columns" })] })
+      )
+    ).toEqual(cardToBlockKit(Card({ children: columns })));
+  });
+
   it("retains carousel buttons and falls back for radio controls", () => {
     const item = Section([
       CardText("Item", { style: "bold" }),
