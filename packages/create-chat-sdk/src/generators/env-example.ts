@@ -154,6 +154,13 @@ export function generateEnvExample(config: ProjectConfig): string {
     "# Bot Configuration",
     `BOT_USERNAME=${config.name}`,
     "",
+    ...(config.framework === "express"
+      ? [
+          "# Optional public origin for webhook URL verification",
+          "PUBLIC_URL=",
+          "",
+        ]
+      : []),
     ...(config.ai
       ? ["# Vercel AI Gateway (or use Vercel OIDC)", "AI_GATEWAY_API_KEY=", ""]
       : []),

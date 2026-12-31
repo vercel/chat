@@ -168,6 +168,10 @@ createTwilioAdapter({
 });
 ```
 
+## Message text
+
+When you call `thread.post({ markdown })`, the adapter sends `snake_case`, bare URLs, and email addresses without extra backslashes or angle brackets. Hard line breaks become newlines. Formatting such as `**bold**` and `[docs](https://example.com)` stays in the message as Markdown text.
+
 ## RCS
 
 When the sender is RCS-capable (an `MG…` Messaging Service or an `rcs:` address), the adapter:

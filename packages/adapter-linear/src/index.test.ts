@@ -4842,6 +4842,56 @@ describe("runtime operations", () => {
     expect(result.raw.kind).toBe("agent_session_comment");
   });
 
+  it("stream keeps the full text of each activity after a table is flushed by a task update", async () => {
+    const adapter = createWebhookAdapter();
+    setDefaultOrganizationId(adapter, "org-123");
+    const mockCreateAgentActivity = vi.fn().mockResolvedValue(
+      createMockAgentActivityPayload("activity-final", {
+        type: "response",
+        body: "Done",
+      })
+    );
+    setDefaultClient(adapter, {
+      createAgentActivity: mockCreateAgentActivity,
+    });
+
+    async function* textStream() {
+      yield "| A | B |\n|---|---|\n| 1 | 2 |\n";
+      yield {
+        type: "task_update" as const,
+        id: "task-1",
+        title: "Check",
+        status: "complete" as const,
+      };
+      yield "Checked the table\n";
+      yield {
+        type: "task_update" as const,
+        id: "task-2",
+        title: "Verify",
+        status: "complete" as const,
+      };
+      yield "Done";
+    }
+
+    await adapter.stream(
+      "linear:issue-123:c:comment-root:s:session-789",
+      textStream()
+    );
+
+    expect(
+      mockCreateAgentActivity.mock.calls.map(([{ content }]) => [
+        content.type,
+        content.body ?? content.action,
+      ])
+    ).toEqual([
+      ["thought", "| A | B |\n|---|---|\n| 1 | 2 |"],
+      ["action", "Check"],
+      ["thought", "Checked the table"],
+      ["action", "Verify"],
+      ["response", "Done"],
+    ]);
+  });
+
   it("editMessage and deleteMessage throw for agent-session threads", async () => {
     const adapter = createWebhookAdapter();
 

@@ -212,6 +212,75 @@ describe("scaffold", () => {
     expect(JSON.parse(read(".chat-sdk.json")).files).toEqual([]);
   });
 
+  it("builds Astro for Node or Vercel and removes optional routes on reruns", async () => {
+    const config = makeConfig({
+      framework: "astro",
+      platformAdapters: [getAdapter("web"), getAdapter("discord")],
+    });
+    const options = { force: true, quiet: true, yes: true };
+    const dir = path.join(tmpDir, config.name);
+    const read = (file: string) =>
+      fs.readFileSync(path.join(dir, file), "utf8");
+    const loadEnvFile = vi.fn();
+    const astroConfig = (env: NodeJS.ProcessEnv, hasEnvFile = false) => {
+      const { outputText } = ts.transpileModule(read("astro.config.ts"), {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+        },
+      });
+      const modules = new Map<string, unknown>([
+        ["node:fs", { existsSync: () => hasEnvFile }],
+        ["astro/config", { defineConfig: (value: unknown) => value }],
+        ["@astrojs/node", (options: unknown) => ({ node: options })],
+        ["@astrojs/vercel", (options: unknown) => ({ vercel: options })],
+      ]);
+      const exports = {} as { default: { adapter: unknown } };
+      // The CommonJS test context has no import.meta.
+      runInNewContext(outputText.replace("import.meta.url", "configUrl"), {
+        URL,
+        configUrl: "file:///project/astro.config.ts",
+        exports,
+        process: { env, loadEnvFile },
+        require: (id: string) => modules.get(id),
+      });
+      return exports.default;
+    };
+    await scaffold(config, options);
+    expect(astroConfig({})).toMatchObject({
+      output: "server",
+      server: { port: 3000 },
+      adapter: { node: { mode: "standalone" } },
+    });
+    expect(astroConfig({ VERCEL: "1" }, true).adapter).toEqual({
+      vercel: { maxDuration: 800 },
+    });
+    expect(JSON.parse(read("vercel.json")).crons).toEqual([
+      { path: "/api/discord/gateway", schedule: "*/9 * * * *" },
+    ]);
+    const custom = "src/pages/api/custom.ts";
+    fs.writeFileSync(path.join(dir, custom), "custom");
+    await scaffold(
+      { ...config, platformAdapters: [getAdapter("slack")] },
+      options
+    );
+    for (const file of [
+      "src/pages/api/chat.ts",
+      "src/lib/auth-stub.ts",
+      "src/pages/api/discord/gateway.ts",
+      "vercel.json",
+    ]) {
+      expect(fs.existsSync(path.join(dir, file))).toBe(false);
+    }
+    expect(read(custom)).toBe("custom");
+    expect(astroConfig({ VERCEL: "1" }).adapter).toEqual({ vercel: undefined });
+    expect(loadEnvFile).not.toHaveBeenCalled();
+    astroConfig({}, true);
+    expect(loadEnvFile).toHaveBeenCalledExactlyOnceWith(
+      new URL("file:///project/.env.local")
+    );
+  });
+
   it("removes the TanStack Start gateway, cron, and duration together on rerun", async () => {
     const options = { force: true, quiet: true, yes: true };
     const config = makeConfig({
@@ -270,10 +339,96 @@ describe("scaffold", () => {
     expect(vitePlugins()).toEqual(["start", { options: undefined }, "react"]);
   });
 
+  it("removes optional Express routes and Discord configuration on reruns", async () => {
+    const config = makeConfig({
+      framework: "express",
+      packageManager: "pnpm",
+      platformAdapters: [getAdapter("web"), getAdapter("discord")],
+    });
+    const options = { force: true, quiet: true, yes: true };
+    const dir = path.join(tmpDir, config.name);
+    const read = (file: string) =>
+      fs.readFileSync(path.join(dir, file), "utf8");
+    await scaffold(config, options);
+    expect(JSON.parse(read("package.json")).scripts).toMatchObject({
+      dev: expect.stringContaining("src/server.ts"),
+      build: expect.stringContaining("tsc"),
+      start: expect.stringContaining("dist/server.js"),
+    });
+    expect(read(".gitignore")).toContain(".env");
+    expect(read(".env.example")).toContain("PUBLIC_URL=");
+    expect(read("src/lib/bot.ts")).toContain('from "./auth-stub.ts"');
+    expect(JSON.parse(read("vercel.json"))).toMatchObject({
+      crons: [{ path: "/api/discord/gateway", schedule: "*/9 * * * *" }],
+      functions: {
+        "index.js": { maxDuration: 800 },
+        "src/index.ts": { maxDuration: 800 },
+      },
+    });
+    const custom = "src/routes/custom.ts";
+    fs.writeFileSync(path.join(dir, custom), "custom");
+    await scaffold(
+      { ...config, platformAdapters: [getAdapter("slack")] },
+      options
+    );
+    for (const file of [
+      "src/routes/chat.ts",
+      "src/lib/auth-stub.ts",
+      "src/routes/discord.ts",
+      "vercel.json",
+    ]) {
+      expect(fs.existsSync(path.join(dir, file))).toBe(false);
+    }
+    expect(read(custom)).toBe("custom");
+    expect(read("src/index.ts")).not.toContain("/api/chat");
+    expect(read("src/index.ts")).not.toContain("/api/discord/gateway");
+  });
+
+  it("preserves a custom webhooks route in a legacy TanStack Start project", async () => {
+    const config = makeConfig({ framework: "tanstack-start" });
+    const options = { force: true, quiet: true, yes: true };
+    await scaffold(config, options);
+    const dir = path.join(tmpDir, config.name);
+    fs.writeFileSync(
+      path.join(dir, ".chat-sdk.json"),
+      '{"version":1,"files":[]}'
+    );
+    const route = path.join(dir, "src/routes/webhooks.ts");
+    fs.writeFileSync(route, "export const custom = true;");
+    await scaffold(config, options);
+    expect(fs.readFileSync(route, "utf8")).toBe("export const custom = true;");
+  });
+
+  it("rejects a switch from a legacy project without a recorded framework", async () => {
+    const dir = path.join(tmpDir, "test-project");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "vite.config.ts"), "custom config");
+    await expect(
+      scaffold(makeConfig({ framework: "express" }), {
+        force: true,
+        quiet: true,
+        yes: true,
+      })
+    ).rejects.toThrow("Found vite.config.ts");
+    expect(fs.existsSync(path.join(dir, "src"))).toBe(false);
+  });
+
+  it("keeps a custom src/index.ts when regenerating a non-Express project", async () => {
+    const config = makeConfig({ framework: "astro" });
+    const options = { force: true, quiet: true, yes: true };
+    await scaffold(config, options);
+    const file = path.join(tmpDir, config.name, "src/index.ts");
+    fs.writeFileSync(file, "export const custom = true;");
+    await scaffold(config, options);
+    expect(fs.readFileSync(file, "utf8")).toBe("export const custom = true;");
+  });
+
   it.each([
     "nextjs",
     "nuxt",
     "tanstack-start",
+    "astro",
+    "express",
   ] as const)("refuses to overwrite a %s project with a different framework", async (framework) => {
     const options = { force: true, quiet: true, yes: true };
     const config = makeConfig({ framework });

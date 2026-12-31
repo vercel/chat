@@ -117,6 +117,7 @@
         "$TURBO_ROOT$/packages/adapter-*/fixtures/*.fixture.json",
         "$TURBO_ROOT$/packages/*/README.md",
         "$TURBO_ROOT$/packages/*/package.json",
+        "$TURBO_ROOT$/packages/*/skills/chat-sdk/SKILL.md",
         "$TURBO_ROOT$/packages/*/src/**",
         "$TURBO_ROOT$/packages/create-chat-sdk/_template/**/SKILL.md",
         "$TURBO_ROOT$/pnpm-workspace.yaml",

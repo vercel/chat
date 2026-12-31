@@ -59,9 +59,18 @@ export async function scaffold(
   try {
     const framework = config.framework;
     const spec = frameworks[framework];
+    const previousState = readState(projectDir);
+    if (previousState.framework && previousState.framework !== framework) {
+      throw new Error(
+        `Found framework "${previousState.framework}" in "${config.name}". Choose a new directory to switch frameworks.`
+      );
+    }
+    // Older scaffolds have no recorded framework. Express has no distinctive
+    // config file: its entry point and route paths can belong to other apps.
     for (const other of Object.values(frameworks)) {
       if (
         other !== spec &&
+        other !== frameworks.express &&
         fs.existsSync(path.join(projectDir, other.config))
       ) {
         throw new Error(
@@ -70,7 +79,6 @@ export async function scaffold(
       }
     }
 
-    const previousState = readState(projectDir);
     const files: State["files"] = [];
     const shared = templateDir();
     copyDir(shared, projectDir);
@@ -122,7 +130,7 @@ export async function scaffold(
       "package.json",
       generatePackageJson(packageJson, config)
     );
-    writeState(projectDir, files);
+    writeState(projectDir, files, framework);
   } catch (error) {
     createSpinner?.stop("Failed to create project files.");
     throw error;

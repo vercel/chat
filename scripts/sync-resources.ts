@@ -21,6 +21,7 @@ const resourcesDir = join(chatPackageRoot, "resources");
 const guidesDir = join(resourcesDir, "guides");
 const templatesFile = join(resourcesDir, "templates.json");
 const skillFile = join(repoRoot, "skills", "chat", "SKILL.md");
+const packageSkillPath = join("skills", "chat-sdk", "SKILL.md");
 const docsPublicDir = join(repoRoot, "apps", "docs", "public");
 const scaffoldTemplateDir = join(
   repoRoot,
@@ -29,15 +30,15 @@ const scaffoldTemplateDir = join(
   "_template"
 );
 
-/**
- * Exact copies of {@link skillFile}: two served by the docs site and two
- * bundled into the `create-chat-sdk` scaffold template.
- */
+/** Exact copies of {@link skillFile} for the docs, scaffold, and published packages. */
 const skillFileCopies = [
+  join(chatPackageRoot, packageSkillPath),
+  join(repoRoot, "packages", "adapter-shared", packageSkillPath),
+  join(repoRoot, "packages", "tests", packageSkillPath),
   join(docsPublicDir, ".well-known", "agent-skills", "chat-sdk", "SKILL.md"),
   join(docsPublicDir, "AGENTS.md"),
-  join(scaffoldTemplateDir, ".agents", "skills", "chat-sdk", "SKILL.md"),
-  join(scaffoldTemplateDir, ".claude", "skills", "chat-sdk", "SKILL.md"),
+  join(scaffoldTemplateDir, ".agents", packageSkillPath),
+  join(scaffoldTemplateDir, ".claude", packageSkillPath),
 ];
 
 const RESOURCES_START = "<!-- RESOURCES:START -->";

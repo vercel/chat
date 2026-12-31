@@ -5,7 +5,7 @@
 [![Agent Stack](https://img.shields.io/badge/Agent%20Stack-000?style=flat-square&logo=vercel&logoColor=FFF&labelColor=000&color=000)](https://vercel.com/kb/agent-stack)
 [![MIT License](https://img.shields.io/badge/License-MIT-000?style=flat-square&logo=opensourceinitiative&logoColor=white&labelColor=000&color=000)](../../LICENSE)
 
-Create a webhook-only [Chat SDK](https://chat-sdk.dev) bot with Next.js, Nuxt, or TanStack Start.
+Create a webhook-only [Chat SDK](https://chat-sdk.dev) bot with Next.js, Nuxt, TanStack Start, Astro, or Express.
 
 Documentation: [chat-sdk.dev/docs/create-chat-sdk](https://chat-sdk.dev/docs/create-chat-sdk) · Guides: [vercel.com/kb/chat-sdk](https://vercel.com/kb/chat-sdk)
 
@@ -23,27 +23,19 @@ yarn create chat-sdk my-bot
 bunx create-chat-sdk@latest my-bot
 ```
 
-Choose **Next.js** (the default), **Nuxt**, or **TanStack Start** at the framework prompt. The CLI skips this prompt if you pass `--framework`, `--adapter`, or `--yes` (`-y`). Without an explicit `--framework`, commands that skip the prompt use Next.js. Use a new directory to switch frameworks, even with `--force`.
+Choose **Next.js** (the default), **Nuxt**, **TanStack Start**, **Astro**, or **Express** at the framework prompt. The CLI skips this prompt if you pass `--framework`, `--adapter`, or `--yes` (`-y`). Without an explicit `--framework`, commands that skip the prompt use Next.js. Use a new directory to switch frameworks, even with `--force`.
 
 ## Non-interactive mode
 
-Pass at least one platform adapter with `--adapter` and use `-y` to skip all prompts. For example, create a Slack bot with Redis on Next.js:
+Pass at least one platform adapter with `--adapter` and use `-y` to skip all prompts. For example, create a Slack bot with Redis on Express:
 
 ```bash
-npm create chat-sdk@latest -- my-bot --adapter slack redis -y
+npm create chat-sdk@latest -- my-bot --framework express --adapter slack redis -y
 ```
 
-To create the same bot on Nuxt, pass `--framework nuxt`:
+Omit `--framework` for Next.js, or pass `nuxt`, `tanstack-start`, `astro`, or `express`. See the [framework examples](https://chat-sdk.dev/docs/create-chat-sdk#non-interactive-usage).
 
-```bash
-npm create chat-sdk@latest -- my-bot --framework nuxt --adapter slack redis -y
-```
-
-TanStack Start uses Nitro and requires Node.js 22.22.0 or later. Pass `--framework tanstack-start`:
-
-```bash
-npm create chat-sdk@latest -- my-bot --framework tanstack-start --adapter slack redis -y
-```
+Minimum Node.js versions: **22.22.0** for TanStack Start, **22.23.4** for Astro, and **22.18.0** for Express.
 
 With npm, the `--` separator is required because npm consumes flags before it instead of forwarding them to the CLI. `pnpm create` and `yarn create` forward flags without it.
 
@@ -63,7 +55,7 @@ npm create chat-sdk@latest -- web-agent --ai tanstack --adapter web memory -y
 - `--ai`, `--ai ai-sdk`, and `--ai aisdk` select the [AI SDK](https://ai-sdk.dev).
 - `--ai tanstack` and `--ai tanstack-ai` select [TanStack AI](https://chat-sdk.dev/docs/ai/tanstack-ai).
 
-`--framework` still selects the app framework. Either AI library works with Next.js, Nuxt, and TanStack Start. For the [Web adapter](https://chat-sdk.dev/adapters/official/web), `/api/chat` uses the AI SDK UI message stream protocol with AI SDK and AG-UI with TanStack AI.
+`--framework` still selects the app framework. Either AI library works with all supported frameworks. For the [Web adapter](https://chat-sdk.dev/adapters/official/web), `/api/chat` uses the AI SDK UI message stream protocol with AI SDK and AG-UI with TanStack AI.
 
 Set `AI_GATEWAY_API_KEY` in your local environment file or use [Vercel OIDC](https://vercel.com/docs/ai-gateway/authentication-and-byok). Ask "What time is it in UTC?" to try the generated `getCurrentTime` tool. To change the model, instructions, or tools, edit `src/lib/bot.ts` (`server/lib/bot.ts` on Nuxt).
 
@@ -100,7 +92,8 @@ Arguments:
 Options:
   -d, --description <text>  project description
   --framework <name>        framework to use (default: nextjs) (choices:
-                            "nextjs", "nuxt", "tanstack-start")
+                            "nextjs", "nuxt", "tanstack-start", "astro",
+                            "express")
   --adapter <values...>     platform or state adapters to include
   --vendor                  list vendor-official adapters in the interactive
                             prompt
@@ -122,27 +115,35 @@ Color output follows the [NO_COLOR standard](https://no-color.org/) — set `NO_
 
 ## Generated project
 
-The CLI generates a webhook-only app without a client UI. All three frameworks use the same API endpoints but store the handlers in different files.
+The CLI generates a webhook-only app without a client UI. All frameworks use the same API endpoints but store the handlers in different files.
 
-| File | Next.js (`nextjs`) | Nuxt (`nuxt`) | TanStack Start (`tanstack-start`) |
-| --- | --- | --- | --- |
-| Bot configuration and handlers | `src/lib/bot.ts` | `server/lib/bot.ts` | `src/lib/bot.ts` |
-| `GET` and `POST` `/api/webhooks/{platform}` | `src/app/api/webhooks/[platform]/route.ts` | `server/api/webhooks/[platform].ts` | `src/routes/api/webhooks/$platform.ts` |
-| Web adapter only: `/api/chat` | `src/app/api/chat/route.ts` | `server/api/chat.post.ts` | `src/routes/api/chat.ts` |
-| Web adapter only: authentication stub | `src/lib/auth-stub.ts` | `server/lib/auth-stub.ts` | `src/lib/auth-stub.ts` |
-| Discord only: `/api/discord/gateway` | `src/app/api/discord/gateway/route.ts` | `server/api/discord/gateway.get.ts` | `src/routes/api/discord/gateway.ts` |
-| Framework configuration | `next.config.ts` | `nuxt.config.ts` | `vite.config.ts` |
+| File | Next.js (`nextjs`) | Nuxt (`nuxt`) | TanStack Start (`tanstack-start`) | Astro (`astro`) | Express (`express`) |
+| --- | --- | --- | --- | --- | --- |
+| Bot configuration and handlers | `src/lib/bot.ts` | `server/lib/bot.ts` | `src/lib/bot.ts` | `src/lib/bot.ts` | `src/lib/bot.ts` |
+| `GET` and `POST` `/api/webhooks/{platform}` | `src/app/api/webhooks/[platform]/route.ts` | `server/api/webhooks/[platform].ts` | `src/routes/api/webhooks/$platform.ts` | `src/pages/api/webhooks/[platform].ts` | `src/routes/webhooks.ts` |
+| Web adapter only: `/api/chat` | `src/app/api/chat/route.ts` | `server/api/chat.post.ts` | `src/routes/api/chat.ts` | `src/pages/api/chat.ts` | `src/routes/chat.ts` |
+| Web adapter only: authentication stub | `src/lib/auth-stub.ts` | `server/lib/auth-stub.ts` | `src/lib/auth-stub.ts` | `src/lib/auth-stub.ts` | `src/lib/auth-stub.ts` |
+| Discord only: `/api/discord/gateway` | `src/app/api/discord/gateway/route.ts` | `server/api/discord/gateway.get.ts` | `src/routes/api/discord/gateway.ts` | `src/pages/api/discord/gateway.ts` | `src/routes/discord.ts` |
+| Framework configuration | `next.config.ts` | `nuxt.config.ts` | `vite.config.ts` | `astro.config.ts` | None |
 
 The TanStack Start template uses React, Vite, and Nitro. It includes a minimal router and the required root route, but no home page. The development server defaults to port `3000`.
 
-`.env.example` lists the environment variables for your adapters. The generated `package.json` includes dependencies and scripts for `dev`, `typecheck`, `build`, and `start`. The CLI tracks optional files in `.chat-sdk.json` for `--force` reruns. With Discord, the CLI also generates a `vercel.json` cron job for `/api/discord/gateway`.
+The Astro template uses server endpoints. The development server and the standalone Node.js build default to port `3000`. On Vercel (`VERCEL=1`), Astro generates `.vercel/output` instead of a standalone server.
+
+If you run the standalone server behind a reverse proxy, add your public hostname to `security.allowedDomains` in `astro.config.ts`. Otherwise, Astro can use `localhost` for the request URL, which affects adapters that verify the public URL, such as Twilio.
+
+The Express app is the default export of `src/index.ts`. During development, Node.js runs TypeScript directly. The standalone server in `src/server.ts` listens on port `3000` by default. Set `PORT` to change it. The app uses `express.raw()` to preserve the original bytes for signature verification. Register JSON and form parsers after the webhook routes.
+
+Some adapters, such as Twilio, verify the full webhook URL. If you use a tunnel, reverse proxy, or custom domain, set `PUBLIC_URL` to the public origin without the webhook path, for example `https://bot.example.com`. Without `PUBLIC_URL`, production deployments prefer `VERCEL_PROJECT_PRODUCTION_URL`. The fallback is `VERCEL_URL` (also used for previews), then `http://localhost:${PORT}` for local development.
+
+`.env.example` lists the environment variables for your adapters. The generated `package.json` includes dependencies and scripts for `dev`, `typecheck`, `build`, and `start`. The CLI tracks optional files in `.chat-sdk.json` for `--force` reruns. With Discord, the CLI also generates a `vercel.json` cron job for `/api/discord/gateway`. For Express, this file sets `maxDuration` to 800 seconds for the function that serves all routes.
 
 Set up your local environment file with the command for your framework. If you use Vercel Connect, run `vercel link` first.
 
 | Framework | Provider secrets | Vercel Connect |
 | --- | --- | --- |
-| Next.js and TanStack Start | `cp .env.example .env.local` | `vercel env pull .env.local` |
-| Nuxt | `cp .env.example .env` | `vercel env pull .env` |
+| Next.js, TanStack Start, and Astro | `cp .env.example .env.local` | `vercel env pull .env.local` |
+| Nuxt and Express | `cp .env.example .env` | `vercel env pull .env` |
 
 Fill in any missing values from `.env.example` before you run `npm run dev`.
 

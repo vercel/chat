@@ -818,6 +818,22 @@ describe("StreamingMarkdownRenderer", () => {
     expect(appendedText).toContain("| 9 |");
   });
 
+  it.each([
+    "```",
+    "~~~",
+  ])("append-only: %s code block directly after a table stays intact", (fence) => {
+    const table = "| A | B |\n|---|---|\n| 1 | 2 |\n";
+    const wrappedTable = `\`\`\`\n${table}\`\`\`\n`;
+    const example = `${fence}md\n${table}${fence}\n`;
+
+    // The trailing table is wrapped only if the code block closed correctly.
+    const { appendedText } = simulateAppendStream([
+      ...`${table}${example}${table}`,
+    ]);
+
+    expect(appendedText).toBe(`${wrappedTable}${example}${wrappedTable}`);
+  });
+
   it("should track dirty flag correctly across push-render-push-render", () => {
     const r = new StreamingMarkdownRenderer();
     r.push("Hello");

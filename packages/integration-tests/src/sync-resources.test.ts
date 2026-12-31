@@ -15,6 +15,9 @@ const GUIDES_DIR = "packages/chat/resources/guides";
 const TEMPLATES_FILE = "packages/chat/resources/templates.json";
 const SKILL_FILE = "skills/chat/SKILL.md";
 const SKILL_FILE_COPIES = [
+  "packages/chat/skills/chat-sdk/SKILL.md",
+  "packages/adapter-shared/skills/chat-sdk/SKILL.md",
+  "packages/tests/skills/chat-sdk/SKILL.md",
   "apps/docs/public/.well-known/agent-skills/chat-sdk/SKILL.md",
   "apps/docs/public/AGENTS.md",
   "packages/create-chat-sdk/_template/.agents/skills/chat-sdk/SKILL.md",

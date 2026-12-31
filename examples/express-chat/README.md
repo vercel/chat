@@ -1,6 +1,6 @@
 # Chat SDK with Express
 
-Run an Express 5 server that echoes messages through the [Web adapter](../../packages/adapter-web). You can also connect Slack to reply to mentions. The local example uses in-memory state and needs no credentials.
+Run an Express server that echoes messages through the [Web adapter](../../packages/adapter-web). You can also connect Slack to reply to mentions. The local example uses in-memory state and needs no credentials.
 
 ## Run locally
 

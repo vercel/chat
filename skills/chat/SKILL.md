@@ -1,6 +1,6 @@
 ---
 name: chat-sdk
-description: Build multi-platform chat bots with Chat SDK (`chat` npm package). Use when developers want to scaffold a bot with create-chat-sdk, build a Slack, Teams, Google Chat, Discord, Telegram, GitHub, Linear, or WhatsApp bot, handle mentions, direct messages, subscribed threads, reactions, slash commands, cards, modals, files, or AI streaming, set up webhook routes or multi-adapter bots, send rich cards or streamed AI responses to chat platforms, or build a custom adapter or state adapter.
+description: Build multi-platform chat bots with Chat SDK (`chat` npm package). Use when developers want to scaffold a bot with create-chat-sdk, build a Slack, Teams, Google Chat, Discord, Telegram, GitHub, Linear, or WhatsApp bot, handle mentions, direct messages, subscribed threads, reactions, slash commands, cards, modals, files, or AI streaming, set up webhook routes or multi-adapter bots, send rich cards or streamed AI responses to chat platforms, or develop and test custom platform or state adapters.
 license: MIT
 ---
 
@@ -16,7 +16,7 @@ Use `create-chat-sdk` to scaffold a basic Next.js bot project without prompts. R
 
 When Chat SDK is installed in a user's project, inspect the published docs that ship in `node_modules/chat/docs/`, the resources in `node_modules/chat/resources/`, and the available open source templates in `node_modules/chat/resources/templates.json`.
 
-If those paths do not exist, the `chat` package is not installed in the project yet. The user can install it with `npm i chat`.
+If those paths are missing, check whether `chat` is a direct dependency. An adapter may depend on `chat` without exposing it at `node_modules/chat/`.
 
 You can also find the docs on the [Chat SDK website](https://chat-sdk.dev/docs) and in the [Vercel knowledge base](https://vercel.com/kb/chat-sdk).
 
@@ -53,6 +53,15 @@ Listed in `node_modules/chat/resources/templates.json`:
 <!-- RESOURCES:END -->
 
 ## Chat SDK adapters
+
+### Build and test a platform adapter
+
+Follow [Building an adapter](https://chat-sdk.dev/docs/contributing/building) to implement `Adapter<TThreadId, TRawMessage>` from `chat`. Verify incoming webhooks before dispatching events. For outgoing messages, use `extractCard()` and `extractFiles()` from `@chat-adapter/shared` to handle cards and file uploads.
+
+Use the [Vitest helpers](https://chat-sdk.dev/docs/contributing/testing) from `@chat-adapter/tests`:
+
+- Use `threadIdContract()` to check that `decodeThreadId(encodeThreadId(id))` returns the original ID. Include malformed IDs and IDs from another platform in `invalidIds`.
+- Initialize the adapter with `createMockChatInstance()` and call `handleWebhook()` with a request built from a sanitized message fixture. Assert that `processMessage()` receives the expected thread ID and message. If the adapter passes a lazy message factory, await its result before checking the message.
 
 ### Adapter directory
 

@@ -98,6 +98,8 @@ describe("createProgram", () => {
     "nextjs",
     "nuxt",
     "tanstack-start",
+    "astro",
+    "express",
   ])("accepts --framework %s after adapters", async (framework) => {
     await createProgram().parseAsync([
       "node",
@@ -126,7 +128,9 @@ describe("createProgram", () => {
 
     await expect(
       program.parseAsync(["node", "create-chat-sdk", "--framework", "vue"])
-    ).rejects.toThrow("Allowed choices are nextjs, nuxt, tanstack-start");
+    ).rejects.toThrow(
+      "Allowed choices are nextjs, nuxt, tanstack-start, astro, express"
+    );
     expect(runCli).not.toHaveBeenCalled();
   });
 
