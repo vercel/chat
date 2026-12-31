@@ -46,6 +46,7 @@ export const linear = {
         "LINEAR_ENCRYPTION_KEY",
         "AES-256-GCM key for encrypting stored OAuth tokens."
       ),
+      env("LINEAR_MODE", "Webhook mode: comments or agent-sessions."),
       env("LINEAR_BOT_USERNAME", "Bot display name."),
       urlEnv("LINEAR_API_URL", "Override the Linear API URL."),
     ],
