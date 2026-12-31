@@ -173,6 +173,12 @@ It performs:
      synchronous `SearchInvokeResponse`, with empty 200 fallback on a
      missing `dataset`, missing handler, error, or a handler that
      outlasts `SEARCH_INVOKE_TIMEOUT_MS`; see `search.ts`).
+   - `invoke` (`composeExtension/queryLink`) → `config.onLinkUnfurl`
+     (returning Microsoft's synchronous `MessagingExtensionResponse`
+     with an Adaptive Card attachment and optional thumbnail `preview`,
+     with empty 200 fallback on a missing `url`, missing callback,
+     invalid card, error, or a callback that outlasts
+     `LINK_UNFURL_TIMEOUT_MS`; see `unfurl.ts`).
    - `invoke` (`message/submitAction`, a click on the native feedback
      buttons) → `chat.processAction` with the action ID
      `"message_feedback"`, matching the Slack adapter.
@@ -332,6 +338,7 @@ The personal installation tests use a synthetic activity.
   Check `conversation.id` against a captured channel edit when available.
 - `search-invoke.json` follows [Microsoft's dynamic search example](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/dynamic-search).
   Replace it with a sanitized capture when available.
+- `query-link-invoke.json` is a sanitized channel `composeExtension/queryLink` capture.
 
 ## Coding conventions
 

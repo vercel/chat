@@ -388,6 +388,9 @@ class TeamsAdapterHarness extends TeamsAdapter {
           return adapter.handleCardSearch(sdkCtx);
         }
         adapter.cacheUserContext(activity);
+        if (ctx.activity.name === "composeExtension/queryLink") {
+          return adapter.handleLinkUnfurl(sdkCtx);
+        }
         await adapter.handleAdaptiveCardAction(sdkCtx);
         return;
       default:

@@ -6,15 +6,20 @@ import { AUTO_SUBMIT_ACTION_ID } from "./cards";
 import {
   appId,
   botId,
+  sampleQueryLinkInvoke,
   sampleSearchInvoke,
   serviceUrl,
   TestTeamsAdapter,
 } from "./test-utils";
+import type { TeamsLinkUnfurlHandler } from "./types";
 
 const logger = createMockLogger();
 
 /** The documented search payload; the scenario re-homes it in the DM below. */
 const searchInvoke = sampleSearchInvoke();
+
+/** The documented link unfurl payload; the scenario re-homes it in the DM below. */
+const queryLinkInvoke = sampleQueryLinkInvoke();
 
 /** Fields shared by every activity in one personal chat with the bot. */
 const dm = {
@@ -48,6 +53,8 @@ interface Harness {
   dmThreadId: string;
   /** Streams a reply the way a handler would, after an async hop. */
   reply: (post: (stream: AsyncIterable<string>) => Promise<unknown>) => void;
+  /** Register the Teams adapter's link-unfurl callback for this scenario. */
+  setLinkUnfurl: (handler: TeamsLinkUnfurlHandler) => void;
 }
 
 interface Scenario {
@@ -146,6 +153,22 @@ const scenarios: Scenario[] = [
       bot.onOptionsLoad(searchInvoke.value.dataset, () => {
         reply((stream) => adapter.stream(dmThreadId, stream));
         return [];
+      });
+    },
+  },
+  {
+    name: "a composeExtension/queryLink invoke",
+    activity: {
+      ...dm,
+      id: "invoke-query-link-1",
+      name: queryLinkInvoke.name,
+      type: queryLinkInvoke.type,
+      value: queryLinkInvoke.value,
+    },
+    register: ({ adapter, dmThreadId, reply, setLinkUnfurl }) => {
+      setLinkUnfurl(() => {
+        reply((stream) => adapter.stream(dmThreadId, stream));
+        return undefined;
       });
     },
   },
@@ -266,10 +289,12 @@ describe("Teams DM activities while a message is streaming", () => {
     activity,
     register,
   }) => {
+    let linkUnfurlHandler: TeamsLinkUnfurlHandler | undefined;
     const adapter = new TestTeamsAdapter({
       appId,
       appPassword: "test",
       logger,
+      onLinkUnfurl: (event) => linkUnfurlHandler?.(event),
     });
     const tasks: Promise<unknown>[] = [];
     adapter.stubWebhookOptions({ waitUntil: (task) => tasks.push(task) });
@@ -340,6 +365,9 @@ describe("Teams DM activities while a message is streaming", () => {
             await post(chunks(["side ", "reply"]));
           })()
         );
+      },
+      setLinkUnfurl: (handler) => {
+        linkUnfurlHandler = handler;
       },
     });
 

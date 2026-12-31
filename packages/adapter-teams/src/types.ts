@@ -1,4 +1,12 @@
-import type { AdapterPostableMessage, FileUpload, Logger } from "chat";
+import type {
+  Adapter,
+  AdapterPostableMessage,
+  Author,
+  CardElement,
+  ChatElement,
+  FileUpload,
+  Logger,
+} from "chat";
 
 export interface TeamsAuthCertificate {
   /** PEM-encoded certificate private key */
@@ -45,6 +53,8 @@ export interface TeamsAdapterConfig {
   federated?: TeamsAuthFederated;
   /** Logger instance for error reporting. Defaults to ConsoleLogger. */
   logger?: Logger;
+  /** Optional handler for Microsoft Teams link unfurling (`composeExtension/queryLink`). */
+  onLinkUnfurl?: TeamsLinkUnfurlHandler;
   /**
    * Custom token factory for outbound Bot Framework/Graph calls. Maps to the underlying
    * Teams SDK's AppOptions.token. Use this on runtimes that can't reach Azure IMDS (so
@@ -116,3 +126,61 @@ export interface TeamsPostableAdaptiveCard {
 export type TeamsPostableMessage =
   | AdapterPostableMessage
   | TeamsPostableAdaptiveCard;
+
+/**
+ * Event passed to `TeamsAdapterConfig.onLinkUnfurl` when Teams sends a
+ * `composeExtension/queryLink` invoke.
+ */
+export interface TeamsLinkUnfurlEvent {
+  /** The Teams adapter that received this invoke */
+  adapter: Adapter;
+  /** Raw Teams `composeExtension/queryLink` invoke activity */
+  raw: unknown;
+  /** The URL pasted by the user */
+  url: string;
+  /** The user who pasted the URL */
+  user: Author;
+}
+
+/**
+ * Compact thumbnail preview metadata paired with an unfurled Adaptive Card
+ * (`application/vnd.microsoft.card.thumbnail`).
+ */
+export interface TeamsLinkUnfurlPreview {
+  /** Preview image URL */
+  imageUrl?: string;
+  /** Secondary heading shown beneath the title */
+  subtitle?: string;
+  /** Short summary text */
+  text?: string;
+  /** Preview heading */
+  title?: string;
+}
+
+/**
+ * Value returned by `TeamsAdapterConfig.onLinkUnfurl`:
+ * - A Chat SDK `CardElement` or Chat JSX `<Card>`
+ * - `{ card, preview? }` pairing a Chat SDK card with a thumbnail preview
+ * - `{ adaptiveCard, preview? }` pairing a raw Adaptive Card object with a thumbnail preview
+ * - `null` or `undefined` to return an empty result
+ */
+export type TeamsLinkUnfurlResult =
+  | CardElement
+  | ChatElement
+  | {
+      card: CardElement | ChatElement;
+      preview?: TeamsLinkUnfurlPreview;
+    }
+  | {
+      adaptiveCard: object;
+      preview?: TeamsLinkUnfurlPreview;
+    };
+
+/** Handler invoked when Microsoft Teams sends a `composeExtension/queryLink` invoke. */
+export type TeamsLinkUnfurlHandler = (
+  event: TeamsLinkUnfurlEvent
+) =>
+  | TeamsLinkUnfurlResult
+  | Promise<TeamsLinkUnfurlResult | null | undefined>
+  | null
+  | undefined;

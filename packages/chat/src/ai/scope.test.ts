@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { Chat } from "../chat";
-import { runInConversation } from "../context";
+import { runInConversation, runInHandlerWithoutConversation } from "../context";
 import {
   createMockAdapter,
   createMockState,
@@ -59,6 +59,18 @@ describe("scope guard", () => {
       expect(() => runInConversation(undefined, () => guard?.(THREAD))).toThrow(
         MISSING
       );
+    });
+  });
+
+  it("restores the outer scope after an adapter callback", async () => {
+    const guard = createScopeGuard(chat, undefined);
+    await runInConversation(THREAD, async () => {
+      await runInHandlerWithoutConversation(async () => {
+        await Promise.resolve();
+        expect(() => guard?.(THREAD)).toThrow(MISSING);
+      });
+      expect(() => guard?.(THREAD)).not.toThrow();
+      expect(() => guard?.(FOREIGN)).toThrow(OUTSIDE);
     });
   });
 

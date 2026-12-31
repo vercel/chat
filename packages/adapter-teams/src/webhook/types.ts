@@ -70,6 +70,7 @@ export type TeamsWebhookPayload =
   | TeamsDialogOpenPayload
   | TeamsDialogSubmitPayload
   | TeamsInstallationUpdatePayload
+  | TeamsLinkUnfurlPayload
   | TeamsMessageFeedbackPayload
   | TeamsMessagePayload
   | TeamsMessageReactionPayload
@@ -120,6 +121,14 @@ export interface TeamsCardSearchPayload extends TeamsPayloadBase {
   queryText: string;
   skip?: number;
   top?: number;
+  user?: TeamsWebhookUser;
+}
+
+/** A link unfurling request (`composeExtension/queryLink`). */
+export interface TeamsLinkUnfurlPayload extends TeamsPayloadBase {
+  kind: "link_unfurl";
+  state?: string;
+  url: string;
   user?: TeamsWebhookUser;
 }
 
