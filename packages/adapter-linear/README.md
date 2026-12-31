@@ -240,13 +240,19 @@ Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter tre
 - For both text and streamed replies, `sent.id` is the source comment ID if Linear links the response to a comment. Otherwise, it's the response activity ID
 - Session threads are append-only, so `sent.edit()` / `sent.delete()` are not supported there
 
-When a user asks the agent to stop from Linear, Chat SDK aborts the active `thread.signal`, including a turn running on another instance that shares the state adapter, and calls `onAgentSessionStopped` instead of dispatching a message. A `thread.post(stream)` that is cut short sends no further task or plan updates and posts the text generated so far as its response, or rejects without posting if nothing was generated yet. Linear expects a final `response` or `error` activity after a stop: `thread.post()` emits a `response` activity, while an `error` activity needs `linearClient.createAgentActivity`.
+When a user presses **Stop**, Chat SDK requests cancellation and calls `onAgentSessionStopped` instead of routing the stop as a message. Pass `thread.signal` to your model or other long-running work. Use the stop handler to send the final acknowledgment:
 
 ```typescript
 bot.onAgentSessionStopped(async (event) => {
-  await bot.thread(event.threadId).post("Stopped.");
+  if (event.adapter.name === "linear") {
+    await bot.thread(event.threadId).post("Stopped.");
+  }
 });
 ```
+
+With a shared state adapter that implements `setMax`, Stop covers concurrent and queued prompts in the session up to the stop activity's timestamp. Newer prompts can still run. Workers check for stops before dispatching handlers and before writing stream updates. The callback doesn't wait for remote handlers to exit. Without `setMax`, the adapter falls back to `abortTurn` for active work.
+
+Once a stream observes cancellation, `thread.post(stream)` discards unsent text and returns the last activity, or rejects with `AdapterError` if it hasn't posted an activity. Check `thread.signal.aborted` when handling that error. Requests already sent to Linear can still complete.
 
 Other prompt signals, such as `"continue"`, arrive on `message.raw.agentActivitySignal`. It is `undefined` when the prompt has no signal.
 

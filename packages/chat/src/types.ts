@@ -2790,9 +2790,11 @@ export type SlashCommandHandler<TState = Record<string, unknown>> = (
 export interface AgentSessionStoppedEvent {
   adapter: Adapter;
   channelId: string;
-  streamingMessageTs?: string[];
+  /** Streaming messages stopped by Slack. Empty on Linear. */
+  streamingMessageTs: string[];
   threadId: string;
-  threadTs?: string;
+  /** Slack thread timestamp. Empty on Linear. Use threadId across platforms. */
+  threadTs: string;
   userId: string;
 }
 

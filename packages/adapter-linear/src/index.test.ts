@@ -25,6 +25,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import sessionStop from "../fixtures/agent-session-stop.json";
 import commentUpdate from "../fixtures/comment-update.json";
 import responseWithoutComment from "../fixtures/response-without-comment.json";
 import type {
@@ -1558,6 +1559,254 @@ describe("comment lifecycle", () => {
   });
 });
 
+describe("agent session cancellation across workers", () => {
+  async function setup(strategy: "concurrent" | "debounce" | "queue") {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const state = createMockState();
+    state.setMax = async (key, value) => {
+      const previous = await state.get<number>(key);
+      if (previous === null || previous < value) {
+        await state.set(key, value);
+      }
+    };
+    async function worker() {
+      const adapter = createMultiTenantAdapter(
+        createMockLogger(),
+        "agent-sessions"
+      );
+      const chat = new Chat({
+        adapters: { linear: adapter },
+        concurrency: { strategy, debounceMs: 50 },
+        state,
+        logger: createMockLogger(),
+        userName: "test-bot",
+      });
+      await chat.initialize();
+      onTestFinished(() => chat.shutdown());
+      await adapter.setInstallation("org-123", createInstallation());
+      return chat;
+    }
+    const a = await worker();
+    const b = await worker();
+    const stopped = vi.fn();
+    a.onAgentSessionStopped(stopped);
+    b.onAgentSessionStopped(stopped);
+    const tasks: Promise<unknown>[] = [];
+    const send = async (chat: typeof a, payload: object) => {
+      const body = JSON.stringify({ ...payload, webhookTimestamp: Date.now() });
+      const response = await chat.webhooks.linear(
+        buildWebhookRequest(body, signPayload(body)),
+        { waitUntil: (task) => tasks.push(task), propagateHandlerErrors: true }
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      return response.status;
+    };
+    const prompt = async (second: number) => {
+      const payload = createAgentSessionPayload({
+        action: "prompted",
+        sourceCommentId: `prompt-${second}`,
+      });
+      payload.agentActivity.createdAt = `2025-06-01T12:00:0${second}.000Z`;
+      await send(a, payload);
+    };
+    return { a, b, prompt, send, stopped, tasks };
+  }
+
+  it("stops overlapping older turns, but not a newer prompt, on another worker", async () => {
+    const { a, b, prompt, send, stopped, tasks } = await setup("concurrent");
+    const signals: AbortSignal[] = [];
+    let finish!: () => void;
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    a.onNewMention(async (thread) => {
+      signals.push(thread.signal);
+      await done;
+    });
+    try {
+      await prompt(1);
+      await prompt(2);
+      await prompt(4);
+      expect(await send(b, sessionStop)).toBe(200);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(signals.map((signal) => signal.aborted)).toEqual([
+        true,
+        true,
+        false,
+      ]);
+      await send(a, sessionStop);
+      expect(stopped).toHaveBeenCalledTimes(1);
+      expect(signals[2].aborted).toBe(false);
+    } finally {
+      finish();
+      await Promise.all(tasks);
+    }
+  });
+
+  it("stops queued prompts on drain, then accepts a newer prompt", async () => {
+    const { a, b, prompt, send, tasks } = await setup("queue");
+    const seen: string[] = [];
+    a.onNewMention(async (thread, message) => {
+      seen.push(message.id);
+      if (message.id === "prompt-1") {
+        await new Promise<void>((resolve) => {
+          thread.signal.addEventListener("abort", () => resolve(), {
+            once: true,
+          });
+        });
+      }
+    });
+    await prompt(1);
+    await send(
+      b,
+      createAgentSessionPayload({
+        action: "prompted",
+        sourceCommentId: "queued",
+      })
+    );
+    await send(b, sessionStop);
+    await vi.advanceTimersByTimeAsync(500);
+    await prompt(4);
+    await Promise.all(tasks);
+    expect(seen).toEqual(["prompt-1", "prompt-4"]);
+  });
+
+  it("repairs a failed stop marker on retry without repeating the callback", async () => {
+    const { a, b, prompt, send, stopped, tasks } = await setup("concurrent");
+    const mentions = vi.fn();
+    a.onNewMention(mentions);
+    vi.spyOn(b, "abortScope").mockRejectedValueOnce(new Error("transient"));
+    await send(b, sessionStop);
+    await send(b, sessionStop);
+    await prompt(1);
+    await prompt(4);
+    await Promise.all(tasks);
+    expect(stopped).toHaveBeenCalledTimes(1);
+    expect(mentions.mock.calls.map(([, message]) => message.id)).toEqual([
+      "prompt-4",
+    ]);
+  });
+
+  it("holds one host task until the asynchronous stop callback finishes", async () => {
+    const { a, send, tasks } = await setup("concurrent");
+    const order: string[] = [];
+    a.onAgentSessionStopped(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      order.push("handler");
+    });
+    await send(a, sessionStop);
+    expect(tasks).toHaveLength(1);
+    const host = Promise.all(tasks).then(() => order.push("host"));
+    await vi.advanceTimersByTimeAsync(10);
+    await host;
+    expect(order).toEqual(["handler", "host"]);
+  });
+
+  it("checks a remote stop before the next stream mutation, without waiting for a poll", async () => {
+    const { a, b, prompt, send, tasks } = await setup("concurrent");
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    vi.stubGlobal("fetch", fetch);
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const pulled = vi.fn();
+    const errors: unknown[] = [];
+    a.onNewMention(async (thread) => {
+      async function* stream() {
+        yield "Partial";
+        await gate;
+        yield { type: "plan_update" as const, title: "Late" };
+        pulled();
+      }
+      try {
+        await a.getAdapter("linear").stream(thread.id, stream());
+      } catch (error) {
+        errors.push(error);
+      }
+    });
+    await prompt(1);
+    await send(b, sessionStop);
+    resume();
+    await Promise.all(tasks);
+    expect(errors).toEqual([expect.any(AdapterError)]);
+    expect(pulled).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not apply a stopped turn to another session, installation or detached stream", async () => {
+    const { a, prompt, send, tasks } = await setup("concurrent");
+    const adapter = a.getAdapter("linear");
+    await adapter.setInstallation(
+      "org-b",
+      createInstallation({ organizationId: "org-b" })
+    );
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(async (_url, init) => {
+        const { variables } = JSON.parse(String(init?.body));
+        return variables.input
+          ? Response.json({
+              data: {
+                agentActivityCreate: {
+                  success: true,
+                  agentActivity: { id: "activity-123" },
+                },
+              },
+            })
+          : Response.json(responseWithoutComment);
+      });
+    vi.stubGlobal("fetch", fetch);
+    async function* text() {
+      yield "Independent";
+    }
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    let detached: Promise<unknown> | undefined;
+    const ids: string[] = [];
+    a.onNewMention(async (thread) => {
+      await gate;
+      const post = async (id: string) => {
+        const sent = await adapter.stream(id, text());
+        ids.push(sent.id);
+      };
+      await post("linear:issue-123:s:other");
+      await adapter.withInstallation("org-b", () => post(thread.id));
+      detached = new Promise<void>((resolve) => setTimeout(resolve, 5)).then(
+        () => post(thread.id)
+      );
+    });
+    await prompt(1);
+    await send(a, sessionStop);
+    resume();
+    await Promise.all(tasks);
+    await vi.advanceTimersByTimeAsync(10);
+    await detached;
+    expect(ids).toEqual(["activity-123", "activity-123", "activity-123"]);
+  });
+
+  it("skips a stopped debounce window and dispatches the next prompt", async () => {
+    const { a, b, prompt, send, stopped, tasks } = await setup("debounce");
+    const mentions = vi.fn();
+    a.onNewMention(mentions);
+    await prompt(1);
+    await send(b, sessionStop);
+    await vi.advanceTimersByTimeAsync(100);
+    await prompt(4);
+    await vi.advanceTimersByTimeAsync(100);
+    await Promise.all(tasks);
+    expect(stopped).toHaveBeenCalledOnce();
+    expect(mentions.mock.calls.map(([, message]) => message.id)).toEqual([
+      "prompt-4",
+    ]);
+  });
+});
+
 describe("handleWebhook - agent session events", () => {
   it("ignores agent session events in comment mode", async () => {
     const logger = createMockLogger();
@@ -1676,10 +1925,12 @@ describe("handleWebhook - agent session events", () => {
       {
         adapter,
         channelId: "linear:issue-123",
+        streamingMessageTs: [],
         threadId: "linear:issue-123:s:agent-session-1",
+        threadTs: "",
         userId: "user-456",
       },
-      { waitUntil }
+      { waitUntil: expect.any(Function) }
     );
     expect(vi.mocked(chat.abortTurn).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(chat.processAgentSessionStopped).mock.invocationCallOrder[0]
@@ -4964,15 +5215,82 @@ describe("runtime operations", () => {
     expect(result.raw.kind).toBe("agent_session_comment");
   });
 
-  it("stream stops on abort and posts only the text generated so far", async () => {
+  it.each([
+    "complete",
+    "error",
+    "in_progress",
+  ] as const)("does not post a %s task after a stop during the thought mutation", async (status) => {
     const adapter = createWebhookAdapter();
     setDefaultOrganizationId(adapter, "org-123");
-    const mockCreateAgentActivity = vi.fn().mockResolvedValue(
-      createMockAgentActivityPayload("activity-partial", {
-        type: "response",
-        body: "Partial",
-      })
+    const controller = new AbortController();
+    const createAgentActivity = vi.fn(async () => {
+      controller.abort();
+      return createMockAgentActivityPayload("thought", {
+        type: "thought",
+        body: "Looking",
+      });
+    });
+    setDefaultClient(adapter, { createAgentActivity });
+    async function* stream() {
+      yield "Looking\n";
+      yield {
+        type: "task_update" as const,
+        id: "search",
+        title: "Search",
+        status,
+      };
+    }
+    const result = await adapter.stream(
+      "linear:issue-123:s:session-789",
+      stream(),
+      { signal: controller.signal }
     );
+    expect(createAgentActivity).toHaveBeenCalledExactlyOnceWith({
+      agentSessionId: "session-789",
+      content: { type: "thought", body: "Looking" },
+    });
+    expect(result.id).toBe("comment-thought");
+  });
+
+  it.each([
+    "complete",
+    "error",
+    "in_progress",
+  ] as const)("returns a %s task even when no markdown preceded the stop", async (status) => {
+    const adapter = createWebhookAdapter();
+    setDefaultOrganizationId(adapter, "org-123");
+    const controller = new AbortController();
+    const createAgentActivity = vi.fn(async ({ content }) => ({
+      success: true,
+      agentActivity: Promise.resolve({
+        id: "only-task",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        content,
+      }),
+    }));
+    setDefaultClient(adapter, { createAgentActivity });
+    async function* stream() {
+      yield {
+        type: "task_update" as const,
+        id: "search",
+        title: "Search",
+        status,
+      };
+      controller.abort();
+    }
+    const result = await adapter.stream(
+      "linear:issue-123:s:session-789",
+      stream(),
+      { signal: controller.signal }
+    );
+    expect(createAgentActivity).toHaveBeenCalledOnce();
+    expect(result.id).toBe("only-task");
+  });
+
+  it("discards buffered text rather than replying after a stop", async () => {
+    const adapter = createWebhookAdapter();
+    const mockCreateAgentActivity = vi.fn();
     const mockUpdateAgentSession = vi.fn();
     setDefaultClient(adapter, {
       createAgentActivity: mockCreateAgentActivity,
@@ -4993,19 +5311,13 @@ describe("runtime operations", () => {
       yield "never sent";
     }
 
-    const result = await adapter.stream(
-      "linear:issue-123:s:session-789",
-      textStream(),
-      { signal: controller.signal }
-    );
-
-    expect(mockCreateAgentActivity).toHaveBeenCalledTimes(1);
-    expect(mockCreateAgentActivity).toHaveBeenCalledWith({
-      agentSessionId: "session-789",
-      content: { type: "response", body: "Partial" },
-    });
+    await expect(
+      adapter.stream("linear:issue-123:s:session-789", textStream(), {
+        signal: controller.signal,
+      })
+    ).rejects.toThrow(AdapterError);
+    expect(mockCreateAgentActivity).not.toHaveBeenCalled();
     expect(mockUpdateAgentSession).not.toHaveBeenCalled();
-    expect(result.id).toBe("comment-activity-partial");
   });
 
   it("stream returns the last activity instead of an empty response on abort", async () => {
@@ -5047,7 +5359,7 @@ describe("runtime operations", () => {
     );
 
     expect(mockCreateAgentActivity).toHaveBeenCalledTimes(2);
-    expect(result.id).toBe("comment-activity-thought");
+    expect(result.id).toBe("comment-activity-task");
   });
 
   it("stream throws without posting when aborted before any activity", async () => {

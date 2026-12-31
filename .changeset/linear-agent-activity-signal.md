@@ -1,10 +1,9 @@
 ---
 "@chat-adapter/linear": minor
-"chat": minor
 ---
 
-Handle Linear agent session stop requests. A prompt with the `stop` signal no longer reaches message handlers: in `agent-sessions` mode the adapter aborts the active turn's `thread.signal` across instances that share the state adapter, then calls `onAgentSessionStopped`. An aborted `thread.post(stream)` sends no further task or plan updates and never posts an empty response. `AgentSessionStoppedEvent.threadTs` and `streamingMessageTs` are now optional, since only Slack sets them.
+Handle Linear agent session stops through `onAgentSessionStopped` instead of message handlers. With a shared state adapter that supports `setMax`, Stop cancels concurrent and queued prompts up to the stop timestamp. Stopped streams discard buffered text so the handler can send the final acknowledgment. Linear sets `threadTs` to `""` and `streamingMessageTs` to `[]`. Slack's event type is unchanged.
 
-In multi tenant OAuth mode, `LinearAdapter` now implements `getConcurrencyScope()` and returns the webhook's organization ID, so thread locks and stop markers stay separate per Linear workspace. Outside a webhook or `withInstallation()` it throws, like Slack's multi workspace mode.
+In multi-tenant OAuth mode, `LinearAdapter` scopes thread locks and cancellation to the Linear organization. Use `withInstallation()` to call `abortTurn` outside a webhook.
 
-Add `agentActivitySignal` to `LinearAgentSessionCommentRawMessage` for the other signals Linear sets on agent activities, such as `"continue"`. Prompted webhooks and messages fetched from agent sessions, comment backed or not, now carry it. Unknown signals are passed through as is.
+Read other signals, such as `"continue"`, on `message.raw.agentActivitySignal` in prompts and session history, including sessions backed by comments.
