@@ -16,7 +16,7 @@ related:
 - Reach platforms without a built-in eve channel, such as [WhatsApp](/adapters/official/whatsapp).
 - Use vendor-official adapters maintained by the platform provider, such as [Resend for email](/adapters/vendor-official/resend) or [Liveblocks for comments](/adapters/vendor-official/liveblocks).
 - Reuse [event handlers](/docs/handling-events) across platforms to decide which mentions, direct messages, or replies start an agent turn.
-- Choose between [Vercel Connect](/docs/vercel-connect) and your own credentials without changing your handlers.
+- Write [interactive cards](/docs/cards) once in JSX and let Chat SDK render them in each platform's native format, such as Slack Block Kit, Teams Adaptive Cards, and Discord embeds or Components.
 - Keep thread subscriptions across restarts and share them across instances with a [state adapter](/docs/state-adapters) like Redis or PostgreSQL.
 
 ## Connect Slack
