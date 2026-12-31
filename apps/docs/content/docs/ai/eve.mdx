@@ -9,28 +9,76 @@ related:
   - /docs/concurrency
 ---
 
-Use [eve's Chat SDK channel](https://eve.dev/docs/channels/chat-sdk) when you want to reuse Chat SDK handlers or connect an eve agent to a platform without a built-in eve channel, such as WhatsApp. Your handlers choose which messages reach the agent. The adapter verifies webhooks and delivers messages, while eve manages sessions, streams replies, and handles tool approvals.
+[eve's Chat SDK channel](https://eve.dev/docs/channels/chat-sdk) lets you choose which messages reach an agent. Chat SDK handles platform events and message delivery. eve manages sessions, streams replies, and handles tool approvals.
 
-If your bot already runs its own agent loop, you can keep using the [AI SDK or TanStack AI helpers](/docs/ai) without adding eve.
+## Why use Chat SDK with eve?
 
-## Send Slack mentions and replies to eve
+- Reach platforms without a built-in eve channel, such as [WhatsApp](/adapters/official/whatsapp).
+- Use vendor-official adapters maintained by the platform provider, such as [Resend for email](/adapters/vendor-official/resend) or [Liveblocks for comments](/adapters/vendor-official/liveblocks).
+- Reuse [event handlers](/docs/handling-events) across platforms to decide which mentions, direct messages, or replies start an agent turn.
+- Choose between [Vercel Connect](/docs/vercel-connect) and your own credentials without changing your handlers.
+- Keep thread subscriptions across restarts and share them across instances with a [state adapter](/docs/state-adapters) like Redis or PostgreSQL.
 
-In an existing eve project, install Chat SDK and the Slack and Redis adapters:
+## Connect Slack
+
+In your eve project, choose how to authenticate Slack and create `agent/lib/slack.ts`. Both options use the [Redis state adapter](/adapters/official/redis), so set `REDIS_URL` in your deployment environment.
+
+<CodeBlockTabs defaultValue="connect">
+  <CodeBlockTabsList aria-label="Slack authentication">
+    <CodeBlockTabsTrigger value="connect">Vercel Connect</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="static">Static Credentials</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="connect">
+[Vercel Connect](https://vercel.com/docs/chat-sdk/eve) supplies Slack tokens at runtime and forwards events to your deployment.
+
+<PackageInstall package="chat @chat-adapter/slack @chat-adapter/state-redis @vercel/connect" />
+
+Link your project, create the connector, and follow the Slack installation prompts. Use the connector ID from setup in place of `slack/my-agent` in both the attach command and the adapter.
+
+```bash
+vercel link
+vercel connect create slack --name my-agent --triggers
+vercel connect attach slack/my-agent --environment production --triggers --trigger-path /eve/v1/slack
+```
+
+```typescript title="agent/lib/slack.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { connectSlackAdapter } from "@vercel/connect/chat";
+
+export const slack = createSlackAdapter({
+  ...connectSlackAdapter("slack/my-agent"),
+});
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="static">
+Use your own [Slack app](/adapters/official/slack#platform-setup) and send events directly to your deployment.
 
 <PackageInstall package="chat @chat-adapter/slack @chat-adapter/state-redis" />
 
-Set `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` for your [Slack app](/adapters/official/slack#platform-setup) and `REDIS_URL` for the [Redis state adapter](/adapters/official/redis). Redis stores thread subscriptions so the bot keeps receiving follow-ups after a restart.
+Set `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` in your deployment environment. The adapter reads both values automatically.
 
-Create `agent/channels/chat.ts`. Register handlers on the `bot` that `chatSdkChannel` returns and export `channel` as the default:
+```typescript title="agent/lib/slack.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+
+export const slack = createSlackAdapter();
+```
+
+After deploying, set the request URL for Slack events and interactivity to `/eve/v1/slack` on your deployment.
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+## Send mentions and replies to eve
+
+Import the adapter in `agent/channels/chat.ts`. Register handlers on the `bot` that `chatSdkChannel` returns and export `channel` as the default:
 
 ```typescript title="agent/channels/chat.ts" lineNumbers
-import { createSlackAdapter } from "@chat-adapter/slack";
 import { createRedisState } from "@chat-adapter/state-redis";
 import { chatSdkChannel } from "eve/channels/chat-sdk";
+import { slack } from "../lib/slack";
 
 const { bot, channel, send } = chatSdkChannel({
   userName: "my-agent",
-  adapters: { slack: createSlackAdapter() },
+  adapters: { slack },
   state: createRedisState(),
   concurrency: "concurrent",
 });
@@ -51,8 +99,8 @@ Passing `thread` to `send` keeps follow-ups in the same eve session. The message
 
 ## Test a conversation
 
-Deploy with `eve deploy`. Set the request URL for Slack events and interactivity to `/eve/v1/slack` on your deployment. The `slack` key in `adapters` determines the path. Don't register eve's built-in Slack channel on the same path.
+The `slack` key in `adapters` mounts the webhook at `/eve/v1/slack`. Don't register eve's built-in Slack channel on the same path.
 
-Mention the bot in a channel it has joined, then reply in the thread without mentioning it again. The agent should answer both messages in that thread.
+Deploy with `eve deploy`, then mention the bot in a channel it has joined. Reply in the thread without mentioning it again. The agent should answer both messages in that thread.
 
-For managed Slack credentials, follow the [Vercel Connect setup guide](https://vercel.com/docs/chat-sdk/eve). The [Slack and Linear example](https://github.com/vercel/chat/tree/main/examples/eve-with-chat-sdk) shows how to handle direct messages and send scheduled digests.
+The [Slack and Linear example](https://github.com/vercel/chat/tree/main/examples/eve-with-chat-sdk) shows how to handle direct messages and send scheduled digests.
