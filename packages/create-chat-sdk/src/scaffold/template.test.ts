@@ -57,6 +57,7 @@ describe("templateDir", () => {
       "tanstack-start",
       "astro",
       "express",
+      "hono",
     ]) {
       expect(fs.existsSync(path.join(frameworks, name, "gitignore"))).toBe(
         true

@@ -8,6 +8,11 @@ import {
   generateExpressDiscordGatewayRoute,
   generateExpressWebRoute,
 } from "./generators/express.js";
+import {
+  generateHonoApp,
+  generateHonoDiscordGatewayRoute,
+  generateHonoWebRoute,
+} from "./generators/hono.js";
 import { generateNextConfig } from "./generators/next-config.js";
 import {
   generateNuxtConfig,
@@ -38,6 +43,16 @@ interface FrameworkSpec {
   webhook: string;
 }
 
+const nodePaths = {
+  auth: "src/lib/auth-stub.ts",
+  bot: "src/lib/bot.ts",
+  config: "src/index.ts",
+  discord: "src/routes/discord.ts",
+  env: ".env",
+  web: "src/routes/chat.ts",
+  webhook: "src/routes/webhooks.ts",
+} as const;
+
 export const frameworks = {
   astro: {
     auth: "src/lib/auth-stub.ts",
@@ -52,16 +67,16 @@ export const frameworks = {
     webhook: "src/pages/api/webhooks/[platform].ts",
   },
   express: {
-    auth: "src/lib/auth-stub.ts",
-    bot: "src/lib/bot.ts",
-    config: "src/index.ts",
-    discord: "src/routes/discord.ts",
-    env: ".env",
+    ...nodePaths,
     generateConfig: generateExpressApp,
     generateDiscord: generateExpressDiscordGatewayRoute,
     generateWeb: generateExpressWebRoute,
-    web: "src/routes/chat.ts",
-    webhook: "src/routes/webhooks.ts",
+  },
+  hono: {
+    ...nodePaths,
+    generateConfig: generateHonoApp,
+    generateDiscord: generateHonoDiscordGatewayRoute,
+    generateWeb: generateHonoWebRoute,
   },
   nextjs: {
     auth: "src/lib/auth-stub.ts",

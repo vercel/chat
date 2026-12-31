@@ -65,12 +65,12 @@ export async function scaffold(
         `Found framework "${previousState.framework}" in "${config.name}". Choose a new directory to switch frameworks.`
       );
     }
-    // Older scaffolds have no recorded framework. Express has no distinctive
-    // config file: its entry point and route paths can belong to other apps.
+    // Older scaffolds have no recorded framework. A shared Node entry point
+    // does not identify a particular framework.
     for (const other of Object.values(frameworks)) {
       if (
         other !== spec &&
-        other !== frameworks.express &&
+        other.config !== "src/index.ts" &&
         fs.existsSync(path.join(projectDir, other.config))
       ) {
         throw new Error(

@@ -149,7 +149,10 @@ export function generateBotTs(config: ProjectConfig): string {
     (adapter) => adapter.slug === "web"
   );
   if (usesWeb) {
-    const extension = config.framework === "express" ? ".ts" : "";
+    const extension =
+      config.framework === "express" || config.framework === "hono"
+        ? ".ts"
+        : "";
     imports.push(`import { getUser } from "./auth-stub${extension}";`);
   }
 
