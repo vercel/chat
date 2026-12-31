@@ -378,6 +378,8 @@ const SLACK_STREAM_MAX_CHARS = 12_000;
  * any further rows without returning an error.
  */
 const SLACK_STREAM_MAX_TABLE_ROWS = 100;
+/** Slack counts every block in a chunk, even updates with the same block_id. */
+const SLACK_STREAM_MAX_BLOCKS_PER_CHUNK = 50;
 /**
  * Blocks a segment may hold, counting each run of text as one. Slack keeps 50
  * streamed blocks per message and accepts 50 in the edit that repairs an
@@ -7691,6 +7693,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       const closerLength = redundantCloserLength(text);
       if (closerLength > 0) {
         lastAppended += text.slice(0, closerLength);
+        // Slack already accepted this closer with the blocks. Any text after
+        // it may still be buffered when the segment expires.
+        lastFlushed = lastAppended;
         text = text.slice(closerLength);
         segment.reopenFence = "";
       }
@@ -7833,11 +7838,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       );
     };
 
-    /**
-     * Send blocks on the current segment, closing an open code fence first.
-     * Returns the error when Slack did not accept them.
-     */
-    const appendBlocks = async (blocks: unknown[]): Promise<unknown> => {
+    /** Send blocks on the current segment, closing an open code fence first. */
+    const appendBlocks = async (blocks: unknown[]): Promise<void> => {
       const fence = openFenceIn(segment.text);
       const closer = fence
         ? `${segment.text.endsWith("\n") ? "" : "\n"}${fence.marker}\n`
@@ -7852,10 +7854,12 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         });
       } catch (error) {
         checkCodeAbort();
-        if (slackPlatformErrorCode(error) === STREAM_STOPPED_ERROR) {
+        const code = slackPlatformErrorCode(error);
+        if (code !== "invalid_blocks" && code !== "invalid_chunks") {
           throw error;
         }
-        return error;
+        this.logger.warn("Slack: streamed blocks skipped", { channel, error });
+        return;
       }
       segment.text += closer;
       markSegmentStarted();
@@ -7886,8 +7890,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         }
         await sendDelta("", true);
         checkCodeAbort();
+        const limit = Math.min(rest.length, SLACK_STREAM_MAX_BLOCKS_PER_CHUNK);
         let count = 0;
-        while (count < rest.length && blocksFit(rest.slice(0, count + 1))) {
+        while (count < limit && blocksFit(rest.slice(0, count + 1))) {
           count++;
         }
         // Keep the blocks together when a message of their own can hold them.
@@ -7904,17 +7909,15 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         // A block too long for any message is sent alone for Slack to judge.
         const blocks = rest.slice(0, Math.max(count, 1));
         rest = rest.slice(blocks.length);
-        let failure = await appendBlocks(blocks);
-        if (isStreamExpired(failure)) {
+        try {
+          await appendBlocks(blocks);
+        } catch (error) {
+          if (!isStreamExpired(error)) {
+            throw error;
+          }
           await sendDelta("", true, true);
           checkCodeAbort();
-          failure = await appendBlocks(blocks);
-        }
-        if (failure) {
-          this.logger.warn("Slack: streamed blocks skipped", {
-            channel,
-            error: failure,
-          });
+          await appendBlocks(blocks);
         }
       }
     };

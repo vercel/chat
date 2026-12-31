@@ -16749,6 +16749,36 @@ describe("native stream rotation", () => {
       ]);
     });
 
+    it("does not resend a suppressed closer when the final stop expires", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      const block = section("card");
+      const { result, update } = await streamParts(
+        ["```js\nx\n", blocksChunk(block), "```\n"],
+        context
+      );
+      expect(result?.messageIds).toEqual(["1234567890.0"]);
+      expect(update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          blocks: [{ type: "markdown", text: "```js\nx\n```\n" }, block],
+        })
+      );
+    });
+
+    it("replays only buffered text after a suppressed closer on expiry", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce(null);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      const { sent } = await streamParts(
+        ["```js\nx\n", blocksChunk(section("card")), "```\nDone\n"],
+        context
+      );
+      expect(sent[1]).toEqual(["Done\n"]);
+    });
+
     it("does not close a fence twice when rotating right after blocks", async () => {
       const { sent } = await streamParts([
         "```\na\n",
@@ -16800,6 +16830,14 @@ describe("native stream rotation", () => {
       expect(sent).toEqual([
         ["Working\n", ...updates.map((update) => [update]), "Done\n"],
       ]);
+    });
+
+    it("caps each outgoing chunk at 50 even when every block replaces the same ID", async () => {
+      const updates = Array.from({ length: 60 }, (_, i) =>
+        section(`${i}`, "status")
+      );
+      const { sent } = await streamParts([blocksChunk(...updates)]);
+      expect(sent).toEqual([[updates.slice(0, 50), updates.slice(50)]]);
     });
 
     it("splits one chunk of more than 50 blocks", async () => {
@@ -16886,6 +16924,36 @@ describe("native stream rotation", () => {
       const block = section("b".repeat(2900));
       const { sent } = await streamParts([text, blocksChunk(block)]);
       expect(sent).toEqual([[text], [[block]]]);
+    });
+
+    it.each([
+      new Error("transport timeout"),
+      Object.assign(new Error("internal_error"), {
+        code: "slack_webapi_platform_error",
+        data: { error: "internal_error" },
+      }),
+    ])("propagates a failed block append after text: %s", async (failure) => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockRejectedValueOnce(failure);
+      await expect(
+        streamParts(["Before\n", blocksChunk(section("card"))], context)
+      ).rejects.toBe(failure);
+      expect(context.segments[0].append).toHaveBeenCalledTimes(2);
+    });
+
+    it("propagates a second expiry instead of dropping the retried blocks", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockRejectedValueOnce(expiredStreamError());
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      const failure = expiredStreamError();
+      context.segments[1].append.mockRejectedValueOnce(failure);
+      await expect(
+        streamParts(["Before\n", blocksChunk(section("card"))], context)
+      ).rejects.toBe(failure);
     });
 
     it("skips only the rejected blocks", async () => {
