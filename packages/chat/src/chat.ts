@@ -4262,8 +4262,8 @@ export class Chat<
 
     const rehydrate = adapter?.rehydrateAttachment?.bind(adapter);
     if (rehydrate && msg.attachments.length > 0) {
-      msg.attachments = msg.attachments.map((att) =>
-        att.fetchData ? att : rehydrate(att)
+      msg.attachments = msg.attachments.map((att, index) =>
+        att.fetchData ? att : rehydrate(att, { raw: msg.raw, index })
       );
     }
 

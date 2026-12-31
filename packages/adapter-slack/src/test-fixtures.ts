@@ -40,6 +40,7 @@ export const fileMessageEvent = {
     {
       id: "F123",
       name: "file.pdf",
+      mode: "hosted",
       mimetype: "application/pdf",
       url_private: "https://files.slack.com/file.pdf",
     },

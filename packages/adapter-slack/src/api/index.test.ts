@@ -369,6 +369,8 @@ describe("Slack api primitives", () => {
 
   it.each([
     "https://docs.google.com/document/d/external",
+    "https://slack.com/report.txt",
+    "https://slack-gov.com/report.txt",
     "http://files.slack.com/files-pri/T/F/report.txt",
     "https://files.slack.com.attacker.example/report.txt",
     "https://files.slack.com@attacker.example/report.txt",

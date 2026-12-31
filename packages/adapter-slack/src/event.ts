@@ -117,7 +117,10 @@ export interface SlackEvent {
   event_ts?: string;
   files?: Array<{
     id?: string;
+    filetype?: string;
+    is_external?: boolean;
     mimetype?: string;
+    mode?: string;
     url_private?: string;
     name?: string;
     size?: number;

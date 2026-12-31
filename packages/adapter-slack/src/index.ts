@@ -100,7 +100,7 @@ import {
   tableData,
 } from "./event";
 import type { SlackFetch } from "./fetch";
-import { isSlackAuthUrl } from "./file";
+import { isSlackAuthUrl, isSlackHostedFile } from "./file";
 import { escapeSlackText, unescapeSlackText } from "./format";
 import { linkBareMentionNames, SlackFormatConverter } from "./markdown";
 import { classifySelfMention, referencesAnyUser } from "./mention";
@@ -5713,21 +5713,14 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
   /**
    * Create an Attachment object from a Slack file.
-   * Includes a fetchData method that uses the bot token for auth.
+   * Only Slack-hosted files use the bot token for downloads.
    */
   protected createAttachment(
-    file: {
-      id?: string;
-      mimetype?: string;
-      url_private?: string;
-      name?: string;
-      size?: number;
-      original_w?: number;
-      original_h?: number;
-    },
+    file: NonNullable<SlackEvent["files"]>[number],
     teamId?: string
   ): Attachment {
     const url = file.url_private;
+    const slackHosted = isSlackHostedFile(file);
     // Capture per-request context (token + Enterprise Grid info) from the
     // active webhook context so fetchData can run later without being inside
     // the AsyncLocalStorage frame, and rehydrateAttachment can resolve tokens
@@ -5750,6 +5743,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     const fetchMeta: Record<string, string> = {};
     if (url) {
       fetchMeta.url = url;
+      fetchMeta.slackHosted = String(slackHosted);
     }
     if (teamId) {
       fetchMeta.teamId = teamId;
@@ -5772,17 +5766,20 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       fetchMetadata: Object.keys(fetchMeta).length > 0 ? fetchMeta : undefined,
       fetchData: url
         ? async () =>
-            this.fetchSlackFile(url, () => ctxToken ?? this.getToken())
+            this.fetchSlackFile(
+              url,
+              slackHosted ? () => ctxToken ?? this.getToken() : undefined
+            )
         : undefined,
     };
   }
 
   protected async fetchSlackFile(
     url: string,
-    token: SlackBotToken
+    token?: SlackBotToken
   ): Promise<Buffer> {
     let value: string | undefined;
-    if (isSlackAuthUrl(url, this.slackApiUrl)) {
+    if (token && isSlackAuthUrl(url, this.slackApiUrl)) {
       value = typeof token === "function" ? await token() : token;
     }
     try {
@@ -5827,8 +5824,22 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     return this.configuredFileTransport;
   }
 
-  rehydrateAttachment(attachment: Attachment): Attachment {
+  rehydrateAttachment(
+    attachment: Attachment,
+    context?: { raw: unknown; index: number }
+  ): Attachment {
     const url = attachment.fetchMetadata?.url ?? attachment.url;
+    const marker = attachment.fetchMetadata?.slackHosted;
+    // Older queue entries retain the original files in attachment order.
+    const file =
+      context &&
+      (context.raw as SlackEvent | undefined)?.files?.[context.index];
+    const slackHosted =
+      marker === "true" ||
+      (marker === undefined &&
+        file &&
+        file.url_private === url &&
+        isSlackHostedFile(file));
     const teamId = attachment.fetchMetadata?.teamId;
     const enterpriseId = attachment.fetchMetadata?.enterpriseId;
     const isEnterpriseInstall =
@@ -5839,6 +5850,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     return {
       ...attachment,
       fetchData: async () => {
+        if (!slackHosted) {
+          return this.fetchSlackFile(url);
+        }
         return this.fetchSlackFile(url, async () => {
           const installationId = isEnterpriseInstall ? enterpriseId : teamId;
           if (installationId) {

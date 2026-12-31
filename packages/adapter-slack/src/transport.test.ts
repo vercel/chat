@@ -243,6 +243,85 @@ describe("outbound transports", () => {
     );
   });
 
+  it.each([
+    [{ mode: "hosted" }, true],
+    [{ mode: "snippet" }, true],
+    [{ mode: "post" }, true],
+    [{ is_external: false }, true],
+    [{ mode: "external", is_external: true }, false],
+    [{ mode: "external", is_external: false }, false],
+    [{ mode: "hosted", is_external: true }, false],
+    [{ filetype: "remote", is_external: false }, false],
+    [{}, false],
+  ] as const)("uses the same download headers for %j before and after restoring a message", async (fields, hosted) => {
+    const botToken = vi.fn(() => auth.botToken);
+    const fileTransport = vi
+      .fn<AttachmentTransport>()
+      .mockImplementation(async () => incomingMessage());
+    const adapter = createSlackAdapter({ ...auth, botToken, fileTransport });
+    const message = adapter.parseMessage({
+      ...fileMessageEvent,
+      files: [
+        {
+          id: "F123",
+          url_private: "https://files.slack.com/file.pdf",
+          ...fields,
+        },
+      ],
+    });
+    const restored = adapter.rehydrateAttachment(
+      message.toJSON().attachments[0]
+    );
+    for (const file of [message.attachments[0], restored]) {
+      expect(await file.fetchData?.()).toEqual(Buffer.from("file"));
+      expect(fileTransport.mock.lastCall?.[2]?.authorization).toBe(
+        hosted ? `Bearer ${auth.botToken}` : undefined
+      );
+    }
+    expect(botToken).toHaveBeenCalledTimes(hosted ? 2 : 0);
+  });
+
+  it("matches older queued attachments by both position and URL", async () => {
+    const fileTransport = vi
+      .fn<AttachmentTransport>()
+      .mockImplementation(async () => incomingMessage());
+    const adapter = createSlackAdapter({ ...auth, fileTransport });
+    const url = "https://files.slack.com/file.pdf";
+    const raw = {
+      files: [
+        { mode: "hosted", url_private: url },
+        { mode: "external", url_private: url },
+        { mode: "hosted", url_private: "https://files.slack.com/other.pdf" },
+      ],
+    };
+    for (const index of [0, 1, 2]) {
+      const attachment = adapter.rehydrateAttachment(
+        { type: "file", fetchMetadata: { url } },
+        { raw, index }
+      );
+      await attachment.fetchData?.();
+    }
+    expect(
+      fileTransport.mock.calls.map((call) => call[2]?.authorization)
+    ).toEqual([`Bearer ${auth.botToken}`, undefined, undefined]);
+  });
+
+  it("downloads older attachments without assuming Slack hosts them", async () => {
+    const fileTransport = vi
+      .fn<AttachmentTransport>()
+      .mockImplementation(async () => incomingMessage());
+    const adapter = createSlackAdapter({ ...auth, fileTransport });
+    const file = adapter.rehydrateAttachment({
+      type: "file",
+      fetchMetadata: {
+        url: "https://files.slack.com/file.pdf",
+        teamId: "T123",
+      },
+    });
+    expect(await file.fetchData?.()).toEqual(Buffer.from("file"));
+    expect(fileTransport.mock.calls[0][2]).not.toHaveProperty("authorization");
+  });
+
   it("preserves subclass overrides over the configured transport", async () => {
     const fileTransport = vi.fn<AttachmentTransport>();
     const subclassTransport = vi
