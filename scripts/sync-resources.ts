@@ -255,30 +255,16 @@ const fetchGuideMarkdown = async (href: string): Promise<string> => {
 /**
  * Renders the marker-delimited resources block embedded in the skill file.
  *
- * @param guides - Resources of type `guide`.
  * @param templates - Resources of type `template`.
  * @returns The block, bounded by {@link RESOURCES_START} and
  * {@link RESOURCES_END}.
  */
-const renderSkillBlock = (
-  guides: Resource[],
-  templates: Resource[]
-): string => {
-  const guideLines = guides
-    .map(
-      (g) =>
-        `- \`node_modules/chat/resources/guides/${slugFromHref(g.href)}.md\` — ${g.description}`
-    )
-    .join("\n");
+const renderSkillBlock = (templates: Resource[]): string => {
   const templateLines = templates
     .map((t) => `- **${t.title}** — ${t.description} (${t.href})`)
     .join("\n");
   return [
     RESOURCES_START,
-    "",
-    "### Guides",
-    "",
-    guideLines,
     "",
     "### Templates",
     "",
@@ -294,12 +280,11 @@ const renderSkillBlock = (
  * Rewrites the resources block in {@link skillFile} and mirrors the result to
  * {@link skillFileCopies}.
  *
- * @param guides - Resources of type `guide`.
  * @param templates - Resources of type `template`.
  * @throws If the start/end markers are missing or out of order in the skill
  * file.
  */
-const updateSkillFile = async (guides: Resource[], templates: Resource[]) => {
+const updateSkillFile = async (templates: Resource[]) => {
   const existing = await readFile(skillFile, "utf8");
   const startIdx = existing.indexOf(RESOURCES_START);
   const endIdx = existing.indexOf(RESOURCES_END);
@@ -310,7 +295,7 @@ const updateSkillFile = async (guides: Resource[], templates: Resource[]) => {
   }
   const before = existing.slice(0, startIdx);
   const after = existing.slice(endIdx + RESOURCES_END.length);
-  const next = `${before}${renderSkillBlock(guides, templates)}${after}`;
+  const next = `${before}${renderSkillBlock(templates)}${after}`;
   if (next !== existing) {
     await writeFile(skillFile, next, "utf8");
     console.log(`Updated ${skillFile}`);
@@ -393,7 +378,7 @@ const main = async () => {
   );
   console.log(`Wrote ${templatesFile}`);
 
-  await updateSkillFile(guides, templates);
+  await updateSkillFile(templates);
 };
 
 await main();
