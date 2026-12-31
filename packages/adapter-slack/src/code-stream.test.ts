@@ -162,6 +162,30 @@ describe("Slack Code streaming", () => {
     expect(endTyping).not.toHaveBeenCalled();
   });
 
+  it.each([
+    true,
+    false,
+  ])("checks for cancellation between start and stop during length rotation (buffered: %s)", async (buffered) => {
+    const { adapter, controller, start, stop, post } = setup();
+    start.mockImplementationOnce(async () => {
+      controller.abort();
+      return { ok: true, ts: "123.456" };
+    });
+    async function* reply() {
+      if (buffered) {
+        yield "hi\n";
+      }
+      yield "x".repeat(15_000);
+    }
+
+    await expect(
+      adapter.stream(session, reply(), recipient)
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(start).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it("does not resend a short reply that Slack finalized before the stop call", async () => {
     const { adapter, start, stop, post } = setup();
     const update = vi
