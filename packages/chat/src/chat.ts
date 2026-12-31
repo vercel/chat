@@ -101,6 +101,7 @@ import type {
   UninstalledEvent,
   UninstalledHandler,
   UserInfo,
+  UserLookupOptions,
   WebhookOptions,
 } from "./types";
 import { ChatError, ConsoleLogger, LockError } from "./types";
@@ -2685,7 +2686,11 @@ export class Chat<
    * - Google Chat: `users/...` (e.g., "users/100000000000000000001")
    * - Discord: numeric snowflake (e.g., "1033044521375764530")
    *
+   * Pass `{ adapter }` to skip inference: a registered adapter key, or the
+   * adapter instance itself (in a handler, `thread.adapter`).
+   *
    * @param user - Platform-specific user ID string, or an Author object
+   * @param options - `adapter`: registered key or adapter instance to use
    * @returns A Thread that can be used to post messages
    *
    * @example
@@ -2696,14 +2701,19 @@ export class Chat<
    *
    * // Using Author object from a message
    * chat.onSubscribedMessage(async (thread, message) => {
-   *   const dmThread = await chat.openDM(message.author);
+   *   const dmThread = await chat.openDM(message.author, {
+   *     adapter: thread.adapter,
+   *   });
    *   await dmThread.post("Hello via DM!");
    * });
    * ```
    */
-  async openDM(user: string | Author): Promise<Thread<TState>> {
+  async openDM(
+    user: string | Author,
+    options?: UserLookupOptions<keyof TAdapters & string>
+  ): Promise<Thread<TState>> {
     const userId = typeof user === "string" ? user : user.userId;
-    const adapter = this.inferAdapterFromUserId(userId);
+    const adapter = this.resolveUserAdapter(userId, options, "openDM");
     if (!adapter.openDM) {
       throw new ChatError(
         `Adapter "${adapter.name}" does not support openDM`,
@@ -2718,11 +2728,13 @@ export class Chat<
   /**
    * Look up user information by user ID.
    *
-   * The adapter is automatically inferred from the user ID format.
+   * The adapter is automatically inferred from the user ID format, or
+   * given with `{ adapter }` (a registered key or the adapter instance).
    * Returns user details including email (where available — requires
    * appropriate scopes on some platforms, e.g. `users:read.email` on Slack).
    *
    * @param user - Platform-specific user ID string, or an Author object
+   * @param options - `adapter`: registered key or adapter instance to use
    * @returns User info, or null if user not found
    *
    * @example
@@ -2731,9 +2743,12 @@ export class Chat<
    * console.log(user?.email); // "alice@company.com"
    * ```
    */
-  async getUser(user: string | Author): Promise<UserInfo | null> {
+  async getUser(
+    user: string | Author,
+    options?: UserLookupOptions<keyof TAdapters & string>
+  ): Promise<UserInfo | null> {
     const userId = typeof user === "string" ? user : user.userId;
-    const adapter = this.inferAdapterFromUserId(userId);
+    const adapter = this.resolveUserAdapter(userId, options, "getUser");
     if (!adapter.getUser) {
       throw new ChatError(
         `Adapter "${adapter.name}" does not support getUser`,
@@ -2836,9 +2851,42 @@ export class Chat<
   }
 
   /**
+   * Pick the adapter for a user ID: the one given in `options.adapter`
+   * (a registered key, or an adapter instance registered with this Chat),
+   * else the one inferred from the ID.
+   */
+  private resolveUserAdapter(
+    userId: string,
+    options: UserLookupOptions | undefined,
+    method: "openDM" | "getUser"
+  ): Adapter {
+    const target = options?.adapter;
+    if (target === undefined) {
+      return this.inferAdapterFromUserId(userId, method);
+    }
+
+    if (typeof target === "string") {
+      const adapter = this.adapters.get(target);
+      if (adapter) {
+        return adapter;
+      }
+    } else if (this.ownsAdapter(target)) {
+      return target;
+    }
+
+    throw new ChatError(
+      "Adapter is not registered with this Chat instance",
+      "ADAPTER_NOT_FOUND"
+    );
+  }
+
+  /**
    * Infer which adapter to use based on the userId format.
    */
-  private inferAdapterFromUserId(userId: string): Adapter {
+  private inferAdapterFromUserId(
+    userId: string,
+    method: "openDM" | "getUser"
+  ): Adapter {
     // Unique-prefix formats — no collision possible across adapters
 
     // Google Chat: "users/123456789"
@@ -2900,14 +2948,14 @@ export class Chat<
       }
       if (candidates.length > 1) {
         throw new ChatError(
-          `Numeric userId "${userId}" is ambiguous between adapters: ${candidates.join(", ")}. Call the platform's adapter directly (e.g. \`adapter.getUser(userId)\`).`,
+          `Numeric userId "${userId}" is ambiguous between adapters: ${candidates.join(", ")}. Pass the adapter, e.g. \`chat.${method}(userId, { adapter: "${candidates[0]}" })\`, or \`{ adapter: thread.adapter }\` in a handler.`,
           "AMBIGUOUS_USER_ID"
         );
       }
     }
 
     throw new ChatError(
-      `Cannot infer adapter from userId "${userId}". Expected: Slack ("U..."), Teams ("29:..."), Google Chat ("users/..."), Linear (UUID), or Discord/Telegram/GitHub (numeric).`,
+      `Cannot infer adapter from userId "${userId}". Expected: Slack ("U..."), Teams ("29:..."), Google Chat ("users/..."), Linear (UUID), or Discord/Telegram/GitHub (numeric). For other formats, pass the adapter, e.g. \`chat.${method}(userId, { adapter: "twilio" })\`, or \`{ adapter: thread.adapter }\` in a handler.`,
       "UNKNOWN_USER_ID_FORMAT"
     );
   }

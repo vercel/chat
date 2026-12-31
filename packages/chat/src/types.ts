@@ -1870,6 +1870,18 @@ export interface PostEphemeralOptions {
   fallbackToDM: boolean;
 }
 
+/**
+ * Options for `chat.openDM()` and `chat.getUser()`.
+ */
+export interface UserLookupOptions<TAdapterName extends string = string> {
+  /**
+   * Skip inference by passing a registered adapter key or the adapter
+   * instance itself. In a handler, pass `thread.adapter` to use the same
+   * account that received the message.
+   */
+  adapter?: TAdapterName | Adapter;
+}
+
 // =============================================================================
 // Scheduled Message (returned from thread.schedule())
 // =============================================================================

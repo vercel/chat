@@ -53,6 +53,14 @@ bot.onSubscribedMessage(async (thread, message) => {
 });
 ```
 
+The adapter is still inferred from `author.userId`. To open the DM on the same account that received the message, whatever the ID format, pass the handler's adapter:
+
+```typescript title="lib/bot.ts"
+const dmThread = await bot.openDM(message.author, {
+  adapter: thread.adapter,
+});
+```
+
 ### From a user ID
 
 Pass a user ID string directly. The adapter is inferred from the ID format:
@@ -69,12 +77,11 @@ const dmThread = await bot.openDM("U1234567890"); // Slack
 | Numeric ID | Discord or Telegram |
 
 <Callout type="info">
-  Numeric IDs can be ambiguous when multiple numeric-ID adapters are registered. For platforms whose user IDs are not globally distinguishable, call the adapter directly and wrap the returned thread ID with `bot.thread()`.
+  Numeric IDs can be ambiguous when multiple numeric-ID adapters are registered, and some platforms' IDs aren't inferred at all. In those cases, pass the key the adapter is registered under.
 </Callout>
 
 ```typescript title="lib/bot.ts"
-const threadId = await bot.getAdapter("whatsapp").openDM("15551234567");
-const dmThread = bot.thread(threadId);
+const dmThread = await bot.openDM("15551234567", { adapter: "whatsapp" });
 ```
 
 ## Check if a thread is a DM
