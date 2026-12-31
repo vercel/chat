@@ -16333,6 +16333,96 @@ describe("native stream rotation", () => {
       expect(texts[1].startsWith("| x")).toBe(true);
     });
   });
+
+  describe("table row limit", () => {
+    const HEADER = "| a | b |\n|---|---|\n";
+    const rows = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, i) => `| r${from + i} | x |\n`);
+
+    async function streamParts(
+      parts: string[],
+      config: Parameters<typeof setup>[0] = {
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      }
+    ) {
+      const { adapter, segments, chatStream } = setup(config);
+      async function* stream() {
+        yield* parts;
+      }
+      await adapter.stream(THREAD, stream());
+      return segments
+        .slice(0, chatStream.mock.calls.length)
+        .map((segment) =>
+          [...segment.append.mock.calls, ...segment.stop.mock.calls]
+            .map(([args]) => (args as { markdown_text?: string }).markdown_text)
+            .join("")
+        );
+    }
+
+    it("keeps a header and 99 rows in one message", async () => {
+      const table = [HEADER, ...rows(0, 99)];
+      expect(await streamParts([...table, "\nAfter.\n"])).toEqual([
+        `${table.join("")}\nAfter.\n`,
+      ]);
+    });
+
+    it("continues a longer table in a new message with its header", async () => {
+      expect(await streamParts([HEADER, ...rows(0, 100)])).toEqual([
+        HEADER + rows(0, 99).join(""),
+        HEADER + rows(99, 100).join(""),
+      ]);
+    });
+
+    it("splits one delta as often as its rows need", async () => {
+      expect(
+        await streamParts([`Intro\n\n${HEADER}${rows(0, 250).join("")}`])
+      ).toEqual([
+        `Intro\n\n${HEADER}${rows(0, 99).join("")}`,
+        HEADER + rows(99, 198).join(""),
+        HEADER + rows(198, 250).join(""),
+      ]);
+    });
+
+    it("counts each table in a message separately", async () => {
+      const table = HEADER + rows(0, 60).join("");
+      const text = `${table}\nBetween.\n\n${table}`;
+      expect(await streamParts([text])).toEqual([text]);
+    });
+
+    it("does not count rows inside a code fence", async () => {
+      const text = `\`\`\`\n${HEADER}${rows(0, 150).join("")}\`\`\`\n`;
+      expect(await streamParts([text])).toEqual([text]);
+    });
+
+    it("repeats the header when the next row is committed in pieces", async () => {
+      // The renderer holds the row back from its unclosed marker on.
+      const row = "| **bold | x |\n";
+      expect(await streamParts([HEADER, ...rows(0, 99), row])).toEqual([
+        HEADER + rows(0, 99).join(""),
+        HEADER + row,
+      ]);
+    });
+
+    it("applies the limit to rows sent by a rotation for age", async () => {
+      await withClock(async (tick) => {
+        const { adapter, segments } = setup();
+        async function* stream() {
+          yield HEADER + rows(0, 90).join("");
+          tick(MAX_AGE + 1);
+          yield `${rows(90, 120).join("")}\nAfter.\n\n`;
+        }
+        await adapter.stream(THREAD, stream());
+        expect(segments[0].stop).toHaveBeenCalledWith(
+          expect.objectContaining({ markdown_text: rows(90, 99).join("") })
+        );
+        expect(segments[1].append).toHaveBeenCalledWith(
+          expect.objectContaining({
+            markdown_text: `${HEADER}${rows(99, 120).join("")}\nAfter.\n\n`,
+          })
+        );
+      });
+    });
+  });
 });
 
 describe("native streaming fallback", () => {

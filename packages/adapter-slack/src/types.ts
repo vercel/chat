@@ -111,8 +111,9 @@ export type SlackSuggestedPrompts =
 /**
  * Result of `SlackAdapter.stream()`. A reply that streams longer than
  * `streamSegmentMaxAgeMs`, or past Slack's 12,000-character limit on a
- * stream's text, is split into several Slack messages; `id` is the last one
- * and `messageIds` lists all of them in order, ending with `id`.
+ * stream's text or 100-row limit on a table, is split into several Slack
+ * messages; `id` is the last one and `messageIds` lists all of them in order,
+ * ending with `id`.
  */
 export interface SlackStreamResult extends RawMessage<unknown> {
   messageIds: string[];
