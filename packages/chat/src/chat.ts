@@ -124,6 +124,10 @@ interface LockHeartbeat {
   stop: () => Promise<void>;
 }
 
+interface HandlerFailure {
+  error?: unknown;
+}
+
 type QueueDispatch = (
   threadId: string,
   message: Message,
@@ -3366,11 +3370,24 @@ export class Chat<
 
     // A failed handler must not strand messages that arrived while it ran.
     // Keep the first rejection for the caller, but never retry the failed turn.
-    const outcome: { error?: unknown } = {};
+    const outcome: HandlerFailure = {};
     const dispatch: QueueDispatch = async (id, entry, context) => {
+      const failure: HandlerFailure = {};
       try {
-        await this.dispatchToHandlers(adapter, id, entry, scope, context);
+        await this.dispatchToHandlers(
+          adapter,
+          id,
+          entry,
+          scope,
+          context,
+          failure
+        );
       } catch (error) {
+        // Only a registered handler's own rejection is safe to drain past.
+        // Routing or adapter failures can affect every remaining entry.
+        if (!("error" in failure && Object.is(failure.error, error))) {
+          throw error;
+        }
         if ("error" in outcome) {
           this.logger.error("Queued message handler failed", {
             error,
@@ -3797,7 +3814,8 @@ export class Chat<
     threadId: string,
     message: Message,
     scope: string | undefined,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<void> {
     const turnId = randomUUID();
     const controller = new AbortController();
@@ -3854,7 +3872,8 @@ export class Chat<
             threadId,
             message,
             controller.signal,
-            context
+            context,
+            failure
           )
       );
       failed = false;
@@ -3955,7 +3974,8 @@ export class Chat<
     threadId: string,
     message: Message,
     signal: AbortSignal,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<boolean> {
     const hasMention = this.setMentionFlags(adapter, message, context);
 
@@ -3984,7 +4004,8 @@ export class Chat<
         message,
         hasMention,
         isSubscribed,
-        context
+        context,
+        failure
       );
     return adapter.runMessageTurn
       ? adapter.runMessageTurn(thread, message, hasMention, dispatch)
@@ -3996,7 +4017,8 @@ export class Chat<
     message: Message,
     hasMention: boolean,
     isSubscribed: boolean,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<boolean> {
     const { adapter, id: threadId } = thread;
     // Check for DM first - always route to direct message handlers
@@ -4011,7 +4033,8 @@ export class Chat<
         this.directMessageHandlers,
         thread,
         message,
-        context
+        context,
+        failure
       );
     }
 
@@ -4033,7 +4056,8 @@ export class Chat<
         this.subscribedMessageHandlers,
         thread,
         message,
-        context
+        context,
+        failure
       );
     }
 
@@ -4048,7 +4072,8 @@ export class Chat<
         this.mentionHandlers,
         thread,
         message,
-        context
+        context,
+        failure
       );
     }
 
@@ -4063,7 +4088,8 @@ export class Chat<
       this.messagePatterns,
       thread,
       message,
-      context
+      context,
+      failure
     );
     if (!matched) {
       this.logger.debug("No handlers matched message", {
@@ -4269,7 +4295,8 @@ export class Chat<
     handlers: MessageRegistration<TState>[],
     thread: Thread<TState>,
     message: Message,
-    context?: MessageContext
+    context?: MessageContext,
+    failure?: HandlerFailure
   ): Promise<boolean> {
     let matched = false;
     for (const registration of handlers) {
@@ -4291,9 +4318,16 @@ export class Chat<
         continue;
       }
       matched = true;
-      await this.traceHandler(name, thread.adapter, () =>
-        handler(thread, message, context)
-      );
+      await this.traceHandler(name, thread.adapter, async () => {
+        try {
+          await handler(thread, message, context);
+        } catch (error) {
+          if (failure) {
+            failure.error = error;
+          }
+          throw error;
+        }
+      });
     }
     return matched;
   }

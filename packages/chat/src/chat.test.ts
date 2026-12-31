@@ -6474,6 +6474,51 @@ describe("Chat", () => {
       expect(await state.queueDepth(threadId)).toBe(0);
     });
 
+    it.each(
+      strategies
+    )("stops the %s drain when subscription lookup fails", async (strategy) => {
+      const { chat, send, state } = await setupQueue(strategy);
+      const failure = new Error("subscription unavailable");
+      const handled: string[] = [];
+      chat.onNewMention(async (_, message) => {
+        handled.push(message.id);
+      });
+      vi.mocked(state.isSubscribed).mockImplementationOnce(async () => {
+        await send("second");
+        throw failure;
+      });
+
+      await expect(send("first")).rejects.toBe(failure);
+      expect(handled).toEqual([]);
+      expect((await state.dequeue(threadId))?.message.id).toBe("second");
+      expect(await state.acquireLock(threadId, 30_000)).not.toBeNull();
+    });
+
+    it("stops draining if the adapter fails after a handler ran", async () => {
+      const { adapter, chat, send, state } = await setupQueue("queue");
+      const failure = new Error("adapter turn failed");
+      adapter.runMessageTurn = async (
+        _thread,
+        _message,
+        _mention,
+        dispatch
+      ) => {
+        await dispatch();
+        throw failure;
+      };
+      const handled: string[] = [];
+      chat.onNewMention(async (_, message) => {
+        handled.push(message.id);
+        if (message.id === "first") {
+          await send("second");
+        }
+      });
+
+      await expect(send("first")).rejects.toBe(failure);
+      expect(handled).toEqual(["first"]);
+      expect((await state.dequeue(threadId))?.message.id).toBe("second");
+    });
+
     it("does not retry a failed dequeue in a loop", async () => {
       const { send, state } = await setupQueue("queue");
       const error = new Error("state unavailable");
