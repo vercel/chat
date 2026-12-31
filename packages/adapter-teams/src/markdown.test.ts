@@ -598,17 +598,100 @@ describe("TeamsFormatConverter", () => {
       ]);
     });
 
-    it("collapses a newline run spanning multiple links and plain text", () => {
-      const blank = '<a href="https://example.com">\n</a>';
+    it.each([
+      [
+        '<a href="x> hello "world" <p>one</p><p>two</p>',
+        ' hello "world" one\ntwo\n',
+      ],
+      ['<a href="https://first.example/x>hi" <p>one</p>', 'hi" one\n'],
+      ['<a href="https://first.example/x>hi" one ', 'hi" one '],
+    ])("keeps text and the next destination after %s", (prefix, expected) => {
       const result = skipping.parseIncoming(
-        `first\n${blank.repeat(2048)}\nlast`
+        `${prefix}<a href="https://second.example">docs</a>`
       );
-      expect(result.text).toBe("first\n\nlast");
-      expect(toPlainText(result.formatted)).toBe(result.text);
+      expect(result.text).toBe(`${expected}docs`);
+      expect(result.formatted.children).toEqual([
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: expected },
+            {
+              type: "link",
+              url: "https://second.example",
+              children: [{ type: "text", value: "docs" }],
+            },
+          ],
+        },
+      ]);
+    });
+
+    it("reads a quoted greater-than sign only within the actual anchor", () => {
+      const result = skipping.parseIncoming(
+        `<a title='see href="https://first.example"' href="https://second.example/a>b" target="_blank">docs</a>`
+      );
+      expect(result.formatted.children).toMatchObject([
+        {
+          type: "paragraph",
+          children: [{ type: "link", url: "https://second.example/a>b" }],
+        },
+      ]);
+    });
+
+    it.each([
+      [
+        '<p>First</p><p><a href="https://example.com">\n</a></p><p>Second</p>',
+        "First\n\nSecond",
+      ],
+      [
+        '<p>First</p><a href="https://example.com"><br></a><p>Second</p>',
+        "First\n\nSecond",
+      ],
+      ['<a href="https://example.com">\n\n</a>', ""],
+    ])("keeps blank labels in plain text: %s", (html, expected) => {
+      const result = skipping.parseIncoming(html);
+      expect(result.text).toBe(expected);
+      expect(result.formatted.children).toEqual([
+        { type: "paragraph", children: [{ type: "text", value: expected }] },
+      ]);
+    });
+
+    it("moves boundary newlines outside a link but keeps internal breaks", () => {
+      const result = skipping.parseIncoming(
+        '<p>First</p><a href="https://example.com">\nread<br>more\n</a><p>Second</p>'
+      );
+      expect(result.text).toBe("First\n\nread\nmore\nSecond");
+      expect(result.formatted.children).toEqual([
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: "First\n\n" },
+            {
+              type: "link",
+              url: "https://example.com",
+              children: [{ type: "text", value: "read\nmore" }],
+            },
+            { type: "text", value: "\nSecond" },
+          ],
+        },
+      ]);
+    });
+
+    it("coalesces runs of blank links and alternating text over budget", () => {
+      const blank = '<a href="https://example.com">\n</a>';
+      const result = converter.parseIncoming(
+        `first\n${blank.repeat(2048)}${`item\n\n${blank}`.repeat(2048)}last`
+      );
+      const expected = `first\n\n${"item\n\n".repeat(2048)}last`;
+      expect(result.text).toBe(expected);
+      expect(result.formatted.children).toEqual([
+        { type: "paragraph", children: [{ type: "text", value: expected }] },
+      ]);
     });
 
     it.each([
       '<a data-href="https://example.com">label</a>',
+      '<a data-href="https://example.com" href=">label</a>',
+      `<a title='see href="https://example.com"' href=">label</a>`,
       "<a title='see href=\"https://example.com\"'>label</a>",
       '<a href="https://?">label</a>',
       '<a href="https://example.com/a&nbsp;b">label</a>',
