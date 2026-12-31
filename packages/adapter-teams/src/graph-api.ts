@@ -33,7 +33,7 @@ const SEMICOLON_MESSAGEID_CAPTURE_PATTERN = /;messageid=(\d+)/;
 const HTML_TAG_PATTERN = /<(!--|[^\s/<>]*)/g;
 // Consume unterminated quoted values through EOF so they can't become caption text.
 const HTML_TOKEN_PATTERN =
-  /[\s/]+|>|([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"?|'([^']*)'?|([^\s"'<>]+)?))?/y;
+  /[\s/]+|>|([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"?|'([^']*)'?|([^\s"'<>]+)?))?|(["'=]+)/y;
 const HOSTED_CONTENT_OWNER_PATTERN =
   /^(?:chats\/[^/]+\/messages\/[^/]+|teams\/[^/]+\/channels\/[^/]+\/messages\/[^/]+(?:\/replies\/[^/]+)?)$/;
 
@@ -134,18 +134,21 @@ function parseGraphHtml(html: string) {
       continue;
     }
 
-    const isImage = tag[1]?.toLowerCase() === "img";
+    let isImage = tag[1]?.toLowerCase() === "img";
     tokens.lastIndex = tags.lastIndex;
     let src: string | undefined;
     let token = tokens.exec(html);
     while (token && token[0] !== ">") {
-      if (isImage && token[1]?.toLowerCase() === "src") {
+      // Stray quotes or equals signs invalidate the image, but stay inside the tag.
+      if (token[5]) {
+        isImage = false;
+      } else if (isImage && token[1]?.toLowerCase() === "src") {
         src ??= token[2] ?? token[3] ?? token[4];
       }
       tags.lastIndex = tokens.lastIndex;
       token = tokens.exec(html);
     }
-    if (token && src) {
+    if (token && isImage && src) {
       imageSources.push(src);
     }
     offset = token ? tokens.lastIndex : tags.lastIndex;

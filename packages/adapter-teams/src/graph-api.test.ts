@@ -1544,6 +1544,25 @@ describe("pasted images", () => {
     expect(messages[0]?.attachments).toEqual([]);
   });
 
+  it.each([
+    `<img alt=a"b src="${rootImage}">`,
+    `<img alt=a'b title="2 > 1" src="${rootImage}">`,
+    `<img src="${rootImage}" =broken>`,
+  ])("skips malformed tags without losing the next caption: %s", async (tag) => {
+    const content = `<p>caption</p>${tag} after<img src="${rootImage}">`;
+    const reader = createReader(async () => ({
+      value: [{ ...parent, body: { ...parent.body, content } }],
+    }));
+
+    const { messages } = await reader.fetchChannelMessages(channelId);
+
+    expect(messages[0]?.text).toBe("caption after");
+    expect(messages[0]?.formatted.children).toMatchObject([
+      { children: [{ type: "text", value: "caption after" }] },
+    ]);
+    expect(messages[0]?.attachments.map((a) => a.url)).toEqual([rootImage]);
+  });
+
   it("scans img tags in linear time", async () => {
     const reader = createReader(async () => ({
       value: [
