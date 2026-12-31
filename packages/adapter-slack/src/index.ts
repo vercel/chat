@@ -676,6 +676,14 @@ export function buildFeedbackButtonsBlock(
 /** Slack displays at most this many suggested prompts per thread. */
 const MAX_SUGGESTED_PROMPTS = 4;
 
+/** Slack's errors for blocks it cannot show. The stream stays usable. */
+const BLOCKS_REJECTED_ERRORS = new Set([
+  "invalid_arguments",
+  "invalid_blocks",
+  "invalid_chunks",
+  "msg_too_long",
+]);
+
 /**
  * Slack platform errors indicating the workspace will never accept the native
  * streaming methods (as opposed to transient/request-specific failures).
@@ -7855,7 +7863,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       } catch (error) {
         checkCodeAbort();
         const code = slackPlatformErrorCode(error);
-        if (code !== "invalid_blocks" && code !== "invalid_chunks") {
+        if (!(code && BLOCKS_REJECTED_ERRORS.has(code))) {
           throw error;
         }
         this.logger.warn("Slack: streamed blocks skipped", { channel, error });
@@ -7912,6 +7920,12 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         try {
           await appendBlocks(blocks);
         } catch (error) {
+          if (!fallback.nativeRendered) {
+            // Nothing has rendered, so the text can still be delivered.
+            switchToFallback(error);
+            await flushFallback(false);
+            continue;
+          }
           if (!isStreamExpired(error)) {
             throw error;
           }

@@ -16977,11 +16977,49 @@ describe("native stream rotation", () => {
       ).rejects.toBe(failure);
     });
 
-    it("skips only the rejected blocks", async () => {
-      const context = setup(NO_AGE_LIMIT);
-      const failure = Object.assign(new Error("invalid_blocks"), {
+    it("falls back with the full text when blocks are the first call to fail", async () => {
+      const { adapter, segments } = setup(NO_AGE_LIMIT);
+      const failure = Object.assign(new Error("unknown_method"), {
         code: "slack_webapi_platform_error",
-        data: { error: "invalid_blocks" },
+        data: { error: "unknown_method" },
+      });
+      // Short text stays in the SDK's buffer, so the blocks start the stream.
+      segments[0].append
+        .mockResolvedValueOnce(null)
+        .mockRejectedValueOnce(failure);
+      const post = vi
+        .spyOn(adapter, "postMessage")
+        .mockResolvedValue({ id: "1.0", raw: {}, threadId: THREAD });
+      const edit = vi
+        .spyOn(adapter, "editMessage")
+        .mockResolvedValue({ id: "1.0", raw: {}, threadId: THREAD });
+      async function* stream() {
+        yield "Before\n";
+        yield blocksChunk(section("card"));
+        yield "After\n";
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      expect(post).toHaveBeenCalledExactlyOnceWith(THREAD, {
+        markdown: "Before\n",
+      });
+      expect(edit).toHaveBeenLastCalledWith(THREAD, "1.0", {
+        markdown: "Before\nAfter\n",
+      });
+      expect(result?.id).toBe("1.0");
+    });
+
+    it.each([
+      "invalid_arguments",
+      "invalid_blocks",
+      "invalid_chunks",
+      "msg_too_long",
+    ])("skips only the blocks Slack rejects with %s", async (code) => {
+      const context = setup(NO_AGE_LIMIT);
+      const failure = Object.assign(new Error(code), {
+        code: "slack_webapi_platform_error",
+        data: { error: code },
       });
       context.segments[0].append
         .mockResolvedValueOnce({ ok: true })

@@ -270,8 +270,10 @@ so a segment rotates before either limit. Each run of text counts as a block
 too (`STREAM_SEGMENT_MAX_BLOCKS`), because the edit that repairs an expired
 message is limited to 50 blocks in total. A block that reuses a `block_id`
 replaces the earlier one in place and doesn't count again. The adapter budgets their JSON
-length, which is never less than what Slack counts. A rejected `blocks` chunk
-is skipped without turning off task and plan chunks.
+length, which is never less than what Slack counts. Blocks that Slack
+rejects as invalid or too long (`BLOCKS_REJECTED_ERRORS`) are skipped without
+turning off task and plan chunks. Other failures propagate once native content
+has rendered, and switch to post-and-edit before that.
 
 With `agentView` enabled, `startTyping` and stream completion manage the
 Agent Sessions lifecycle through `agents.sessions.setStatus`, and

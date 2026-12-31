@@ -905,7 +905,7 @@ await thread.post(reply());
 
 Slack shows at most 50 streamed blocks in one message, and the text inside them counts toward its 12,000-character limit. The adapter continues the reply in a new message before either limit. To replace a block that's already in the current message, yield another one with the same `block_id`. Replaced blocks don't count toward the limits, so you can update a status block as often as you need.
 
-If Slack rejects a `blocks` chunk, the adapter logs a warning, skips it, and continues the reply. It also skips blocks when it falls back to post-and-edit, and other adapters ignore them, so include anything the reader needs as text too.
+If Slack rejects the blocks as invalid or too long, the adapter logs a warning, skips them, and continues the reply. Other errors, such as a timeout, fail the reply because Slack may or may not have shown the blocks. The adapter also skips blocks when it falls back to post-and-edit, and other adapters ignore them, so include anything the reader needs as text too.
 
 ### Native streaming
 
