@@ -1412,8 +1412,8 @@ export interface Thread<TState = Record<string, unknown>, TRawMessage = unknown>
   /**
    * Check if this thread is currently subscribed.
    *
-   * In subscribed message handlers, this is optimized to return true immediately
-   * without a state lookup, since we already know we're in a subscribed context.
+   * In a subscribed message handler, this returns true without a state lookup
+   * until you successfully unsubscribe through this thread.
    *
    * @returns Promise resolving to true if subscribed, false otherwise
    */

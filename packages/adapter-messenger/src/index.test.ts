@@ -1020,13 +1020,15 @@ describe("MessengerAdapter", () => {
         );
 
         await adapter.postMessage("messenger:USER_123", {
-          markdown: "**bold** and *italic*",
+          markdown:
+            "**bold** and *italic* snake_case  \nhttps://example.com Www.Example.com help@example.com",
         });
 
         const [, options] = mockFetch.mock.calls[1];
         const body = JSON.parse(options?.body as string);
-        expect(body.message.text).toContain("bold");
-        expect(body.message.text).toContain("italic");
+        expect(body.message.text).toBe(
+          "**bold** and *italic* snake_case\nhttps://example.com Www.Example.com help@example.com"
+        );
       });
 
       it("posts message with AST content", async () => {

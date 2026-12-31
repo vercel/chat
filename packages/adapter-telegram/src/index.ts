@@ -1027,14 +1027,16 @@ export class TelegramAdapter
 
   protected processUpdate(
     update: TelegramUpdate,
-    options?: WebhookOptions
+    options?: WebhookOptions,
+    pollingEdits?: Set<TelegramMessage>
   ): Promise<void>[] | void {
-    return this.collectUpdateTasks(update, options);
+    return this.collectUpdateTasks(update, options, pollingEdits);
   }
 
   private collectUpdateTasks(
     update: TelegramUpdate,
-    options?: WebhookOptions
+    options?: WebhookOptions,
+    pollingEdits?: Set<TelegramMessage>
   ): Promise<void>[] {
     const tasks: Promise<void>[] = [];
 
@@ -1054,17 +1056,16 @@ export class TelegramAdapter
       tasks.push(task);
     }
 
-    const messageUpdate =
-      update.message ??
-      update.edited_message ??
-      update.channel_post ??
-      update.edited_channel_post;
+    const messageUpdate = update.message ?? update.channel_post;
+    const editedMessageUpdate =
+      update.edited_message ?? update.edited_channel_post;
     const businessMessageUpdate =
       update.business_message ?? update.edited_business_message;
     const userId =
       update.callback_query?.from.id ??
       update.message_reaction?.user?.id ??
       messageUpdate?.from?.id ??
+      editedMessageUpdate?.from?.id ??
       businessMessageUpdate?.from?.id;
 
     if (
@@ -1094,6 +1095,18 @@ export class TelegramAdapter
       }
     }
 
+    if (editedMessageUpdate) {
+      const task = this.handleEditedMessageUpdate(
+        editedMessageUpdate,
+        this.threadIdForMessage(editedMessageUpdate),
+        options,
+        pollingEdits
+      );
+      if (task) {
+        tasks.push(task);
+      }
+    }
+
     if (update.callback_query) {
       const task = this.handleCallbackQuery(update.callback_query, options);
       if (task) {
@@ -1113,7 +1126,7 @@ export class TelegramAdapter
     if (this.businessMode && businessMessageUpdate) {
       const task = this.handleBusinessMessageUpdate(
         businessMessageUpdate,
-        { isEdit: update.business_message === undefined },
+        { isEdit: update.business_message === undefined, pollingEdits },
         options
       );
       const tracked = task.catch((error) => {
@@ -1181,7 +1194,7 @@ export class TelegramAdapter
 
   protected async handleBusinessMessageUpdate(
     telegramMessage: TelegramMessage,
-    routing: { isEdit: boolean },
+    routing: { isEdit: boolean; pollingEdits?: Set<TelegramMessage> },
     options?: WebhookOptions
   ): Promise<void> {
     if (!this.chat) {
@@ -1228,6 +1241,16 @@ export class TelegramAdapter
       businessConnectionId: connectionId,
     });
 
+    if (routing.isEdit) {
+      await this.handleEditedMessageUpdate(
+        telegramMessage,
+        threadId,
+        options,
+        routing.pollingEdits
+      );
+      return;
+    }
+
     if (telegramMessage.media_group_id) {
       const task = this.processIncomingMediaGroup(
         telegramMessage,
@@ -1246,9 +1269,11 @@ export class TelegramAdapter
       return;
     }
 
-    const command =
-      !routing.isEdit &&
-      this.handleSlashCommandUpdate(telegramMessage, threadId, options);
+    const command = this.handleSlashCommandUpdate(
+      telegramMessage,
+      threadId,
+      options
+    );
     if (command) {
       await command;
       return;
@@ -1297,10 +1322,49 @@ export class TelegramAdapter
     return this.chat.processMessage(this, threadId, parsedMessage, options);
   }
 
+  protected handleEditedMessageUpdate(
+    telegramMessage: TelegramMessage,
+    threadId: string,
+    options?: WebhookOptions,
+    pollingEdits?: Set<TelegramMessage>
+  ): Promise<void> | undefined {
+    if (!this.chat) {
+      return;
+    }
+
+    const message = this.parseTelegramMessage(telegramMessage, threadId);
+    message.metadata.edited = true;
+    this.cacheMessage(message);
+
+    if (telegramMessage.media_group_id) {
+      if (pollingEdits) {
+        pollingEdits.add(telegramMessage);
+      } else {
+        const refresh = this.processIncomingMediaGroup(
+          telegramMessage,
+          threadId,
+          options,
+          "edit"
+        ).catch((error) => {
+          this.logger.warn("Failed to update pending Telegram album", {
+            error: String(error),
+          });
+        });
+        options?.waitUntil?.(refresh);
+      }
+    }
+
+    return this.chat.processMessageUpdated(
+      { adapter: this, message, threadId },
+      options
+    );
+  }
+
   protected async processIncomingMediaGroup(
     telegramMessage: TelegramMessage,
     threadId: string,
-    options?: WebhookOptions
+    options?: WebhookOptions,
+    mode: "append" | "edit" = "append"
   ): Promise<void> {
     if (!(this.chat && telegramMessage.media_group_id)) {
       return;
@@ -1327,6 +1391,21 @@ export class TelegramAdapter
         entries =
           (await state.get<TelegramIncomingMediaGroupEntry[]>(mediaGroupKey)) ??
           [];
+        if (mode === "edit") {
+          // Only the original delivery owns the settle timer and dispatch.
+          const item = entries.find(
+            (entry) => entry.message.message_id === telegramMessage.message_id
+          );
+          if (item) {
+            item.message = telegramMessage;
+            await state.set(
+              mediaGroupKey,
+              entries,
+              TELEGRAM_INCOMING_MEDIA_GROUP_BUFFER_TTL_MS
+            );
+          }
+          return;
+        }
         if (!appended) {
           entries = entries.filter(
             (entry) => entry.message.message_id !== telegramMessage.message_id
@@ -4248,14 +4327,34 @@ export class TelegramAdapter
     return getEmoji(`custom:${reaction.custom_emoji_id}`);
   }
 
+  private refreshPendingAlbum(
+    pending: Map<number, TelegramPollingEntry>,
+    edit: TelegramMessage
+  ): void {
+    for (const [id, entry] of pending) {
+      const { update } = entry;
+      for (const field of [
+        "message",
+        "channel_post",
+        "business_message",
+      ] as const) {
+        const item = update[field];
+        if (
+          item?.message_id === edit.message_id &&
+          item.chat.id === edit.chat.id &&
+          item.business_connection_id === edit.business_connection_id &&
+          item.media_group_id === edit.media_group_id
+        ) {
+          pending.set(id, { ...entry, update: { ...update, [field]: edit } });
+          return;
+        }
+      }
+    }
+  }
+
   private pollingGroup(update: TelegramUpdate): string | undefined {
     const message =
-      update.message ??
-      update.edited_message ??
-      update.channel_post ??
-      update.edited_channel_post ??
-      update.business_message ??
-      update.edited_business_message;
+      update.message ?? update.channel_post ?? update.business_message;
     if (
       this.allowedUserIds &&
       (message?.from === undefined ||
@@ -4275,7 +4374,8 @@ export class TelegramAdapter
 
   private async processPollingUpdates(
     updates: TelegramUpdate[],
-    completed: Set<number>
+    completed: Set<number>,
+    pollingEdits = new Set<TelegramMessage>()
   ): Promise<TelegramPollingResult[]> {
     const groups = new Map<string, TelegramUpdate[]>();
     for (const update of updates) {
@@ -4289,7 +4389,11 @@ export class TelegramAdapter
         group.map(async (update) => {
           if (!completed.has(update.update_id)) {
             const tasks = await Promise.allSettled(
-              this.processUpdate(update, { deduplicate: false }) ?? []
+              this.processUpdate(
+                update,
+                { deduplicate: false },
+                pollingEdits
+              ) ?? []
             );
             for (const task of tasks) {
               if (task.status === "rejected") {
@@ -4618,9 +4722,11 @@ export class TelegramAdapter
           return;
         }
 
+        const pollingEdits = new Set<TelegramMessage>();
         const results = await this.processPollingUpdates(
           updates.filter((update) => !this.pollingGroup(update)),
-          completed
+          completed,
+          pollingEdits
         );
         const pending = new Map(
           checkpoint.pending.map((entry) => [entry.update.update_id, entry])
@@ -4641,6 +4747,19 @@ export class TelegramAdapter
             !pending.has(update.update_id)
           ) {
             pending.set(update.update_id, { update, receivedAt: Date.now() });
+          }
+        }
+        // Apply accepted edits in Telegram order, not handler completion order.
+        // A retry only replays the edit handler, never an older album revision.
+        if (pollingEdits.size > 0) {
+          for (const update of updates) {
+            const edit =
+              update.edited_message ??
+              update.edited_channel_post ??
+              update.edited_business_message;
+            if (edit && pollingEdits.has(edit)) {
+              this.refreshPendingAlbum(pending, edit);
+            }
           }
         }
         let offset = checkpoint.offset;

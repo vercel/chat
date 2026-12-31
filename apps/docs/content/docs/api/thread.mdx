@@ -175,7 +175,7 @@ Manage thread subscriptions. Subscribed non-DM threads route all messages to `on
 ```typescript
 await thread.subscribe();
 await thread.unsubscribe();
-const subscribed = await thread.isSubscribed();
+const subscribed = await thread.isSubscribed(); // false, even inside onSubscribedMessage
 ```
 
 Subscriptions persist across restarts through your state adapter.
