@@ -1690,6 +1690,43 @@ describe("agent session cancellation across workers", () => {
     ]);
   });
 
+  it("retries a failed legacy abort without acknowledging twice or stopping the next turn", async () => {
+    const { a, b, prompt, send, stopped, tasks } = await setup("concurrent");
+    const state = b.getState();
+    state.setMax = undefined;
+    const abort = vi
+      .spyOn(b, "abortTurn")
+      .mockRejectedValueOnce(new Error("state down"));
+    const signals: AbortSignal[] = [];
+    let finish!: () => void;
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    a.onNewMention(async (thread) => {
+      signals.push(thread.signal);
+      await done;
+    });
+    try {
+      await prompt(1);
+      await send(b, sessionStop);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(signals[0].aborted).toBe(false);
+      expect(stopped).toHaveBeenCalledOnce();
+      await send(b, sessionStop);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(signals[0].aborted).toBe(true);
+      await prompt(4);
+      await send(b, sessionStop);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(signals[1].aborted).toBe(false);
+      expect(abort).toHaveBeenCalledTimes(2);
+      expect(stopped).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      await Promise.all(tasks);
+    }
+  });
+
   it("holds one host task until the asynchronous stop callback finishes", async () => {
     const { a, send, tasks } = await setup("concurrent");
     const order: string[] = [];
@@ -1935,6 +1972,32 @@ describe("handleWebhook - agent session events", () => {
     expect(vi.mocked(chat.abortTurn).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(chat.processAgentSessionStopped).mock.invocationCallOrder[0]
     );
+  });
+
+  it("coalesces simultaneous legacy stops while cancellation is in flight", async () => {
+    const adapter = createWebhookAdapter(undefined, "agent-sessions");
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const chat = createMockChatInstance({
+      overrides: { abortTurn: vi.fn(() => pending) },
+    });
+    (adapter as unknown as { chat: typeof chat }).chat = chat;
+    const tasks: Promise<unknown>[] = [];
+    const body = JSON.stringify({
+      ...sessionStop,
+      webhookTimestamp: Date.now(),
+    });
+    const send = () =>
+      adapter.handleWebhook(buildWebhookRequest(body, signPayload(body)), {
+        waitUntil: (task) => tasks.push(task),
+      });
+    await Promise.all([send(), send()]);
+    finish();
+    await Promise.all(tasks);
+    expect(chat.abortTurn).toHaveBeenCalledOnce();
+    expect(chat.processAgentSessionStopped).toHaveBeenCalledOnce();
   });
 
   it("still dispatches the stop when aborting the turn fails", async () => {
