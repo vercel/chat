@@ -195,7 +195,7 @@ Per-thread message history. Always available, and delegates to the adapter's `fe
 list(threadId: string, options?: FetchOptions): Promise<FetchResult>;
 ```
 
-Fetches messages from a thread. Delegates to `adapter.fetchMessages`. On adapters with `persistThreadHistory: true`, an empty first page is served from the SDK-side cache instead. Continuation pages never fall back: when you pass a `cursor`, you get the adapter's response as-is. The cache honors `direction`: the newest `limit` messages by default, the oldest `limit` with `direction: "forward"`.
+Fetches messages from a thread. Delegates to `adapter.fetchMessages`. On adapters with `persistThreadHistory: true`, an empty first page is served from the SDK-side cache instead. Continuation pages never fall back: when you pass a `cursor`, you get the adapter's response as-is. The cache honors `direction`: the newest `limit` messages by default, the oldest `limit` with `direction: "forward"`. With `limit: 0`, the cache returns no messages in either direction.
 
 #### FetchOptions
 
@@ -212,6 +212,10 @@ Fetches messages from a thread. Delegates to `adapter.fetchMessages`. On adapter
     direction: {
       description: '"backward" (newest first, default) or "forward" (oldest first).',
       type: '"backward" | "forward" | undefined',
+    },
+    singleNativePage: {
+      description: 'Ask the adapter not to follow platform pagination links for a backward thread read. On platforms that return the oldest replies first, the adapter may return an empty page rather than stale history. Support depends on the adapter.',
+      type: 'boolean | undefined',
     },
   }}
 />
@@ -371,10 +375,17 @@ import { toPromptEntries, type PromptEntry } from "chat";
 toPromptEntries(entries: HistoryEntry[]): PromptEntry[];
 ```
 
-Converts `history.user.list()` results into `{ role, content }` entries ready to pass to an LLM as chat history (for example the AI SDK's `messages` input). Entries with empty text are dropped; order is preserved.
+Converts `history.user.list()` results into `{ role, content }` entries. It skips empty text and preserves order and roles, including `system`. AI SDK 7 rejects system messages in `messages` by default. For both frameworks, [use user and assistant turns as context](/docs/history#building-llm-context) and supply trusted instructions separately.
 
 ```typescript title="lib/bot.ts" lineNumbers
-const entries = await bot.history.user.list({ userKey });
+import { generateText } from "ai";
+import { toPromptEntries } from "chat";
+
+const entries = await bot.history.user.list({
+  userKey,
+  threadId: thread.id,
+  roles: ["user", "assistant"],
+});
 const { text } = await generateText({
   model: "openai/gpt-6.3-astra",
   messages: toPromptEntries(entries),

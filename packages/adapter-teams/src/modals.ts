@@ -35,9 +35,8 @@ import type {
   NumberInputElement,
   RadioSelectElement,
   SelectElement,
-  TextElement,
 } from "chat";
-import { textInputToAdaptive } from "./cards";
+import { textInputToAdaptive, textToAdaptive } from "./cards";
 
 const convertEmoji = createEmojiConverter("teams");
 
@@ -205,20 +204,6 @@ function radioSelectToAdaptive(
   };
 
   return new ChoiceSetInput(...choices).withOptions(options);
-}
-
-function textToAdaptive(text: TextElement): TextBlock {
-  const options: { wrap: boolean; weight?: "Bolder"; isSubtle?: boolean } = {
-    wrap: true,
-  };
-
-  if (text.style === "bold") {
-    options.weight = "Bolder";
-  } else if (text.style === "muted") {
-    options.isSubtle = true;
-  }
-
-  return new TextBlock(convertEmoji(text.content), options);
 }
 
 function fieldsToAdaptive(fields: FieldsElement): FactSet {

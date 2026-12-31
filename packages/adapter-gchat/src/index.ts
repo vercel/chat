@@ -140,11 +140,7 @@ export interface GoogleChatMessage {
     type: string;
     email?: string;
   };
-  space?: {
-    name: string;
-    type: string;
-    displayName?: string;
-  };
+  space?: GoogleChatSpace;
   text: string;
   thread?: {
     name: string;
@@ -160,7 +156,19 @@ export interface GoogleChatSpace {
   spaceThreadingState?: string;
   /** Space type in newer API format: "SPACE", "GROUP_CHAT", "DIRECT_MESSAGE" */
   spaceType?: string;
-  type: string;
+  type?: string;
+}
+
+function isDMSpace(
+  space?: chat_v1.Schema$Space | null,
+  fallback = false
+): boolean {
+  return (
+    space?.type === "DM" ||
+    space?.spaceType === "DIRECT_MESSAGE" ||
+    space?.singleUserBotDm === true ||
+    (!(space?.type || space?.spaceType) && fallback)
+  );
 }
 
 /** Google Chat user structure */
@@ -1133,14 +1141,14 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
       "//chat.googleapis.com/",
       ""
     );
-    const threadName = message.thread?.name || message.name;
-    const threadId = this.encodeThreadId({
-      spaceName: spaceName || message.space?.name || "",
-      threadName,
-    });
+    const resolvedSpaceName =
+      spaceName || notification.space?.name || message.space?.name;
+    const threadId = this.encodeEventThreadId(
+      { ...notification.space, name: resolvedSpaceName || "" },
+      message
+    );
 
     // Refresh subscription if needed (runs in background)
-    const resolvedSpaceName = spaceName || message.space?.name;
     if (resolvedSpaceName && options?.waitUntil) {
       options.waitUntil(
         this.ensureSpaceSubscription(resolvedSpaceName).catch((err) => {
@@ -1203,39 +1211,27 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
     const buildReactionEvent = async (): Promise<
       Omit<ReactionEvent, "adapter" | "thread"> & { adapter: GoogleChatAdapter }
     > => {
-      let threadId: string;
-
-      // Fetch the message to get its thread name
+      let message: chat_v1.Schema$Message | undefined;
       if (messageName) {
         try {
-          const messageResponse = await this.chatApi.spaces.messages.get({
+          const response = await this.chatApi.spaces.messages.get({
             name: messageName,
           });
-          const threadName = messageResponse.data.thread?.name;
-          threadId = this.encodeThreadId({
-            spaceName: spaceName || "",
-            threadName: threadName ?? undefined,
-          });
-          this.logger.debug("Fetched thread context for reaction", {
-            messageName,
-            threadName,
-            threadId,
-          });
+          message = response.data;
         } catch (error) {
           this.logger.warn("Failed to fetch message for thread context", {
             messageName,
             error,
           });
-          // Fall back to space-only thread ID
-          threadId = this.encodeThreadId({
-            spaceName: spaceName || "",
-          });
         }
-      } else {
-        threadId = this.encodeThreadId({
-          spaceName: spaceName || "",
-        });
       }
+
+      const threadId = this.encodeSpaceThreadId({
+        spaceName:
+          spaceName || notification.space?.name || message?.space?.name || "",
+        threadName: message?.thread?.name ?? undefined,
+        isDM: isDMSpace(notification.space, isDMSpace(message?.space)),
+      });
 
       const userId = reaction.user?.name || "unknown";
       const email = await this.userInfoCache.getEmail(userId);
@@ -1344,6 +1340,24 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
     }
   }
 
+  private encodeEventThreadId(
+    space: GoogleChatSpace,
+    message?: GoogleChatMessage
+  ): string {
+    return this.encodeSpaceThreadId({
+      spaceName: space.name,
+      threadName: message?.thread?.name || message?.name,
+      isDM: isDMSpace(space, isDMSpace(message?.space)),
+    });
+  }
+
+  private encodeSpaceThreadId(data: GoogleChatThreadId): string {
+    // Each Google thread in a DM belongs to the same conversation as openDM().
+    return this.encodeThreadId(
+      data.isDM ? { spaceName: data.spaceName, isDM: true } : data
+    );
+  }
+
   /**
    * Handle card button clicks.
    * For HTTP endpoint apps, the actionId is passed via parameters (since function is the URL).
@@ -1389,11 +1403,7 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
       return;
     }
 
-    const threadName = message?.thread?.name || message?.name;
-    const threadId = this.encodeThreadId({
-      spaceName: space.name,
-      threadName,
-    });
+    const threadId = this.encodeEventThreadId(space, message);
 
     const actionEvent: Omit<ActionEvent, "thread" | "openModal"> & {
       adapter: GoogleChatAdapter;
@@ -1449,19 +1459,10 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
       return;
     }
 
-    const message = messagePayload.message;
-    // For DMs, use space-only thread ID so all messages in the DM
-    // match the DM subscription created by openDM(). This treats the entire DM
-    // conversation as a single "thread" for subscription purposes.
-    const isDM =
-      messagePayload.space.type === "DM" ||
-      messagePayload.space.spaceType === "DIRECT_MESSAGE";
-    const threadName = isDM ? undefined : message.thread?.name || message.name;
-    const threadId = this.encodeThreadId({
-      spaceName: messagePayload.space.name,
-      threadName,
-      isDM,
-    });
+    const threadId = this.encodeEventThreadId(
+      messagePayload.space,
+      messagePayload.message
+    );
 
     // Let Chat class handle async processing and waitUntil
     this.chat.processMessage(
@@ -2186,11 +2187,13 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
   protected async parseGChatListMessage(
     msg: chat_v1.Schema$Message,
     spaceName: string,
-    _threadId: string
+    threadId?: string
   ): Promise<Message<unknown>> {
-    const msgThreadId = this.encodeThreadId({
+    // List responses can omit the space type, even for a known DM.
+    const msgThreadId = this.encodeSpaceThreadId({
       spaceName,
       threadName: msg.thread?.name ?? undefined,
+      isDM: isDMSpace(msg.space, threadId !== undefined && this.isDM(threadId)),
     });
     const msgIsBot = msg.sender?.type === "BOT";
 
@@ -2471,7 +2474,7 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
 
   /**
    * List threads in a Google Chat space.
-   * Fetches messages and deduplicates by thread name.
+   * Fetches messages and deduplicates by conversation ID.
    */
   async listThreads(
     channelId: string,
@@ -2505,36 +2508,37 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
 
       const rawMessages = response.data.messages || [];
 
-      // Group by thread name, keeping the first (most recent) message per thread
+      // Keep the first (most recent) message per conversation.
       const threadMap = new Map<
         string,
         { rootMsg: chat_v1.Schema$Message; count: number }
       >();
       for (const msg of rawMessages) {
         const threadName = msg.thread?.name;
-        if (!threadName) {
+        const isDM = isDMSpace(msg.space);
+        if (!(threadName || isDM)) {
           continue;
         }
-        const existing = threadMap.get(threadName);
+        const threadId = this.encodeSpaceThreadId({
+          spaceName,
+          threadName: threadName ?? undefined,
+          isDM,
+        });
+        const existing = threadMap.get(threadId);
         if (existing) {
           existing.count++;
         } else {
-          threadMap.set(threadName, { rootMsg: msg, count: 1 });
+          threadMap.set(threadId, { rootMsg: msg, count: 1 });
         }
       }
 
       // Convert to ThreadSummary (limited)
       const threads: ThreadSummary[] = [];
       let count = 0;
-      for (const [threadName, { rootMsg, count: replyCount }] of threadMap) {
+      for (const [threadId, { rootMsg, count: replyCount }] of threadMap) {
         if (count >= limit) {
           break;
         }
-
-        const threadId = this.encodeThreadId({
-          spaceName,
-          threadName,
-        });
 
         const message = await this.parseGChatListMessage(
           rootMsg,
@@ -2602,9 +2606,7 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
       return {
         id: channelId,
         name: space.displayName ?? undefined,
-        isDM:
-          space.spaceType === "DIRECT_MESSAGE" ||
-          space.singleUserBotDm === true,
+        isDM: isDMSpace(space),
         memberCount,
         metadata: {
           spaceType: space.spaceType,
@@ -2741,11 +2743,7 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
       const response = await this.chatApi.spaces.messages.get({
         name: messageId,
       });
-      return await this.parseGChatListMessage(
-        response.data,
-        spaceName,
-        threadId
-      );
+      return await this.parseGChatListMessage(response.data, spaceName);
     } catch (error) {
       if ((error as { code?: number } | null)?.code === 404) {
         return null;
@@ -2760,12 +2758,10 @@ export class GoogleChatAdapter implements Adapter<GoogleChatThreadId, unknown> {
     if (!messagePayload) {
       throw new ValidationError("gchat", "Cannot parse non-message event");
     }
-    const threadName =
-      messagePayload.message.thread?.name || messagePayload.message.name;
-    const threadId = this.encodeThreadId({
-      spaceName: messagePayload.space.name,
-      threadName,
-    });
+    const threadId = this.encodeEventThreadId(
+      messagePayload.space,
+      messagePayload.message
+    );
     return this.parseGoogleChatMessage(event, threadId);
   }
 

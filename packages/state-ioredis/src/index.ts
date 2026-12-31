@@ -251,6 +251,38 @@ export class IoRedisStateAdapter implements StateAdapter {
     return result === "OK";
   }
 
+  async setMax(key: string, value: number, ttlMs?: number): Promise<void> {
+    this.ensureConnected();
+    if (!Number.isFinite(value)) {
+      throw new Error("setMax requires a finite number");
+    }
+
+    const cacheKey = this.key("cache", key);
+    const serialized = JSON.stringify(value);
+    const ttl = ttlMs ? Math.ceil(ttlMs) : 0;
+
+    // Atomic conditional max update via Lua
+    const script = `
+      local current = redis.call("get", KEYS[1])
+      local next_val = tonumber(ARGV[1])
+      if current ~= false then
+        local cur_val = tonumber(current)
+        if cur_val ~= nil and cur_val >= next_val then
+          return 0
+        end
+      end
+      local ttl = tonumber(ARGV[2])
+      if ttl > 0 then
+        redis.call("set", KEYS[1], ARGV[1], "PX", ttl)
+      else
+        redis.call("set", KEYS[1], ARGV[1])
+      end
+      return 1
+    `;
+
+    await this.client.eval(script, 1, cacheKey, serialized, ttl.toString());
+  }
+
   async delete(key: string): Promise<void> {
     this.ensureConnected();
 

@@ -4,6 +4,7 @@ import {
   AuthenticationError,
   NetworkError,
   PermissionError,
+  toPlainTextWithLinks,
   ValidationError,
 } from "@chat-adapter/shared";
 import {
@@ -22,10 +23,10 @@ import {
   Message,
   parseMarkdown,
   stringifyMarkdown,
-  toPlainText,
 } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import updates from "../fixtures/updates.json";
+import { parseTelegramText } from "../test/tdlib";
 import { encodeTelegramCallbackData } from "./cards";
 import {
   applyTelegramEntities,
@@ -78,7 +79,39 @@ afterEach(() => {
   }
   vi.unstubAllGlobals();
   vi.useRealTimers();
+
+  // Check every formatted request, including attempts that the mock rejects
+  // and the adapter retries as plain text.
+  for (const [index, [, init]] of mockFetch.mock.calls.entries()) {
+    const body = init?.body;
+    if (typeof body === "string") {
+      checkMarkup(requestBody(index));
+    } else if (body instanceof FormData) {
+      checkMarkup(Object.fromEntries(body));
+      if (body.has("media")) {
+        for (const item of readMediaGroup(index)) {
+          checkMarkup(item);
+        }
+      }
+    }
+  }
 });
+
+function checkMarkup(payload: {
+  caption?: unknown;
+  parse_mode?: unknown;
+  text?: unknown;
+}) {
+  const mode = payload.parse_mode;
+  if (mode !== "MarkdownV2" && mode !== "HTML") {
+    return;
+  }
+  const text = payload.text ?? payload.caption;
+  if (typeof text !== "string") {
+    throw new Error(`Missing ${mode} text or caption`);
+  }
+  parseTelegramText(text, mode);
+}
 
 function telegramOk(result: unknown): Response {
   return new Response(JSON.stringify({ ok: true, result }), {
@@ -869,6 +902,21 @@ threadIdContract<TelegramThreadId>({
       encoded: "telegram:biz:conn-abc:456",
     },
   ],
+  invalidIds: [
+    ["slack:C123:ts", ValidationError],
+    ["telegram:biz:conn-abc", ValidationError],
+    ["telegram:biz::456", ValidationError],
+    ["telegram:", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      // Keep business and direct chats with the same user separate.
+      ["telegram:biz:conn-abc:456", "telegram:biz:conn-abc:456"],
+      ["telegram:456", "telegram:456"],
+      ["telegram:-100123:42", "telegram:-100123"],
+    ],
+  },
   isDM: {
     fn: (id) => threadIdAdapter.isDM(id),
     dmThreadId: "telegram:456",
@@ -934,6 +982,16 @@ describe("TelegramAdapter", () => {
         String(input).includes("/sendChatAction")
       )
     ).toBe(false);
+  });
+
+  it("matches a group text_mention by user ID, not display name", async () => {
+    const other = structuredClone(updates.groupTextMention);
+    other.message.entities[0].user.id = 8000000002;
+
+    const botMention = await deliverMessage(updates.groupTextMention);
+    const otherMention = await deliverMessage(other);
+    expect(botMention.isMention).toBe(true);
+    expect(otherMention.isMention).toBe(false);
   });
 
   it.each([
@@ -1815,6 +1873,48 @@ describe("TelegramAdapter", () => {
         (attachment) => attachment.fetchMetadata?.fileId
       )
     ).toEqual(["photo-1", "photo-2"]);
+  });
+
+  it("updates a pending webhook album without restarting its settle window", async () => {
+    vi.useFakeTimers();
+    mockFetch.mockResolvedValueOnce(telegramOk(BOT_IDENTITY));
+    const adapter = createTelegramAdapter({
+      botToken: "token",
+      mode: "webhook",
+      logger: mockLogger,
+    });
+    const chat = createMockChat();
+    await adapter.initialize(chat);
+    const pending: Promise<unknown>[] = [];
+    const post = (update: TelegramUpdate) =>
+      adapter.handleWebhook(
+        new Request("https://example.com/webhook", {
+          method: "POST",
+          body: JSON.stringify(update),
+        }),
+        { waitUntil: (task) => pending.push(task) }
+      );
+    const message = sampleMessage({
+      media_group_id: "album",
+      caption: "old caption",
+      text: undefined,
+    });
+    await post({ update_id: 1, message });
+    await vi.advanceTimersByTimeAsync(500);
+    await post({
+      update_id: 2,
+      edited_message: { ...message, caption: "new caption" },
+    });
+    expect(chat.processMessageUpdated).toHaveBeenCalledTimes(1);
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(chat.processMessage).toHaveBeenCalledExactlyOnceWith(
+      adapter,
+      "telegram:123",
+      expect.objectContaining({ text: "new caption" }),
+      expect.anything()
+    );
+    await Promise.all(pending);
   });
 
   it("rejects disallowed and identityless updates before dispatch", async () => {
@@ -3539,7 +3639,10 @@ describe("TelegramAdapter", () => {
     "markdown",
     "plain",
   ] as const)("renders plain text only when selected for %s native drafts", async (format) => {
-    const plainText = vi.spyOn(await import("chat"), "markdownToPlainText");
+    const plainText = vi.spyOn(
+      await import("@chat-adapter/shared"),
+      "toPlainTextWithLinks"
+    );
     mockFetch.mockImplementation((url, init) => {
       const method = new URL(String(url)).pathname.split("/").at(-1);
       const body = JSON.parse(String(init?.body)) as {
@@ -5322,7 +5425,14 @@ describe("TelegramAdapter", () => {
     expect(plainEditBody.text).toBe("**");
   });
 
-  it("falls back to plain-text draft and final send when Telegram can't parse streamed markdown", async () => {
+  it.each([
+    ["**broken", "**broken**", "**broken"],
+    [
+      "See [docs](https://example.com)",
+      "See [docs](https://example.com)",
+      "See docs (https://example.com)",
+    ],
+  ])("falls back to plain-text draft and final send for %s", async (markdown, rich, plain) => {
     mockFetch
       .mockResolvedValueOnce(
         telegramOk({
@@ -5346,7 +5456,7 @@ describe("TelegramAdapter", () => {
       .mockResolvedValueOnce(
         telegramOk(
           sampleMessage({
-            text: "**broken",
+            text: plain,
           })
         )
       );
@@ -5362,7 +5472,7 @@ describe("TelegramAdapter", () => {
     await adapter.initialize(createMockChat());
 
     async function* textStream(): AsyncIterable<string> {
-      yield "**broken";
+      yield markdown;
     }
 
     const result = await adapter.stream("telegram:123", textStream(), {
@@ -5384,12 +5494,12 @@ describe("TelegramAdapter", () => {
       String((mockFetch.mock.calls[4]?.[1] as RequestInit).body)
     ) as { parse_mode?: string; text: string };
 
-    expect(richDraftBody.rich_message.markdown).toBe("**broken**");
+    expect(richDraftBody.rich_message.markdown).toBe(rich);
     expect(markdownDraftBody.parse_mode).toBe("MarkdownV2");
     expect(retryDraftBody.parse_mode).toBeUndefined();
-    expect(retryDraftBody.text).toBe("**broken");
+    expect(retryDraftBody.text).toBe(plain);
     expect(finalSendBody.parse_mode).toBeUndefined();
-    expect(finalSendBody.text).toBe("**broken");
+    expect(finalSendBody.text).toBe(plain);
   });
 
   it("reuses original text when streamed plain-text fallback would be empty", async () => {
@@ -5630,7 +5740,9 @@ describe("TelegramAdapter", () => {
     // Inner special chars (here `#`) are escaped per MarkdownV2 rules.
     expect(sendMessageBody.parse_mode).toBe("MarkdownV2");
     expect(sendMessageBody.text).toContain("*Order \\#1234*");
-    expect(sendMessageBody.text).not.toContain("\\*");
+    expect(parseTelegramText(sendMessageBody.text).entities).toMatchObject([
+      { offset: 0, length: 11, type: { _: "textEntityTypeBold" } },
+    ]);
   });
 
   it("adds and removes reactions", async () => {
@@ -5839,6 +5951,29 @@ describe("TelegramAdapter", () => {
       "m2",
     ]);
     expect(forward.nextCursor).toBe("123:2");
+  });
+
+  it("pages past a numeric ID tie-breaker when updates arrive out of order", async () => {
+    const adapter = createTelegramAdapter({
+      botToken: "token",
+      mode: "webhook",
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    for (const id of [10, 2, 11]) {
+      adapter.parseMessage(sampleMessage({ message_id: id, date: 1 }));
+    }
+    const page = await adapter.fetchMessages("telegram:123", { limit: 2 });
+    expect(page.messages.map((message) => message.id)).toEqual([
+      "123:10",
+      "123:11",
+    ]);
+    expect(page.nextCursor).toBe("123:10");
+    const older = await adapter.fetchMessages("telegram:123", {
+      cursor: page.nextCursor,
+    });
+    expect(older.messages.map((message) => message.id)).toEqual(["123:2"]);
+    expect(older.nextCursor).toBeUndefined();
   });
 
   it("keeps only the newest 100 cached messages of a thread", async () => {
@@ -6352,7 +6487,61 @@ describe("TelegramAdapter", () => {
     );
   });
 
-  it("processes edited_message webhook updates", async () => {
+  it.each([
+    {
+      kind: "edited_message",
+      message: sampleMessage({ text: "edited text", edit_date: 1735689700 }),
+      threadId: "telegram:123",
+    },
+    {
+      kind: "edited_channel_post",
+      message: sampleMessage({
+        chat: { id: -100999, type: "channel", title: "MyChannel" },
+        text: "edited text",
+        edit_date: 1735689700,
+      }),
+      threadId: "telegram:-100999",
+    },
+    {
+      kind: "edited_message",
+      message: sampleMessage({
+        text: "/help edited text",
+        entities: [{ type: "bot_command", offset: 0, length: 5 }],
+        edit_date: 1735689700,
+      }),
+      threadId: "telegram:123",
+    },
+    {
+      kind: "edited_message",
+      message: sampleMessage({
+        caption: "edited text",
+        text: undefined,
+        media_group_id: "album-1",
+        edit_date: 1735689700,
+      }),
+      threadId: "telegram:123",
+    },
+    {
+      kind: "edited_message",
+      message: sampleMessage({
+        chat: REGULAR_SUPERGROUP,
+        is_topic_message: true,
+        message_thread_id: 200,
+        text: "edited text",
+        edit_date: 1735689700,
+      }),
+      threadId: "telegram:-100123:200",
+    },
+    {
+      kind: "edited_message",
+      message: sampleMessage({ text: "edited without edit_date" }),
+      threadId: "telegram:123",
+    },
+  ])("routes $kind webhook updates to processMessageUpdated", async ({
+    kind,
+    message,
+    threadId,
+  }) => {
     mockFetch.mockResolvedValueOnce(
       telegramOk({
         id: 999,
@@ -6375,29 +6564,240 @@ describe("TelegramAdapter", () => {
     const request = new Request("https://example.com/webhook", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        update_id: 1,
-        edited_message: sampleMessage({
-          text: "edited text",
-          edit_date: 1735689700,
-        }),
-      }),
+      body: JSON.stringify({ update_id: 1, [kind]: message }),
     });
 
     const response = await adapter.handleWebhook(request);
     expect(response.status).toBe(200);
 
-    const processMessage = chat.processMessage as ReturnType<typeof vi.fn>;
-    expect(processMessage).toHaveBeenCalledTimes(1);
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.processSlashCommand).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
 
-    const [, threadId, parsedMessage] = processMessage.mock.calls[0] as [
-      unknown,
-      string,
-      { text: string },
+    const processMessageUpdated = chat.processMessageUpdated as ReturnType<
+      typeof vi.fn
+    >;
+    expect(processMessageUpdated).toHaveBeenCalledTimes(1);
+    const [event] = processMessageUpdated.mock.calls[0] as [
+      {
+        message: { id: string; text: string; metadata: { edited: boolean } };
+        previousMessage?: unknown;
+        threadId: string;
+      },
     ];
+    expect(event.threadId).toBe(threadId);
+    expect(event.message.id).toBe(`${message.chat.id}:11`);
+    expect(event.message.text).toBe(message.text ?? message.caption);
+    expect(event.message.metadata.edited).toBe(true);
+    expect(event.previousMessage).toBeUndefined();
+    expect((await adapter.fetchMessage(threadId, event.message.id))?.text).toBe(
+      message.text ?? message.caption
+    );
+  });
 
-    expect(threadId).toBe("telegram:123");
-    expect(parsedMessage.text).toBe("edited text");
+  it("drops edited_message updates from users outside allowedUserIds", async () => {
+    mockFetch.mockResolvedValueOnce(
+      telegramOk({
+        id: 999,
+        is_bot: true,
+        first_name: "Bot",
+        username: "mybot",
+      })
+    );
+
+    const adapter = createTelegramAdapter({
+      allowedUserIds: [456],
+      botToken: "token",
+      mode: "webhook",
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    const chat = createMockChat();
+    await adapter.initialize(chat);
+
+    const edit = (updateId: number, fromId: number) =>
+      adapter.handleWebhook(
+        new Request("https://example.com/webhook", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            update_id: updateId,
+            edited_message: sampleMessage({
+              message_id: updateId,
+              from: { id: fromId, is_bot: false, first_name: "User" },
+              text: "edited text",
+              edit_date: 1735689700,
+            }),
+          }),
+        })
+      );
+    await edit(1, 789);
+    await edit(2, 456);
+
+    const processMessageUpdated = chat.processMessageUpdated as ReturnType<
+      typeof vi.fn
+    >;
+    expect(processMessageUpdated).toHaveBeenCalledTimes(1);
+    expect(processMessageUpdated.mock.calls[0]?.[0].message.id).toBe("123:2");
+    expect(await adapter.fetchMessage("telegram:123", "123:1")).toBeNull();
+  });
+
+  it("omits sender details from group edit debug logs without an edit handler", async () => {
+    mockFetch.mockResolvedValueOnce(
+      telegramOk(updates.groupReply.message.reply_to_message.from)
+    );
+    const logger = createMockLogger();
+    const adapter = createTelegramAdapter({
+      botToken: "token",
+      mode: "webhook",
+      allowUnverifiedWebhooks: true,
+      logger,
+    });
+    const chat = new Chat({
+      adapters: { telegram: adapter },
+      logger,
+      state: createMockState(),
+      userName: "testbot",
+    });
+    await chat.initialize();
+
+    const { message, update_id } = updates.groupReply;
+    const pending: Promise<unknown>[] = [];
+    await adapter.handleWebhook(
+      new Request("https://example.com/webhook", {
+        method: "POST",
+        body: JSON.stringify({
+          update_id,
+          edited_message: { ...message, edit_date: message.date + 60 },
+        }),
+      }),
+      { waitUntil: (task) => pending.push(task) }
+    );
+    await Promise.all(pending);
+
+    expect(logger.debug).toHaveBeenCalledWith("Incoming message update", {
+      adapter: "telegram",
+      isBot: false,
+      isMe: false,
+    });
+    const logs = JSON.stringify(vi.mocked(logger.debug).mock.calls);
+    expect(logs).not.toContain(message.from.username);
+    expect(logs).not.toContain(message.from.first_name);
+    expect(logs).not.toContain(String(message.from.id));
+  });
+
+  it.each([
+    {
+      chat: REGULAR_SUPERGROUP,
+      original: "can someone look at this",
+      edited: "can someone look at this @mybot",
+      entities: [{ type: "mention" as const, offset: 25, length: 6 }],
+      threadId: "telegram:-100123",
+      isMention: true,
+    },
+    {
+      chat: { id: 123, type: "private" as const, first_name: "User" },
+      original: "hi",
+      edited: "hi there",
+      entities: undefined,
+      threadId: "telegram:123",
+      isMention: false,
+    },
+  ])("reports a $chat.type edit to onMessageUpdated once, without a second reply or typing", async ({
+    chat: telegramChat,
+    original,
+    edited,
+    entities,
+    threadId,
+    isMention,
+  }) => {
+    mockFetch.mockImplementation(async (input: RequestInfo | URL) =>
+      String(input).endsWith("/getMe")
+        ? telegramOk({
+            id: 999,
+            is_bot: true,
+            first_name: "Bot",
+            username: "mybot",
+          })
+        : telegramOk(true)
+    );
+    const adapter = createTelegramAdapter({
+      botToken: "token",
+      mode: "webhook",
+      allowUnverifiedWebhooks: true,
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    const chat = new Chat({
+      adapters: { telegram: adapter },
+      logger: mockLogger,
+      state: createMockState(),
+      userName: "mybot",
+    });
+    await chat.initialize();
+    const replies: string[] = [];
+    const updates: {
+      threadId: string;
+      text: string;
+      isMention?: boolean;
+      prev: unknown;
+    }[] = [];
+    chat.onNewMention(async (_thread, message) => {
+      replies.push(message.text);
+    });
+    chat.onDirectMessage(async (_thread, message) => {
+      replies.push(message.text);
+    });
+    chat.onMessageUpdated(async (thread, message, previousMessage) => {
+      updates.push({
+        threadId: thread.id,
+        text: message.text,
+        isMention: message.isMention,
+        prev: previousMessage,
+      });
+    });
+
+    const post = async (update: Record<string, unknown>) => {
+      const pending: Promise<unknown>[] = [];
+      const response = await adapter.handleWebhook(
+        new Request("https://example.com/webhook", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(update),
+        }),
+        { waitUntil: (task: Promise<unknown>) => pending.push(task) }
+      );
+      await Promise.all(pending);
+      expect(response.status).toBe(200);
+    };
+
+    await post({
+      update_id: 1,
+      message: sampleMessage({ chat: telegramChat, text: original }),
+    });
+    const typingBeforeEdit = mockFetch.mock.calls.filter(([input]) =>
+      String(input).includes("/sendChatAction")
+    ).length;
+    await post({
+      update_id: 2,
+      edited_message: sampleMessage({
+        chat: telegramChat,
+        text: edited,
+        entities,
+        edit_date: 1735689700,
+      }),
+    });
+
+    expect(replies.length).toBeLessThanOrEqual(1);
+    expect(replies).not.toContain(edited);
+    expect(updates).toEqual([
+      { threadId, text: edited, isMention, prev: undefined },
+    ]);
+    expect(
+      mockFetch.mock.calls.filter(([input]) =>
+        String(input).includes("/sendChatAction")
+      )
+    ).toHaveLength(typingBeforeEdit);
   });
 
   it("processes channel_post webhook updates", async () => {
@@ -7606,9 +8006,118 @@ describe("polling checkpoint bounds", () => {
       await adapter.stopPolling();
     }
   });
+
+  it.each([
+    { kind: "edited_message", businessMode: false },
+    { kind: "edited_channel_post", businessMode: false },
+    { kind: "edited_business_message", businessMode: true },
+  ])("dispatches a polled $kind album caption edit without buffering it", async ({
+    kind,
+    businessMode,
+  }) => {
+    vi.useFakeTimers();
+    const { message } = albumUpdate(10, 456, "edited-album");
+    routeFetch([
+      [
+        {
+          update_id: 10,
+          ...(businessMode
+            ? { business_connection: sampleBusinessConnection }
+            : {}),
+          [kind]: {
+            ...message,
+            business_connection_id: businessMode ? "conn-abc" : undefined,
+            caption: "new caption",
+            edit_date: 1735689700,
+          },
+        } as TelegramUpdate,
+      ],
+    ]);
+    const adapter = createTelegramAdapter({
+      botToken: "token",
+      businessMode,
+      mode: "webhook",
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    const state = createMockState();
+    const chat = new Chat({
+      adapters: { telegram: adapter },
+      logger: mockLogger,
+      state,
+      userName: "mybot",
+    });
+    await chat.initialize();
+    const edited: string[] = [];
+    chat.onMessageUpdated((_thread, updated) => {
+      edited.push(updated.text);
+    });
+
+    await adapter.startPolling({ limit: 10, retryDelayMs: 0, timeout: 1 });
+
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(edited).toEqual(["new caption"]);
+      expect(
+        pendingIds(await state.get<SeededCheckpoint>(CHECKPOINT_KEY))
+      ).toEqual([]);
+    } finally {
+      await adapter.stopPolling();
+    }
+  });
+
+  it.each([
+    true,
+    false,
+  ])("updates a pending album and retries only its edit (same poll: %s)", async (samePoll) => {
+    vi.useFakeTimers();
+    const first = albumUpdate(10, 123, "album");
+    const second = albumUpdate(11, 123, "album");
+    const original = sampleMessage({
+      ...first.message,
+      caption: "old caption",
+    });
+    first.message = original;
+    const edit: TelegramUpdate = {
+      update_id: 12,
+      edited_message: {
+        ...original,
+        caption: "new caption",
+        edit_date: 1735689700,
+      },
+    };
+    routeFetch(samePoll ? [[first, second, edit]] : [[first, second], [edit]]);
+    const { adapter, chat, state } = await createRealChat();
+    const albums: string[] = [];
+    chat.onNewMention((_thread, message) => {
+      albums.push(message.text);
+    });
+    let editAttempts = 0;
+    chat.onMessageUpdated(() => {
+      editAttempts++;
+      if (editAttempts === 1) {
+        throw new Error("handler failed");
+      }
+    });
+
+    await adapter.startPolling({ limit: 10, retryDelayMs: 0, timeout: 1 });
+
+    try {
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(albums).toEqual(["new caption"]);
+      expect(editAttempts).toBe(2);
+      expect(
+        pendingIds(await state.get<SeededCheckpoint>(CHECKPOINT_KEY))
+      ).toEqual([]);
+    } finally {
+      await adapter.stopPolling();
+    }
+  });
 });
 
-describe("message length limits", () => {
+describe("message length limits and formatting fallbacks", () => {
   function getMeOk(): Response {
     return telegramOk({
       id: 999,
@@ -7719,6 +8228,66 @@ describe("message length limits", () => {
     const ellipsis = text.endsWith("\\.\\.\\.") ? "\\.\\.\\." : "...";
     const beforeEllipsis = text.slice(0, -ellipsis.length);
     expect(endsWithOrphanBackslash(beforeEllipsis)).toBe(false);
+  });
+
+  it.each([
+    "post",
+    "edit",
+  ])("keeps link and image URLs in a plain %s retry", async (operation) => {
+    const adapter = await createInitializedAdapter();
+    const markdown =
+      "See [**docs**](https://example.com) and <https://auto.example> plus ![logo](https://example.com/logo.png)";
+    mockFetch
+      .mockResolvedValueOnce(
+        telegramError(400, 400, "Bad Request: rich message is unsupported")
+      )
+      .mockResolvedValueOnce(
+        telegramError(400, 400, "Bad Request: can't parse entities")
+      )
+      .mockResolvedValueOnce(telegramOk(sampleMessage()));
+
+    if (operation === "post") {
+      await adapter.postMessage("telegram:123", { markdown });
+    } else {
+      const ast = parseMarkdown(markdown);
+      await adapter.editMessage("telegram:123", "123:11", { ast });
+      expect(ast).toEqual(parseMarkdown(markdown));
+    }
+
+    expect(readSentBody(2).parse_mode).toBe("MarkdownV2");
+    expect(readSentBody(3).parse_mode).toBeUndefined();
+    expect(readSentBody(3).text).toBe(
+      "See docs (https://example.com) and https://auto.example plus logo (https://example.com/logo.png)"
+    );
+  });
+
+  it.each([
+    TELEGRAM_CAPTION_LIMIT,
+    TELEGRAM_MESSAGE_LIMIT,
+  ])("keeps whole links but not partial URLs in a %i-character retry", async (limit) => {
+    const adapter = await createInitializedAdapter();
+    const caption = limit === TELEGRAM_CAPTION_LIMIT;
+    if (!caption) {
+      mockFetch.mockResolvedValueOnce(
+        telegramError(404, 404, "Not Found: method not found")
+      );
+    }
+    mockFetch
+      .mockResolvedValueOnce(
+        telegramError(400, 400, "Bad Request: can't parse entities")
+      )
+      .mockResolvedValueOnce(telegramOk(sampleMessage()));
+    const padding = "x".repeat(limit - 45);
+    await adapter.postMessage("telegram:123", {
+      markdown: `[one](https://one.dev) ${padding} [two](https://two.dev/long/path)`,
+      ...(caption
+        ? { files: [{ filename: "report.txt", data: Buffer.from("abc") }] }
+        : {}),
+    });
+    const retry = caption
+      ? readFormData(2).get("caption")
+      : readSentBody(3).text;
+    expect(retry).toBe(`one (https://one.dev) ${padding} two...`);
   });
 
   it("preserves URL backticks and trailing text in a legacy MarkdownV2 post", async () => {
@@ -9387,23 +9956,6 @@ describe("Telegram Business mode", () => {
     expect(telegramMethods()).toEqual(["getMe"]);
   });
 
-  it("keeps business threads as their own channel", () => {
-    const adapter = createTelegramAdapter({
-      botToken: "token",
-      mode: "webhook",
-      logger: mockLogger,
-      userName: "mybot",
-    });
-
-    expect(adapter.channelIdFromThreadId("telegram:biz:conn-abc:456")).toBe(
-      "telegram:biz:conn-abc:456"
-    );
-    expect(adapter.channelIdFromThreadId("telegram:456")).toBe("telegram:456");
-    expect(adapter.channelIdFromThreadId("telegram:-100123:42")).toBe(
-      "telegram:-100123"
-    );
-  });
-
   it("routes callback queries from business chats to the business thread", async () => {
     mockFetch
       .mockResolvedValueOnce(
@@ -9600,13 +10152,16 @@ describe("Telegram Business mode", () => {
       await Promise.all(pendingTasks);
     }
 
-    expect(chatB.processMessage).toHaveBeenCalledTimes(2);
-    expect(chatB.processMessage).toHaveBeenLastCalledWith(
-      instanceB,
-      "telegram:biz:conn-example-abc:100000001",
+    expect(chatB.processMessage).toHaveBeenCalledTimes(1);
+    expect(chatB.processMessageUpdated).toHaveBeenCalledTimes(1);
+    expect(chatB.processMessageUpdated).toHaveBeenCalledWith(
       expect.objectContaining({
-        text: "Hi, I need help with my order #4821",
-        metadata: expect.objectContaining({ edited: true }),
+        adapter: instanceB,
+        threadId: "telegram:biz:conn-example-abc:100000001",
+        message: expect.objectContaining({
+          text: "Hi, I need help with my order #4821",
+          metadata: expect.objectContaining({ edited: true }),
+        }),
       }),
       expect.anything()
     );
@@ -9661,6 +10216,140 @@ describe("Telegram Business mode", () => {
     expect(
       telegramMethods().filter((method) => method === "getBusinessConnection")
     ).toHaveLength(1);
+  });
+
+  it.each([
+    sampleBusinessMessage({ text: "Need help with my order, #42" }),
+    sampleBusinessMessage({
+      text: "/help orders",
+      entities: [{ type: "bot_command", offset: 0, length: 5 }],
+    }),
+    sampleBusinessMessage({
+      caption: "Photos of the damaged box",
+      media_group_id: "business-album",
+      text: undefined,
+    }),
+  ])("routes edited_business_message updates to processMessageUpdated", async (message) => {
+    mockFetch
+      .mockResolvedValueOnce(
+        telegramOk({
+          id: 999,
+          is_bot: true,
+          first_name: "Bot",
+          username: "mybot",
+        })
+      )
+      .mockResolvedValue(telegramOk(true));
+
+    const adapter = createTelegramAdapter({
+      allowUnverifiedWebhooks: true,
+      botToken: "token",
+      businessMode: true,
+      mode: "webhook",
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    const chat = createMockChat();
+    await adapter.initialize(chat);
+
+    const pendingTasks: Promise<unknown>[] = [];
+    const waitUntil = (task: Promise<unknown>) => {
+      pendingTasks.push(task);
+    };
+    await adapter.handleWebhook(
+      new Request("https://example.com/webhooks/telegram", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          update_id: 1,
+          business_connection: sampleBusinessConnection,
+          edited_business_message: { ...message, edit_date: 1_735_689_700 },
+        }),
+      }),
+      { waitUntil }
+    );
+    await Promise.all(pendingTasks);
+
+    expect(chat.processMessage).not.toHaveBeenCalled();
+    expect(chat.processSlashCommand).not.toHaveBeenCalled();
+    expect(
+      mockFetch.mock.calls.some(([input]) =>
+        String(input).includes("/sendChatAction")
+      )
+    ).toBe(false);
+    const processMessageUpdated = chat.processMessageUpdated as ReturnType<
+      typeof vi.fn
+    >;
+    expect(processMessageUpdated).toHaveBeenCalledTimes(1);
+    const [event] = processMessageUpdated.mock.calls[0] as [
+      { message: { text: string }; threadId: string },
+    ];
+    expect(event.threadId).toBe("telegram:biz:conn-abc:456");
+    expect(event.message.text).toBe(message.text ?? message.caption);
+    expect(processMessageUpdated.mock.calls[0]?.[1]).toEqual({ waitUntil });
+  });
+
+  it.each([
+    {
+      name: "typed by the account owner",
+      message: sampleBusinessMessage({ from: sampleBusinessConnection.user }),
+    },
+    {
+      name: "sent by the bot on behalf of the account",
+      message: sampleBusinessMessage({
+        from: sampleBusinessConnection.user,
+        sender_business_bot: {
+          id: 999,
+          is_bot: true,
+          first_name: "Bot",
+          username: "mybot",
+        },
+      }),
+    },
+  ])("skips edited_business_message updates $name", async ({ message }) => {
+    mockFetch
+      .mockResolvedValueOnce(
+        telegramOk({
+          id: 999,
+          is_bot: true,
+          first_name: "Bot",
+          username: "mybot",
+        })
+      )
+      .mockResolvedValue(telegramOk(true));
+
+    const adapter = createTelegramAdapter({
+      allowUnverifiedWebhooks: true,
+      botToken: "token",
+      businessMode: true,
+      mode: "webhook",
+      logger: mockLogger,
+      userName: "mybot",
+    });
+    const chat = createMockChat();
+    await adapter.initialize(chat);
+
+    const pendingTasks: Promise<unknown>[] = [];
+    await adapter.handleWebhook(
+      new Request("https://example.com/webhooks/telegram", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          update_id: 1,
+          business_connection: sampleBusinessConnection,
+          edited_business_message: { ...message, edit_date: 1_735_689_700 },
+        }),
+      }),
+      {
+        waitUntil: (task: Promise<unknown>) => {
+          pendingTasks.push(task);
+        },
+      }
+    );
+    await Promise.all(pendingTasks);
+
+    expect(chat.processMessageUpdated).not.toHaveBeenCalled();
+    expect(chat.processMessage).not.toHaveBeenCalled();
   });
 
   it("routes slash commands from business chats to processSlashCommand", async () => {
@@ -10225,6 +10914,26 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
     );
   });
 
+  it("splits when only the resolved reference URLs push the plain retry over the limit", async () => {
+    mockTelegram({
+      respond: (method, priorCalls) =>
+        method === "sendMessage" && priorCalls % 2 === 0
+          ? telegramError(400, 400, "Bad Request: can't parse entities")
+          : undefined,
+    });
+    const { adapter } = await createSplitAdapter();
+    const url = `https://example.com/${"x".repeat(1400)}`;
+    const markdown = `[one][doc]\n\n[two][doc]\n\n[three][doc]\n\n[doc]: ${url}`;
+    await adapter.postMessage("telegram:123", { markdown });
+
+    expect(sentTexts().join("\n\n")).toBe(
+      `one (${url})\n\ntwo (${url})\n\nthree (${url})`
+    );
+    for (const text of sentTexts()) {
+      expect(text.length).toBeLessThanOrEqual(TELEGRAM_MESSAGE_LIMIT);
+    }
+  });
+
   it("keeps the original markdown as the plain-text fallback when the post fits once rendered", async () => {
     mockTelegram({
       respond: (method, priorCalls) =>
@@ -10233,13 +10942,13 @@ describe("longMessages: split", { timeout: 20_000 }, () => {
           : undefined,
     });
     const { adapter } = await createSplitAdapter();
-    // Images have no plain text, so the fallback is the markdown source,
-    // which is over the limit even though the MarkdownV2 body fits.
+    // Relative images without alt text have no plain text. The source
+    // exceeds the limit even though the MarkdownV2 body fits.
     const markdown = Array.from(
       { length: 80 },
-      (_, index) => `![](https://example.com/images/${index}/picture-0000.png)`
+      (_, index) => `![](/some/relative/path/images/${index}/picture-0000.png)`
     ).join(" ");
-    expect(toPlainText(parseMarkdown(markdown)).trim()).toBe("");
+    expect(toPlainTextWithLinks(parseMarkdown(markdown)).trim()).toBe("");
     expect(markdown.length).toBeGreaterThan(TELEGRAM_MESSAGE_LIMIT);
     expect(converter.fromMarkdown(markdown).length).toBeLessThanOrEqual(
       TELEGRAM_MESSAGE_LIMIT

@@ -21,19 +21,6 @@ describe("TwilioAdapter", () => {
     resetTwilioContentCacheForTests();
   });
 
-  it("uses the full DM thread id as its channel id", () => {
-    // Encode/decode round-trips and pinned encoded strings live in the shared
-    // `threadIdContract` at the bottom of this file; channelIdFromThreadId is
-    // not covered by the contract, so it stays asserted here.
-    const adapter = createTwilioAdapter();
-
-    expect(
-      adapter.channelIdFromThreadId(
-        "twilio:whatsapp%3A%2B15550000001:whatsapp%3A%2B15550000002"
-      )
-    ).toBe("twilio:whatsapp%3A%2B15550000001:whatsapp%3A%2B15550000002");
-  });
-
   it("isolates concurrent recipients with thread-scoped locks", async () => {
     const state = createMockState();
     const adapter = createTwilioAdapter();
@@ -276,6 +263,25 @@ describe("TwilioAdapter", () => {
     expect(body.get("Body")).toBe("hello");
     expect(body.get("From")).toBe("+15550000001");
     expect(body.get("To")).toBe("+15550000002");
+  });
+
+  it("sends literal Markdown text and bare addresses in the SMS body", async () => {
+    const fetch = mockFetch({ sid: "SM123" });
+    const adapter = createTwilioAdapter({
+      accountSid: "AC123",
+      authToken: "token",
+      fetch,
+    });
+
+    await adapter.postMessage("twilio:%2B15550000001:%2B15550000002", {
+      markdown:
+        "#1 snake_case: 3 * 4  \nhttps://example.com WWW.example.com help@example.com",
+    });
+
+    const body = fetch.mock.calls[0]?.[1]?.body as URLSearchParams;
+    expect(body.get("Body")).toBe(
+      "#1 snake_case: 3 * 4\nhttps://example.com WWW.example.com help@example.com"
+    );
   });
 
   it("keeps messaging service threads stable after sending", async () => {
@@ -2006,6 +2012,8 @@ describe("startTyping", () => {
 });
 
 const threadIdAdapter = createTwilioAdapter();
+const WHATSAPP_THREAD_ID =
+  "twilio:whatsapp%3A%2B15550000001:whatsapp%3A%2B15550000002";
 
 threadIdContract<TwilioThreadId>({
   name: "twilio",
@@ -2023,7 +2031,7 @@ threadIdContract<TwilioThreadId>({
         recipient: "whatsapp:+15550000002",
         sender: "whatsapp:+15550000001",
       },
-      encoded: "twilio:whatsapp%3A%2B15550000001:whatsapp%3A%2B15550000002",
+      encoded: WHATSAPP_THREAD_ID,
     },
     {
       // Messaging-service senders (`MG…`) survive the round-trip untouched.
@@ -2031,6 +2039,14 @@ threadIdContract<TwilioThreadId>({
       encoded: "twilio:MG123:%2B15550000002",
     },
   ],
+  invalidIds: [
+    ["twilio:sender:", "Invalid Twilio thread ID"],
+    ["slack:C123:ts", "Invalid Twilio thread ID"],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [[WHATSAPP_THREAD_ID, WHATSAPP_THREAD_ID]],
+  },
 });
 
 const AUTH_TOKEN = "test-auth-token";
@@ -2065,7 +2081,7 @@ function formRequest(fields: Record<string, string>): Request {
 }
 
 function mockFetch(body: unknown) {
-  return vi.fn(
+  return vi.fn<typeof fetch>(
     async () =>
       new Response(typeof body === "string" ? body : JSON.stringify(body), {
         headers: { "content-type": "application/json" },

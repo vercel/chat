@@ -836,6 +836,16 @@ describe("Slack Block Kit primitives", () => {
     });
   });
 
+  it("shortens a freeform title without splitting the prompt's emoji", () => {
+    const prompt = `${"a".repeat(22)}🇦🇺?`;
+    const view = buildSlackFreeformView({ metadata: {}, prompt });
+    expect(view.title).toEqual({
+      type: "plain_text",
+      text: `${"a".repeat(22)}…`,
+    });
+    expect(view.blocks).toHaveProperty("0.text.text", prompt);
+  });
+
   it("renders and reads freeform input modals", () => {
     const view = buildSlackFreeformView({
       metadata: { requestId: "req-1" },

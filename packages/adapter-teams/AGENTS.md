@@ -244,10 +244,23 @@ Adaptive Card v1.5 JSON. Notable mappings:
 
 - `<Section>` → `Container`; `<Header>` → `TextBlock` with
   `size: large weight: bolder`.
+- `<CardText color>` → `TextBlock` `color`, capitalized the way
+  `@microsoft/teams.cards` types it (`good` → `Good`). One map in
+  `cards-primitives/text-color.ts` serves cards and modals on both subpaths
+  (the primitives through `textBlockStyle`), and `modals.ts` renders text
+  through `textToAdaptive` from `cards.ts`.
 - `<Field>` → `FactSet`.
 - `<Image>` → `Image` (data URLs and http(s) URLs both supported).
 - `<Actions>` / `<Button>` → `Action.Submit` (with `data` carrying the
-  callback metadata).
+  callback metadata). Buttons go to the card's top-level `actions` unless
+  body content follows a button somewhere in the card; then every
+  `<Actions>` renders in place as an `ActionSet`. Selects and radio groups
+  always render in the body. A card gets at most one auto-injected
+  `__auto_submit` button, in the top-level `actions`, because every
+  `Action.Submit` sends every input on the card. Both converters take these
+  rules from `cards-primitives/action-placement.ts` (`hasContentAfterButtons`,
+  and the per-card `CardPlacement` that records the one auto Submit, so a
+  caller button with the `__auto_submit` id is never dropped).
 - `<LinkButton>` → `Action.OpenUrl`.
 - `tooltip` on either button → the action `tooltip` (Adaptive Card 1.5+,
   which is why the emitted `version` is `1.5`).

@@ -1,0 +1,33 @@
+---
+title: Trace a message from webhook to reply
+description: "Compare the time your bot spends looking up an order with the time it takes to post the answer."
+date: "2026-12-14"
+version: "4.49.0"
+release: https://github.com/vercel/chat/releases/tag/chat%404.49.0
+---
+
+Your webhook returns `200 OK` almost immediately, but a customer waits several seconds for an order update. The webhook can finish while your bot is still looking up the order.
+
+Chat SDK now records OpenTelemetry spans for the webhook, message processing, your handler, and the outgoing post.
+
+Install `@opentelemetry/api` and register a tracer provider and context manager when your app starts. Add `telemetry` to your existing bot options:
+
+```ts
+import { Chat } from "chat";
+import { OpenTelemetry } from "chat/otel";
+
+export const bot = new Chat({
+  ...config,
+  telemetry: new OpenTelemetry(),
+});
+```
+
+In your trace viewer, find `chat.onDirectMessage` and the `chat.thread.post` span inside it. Suppose the handler takes 4 seconds and the post starts 3.9 seconds in.
+
+Almost all the delay happened before the bot tried to send anything. Instrument the order lookup next to see whether it accounts for that gap.
+
+If the post starts immediately and takes most of those 4 seconds, check what you passed to `thread.post()`. For a streamed answer, that span includes the time spent waiting for the stream to finish.
+
+With a meter provider and reader, `chat.handler.duration` records handler times even for requests you don't sample for tracing.
+
+[Run the local tracing example](/docs/observability/opentelemetry#try-it-locally) to inspect the spans without connecting a messaging account.

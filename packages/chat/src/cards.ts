@@ -64,6 +64,9 @@ export type ButtonStyle = "primary" | "danger" | "default";
 /** Text style options */
 export type TextStyle = "plain" | "bold" | "muted";
 
+/** Semantic text colors, named after the Adaptive Card text colors */
+export type TextColor = "default" | "accent" | "good" | "warning" | "attention";
+
 /** Card width hint */
 export type CardWidth = "default" | "full";
 
@@ -109,11 +112,21 @@ export interface LinkButtonElement {
 
 /** Text content element */
 export interface TextElement {
+  /** Semantic text color. Rendered by Teams only; other adapters ignore it */
+  color?: TextColor;
   /** Text content (supports markdown in some platforms) */
   content: string;
   /** Text style */
   style?: TextStyle;
   type: "text";
+}
+
+/** Options for the `Text` builder */
+export interface TextOptions {
+  /** Semantic text color. Rendered by Teams only; other adapters ignore it */
+  color?: TextColor;
+  /** Text style */
+  style?: TextStyle;
 }
 
 /** Image element */
@@ -142,8 +155,16 @@ export interface ActionsElement {
   type: "actions";
 }
 
+/** Preferred arrangement of a section. Unsupported layouts render vertically. */
+export type SectionLayout = "stack" | "columns" | "carousel";
+
+export interface SectionOptions {
+  /** Each child Section forms a column or carousel item. */
+  layout?: SectionLayout;
+}
+
 /** Section container for grouping elements */
-export interface SectionElement {
+export interface SectionElement extends SectionOptions {
   /** Section children */
   children: CardChild[];
   type: "section";
@@ -347,16 +368,15 @@ export function Card(options: CardOptions = {}): CardElement {
  * ```ts
  * Text("Hello, world!")
  * Text("Important", { style: "bold" })
+ * Text("At risk", { color: "warning" })
  * ```
  */
-export function Text(
-  content: string,
-  options: { style?: TextStyle } = {}
-): TextElement {
+export function Text(content: string, options: TextOptions = {}): TextElement {
   return {
     type: "text",
     content,
     style: options.style,
+    color: options.color,
   };
 }
 
@@ -411,10 +431,14 @@ export function Divider(): DividerElement {
  * ])
  * ```
  */
-export function Section(children: CardChild[]): SectionElement {
+export function Section(
+  children: CardChild[],
+  options: SectionOptions = {}
+): SectionElement {
   return {
     type: "section",
     children,
+    ...(options.layout ? { layout: options.layout } : {}),
   };
 }
 
@@ -825,7 +849,8 @@ export function fromReactElement(element: unknown): AnyCardElement | null {
     case "Text": {
       // JSX: <Text style="bold">content</Text>
       const content = extractTextContent(props.children);
-      return Text(content, { style: props.style as TextStyle | undefined });
+      // Text() copies each option by name, so extra React props never leak.
+      return Text(content, props as TextOptions);
     }
 
     case "Image":
@@ -838,7 +863,9 @@ export function fromReactElement(element: unknown): AnyCardElement | null {
       return Divider();
 
     case "Section":
-      return Section(convertedChildren.filter(isCardChild));
+      return Section(convertedChildren.filter(isCardChild), {
+        layout: props.layout as SectionLayout | undefined,
+      });
 
     case "Actions":
       return Actions(

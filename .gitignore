@@ -22,6 +22,8 @@ Thumbs.db
 
 # Test
 coverage/
+packages/integration-tests/.astro-e2e-*/
+packages/integration-tests/.next-e2e-*/
 
 # Next.js
 .next/
@@ -39,7 +41,7 @@ todo/
 .env*.local
 
 next-env.d.ts
-!packages/create-chat-sdk/_template/next-env.d.ts
+!packages/create-chat-sdk/_frameworks/nextjs/next-env.d.ts
 .source
 
 packages/chat/docs

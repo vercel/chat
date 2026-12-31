@@ -6,13 +6,16 @@ import {
 } from "@chat-adapter/tests";
 import { Client as GraphClient } from "@microsoft/teams.graph";
 import { chats, shares, teams } from "@microsoft/teams.graph-endpoints";
-import { ConsoleLogger } from "chat";
+import { ConsoleLogger, NotImplementedError, ThreadImpl } from "chat";
 import { describe, expect, it, vi } from "vitest";
+import graphReplyMentions from "../fixtures/graph-reply-mentions.json";
 import type { TeamsApp } from "./app";
 import { isGraphHostedContentUrl, TeamsGraphReader } from "./graph-api";
 import { createTeamsAdapter, type TeamsAdapter } from "./index";
 import { TeamsFormatConverter } from "./markdown";
 import { decodeThreadId, encodeThreadId, isDM } from "./thread-id";
+
+const CREATED_BEFORE_PATTERN = /^createdDateTime lt (\S+)$/;
 
 function createAttachmentFetchers() {
   return {
@@ -34,14 +37,26 @@ function createTestReader(): TeamsGraphReader {
   });
 }
 
-describe("extractTextFromGraphMessage", () => {
+it("returns the corrected caption through the text-only reader", () => {
+  const reader = createTestReader();
+  const text = reader.extractTextFromGraphMessage({
+    id: "1",
+    body: {
+      content: '<p>caption</p><img alt="2 > 1" src="photo.png">',
+      contentType: "html",
+    },
+  });
+  expect(text).toBe("caption");
+});
+
+describe("extractGraphMessageBody", () => {
   it("should extract plain text content", () => {
     const reader = createTestReader();
     const msg = {
       id: "1",
       body: { content: "Hello world", contentType: "text" },
     };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe(
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe(
       "Hello world"
     );
   });
@@ -55,7 +70,7 @@ describe("extractTextFromGraphMessage", () => {
         contentType: "html",
       },
     };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe(
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe(
       "Hello world"
     );
   });
@@ -63,7 +78,7 @@ describe("extractTextFromGraphMessage", () => {
   it("should return empty string for missing body", () => {
     const reader = createTestReader();
     const msg = { id: "1" };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe("");
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe("");
   });
 
   it("should return '[Card]' for adaptive card without title", () => {
@@ -78,7 +93,7 @@ describe("extractTextFromGraphMessage", () => {
         },
       ],
     };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe("[Card]");
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe("[Card]");
   });
 
   it("should extract card title from bolder TextBlock", () => {
@@ -99,7 +114,7 @@ describe("extractTextFromGraphMessage", () => {
         },
       ],
     };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe(
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe(
       "My Card Title"
     );
   });
@@ -116,7 +131,7 @@ describe("extractTextFromGraphMessage", () => {
         },
       ],
     };
-    expect(reader.extractTextFromGraphMessage(msg as never)).toBe("[Card]");
+    expect(reader.extractGraphMessageBody(msg as never).text).toBe("[Card]");
   });
 });
 
@@ -508,7 +523,7 @@ describe("channel pagination", () => {
   });
   const roots = [root(1, 1), root(2, 2), root(3, 3), root(4, 4), root(5, 4)];
 
-  function fixture() {
+  function fixture(botId = "test-app") {
     // Graph orders roots by activity in their reply chains, not creation time.
     const pages = [
       {
@@ -534,10 +549,11 @@ describe("channel pagination", () => {
     };
     const reader = new TeamsGraphReader({
       attachmentFetchers: createAttachmentFetchers(),
-      botId: "test-app",
+      botId,
       graph: graph as unknown as GraphClient,
       formatConverter: new TeamsFormatConverter(),
-      getGraphContext: async () => context,
+      getGraphContext: async (id) =>
+        id === context.channelId ? context : null,
       logger: new ConsoleLogger("error"),
     });
     return { reader, graph };
@@ -660,6 +676,129 @@ describe("channel pagination", () => {
     );
   });
 
+  describe.each([
+    {
+      type: "groupChat",
+      conversationId: "19:group-chat@thread.v2",
+      chatId: "19:group-chat@thread.v2",
+      context: null,
+    },
+    {
+      type: "personal",
+      conversationId: "a:personal-chat",
+      chatId: "19:user_test-app@unq.gbl.spaces",
+      context: {
+        type: "dm",
+        graphChatId: "19:user_test-app@unq.gbl.spaces",
+      },
+    },
+  ] as const)("$type threads", ({
+    type,
+    conversationId,
+    chatId,
+    context: chatContext,
+  }) => {
+    const id = encodeThreadId({
+      conversationId,
+      conversationType: type,
+      serviceUrl: "https://smba.trafficmanager.net/teams/",
+    });
+    // Graph leaves the chat ID unencoded in the links it documents for chats.
+    const chatUrl = `https://graph.microsoft.com/v1.0/chats/${chatId}/messages`;
+
+    function chatFixture() {
+      const pages = [
+        { value: [], "@odata.nextLink": `${chatUrl}?$skiptoken=1` },
+        {
+          value: [roots[3], roots[2]],
+          "@odata.nextLink": `${chatUrl}?$skiptoken=2`,
+        },
+        {
+          value: [{ body: { content: "Missing ID" } }],
+          "@odata.nextLink": `${chatUrl}?$skiptoken=3`,
+        },
+        { value: [roots[1], roots[0]] },
+      ];
+      const graph = {
+        call: vi.fn(async () => structuredClone(pages[0])),
+        http: {
+          get: vi.fn(async (url: string) => ({
+            data: structuredClone(
+              pages[Number(new URL(url).searchParams.get("$skiptoken"))]
+            ),
+          })),
+        },
+      };
+      const reader = new TeamsGraphReader({
+        attachmentFetchers: createAttachmentFetchers(),
+        botId: "test-app",
+        graph: graph as unknown as GraphClient,
+        formatConverter: new TeamsFormatConverter(),
+        getGraphContext: async () => chatContext,
+        logger: new ConsoleLogger("error"),
+      });
+      return { reader, graph };
+    }
+
+    it("continues to the oldest message through empty Graph pages", async () => {
+      const { reader, graph } = chatFixture();
+      const first = await reader.listThreads(id, { limit: 2 });
+      expect(first.threads.map((thread) => thread.rootMessage.id)).toEqual([
+        roots[3].id,
+        roots[2].id,
+      ]);
+      expect(first.nextCursor).toBe(`${chatUrl}?$skiptoken=2`);
+      const second = await reader.listThreads(id, {
+        limit: 2,
+        cursor: first.nextCursor,
+      });
+      expect(second.threads.map((thread) => thread.id)).toEqual(
+        [roots[1], roots[0]].map((message) =>
+          encodeThreadId({
+            conversationId: `${conversationId};messageid=${message.id}`,
+            conversationType: type,
+            serviceUrl: "https://smba.trafficmanager.net/teams/",
+          })
+        )
+      );
+      expect(second.nextCursor).toBeUndefined();
+      expect(graph.call).toHaveBeenCalledExactlyOnceWith(chats.messages.list, {
+        "chat-id": chatId,
+        $top: 2,
+        $orderby: ["createdDateTime desc"],
+      });
+      expect(graph.http.get.mock.calls.map(([url]) => url)).toEqual(
+        [1, 2, 3].map((page) => `${chatUrl}?$skiptoken=${page}`)
+      );
+    });
+
+    it("accepts a percent-encoded chat ID in the continuation", async () => {
+      const { reader, graph } = chatFixture();
+      const cursor = `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(chatId)}/messages?$skiptoken=3`;
+      const result = await reader.listThreads(id, { cursor });
+      expect(result.threads.map((thread) => thread.rootMessage.id)).toEqual([
+        roots[1].id,
+        roots[0].id,
+      ]);
+      expect(graph.http.get).toHaveBeenCalledExactlyOnceWith(cursor);
+    });
+
+    it.each([
+      `https://example.com/v1.0/chats/${chatId}/messages?$skiptoken=3`,
+      `http://graph.microsoft.com/v1.0/chats/${chatId}/messages?$skiptoken=3`,
+      "https://graph.microsoft.com/v1.0/chats/19:another-chat@thread.v2/messages?$skiptoken=3",
+      `${collectionUrl}?$skiptoken=3`,
+      roots[1].createdDateTime,
+    ])("rejects a continuation outside this chat: %s", async (cursor) => {
+      const { reader, graph } = chatFixture();
+      await expect(reader.listThreads(id, { cursor })).rejects.toThrow(
+        ValidationError
+      );
+      expect(graph.call).not.toHaveBeenCalled();
+      expect(graph.http.get).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([
     "groupChat",
     "personal",
@@ -703,26 +842,117 @@ describe("channel pagination", () => {
     expect(result.nextCursor).toBe(roots[0].createdDateTime);
   });
 
-  it("uses edit timestamps instead of modification timestamps in channel history", async () => {
+  const histories = [
+    { type: "channel", id: channelId, endpoint: teams.channels.messages.list },
+    {
+      type: "groupChat",
+      endpoint: chats.messages.list,
+      id: encodeThreadId({
+        conversationId: "19:group-chat@thread.v2",
+        conversationType: "groupChat",
+        serviceUrl: "https://smba.trafficmanager.net/teams/",
+      }),
+    },
+  ];
+
+  it.each(
+    histories
+  )("distinguishes senders from mentions in $type history and thread roots", async ({
+    id,
+  }) => {
+    const { reader, graph } = fixture("TEST-APP");
+    const bot = { application: { id: "test-app" } };
+    const prefixedBot = { application: { id: "28:Test-App" } };
+    const botUser = { user: { id: "TEST-APP" } };
+    const prefixedUser = { user: { id: "28:test-app" } };
+    const otherBot = { application: { id: "28:other-app" } };
+    const otherUser = { user: { id: "28:other-app" } };
+    const user = { user: { id: "8:test-app" } };
+    const empty = { user: { id: "" } };
+    const reply = graphReplyMentions.value[2];
+    const self = { isBot: true, isMe: true };
+    const peerBot = { isBot: true, isMe: false };
+    const nonBot = { isBot: false, isMe: false };
+    const cases = [
+      { from: bot, mentioned: otherBot, author: self, isMention: false },
+      { from: prefixedBot, mentioned: user, author: self, isMention: false },
+      { from: botUser, mentioned: empty, author: self, isMention: false },
+      { from: prefixedUser, mentioned: user, author: self, isMention: false },
+      { from: otherBot, mentioned: bot, author: peerBot, isMention: true },
+      { from: otherUser, mentioned: user, author: peerBot, isMention: false },
+      { from: user, mentioned: prefixedBot, author: nonBot, isMention: true },
+      { from: empty, mentioned: botUser, author: nonBot, isMention: true },
+      { from: user, mentioned: prefixedUser, author: nonBot, isMention: true },
+    ];
+    const value = cases.map(({ from, mentioned }, index) => ({
+      ...root(index + 1, index + 1),
+      body: reply.body,
+      from,
+      mentions: [{ ...reply.mentions[0], mentioned }],
+    }));
+    graph.call.mockResolvedValue({ value });
+    const { messages } = await reader.fetchChannelMessages(id, {
+      direction: "forward",
+    });
+    const { threads } = await reader.listThreads(id);
+    const expected = cases.map(({ author, isMention }) => ({
+      author,
+      isMention,
+    }));
+    expect(messages).toMatchObject(expected);
+    expect(threads.map((thread) => thread.rootMessage)).toMatchObject(expected);
+  });
+
+  it("recognizes bots without matching self when the bot ID is empty", async () => {
+    const { reader, graph } = fixture("");
+    const value = [
+      { ...roots[0], from: { application: { id: "" } } },
+      { ...roots[1], from: { user: { id: "28:other-app" } } },
+    ];
+    graph.call.mockResolvedValue({ value });
+    const { messages } = await reader.fetchChannelMessages(channelId);
+    expect(messages).toMatchObject([
+      { author: { isBot: true, isMe: false } },
+      { author: { isBot: true, isMe: false } },
+    ]);
+  });
+
+  it.each(
+    histories
+  )("uses edit rather than modification timestamps in $type history and thread roots", async ({
+    endpoint,
+    id,
+  }) => {
     const { reader, graph } = fixture();
     const modified = "2026-10-05T00:00:00Z";
+    const edited = "2026-10-03T12:00:00Z";
     const value = [
       { ...roots[0], lastModifiedDateTime: modified, lastEditedDateTime: null },
       {
         ...roots[1],
         lastModifiedDateTime: modified,
-        lastEditedDateTime: modified,
+        lastEditedDateTime: edited,
       },
     ];
     graph.call.mockResolvedValue({ value });
-    const messages = await reader.fetchChannelMessages(channelId);
-    expect(messages.messages.map((message) => message.metadata.edited)).toEqual(
-      [false, true]
+    const { messages } = await reader.fetchChannelMessages(id, {
+      direction: "forward",
+    });
+    const { threads } = await reader.listThreads(id);
+    expect(graph.call).toHaveBeenNthCalledWith(1, endpoint, expect.anything());
+    expect(graph.call).toHaveBeenNthCalledWith(2, endpoint, expect.anything());
+    const expected = [
+      { dateSent: new Date(roots[0].createdDateTime), edited: false },
+      {
+        dateSent: new Date(roots[1].createdDateTime),
+        edited: true,
+        editedAt: new Date(edited),
+      },
+    ];
+    expect(messages.map((message) => message.metadata)).toEqual(expected);
+    expect(threads.map((thread) => thread.rootMessage.metadata)).toEqual(
+      expected
     );
-    const threads = await reader.listThreads(channelId);
-    expect(
-      threads.threads.map((thread) => thread.rootMessage.metadata.edited)
-    ).toEqual([false, true]);
   });
 
   it.each([
@@ -771,6 +1001,242 @@ describe("channel pagination", () => {
   });
 });
 
+describe("chat history pagination", () => {
+  const chatId = "19:group-chat@thread.v2";
+  const threadId = encodeThreadId({
+    conversationId: chatId,
+    conversationType: "groupChat",
+    serviceUrl: "https://smba.trafficmanager.net/teams/",
+  });
+  const chatMessage = (number: number, minute = number) => {
+    const createdDateTime = new Date(Date.UTC(2026, 0, 1, 0, minute));
+    return {
+      id: String(createdDateTime.getTime() + number),
+      createdDateTime: createdDateTime.toISOString(),
+      body: { content: `${number}`, contentType: "text" },
+      from: { user: { id: `user-${number % 3}`, displayName: "User" } },
+    };
+  };
+  const range = (first: number, last: number) =>
+    Array.from({ length: last - first + 1 }, (_, index) => first + index);
+  const numbers = (messages: { text: string }[]) =>
+    messages.map((message) => Number(message.text));
+
+  /**
+   * Serve chat messages, oldest first in `history`, under the query limits in
+   * https://learn.microsoft.com/en-us/graph/api/chat-list-messages#optional-query-parameters
+   */
+  function fixture(
+    history: ReturnType<typeof chatMessage>[],
+    options: { nextLinks?: boolean; pageSizes?: number[] } = {}
+  ) {
+    const adapter = createTeamsAdapter({
+      appId: "bot-id",
+      appPassword: "test",
+      logger: new ConsoleLogger("silent"),
+    });
+    const { graph } = (adapter as unknown as { app: TeamsApp }).app;
+    const get = vi.spyOn(graph.http, "get").mockImplementation((async (
+      path: string
+    ) => {
+      const url = new URL(
+        path.startsWith("/") ? `https://graph.microsoft.com/v1.0${path}` : path
+      );
+      const query = url.searchParams;
+      const top = Number(query.get("$top"));
+      const before = CREATED_BEFORE_PATTERN.exec(query.get("$filter") ?? "");
+      if (top > 50) {
+        throw new Error("The limit of '50' for Top query has been exceeded");
+      }
+      if (query.get("$orderby") !== "createdDateTime desc") {
+        throw new Error(`Unsupported $orderby: ${query.get("$orderby")}`);
+      }
+      if (query.has("$filter") && !before) {
+        throw new Error(`Unsupported $filter: ${query.get("$filter")}`);
+      }
+      const start = Number(query.get("$skiptoken"));
+      const end =
+        start + (options.pageSizes?.[get.mock.calls.length - 1] ?? top);
+      const matches = history
+        .filter((msg) => !before || msg.createdDateTime < before[1])
+        .reverse();
+      url.searchParams.set("$skiptoken", String(end));
+      return {
+        data: {
+          value: matches.slice(start, end),
+          ...(options.nextLinks !== false &&
+            end < matches.length && { "@odata.nextLink": url.href }),
+        },
+      };
+    }) as never);
+    return { adapter, get };
+  }
+
+  it.each([
+    { name: "following next links", nextLinks: true },
+    { name: "without next links", nextLinks: false },
+  ])("reads a whole chat oldest first through the thread, $name", async ({
+    nextLinks,
+  }) => {
+    const { adapter } = fixture(
+      range(1, 120).map((number) => chatMessage(number)),
+      { nextLinks }
+    );
+    const thread = new ThreadImpl({
+      id: threadId,
+      adapter,
+      channelId: threadId,
+      stateAdapter: createMockState(),
+    });
+
+    const messages: { text: string }[] = [];
+    for await (const message of thread.allMessages) {
+      messages.push(message);
+    }
+    const participants = await thread.getParticipants();
+
+    expect(numbers(messages)).toEqual(range(1, 120));
+    expect(participants.map((author) => author.userId)).toEqual([
+      "user-1",
+      "user-2",
+      "user-0",
+    ]);
+  });
+
+  it.each([
+    "fetchMessages",
+    "fetchChannelMessages",
+  ] as const)("pages %s forward without skipping messages sent at the same time", async (method) => {
+    const { adapter } = fixture([
+      chatMessage(1),
+      chatMessage(2),
+      chatMessage(3, 2),
+      chatMessage(4),
+    ]);
+    const pages: number[][] = [];
+    let cursor: string | undefined;
+    do {
+      const result = await adapter[method](threadId, {
+        direction: "forward",
+        limit: 2,
+        cursor,
+      });
+      pages.push(numbers(result.messages));
+      cursor = result.nextCursor;
+    } while (cursor && pages.length < 4);
+
+    expect(pages).toEqual([
+      [1, 2],
+      [3, 4],
+    ]);
+  });
+
+  it("reads forward from a creation time without fetching older pages", async () => {
+    const history = range(1, 120).map((number) => chatMessage(number));
+    const { adapter, get } = fixture(history);
+
+    const result = await adapter.fetchMessages(threadId, {
+      direction: "forward",
+      cursor: history[116].createdDateTime,
+    });
+
+    expect(numbers(result.messages)).toEqual([118, 119, 120]);
+    expect(result.nextCursor).toBeUndefined();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "fetchMessages",
+    "fetchChannelMessages",
+  ] as const)("splits a %s limit above 50 into several requests", async (method) => {
+    const { adapter } = fixture(
+      range(1, 90).map((number) => chatMessage(number))
+    );
+
+    const newest = await adapter[method](threadId, { limit: 70 });
+    const older = await adapter[method](threadId, {
+      limit: 70,
+      cursor: newest.nextCursor,
+    });
+
+    expect(numbers(newest.messages)).toEqual(range(21, 90));
+    expect(numbers(older.messages)).toEqual(range(1, 20));
+    expect(older.nextCursor).toBeUndefined();
+  });
+
+  it("caps a listThreads limit at 50 and leaves a cursor for the rest", async () => {
+    const { adapter } = fixture(
+      range(1, 90).map((number) => chatMessage(number))
+    );
+
+    const newest = await adapter.listThreads(threadId, { limit: 70 });
+    const older = await adapter.listThreads(threadId, {
+      limit: 70,
+      cursor: newest.nextCursor,
+    });
+
+    expect(numbers(newest.threads.map((thread) => thread.rootMessage))).toEqual(
+      range(41, 90).reverse()
+    );
+    expect(numbers(older.threads.map((thread) => thread.rootMessage))).toEqual(
+      range(1, 40).reverse()
+    );
+    expect(older.nextCursor).toBeUndefined();
+  });
+
+  it("keeps reading past short and empty Graph pages", async () => {
+    const { adapter } = fixture(
+      range(1, 10).map((number) => chatMessage(number)),
+      { pageSizes: [2, 0, 1] }
+    );
+
+    const result = await adapter.fetchMessages(threadId, { limit: 5 });
+
+    expect(numbers(result.messages)).toEqual([6, 7, 8, 9, 10]);
+    expect(result.nextCursor).toBe(chatMessage(6).createdDateTime);
+  });
+
+  it("sends one request for a bounded read and leaves a cursor for the rest", async () => {
+    const { adapter, get } = fixture(
+      range(1, 120).map((number) => chatMessage(number))
+    );
+
+    const result = await adapter.fetchMessages(threadId, {
+      limit: 100,
+      singleNativePage: true,
+    });
+
+    expect(numbers(result.messages)).toEqual(range(71, 120));
+    expect(result.nextCursor).toBe(chatMessage(71).createdDateTime);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts forward history at the root of a group chat thread", async () => {
+    const { adapter } = fixture(
+      range(1, 120).map((number) => chatMessage(number))
+    );
+
+    const result = await adapter.fetchMessages(
+      encodeThreadId({
+        ...decodeThreadId(threadId),
+        conversationId: `${chatId};messageid=${chatMessage(40).id}`,
+      }),
+      { direction: "forward", limit: 3 }
+    );
+
+    expect(numbers(result.messages)).toEqual([40, 41, 42]);
+  });
+
+  it("reports missing permissions on forward reads", async () => {
+    const { adapter, get } = fixture([]);
+    get.mockRejectedValue(new Error("Request failed with status code 403"));
+
+    await expect(
+      adapter.fetchMessages(threadId, { direction: "forward" })
+    ).rejects.toThrow(NotImplementedError);
+  });
+});
+
 describe("channel reply pagination", () => {
   const context = {
     type: "channel" as const,
@@ -810,21 +1276,79 @@ describe("channel reply pagination", () => {
         })),
       },
     };
-    return new TeamsGraphReader({
+    const reader = new TeamsGraphReader({
       attachmentFetchers: createAttachmentFetchers(),
-      botId: "test-app",
+      botId: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
       graph: graph as unknown as GraphClient,
       formatConverter: new TeamsFormatConverter(),
       getGraphContext: async () => context,
       logger: new ConsoleLogger("error"),
     });
+    return { graph, reader };
   }
+
+  it("omits a truncated reply page and its parent on bounded backward reads", async () => {
+    const { graph, reader } = fixture();
+    const result = await reader.fetchMessages(threadId, {
+      limit: 8,
+      singleNativePage: true,
+    });
+    expect(result.messages).toEqual([]);
+    expect(result.nextCursor).toBeUndefined();
+    expect(graph.call).toHaveBeenCalledTimes(2);
+    expect(graph.http.get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { direction: "backward", singleNativePage: false },
+    { direction: "forward", singleNativePage: true },
+  ] as const)("follows reply pages for $direction with singleNativePage=$singleNativePage", async (options) => {
+    const { graph, reader } = fixture();
+    const result = await reader.fetchMessages(threadId, options);
+    expect(result.messages.map((message) => message.id)).toEqual(
+      messages.map((message) => message.id)
+    );
+    expect(graph.http.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("recognizes the bot on a directly fetched channel parent", async () => {
+    const { graph, reader } = fixture();
+    const parent = {
+      ...messages[0],
+      from: { application: { id: "28:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" } },
+    };
+    graph.call.mockImplementation(async (_endpoint, params) =>
+      params.$top ? { value: [] } : parent
+    );
+    const result = await reader.fetchMessages(threadId);
+    expect(result.messages[0].author).toMatchObject({
+      isBot: true,
+      isMe: true,
+    });
+  });
+
+  it("uses Graph mention IDs, not display names, on a complete reply page", async () => {
+    const { graph, reader } = fixture();
+    graph.call.mockImplementation(async (_endpoint, params) =>
+      params.$top ? graphReplyMentions : messages[0]
+    );
+    const result = await reader.fetchMessages(threadId, {
+      direction: "backward",
+      singleNativePage: true,
+    });
+    expect(result.messages.map((message) => message.isMention)).toEqual([
+      undefined,
+      true,
+      false,
+      false,
+    ]);
+  });
 
   it.each([
     "forward",
     "backward",
   ] as const)("does not skip equal-timestamp replies when paging %s", async (direction) => {
-    const reader = fixture();
+    const { reader } = fixture();
     const actual: string[] = [];
     let cursor: string | undefined;
     do {
@@ -848,7 +1372,8 @@ describe("channel reply pagination", () => {
     "2026-10-01T00:00:00Z",
     "2026-09-30T00:00:00Z",
   ])("exhausts backward history at or before the parent boundary %s", async (cursor) => {
-    const result = await fixture().fetchMessages(threadId, {
+    const { reader } = fixture();
+    const result = await reader.fetchMessages(threadId, {
       direction: "backward",
       limit: 2,
       cursor,
@@ -972,6 +1497,7 @@ describe("pasted images", () => {
     const secondImage = `${channelPath}/1/hostedContents/b/$value`;
     const thirdImage = `${channelPath}/1/hostedContents/c/$value`;
     const content = [
+      "<p>screenshots</p>",
       `<img alt="2 > 1" src="${rootImage}">`,
       `<img alt='Example src=file.png' src="${secondImage}">`,
       `<img alt="See src='${secondImage}'" src='${thirdImage}'>`,
@@ -982,11 +1508,59 @@ describe("pasted images", () => {
 
     const { messages } = await reader.fetchChannelMessages(channelId);
 
+    expect(messages[0]?.text).toBe("screenshots");
     expect(messages[0]?.attachments.map((a) => a.url)).toEqual([
       rootImage,
       secondImage,
       thirdImage,
     ]);
+  });
+
+  it("ignores image tags inside other attributes and comments", async () => {
+    const content = `<span title='<img src="${rootImage}">'>caption</span><!-- <img src="${rootImage}"> -->`;
+    const reader = createReader(async () => ({
+      value: [{ ...parent, body: { ...parent.body, content } }],
+    }));
+
+    const { messages } = await reader.fetchChannelMessages(channelId);
+
+    expect(messages[0]?.attachments).toEqual([]);
+    expect(messages[0]?.text).toBe("caption");
+  });
+
+  it.each([
+    `<img src="${rootImage}`,
+    `<img alt='2 > 1 src="${rootImage}">`,
+    "<img src= >",
+  ])("keeps incomplete image attributes out of captions: %s", async (tag) => {
+    const content = `<p>caption</p>${tag}`;
+    const reader = createReader(async () => ({
+      value: [{ ...parent, body: { ...parent.body, content } }],
+    }));
+
+    const { messages } = await reader.fetchChannelMessages(channelId);
+
+    expect(messages[0]?.text).toBe("caption");
+    expect(messages[0]?.attachments).toEqual([]);
+  });
+
+  it.each([
+    `<img alt=a"b src="${rootImage}">`,
+    `<img alt=a'b title="2 > 1" src="${rootImage}">`,
+    `<img src="${rootImage}" =broken>`,
+  ])("skips malformed tags without losing the next caption: %s", async (tag) => {
+    const content = `<p>caption</p>${tag} after<img src="${rootImage}">`;
+    const reader = createReader(async () => ({
+      value: [{ ...parent, body: { ...parent.body, content } }],
+    }));
+
+    const { messages } = await reader.fetchChannelMessages(channelId);
+
+    expect(messages[0]?.text).toBe("caption after");
+    expect(messages[0]?.formatted.children).toMatchObject([
+      { children: [{ type: "text", value: "caption after" }] },
+    ]);
+    expect(messages[0]?.attachments.map((a) => a.url)).toEqual([rootImage]);
   });
 
   it("scans img tags in linear time", async () => {

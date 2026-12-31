@@ -1,5 +1,20 @@
 # @chat-adapter/state-memory
 
+## 4.49.0
+
+### Minor Changes
+
+- ee67682: Adapters can register a running turn with `addCancellationScope` and stop related turns across conversations with `abortScope`. Handlers keep using `thread.signal`. A delayed stop leaves turns that started after the event running. State adapters gain an optional atomic `setMax` method for monotonic numeric updates.
+
+### Patch Changes
+
+- Updated dependencies [51f0cda]
+- Updated dependencies [8f6eb23]
+- Updated dependencies [ee67682]
+- Updated dependencies [36541bc]
+- Updated dependencies [852986d]
+  - chat@4.49.0
+
 ## 4.48.0
 
 ### Patch Changes

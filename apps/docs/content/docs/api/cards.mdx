@@ -10,7 +10,7 @@ related:
 Each adapter renders card components in its platform's native format: Block Kit on Slack, Adaptive Cards on Teams, embeds or Components on Discord, and Cards on Google Chat.
 
 ```typescript
-import { Card, Text, CardLink, Button, Actions, Section, Fields, Field, Divider, Image, LinkButton, Table, Chart } from "chat";
+import { Card, CardText, CardLink, Button, Actions, Section, Fields, Field, Divider, Image, LinkButton, Table, Chart } from "chat";
 ```
 
 All components support both function-call and JSX syntax. Function-call syntax is recommended for better type inference.
@@ -23,7 +23,7 @@ Top-level container for a rich message.
 Card({
   title: "Order #1234",
   subtitle: "Pending approval",
-  children: [Text("Total: $50.00")],
+  children: [CardText("Total: $50.00")],
 })
 ```
 
@@ -52,14 +52,15 @@ Card({
   }}
 />
 
-## Text
+## CardText
 
-Text content element. Use `CardText` instead of `Text` in JSX to avoid conflicts with React's built-in types.
+Text content element. Use `CardText` with both call syntax and JSX: `chat` exports `Text` only as a markdown AST type, and in JSX the name would clash with React's built-in types.
 
 ```typescript
-Text("Hello, world!")
-Text("Important", { style: "bold" })
-Text("Subtle note", { style: "muted" })
+CardText("Hello, world!")
+CardText("Important", { style: "bold" })
+CardText("Subtle note", { style: "muted" })
+CardText("Blocked", { color: "attention" })
 ```
 
 <TypeTable
@@ -71,6 +72,10 @@ Text("Subtle note", { style: "muted" })
     'options.style': {
       description: 'Text style.',
       type: '"plain" | "bold" | "muted"',
+    },
+    'options.color': {
+      description: 'Semantic text color. Rendered by Teams only; other adapters ignore it.',
+      type: '"default" | "accent" | "good" | "warning" | "attention"',
     },
   }}
 />
@@ -193,10 +198,14 @@ Groups related content together.
 
 ```typescript
 Section([
-  Text("Grouped content"),
+  CardText("Grouped content"),
   Image({ url: "https://example.com/photo.png" }),
 ])
 ```
+
+`Section(children, options?)` accepts `options.layout` as `"stack"`, `"columns"`, or `"carousel"`. The JSX equivalent is `<Section layout="columns">`. Each child section is a column or carousel item. `SectionElement.layout`, `SectionOptions`, and `SectionLayout` carry this hint through JSON and JSX/React conversion.
+
+Adapters use native layouts only when the group's content and platform limits permit them. Other groups use the existing vertical section rendering. See [layout hints](/docs/cards#layout-hints) for adapter behavior. Controls retain their existing platform-specific submission behavior and limits.
 
 ## Fields
 
@@ -353,7 +362,7 @@ The `children` array in `Card` and `Section` accepts these element types:
 
 | Type | Created by |
 |------|-----------|
-| `TextElement` | `Text()` |
+| `TextElement` | `CardText()` |
 | `LinkElement` | `CardLink()` |
 | `ImageElement` | `Image()` |
 | `DividerElement` | `Divider()` |

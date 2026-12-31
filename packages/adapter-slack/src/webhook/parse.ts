@@ -22,6 +22,7 @@ import {
   optionalString,
   parseJsonBody,
   recordValue,
+  selectedOptionValues,
   stringValue,
 } from "./utils";
 
@@ -235,7 +236,10 @@ function parseBlockActions(
     : undefined;
   const messagePromptBlock = findPromptBlock(messageBlocks);
 
-  const stateValues = parseViewValues(raw);
+  const stateValues = parseStateValues(
+    recordValue(raw.state)?.values ??
+      recordValue(recordValue(raw.view)?.state)?.values
+  );
 
   return {
     actions: Array.isArray(raw.actions)
@@ -278,6 +282,7 @@ function parseAction(action: unknown, user?: SlackUser): SlackAction {
     raw,
     selectedOptionLabel: optionalString(selectedText?.text),
     selectedOptionValue: optionalString(selectedOption?.value),
+    selectedOptionValues: selectedOptionValues(raw.selected_options),
     type: stringValue(raw.type),
     user,
     value: optionalString(raw.value),
@@ -329,7 +334,7 @@ function parseViewSubmission(
     teamId: optionalString(team?.id),
     user,
     userId: user.id,
-    values: parseViewValues(view),
+    values: parseStateValues(recordValue(view.state)?.values),
     view,
   };
 }
@@ -414,9 +419,8 @@ function readPromptText(block: unknown): string | undefined {
   return optionalString(text?.text);
 }
 
-function parseViewValues(view: Record<string, unknown>): SlackViewStateValue[] {
-  const state = recordValue(view.state);
-  const values = recordValue(state?.values);
+function parseStateValues(input: unknown): SlackViewStateValue[] {
+  const values = recordValue(input);
   if (!values) {
     return [];
   }
@@ -439,6 +443,7 @@ function parseViewValues(view: Record<string, unknown>): SlackViewStateValue[] {
         raw,
         selectedOptionLabel: optionalString(selectedText?.text),
         selectedOptionValue: optionalString(selectedOption?.value),
+        selectedOptionValues: selectedOptionValues(raw.selected_options),
         type: optionalString(raw.type),
         value: optionalString(raw.value),
       });

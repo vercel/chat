@@ -1737,6 +1737,9 @@ export class DiscordAdapter implements Adapter<DiscordThreadId, unknown> {
     const { payload } = this.buildMessagePayload(message, {
       clearContentForCard: true,
     });
+    // Discord keeps omitted fields on PATCH, so clear anything the edit replaces.
+    payload.embeds ??= [];
+    payload.components ??= [];
 
     const response = await this.withMessageChannel(
       threadId,
@@ -2403,34 +2406,23 @@ export class DiscordAdapter implements Adapter<DiscordThreadId, unknown> {
       // Login to Discord
       await client.login(await this.resolveBotToken());
 
-      // Wait for either: duration timeout OR abort signal
-      await new Promise<void>((resolve) => {
-        const timeout = setTimeout(resolve, durationMs);
+      if (abortSignal?.aborted) {
+        return;
+      }
 
-        // Listen for abort signal (e.g., when a new listener starts)
-        if (abortSignal) {
-          if (abortSignal.aborted) {
-            clearTimeout(timeout);
-            resolve();
-            return;
-          }
-          abortSignal.addEventListener(
-            "abort",
-            () => {
-              this.logger.info(
-                "Discord Gateway listener received abort signal (new listener started)"
-              );
-              clearTimeout(timeout);
-              resolve();
-            },
-            { once: true }
-          );
-        }
+      // Overlapping Gateway listeners can share a server shutdown signal.
+      // Each listener must detach its own callback even on normal expiry.
+      await new Promise<void>((resolve) => {
+        const stop = () => {
+          clearTimeout(timeout);
+          abortSignal?.removeEventListener("abort", stop);
+          resolve();
+        };
+        const timeout = setTimeout(stop, durationMs);
+        abortSignal?.addEventListener("abort", stop, { once: true });
       });
 
-      this.logger.info(
-        "Discord Gateway listener duration elapsed, disconnecting"
-      );
+      this.logger.info("Discord Gateway listener disconnecting");
     } catch (error) {
       this.logger.error("Discord Gateway listener error", {
         error: String(error),

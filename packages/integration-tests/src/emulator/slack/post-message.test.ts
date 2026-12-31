@@ -10,6 +10,8 @@
  * server.
  */
 
+import { messageLifecycleContract } from "@chat-adapter/tests";
+import type { Thread } from "chat";
 import {
   afterAll,
   afterEach,
@@ -99,40 +101,32 @@ describe("Slack emulator: chat.postMessage round-trip", () => {
     expect(replyTexts).toEqual(["first reply", "second reply"]);
   });
 
-  it("editMessage updates the stored text via chat.update", async () => {
-    harness.chat.onNewMention(async (thread) => {
-      const msg = await thread.post("draft");
-      await msg.edit("final");
-    });
-
-    const threadTs = "1700000000.000003";
-    await deliverMention(emulator, harness, threadTs);
-
-    const reply = emulator.slackStore.messages
-      .all()
-      .find(
-        (m) =>
-          m.channel_id === emulator.channelId && m.user === EMULATOR_BOT_USER_ID
-      );
-    expect(reply?.text).toBe("final");
-  });
-
-  it("deleteMessage removes the message via chat.delete", async () => {
-    harness.chat.onNewMention(async (thread) => {
-      const msg = await thread.post("transient");
-      await msg.delete();
-    });
-
-    const threadTs = "1700000000.000004";
-    await deliverMention(emulator, harness, threadTs);
-
-    const replies = emulator.slackStore.messages
-      .all()
-      .filter(
-        (m) =>
-          m.channel_id === emulator.channelId && m.user === EMULATOR_BOT_USER_ID
-      );
-    expect(replies).toHaveLength(0);
+  const threadTs = "1700000000.000003";
+  messageLifecycleContract({
+    name: "Slack reply",
+    thread: async () => {
+      const mentions: Thread[] = [];
+      harness.chat.onNewMention(async (thread) => {
+        mentions.push(thread);
+      });
+      await deliverMention(emulator, harness, threadTs);
+      if (mentions.length !== 1) {
+        throw new Error(
+          `Expected one Slack mention, received ${mentions.length}`
+        );
+      }
+      return mentions[0];
+    },
+    read: () =>
+      emulator.slackStore.messages
+        .all()
+        .filter(
+          (m) =>
+            m.channel_id === emulator.channelId &&
+            m.user === EMULATOR_BOT_USER_ID &&
+            m.thread_ts === threadTs
+        )
+        .map((m) => ({ id: m.ts, text: m.text })),
   });
 
   it("sends an ephemeral message via chat.postEphemeral", async () => {

@@ -23,6 +23,7 @@ import {
   createMockChatInstance,
   createMockState,
   createTestMessage,
+  createTestQueueEntry,
   mockLogger,
 } from "@chat-adapter/tests";
 ```
@@ -55,6 +56,10 @@ expect(chat.processMessage).toHaveBeenCalledOnce();
 ### `createTestMessage(id, text, overrides?)`
 
 Builds a `Message` with parsed markdown AST already wired up.
+
+### `createTestQueueEntry(id, threadId)`
+
+Builds a `QueueEntry` with a `Message` for the given thread. The entry expires 90 seconds after creation.
 
 ### `mockLogger` / `createMockLogger()`
 
@@ -111,6 +116,12 @@ await expect(state).toBeSubscribedTo("slack:C1:t1");
 
 Text-pattern matchers (`toHavePosted`, `toHaveEdited`, `toHavePostedToChannel`) extract a comparable string from `AdapterPostableMessage` — handling plain strings, `PostableMarkdown.markdown`, `PostableRaw.raw`, and `PostableCard.fallbackText`. AST-shaped messages (`PostableAst`) and cards without `fallbackText` aren't text-matchable; assert without `textPattern` and inspect `mock.calls` directly for deeper checks.
 
+## Platform adapter contracts
+
+Use `threadIdContract` for thread ID round trips, malformed IDs, channel routing, and DM detection. Use `messageLifecycleContract` to check edits and deletions against an independent message store, or `unsupportedMessageContract` to verify why an operation fails. `messageHistoryContract` checks adapters that cache the latest 100 messages per thread and paginate by message ID.
+
+See [Test thread IDs and message operations](https://chat-sdk.dev/docs/testing#test-thread-ids-and-message-operations) for examples.
+
 ## Markdown and card contracts
 
 Use `markdownCardContract` or `plainTextCardContract` to test a card renderer. Use `markdownConverterContract` to test Markdown input and output, or `markdownParserContract` if you only need to test parsing. The converter contract already includes the parser cases.
@@ -118,6 +129,10 @@ Use `markdownCardContract` or `plainTextCardContract` to test a card renderer. U
 For inbound messages, `inboundMarkdownContract` checks that ordinary Markdown is parsed once and over-limit input stays verbatim. Register the matchers first. You can also use `inboundMarkdownSample` and `markdownFallbackCases` in your own tests.
 
 See the [testing guide](https://chat-sdk.dev/docs/testing#test-markdown-and-card-rendering) for an example.
+
+## State adapter contract
+
+Use [`stateAdapterContract`](https://chat-sdk.dev/docs/testing#test-a-state-adapter) to run the same subscription, lock, cache, list, and queue tests against different backends. Provide a factory that creates an isolated adapter for each test. Set `supportsSetMax: true` to check the optional `setMax` method.
 
 ## Audience
 

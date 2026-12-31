@@ -71,6 +71,45 @@ describe("toTanStackMessages", () => {
     expect(tanstack).toEqual(ai);
   });
 
+  it("can skip image parts, inline files, and unsupported attachment warnings", async () => {
+    const fetchData = vi.fn(async () => Buffer.from("notes"));
+    const onUnsupportedAttachment = vi.fn();
+    const messages = [
+      createTestMessage("1", "", {
+        attachments: [{ type: "image", fetchData }],
+      }),
+      createTestMessage("2", "Read", {
+        attachments: [
+          {
+            type: "file",
+            mimeType: "text/plain",
+            name: "notes.txt",
+            fetchData,
+          },
+          { type: "audio" },
+        ],
+      }),
+    ];
+    const textOnly = await toTanStackMessages(messages, {
+      includeAttachments: false,
+      onUnsupportedAttachment,
+    });
+    expect(textOnly).toEqual([{ role: "user", content: "Read" }]);
+    expect(fetchData).not.toHaveBeenCalled();
+    expect(onUnsupportedAttachment).not.toHaveBeenCalled();
+
+    const included = await toTanStackMessages(messages, {
+      includeAttachments: true,
+      onUnsupportedAttachment,
+    });
+    expect(included[1]).toEqual({
+      role: "user",
+      content: "Read\n\n[File: notes.txt (text/plain)]\nnotes",
+    });
+    expect(fetchData).toHaveBeenCalledTimes(2);
+    expect(onUnsupportedAttachment).toHaveBeenCalledOnce();
+  });
+
   it("prefixes user messages with username when includeNames is true", async () => {
     const messages = [
       createTestMessage("1", "Hello", { author: ALICE }),

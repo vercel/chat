@@ -1,0 +1,72 @@
+{
+  "listViews": {
+    "ok": true,
+    "views": [
+      {
+        "view_id": "Ct0123456789",
+        "view_key": "reports/coverage.html",
+        "file_id": "F0123456789",
+        "label": "Coverage",
+        "content_version": 3,
+        "date_added": 1794500000
+      }
+    ],
+    "session_views": [
+      {
+        "view_id": "Ct0123456789",
+        "type": "html",
+        "view_key": "reports/coverage.html",
+        "name": "Coverage",
+        "file_id": "F0123456789",
+        "owner_bot_user_id": "U0123456789",
+        "content_version": 3,
+        "date_added": 1794500000
+      },
+      {
+        "view_id": "code",
+        "type": "diff",
+        "file_id": "F0123456790",
+        "content_version": 2,
+        "date_added": 1794500100
+      },
+      {
+        "view_id": "Ct0123456791",
+        "type": "diff",
+        "view_key": "diffs/retry-fix",
+        "name": "Retry fix",
+        "file_id": "F0123456791",
+        "owner_bot_user_id": "U0123456789",
+        "content_version": 1,
+        "date_added": 1794500150
+      },
+      {
+        "view_id": "Ct0123456792",
+        "type": "list",
+        "name": "Launch checklist",
+        "file_id": "F0123456792",
+        "owner_bot_user_id": "U0123456789",
+        "content_version": 1,
+        "date_added": 1794500180
+      },
+      {
+        "view_id": "Ct0123456790",
+        "type": "pull_request",
+        "view_key": "borant/billing#42",
+        "name": "Migrate billing cron",
+        "pr_url": "https://github.com/borant/billing/pull/42",
+        "owner_bot_user_id": "U0123456789",
+        "content_version": 1,
+        "date_added": 1794500200
+      }
+    ]
+  },
+  "setViewPullRequest": {
+    "ok": true,
+    "channel_id": "C9876543210",
+    "view_id": "Ct0123456789",
+    "file_id": "",
+    "content_version": 1,
+    "type": "pull_request",
+    "pr_url": "https://github.com/borant/billing/pull/42"
+  }
+}

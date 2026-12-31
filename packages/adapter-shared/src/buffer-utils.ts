@@ -52,8 +52,16 @@ export interface ToBufferOptions {
  * if (!buffer) continue; // Skip unsupported files
  * ```
  */
+export function toBuffer(
+  data: unknown,
+  options: ToBufferOptions & { throwOnUnsupported?: true }
+): Promise<Buffer>;
+export function toBuffer(
+  data: unknown,
+  options: ToBufferOptions
+): Promise<Buffer | null>;
 export async function toBuffer(
-  data: FileDataInput | unknown,
+  data: unknown,
   options: ToBufferOptions
 ): Promise<Buffer | null> {
   const { platform, throwOnUnsupported = true } = options;

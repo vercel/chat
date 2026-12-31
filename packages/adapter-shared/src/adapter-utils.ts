@@ -10,6 +10,7 @@ import type {
   Attachment,
   CardElement,
   FileUpload,
+  StreamChunk,
 } from "chat";
 import { isCardElement } from "chat";
 
@@ -91,4 +92,19 @@ export function extractPostableAttachments(
     return (message as { attachments?: Attachment[] }).attachments ?? [];
   }
   return [];
+}
+
+/** Collect visible text for adapters that post once after the stream ends. */
+export async function collectStreamText(
+  chunks: AsyncIterable<string | StreamChunk>
+): Promise<string> {
+  let text = "";
+  for await (const chunk of chunks) {
+    if (typeof chunk === "string") {
+      text += chunk;
+    } else if (chunk.type === "markdown_text") {
+      text += chunk.text;
+    }
+  }
+  return text;
 }

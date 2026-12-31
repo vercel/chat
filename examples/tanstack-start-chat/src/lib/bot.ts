@@ -36,40 +36,42 @@ export const bot = new Chat({
   logger: "info",
 });
 
-async function respond(thread: Thread): Promise<void> {
-  // thread.messages is newest first and falls back to Chat SDK's history
-  // cache for adapters without a history API, such as the web adapter.
-  const history: Message[] = [];
-  for await (const message of thread.messages) {
-    history.unshift(message);
-    if (history.length === 20) {
-      break;
+async function respond(thread: Thread, message: Message): Promise<void> {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const history = await toTanStackMessages(
+    messages.length ? messages : [message],
+    {
+      includeNames: true,
     }
+  );
+  const { signal } = thread;
+  if (signal.aborted) {
+    return;
   }
 
-  const stream = chat({
-    adapter: vercelGatewayText("anthropic/claude-sonnet-5"),
-    systemPrompts: [
-      "You are a friendly assistant built with Chat SDK and TanStack AI. Keep replies short.",
-    ],
-    messages: await toTanStackMessages(history, {
-      includeNames: true,
-    }),
-    tools: [getCurrentTime],
-  });
-
-  await thread.post(stream);
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(signal.reason);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      abortController,
+      adapter: vercelGatewayText("anthropic/claude-sonnet-5"),
+      systemPrompts: [
+        "You are a friendly assistant built with Chat SDK and TanStack AI. Keep replies short.",
+      ],
+      messages: history,
+      tools: [getCurrentTime],
+    });
+    await thread.post(stream);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
 }
 
-bot.onNewMention(async (thread) => {
+bot.onNewMention(async (thread, message) => {
   await thread.subscribe();
-  await respond(thread);
+  await respond(thread, message);
 });
 
-bot.onSubscribedMessage(async (thread) => {
-  await respond(thread);
-});
-
-bot.onDirectMessage(async (thread) => {
-  await respond(thread);
-});
+bot.onSubscribedMessage(respond);
+bot.onDirectMessage(respond);

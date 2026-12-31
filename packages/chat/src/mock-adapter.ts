@@ -165,6 +165,16 @@ export function createMockState(): MockStateAdapter {
         cache.set(key, value);
         return true;
       }),
+    setMax: vi.fn().mockImplementation(async (key: string, value: number) => {
+      if (!Number.isFinite(value)) {
+        throw new Error("setMax requires a finite number");
+      }
+      const existing = cache.get(key);
+      if (typeof existing === "number" && existing >= value) {
+        return;
+      }
+      cache.set(key, value);
+    }),
     delete: vi.fn().mockImplementation(async (key: string) => {
       cache.delete(key);
     }),

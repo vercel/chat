@@ -48,12 +48,14 @@ describe("Gmail authenticated delivery through Chat", () => {
         "From: sender@example.com\r\nReply-To: replies@example.com\r\nTo: agent@example.com, visible@example.com\r\nCc: colleague@example.com\r\nBcc: hidden@example.com\r\nSubject: review\r\nMessage-ID: <original@example.com>\r\n\r\nplease review"
       ).toString("base64url"),
     };
+    const historyStarts: (string | null)[] = [];
     const send = vi.fn();
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockImplementation((input, options) => {
         const url = new URL(String(input));
         if (url.pathname.endsWith("/history")) {
+          historyStarts.push(url.searchParams.get("startHistoryId"));
           return Promise.resolve(
             Response.json({
               historyId: "200",
@@ -112,7 +114,7 @@ describe("Gmail authenticated delivery through Chat", () => {
           message: {
             messageId: "notification",
             data: Buffer.from(
-              JSON.stringify({ emailAddress: account, historyId: "200" })
+              JSON.stringify({ emailAddress: account, historyId: "175" })
             ).toString("base64"),
           },
         }),
@@ -128,6 +130,7 @@ describe("Gmail authenticated delivery through Chat", () => {
       expect(fetch).not.toHaveBeenCalled();
       expect((await bot.webhooks.gmail(request())).status).toBe(204);
       expect((await bot.webhooks.gmail(request())).status).toBe(204);
+      expect(historyStarts).toEqual(["100", "200"]);
       expect(handler).toHaveBeenCalledOnce();
       expect(send).toHaveBeenCalledTimes(2);
       const body = JSON.parse(String(send.mock.calls[0][0])) as {

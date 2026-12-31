@@ -25,8 +25,10 @@ import {
   toModalElement,
 } from "./jsx-runtime";
 import {
+  Checkboxes,
   ExternalSelect,
   Modal,
+  MultiSelect,
   RadioSelect,
   Select,
   SelectOption,
@@ -668,6 +670,8 @@ describe("toModalElement", () => {
   describe.each([
     Select,
     RadioSelect,
+    Checkboxes,
+    MultiSelect,
   ])("%s modal action dispatch", (component) => {
     it.each([
       true,
@@ -790,6 +794,68 @@ describe("toModalElement", () => {
     expect(() => toModalElement(modal)).toThrow(
       "RadioSelect requires at least one option"
     );
+  });
+
+  it("converts multi-value inputs and their SelectOption children", () => {
+    const options = [
+      { label: "Red", value: "red", description: "Warm" },
+      { label: "Blue", value: "blue" },
+    ];
+    const children = options.map((option) => jsx(SelectOption, option));
+    const checks = {
+      id: "colors",
+      label: "Colors",
+      initialOptions: ["red", "blue"],
+      optional: true,
+    };
+    const select = {
+      id: "favorites",
+      label: "Favorites",
+      initialOptions: ["blue"],
+      maxSelectedItems: 1,
+      placeholder: "Pick a color",
+    };
+    const modal = jsxs(Modal, {
+      callbackId: "colors",
+      title: "Colors",
+      children: [
+        jsxs(Checkboxes, { ...checks, children }),
+        jsxs(MultiSelect, { ...select, children }),
+      ],
+    });
+    expect(toModalElement(modal)?.children).toEqual([
+      Checkboxes({ ...checks, options }),
+      MultiSelect({ ...select, options }),
+    ]);
+  });
+
+  it.each([
+    Checkboxes,
+    MultiSelect,
+  ])("%s requires SelectOption children", (component) => {
+    const modal = jsx(Modal, {
+      callbackId: "test",
+      title: "Test",
+      children: jsx(component, {
+        id: "empty",
+        label: "Empty",
+        children: jsx(Text, { children: "Not an option" }),
+      }),
+    });
+    expect(() => toModalElement(modal)).toThrow("requires at least one option");
+  });
+
+  it.each([
+    Checkboxes,
+    MultiSelect,
+  ])("rejects %s in card actions", (component) => {
+    const input = jsx(component, {
+      id: "colors",
+      label: "Colors",
+      children: jsx(SelectOption, { label: "Red", value: "red" }),
+    });
+    const card = jsx(Card, { children: jsx(Actions, { children: input }) });
+    expect(() => toCardElement(card)).toThrow("must be children of Modal");
   });
 
   it("converts ExternalSelect in a modal", () => {

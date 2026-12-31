@@ -12,19 +12,13 @@ npm run start    # Start production server
 
 ## Project structure
 
-```
-src/
-  lib/bot.ts                            # Bot config — adapters, state, handlers
-  app/api/webhooks/[platform]/route.ts  # Webhook route (all platforms)
-.env.example                            # Required environment variables
-next.config.ts                          # Next.js config (serverExternalPackages if needed)
-```
+See `README.md` for this project's bot, webhook, and optional route paths. Keep bot code and credentials on the server.
 
 ## How it works
 
 1. Each chat platform sends webhooks to `/api/webhooks/{platform}` (e.g. `/api/webhooks/slack`).
-2. The route handler in `route.ts` delegates to the bot's webhook handler for that platform.
-3. The bot is configured in `src/lib/bot.ts` with platform adapters, a state adapter, and message handlers.
+2. The route handler delegates to the bot's webhook handler for that platform.
+3. The bot is configured with platform adapters, a state adapter, and message handlers.
 
 ## Key concepts
 

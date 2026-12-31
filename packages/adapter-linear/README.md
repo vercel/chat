@@ -237,6 +237,7 @@ Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter tre
 - `onNewMention` fires from the session-created event
 - `thread.startTyping()` sends an ephemeral Linear `thought`
 - `thread.post(stream)` uses agent activities and session plan updates
+- For both text and streamed replies, `sent.id` is the source comment ID if Linear links the response to a comment. Otherwise, it's the response activity ID
 - Session threads are append-only, so `sent.edit()` / `sent.delete()` are not supported there
 
 See the [Linear Agents docs](https://linear.app/developers/agents) for full details.
@@ -284,7 +285,11 @@ Linear has four thread variants:
 | Agent session on issue | App-actor session attached to an issue | `linear:{issueId}:s:{agentSessionId}` |
 | Agent session on comment thread | App-actor session attached to a comment thread | `linear:{issueId}:c:{commentId}:s:{agentSessionId}` |
 
-When a user writes a comment, the bot replies within the same comment thread.
+A reply keeps its own `message.id` and shares the root comment's `message.threadId`.
+
+## Streaming comments
+
+When you stream a comment, Chat SDK posts `"..."` and edits that comment as text arrives. Set `fallbackStreamingPlaceholderText` on `Chat` to customize the placeholder. Set it to `null` to wait for text before posting. If the stream ends without text and the placeholder is disabled, the adapter throws a `ValidationError` without posting a comment.
 
 ## Reactions
 
@@ -369,18 +374,30 @@ LINEAR_API_URL=...
 | DMs | No |
 | Ephemeral messages | No |
 
+### Comment edits and deletions
+
+In `comments` mode, `onMessageUpdated` fires when Linear sends the previous comment body in `updatedFrom.body` and the text changed. The handler receives both versions. Changes to reactions or resolution alone don't trigger it.
+
+`onMessageDeleted` receives the deleted comment's ID and its thread ID, even when Linear omits the comment body. For replies, the thread ID refers to the root comment. Neither event triggers a new message handler.
+
 ### Message history
+
+Use `adapter.fetchMessage(threadId, messageId)` to read one issue comment. It returns `null` if the comment doesn't exist, falls outside the requested issue or comment thread, or the thread is an agent session. Use `fetchMessages()` for session history.
+
+`thread.channel.fetchMetadata()` returns the issue identifier and title as the channel name, such as `ENG-123: Fix export`. The metadata includes `issueId`, `identifier`, `title`, and `url`.
+
+`fetchMessages()` returns the most recent messages by default. Set `direction: "forward"` to start with the oldest messages. Pass `nextCursor` as `cursor` on the next call and keep the same direction. Each page lists messages from oldest to newest. In a comment thread, the root counts toward `limit` and appears only once.
 
 For agent-session threads, `fetchMessages()` throws a `ValidationError` if the session has no associated issue or its issue ID does not match the issue ID in the thread ID. The adapter checks this before fetching session comments or activities.
 
 | Feature | Supported |
 |---------|-----------|
 | Fetch messages | Yes |
-| Fetch single message | No |
+| Fetch single message | Issue comments |
 | Fetch thread info | Yes |
 | Fetch channel messages | No |
 | List threads | No |
-| Fetch channel info | No |
+| Fetch channel info | Yes |
 | Post channel message | No |
 
 ## Limitations

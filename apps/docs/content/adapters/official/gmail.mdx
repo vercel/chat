@@ -250,7 +250,7 @@ Set `replyAll: true` to include the original To and Cc recipients, excluding the
 Outside an active message handler, reply context comes from the latest incoming email. To return to a group conversation after a private exchange, use `thread.reply(originalMessageId, message)` with the original group message. Replies do not automatically quote earlier bodies or copy attachments.
 
 <Callout type="warn">
-Thread history can contain both private and group messages. Do not copy private history into a group response or shared model context. A sender's address and a private conversation are not proof that the recipient is authorized to receive secrets.
+Thread history can contain both private and group messages. Do not copy private history into a group response or shared model context. [Decision filters](/docs/ai/decision-filters#choose-which-messages-to-include) use only the current email unless you supply your own history. A sender's address and a private conversation are not proof that the recipient is authorized to receive secrets.
 </Callout>
 
 For a new direct email, call `gmail.openDM(address)` and post to the returned route. Each post to that recipient route starts a new email with subject `Private message`; use the returned native thread ID for follow-ups. Calling `openDM()` alone sends nothing.

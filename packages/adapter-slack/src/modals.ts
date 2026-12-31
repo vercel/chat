@@ -3,18 +3,22 @@
  * Converts ModalElement to Slack Block Kit view format.
  */
 
+import { ValidationError } from "@chat-adapter/shared";
 import type {
+  CheckboxesElement,
   DateInputElement,
   ExternalSelectElement,
   ModalChild,
   ModalElement,
+  MultiSelectElement,
   NumberInputElement,
   RadioSelectElement,
   SelectElement,
   SelectOptionElement,
   TextInputElement,
 } from "chat";
-import { convertFieldsToBlock, convertTextToBlock } from "./cards";
+import { modalLabel, staticSelectOptions } from "./blocks/controls";
+import { convertFieldsToBlocks, convertTextToBlock } from "./cards";
 import type { SlackBlock } from "./event";
 
 export interface SlackView {
@@ -97,20 +101,22 @@ export function modalToSlackView(
   return {
     type: "modal",
     callback_id: modal.callbackId,
-    title: { type: "plain_text", text: modal.title.slice(0, 24) },
-    submit: modal.submitLabel
-      ? { type: "plain_text", text: modal.submitLabel }
-      : { type: "plain_text", text: "Submit" },
-    close: modal.closeLabel
-      ? { type: "plain_text", text: modal.closeLabel }
-      : { type: "plain_text", text: "Cancel" },
+    title: { type: "plain_text", text: modalLabel(modal.title) },
+    submit: {
+      type: "plain_text",
+      text: modalLabel(modal.submitLabel || "Submit"),
+    },
+    close: {
+      type: "plain_text",
+      text: modalLabel(modal.closeLabel || "Cancel"),
+    },
     notify_on_close: modal.notifyOnClose,
     private_metadata: contextId,
-    blocks: modal.children.map(modalChildToBlock),
+    blocks: modal.children.flatMap(modalChildToBlock),
   };
 }
 
-function modalChildToBlock(child: ModalChild): SlackBlock {
+function modalChildToBlock(child: ModalChild): SlackBlock | SlackBlock[] {
   switch (child.type) {
     case "text_input":
       return textInputToBlock(child);
@@ -120,6 +126,9 @@ function modalChildToBlock(child: ModalChild): SlackBlock {
       return numberInputToBlock(child);
     case "select":
       return selectToBlock(child);
+    case "checkboxes":
+    case "multi_select":
+      return multiChoiceToBlock(child);
     case "external_select":
       return externalSelectToBlock(child);
     case "radio_select":
@@ -127,7 +136,7 @@ function modalChildToBlock(child: ModalChild): SlackBlock {
     case "text":
       return convertTextToBlock(child);
     case "fields":
-      return convertFieldsToBlock(child);
+      return convertFieldsToBlocks(child);
     default:
       throw new Error(
         `Unknown modal child type: ${(child as { type: string }).type}`
@@ -135,16 +144,23 @@ function modalChildToBlock(child: ModalChild): SlackBlock {
   }
 }
 
+function formatOption<T extends "plain_text" | "mrkdwn">(
+  option: SelectOptionElement,
+  type: T
+) {
+  return {
+    text: { type, text: option.label },
+    value: option.value,
+    ...(option.description
+      ? { description: { type, text: option.description } }
+      : {}),
+  };
+}
+
 export function selectOptionToSlackOption(
   option: SelectOptionElement
 ): SlackOptionObject {
-  return {
-    text: { type: "plain_text", text: option.label },
-    value: option.value,
-    ...(option.description
-      ? { description: { type: "plain_text", text: option.description } }
-      : {}),
-  };
+  return formatOption(option, "plain_text");
 }
 
 function textInputToBlock(input: TextInputElement): SlackBlock {
@@ -263,7 +279,7 @@ function selectToBlock(select: SelectElement): SlackBlock {
   const element: Record<string, unknown> = {
     type: "static_select",
     action_id: select.id,
-    options,
+    ...staticSelectOptions(options),
   };
 
   if (select.placeholder) {
@@ -287,6 +303,55 @@ function selectToBlock(select: SelectElement): SlackBlock {
     }),
     optional: select.optional ?? false,
     label: { type: "plain_text", text: select.label },
+    element,
+  };
+}
+
+function multiChoiceToBlock(
+  input: CheckboxesElement | MultiSelectElement
+): SlackBlock {
+  const isCheckboxes = input.type === "checkboxes";
+  const limit = isCheckboxes ? 10 : 100;
+  if (input.options.length > limit) {
+    throw new ValidationError(
+      "slack",
+      `Slack supports at most ${limit} options in ${input.type} "${input.id}" (got ${input.options.length})`
+    );
+  }
+
+  const options = input.options.map((option) =>
+    formatOption(option, isCheckboxes ? "mrkdwn" : "plain_text")
+  );
+  const element: Record<string, unknown> = {
+    type: isCheckboxes ? "checkboxes" : "multi_static_select",
+    action_id: input.id,
+    options,
+  };
+
+  if (input.initialOptions?.length) {
+    const values = new Set(input.initialOptions);
+    const initialOptions = options.filter((option) => values.has(option.value));
+    if (initialOptions.length) {
+      element.initial_options = initialOptions;
+    }
+  }
+  if (input.type === "multi_select") {
+    if (input.placeholder) {
+      element.placeholder = { type: "plain_text", text: input.placeholder };
+    }
+    if (input.maxSelectedItems !== undefined) {
+      element.max_selected_items = input.maxSelectedItems;
+    }
+  }
+
+  return {
+    type: "input",
+    block_id: input.id,
+    ...(input.dispatchAction !== undefined && {
+      dispatch_action: input.dispatchAction,
+    }),
+    optional: input.optional ?? false,
+    label: { type: "plain_text", text: input.label },
     element,
   };
 }
@@ -319,17 +384,9 @@ function externalSelectToBlock(select: ExternalSelectElement): SlackBlock {
 }
 
 function radioSelectToBlock(radioSelect: RadioSelectElement): SlackBlock {
-  const limitedOptions = radioSelect.options.slice(0, 10);
-  const options = limitedOptions.map((opt) => {
-    const option: Record<string, unknown> = {
-      text: { type: "mrkdwn" as const, text: opt.label },
-      value: opt.value,
-    };
-    if (opt.description) {
-      option.description = { type: "mrkdwn", text: opt.description };
-    }
-    return option;
-  });
+  const options = radioSelect.options
+    .slice(0, 10)
+    .map((option) => formatOption(option, "mrkdwn"));
 
   const element: Record<string, unknown> = {
     type: "radio_buttons",
@@ -338,7 +395,7 @@ function radioSelectToBlock(radioSelect: RadioSelectElement): SlackBlock {
   };
   if (radioSelect.initialOption) {
     const initialOpt = options.find(
-      (o) => (o as { value: string }).value === radioSelect.initialOption
+      (option) => option.value === radioSelect.initialOption
     );
     if (initialOpt) {
       element.initial_option = initialOpt;

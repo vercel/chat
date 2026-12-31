@@ -6,7 +6,6 @@ import {
   type ChatToolName,
   type ChatToolSpecFactories,
   type ChatToolsBaseOptions,
-  createToolSpecFactories,
   selectToolSpecs,
 } from "./toolset";
 
@@ -58,7 +57,7 @@ type ChatToolMap = {
  *
  * Write operations and arbitrary user profile lookups require approval by
  * default. Control this globally or per-tool via `requireApproval`. Use
- * `preset` to scope the toolset.
+ * `preset` to select a group, then `include` or `exclude` to filter by name.
  *
  * Using TanStack AI instead? Import `createTanStackTools` from
  * `chat/ai/tanstack`; it exposes the same tools, options, and presets.
@@ -92,14 +91,9 @@ type ChatToolMap = {
  * })
  * ```
  */
-export function createChatTools({
-  overrides,
-  preset,
-  ...base
-}: ChatToolsOptions) {
-  const factories = createToolSpecFactories(base, "createChatTools");
-
-  const entries = selectToolSpecs(factories, preset).map(
+export function createChatTools(options: ChatToolsOptions) {
+  const { overrides } = options;
+  const entries = selectToolSpecs(options, "createChatTools").map(
     ([name, spec]) =>
       [
         name,
@@ -117,6 +111,7 @@ export function createChatTools({
 /** The shape of the object returned by {@link createChatTools}. */
 export type ChatTools = ReturnType<typeof createChatTools>;
 
+export { type DecideOptions, type DecisionFilter, decide } from "./decide";
 export {
   type AiAssistantMessage,
   type AiFilePart,
@@ -139,6 +134,7 @@ export {
   getChannelInfo,
   getThreadParticipants,
   getUser,
+  isThreadSubscribed,
   listThreads,
   postChannelMessage,
   postMessage,
@@ -149,11 +145,14 @@ export {
   type ToolOverrides,
   unsubscribeThread,
 } from "./tools/ai-sdk";
-export type {
-  ApprovalConfig,
-  ChatApprovalToolName,
-  ChatToolName,
-  ChatToolPreset,
-  ChatWriteToolName,
+export {
+  type ApprovalConfig,
+  type ChatApprovalToolName,
+  type ChatToolInfo,
+  type ChatToolName,
+  type ChatToolPreset,
+  type ChatWriteToolName,
+  type ListChatToolsOptions,
+  listChatTools,
 } from "./toolset";
 export type { ChatBinding, ToolOptions, ToolScopeOptions } from "./types";

@@ -1,0 +1,55 @@
+{
+  "type": "view_submission",
+  "team": {
+    "id": "T00FAKE00BB",
+    "domain": "other-side",
+    "enterprise_id": "E00FAKEORG02",
+    "enterprise_name": "Other Side Org"
+  },
+  "user": {
+    "id": "W00FAKEUSER1",
+    "username": "alice",
+    "name": "alice",
+    "team_id": "T00FAKE00BB"
+  },
+  "api_app_id": "A00FAKEAPP01",
+  "token": "xAbCdEfGhIjKlMnOpQrStUvW",
+  "trigger_id": "111.222.xxx",
+  "view": {
+    "id": "V00FAKEVIEW1",
+    "team_id": "T00FAKE00BB",
+    "type": "modal",
+    "blocks": [
+      {
+        "type": "input",
+        "block_id": "note",
+        "label": { "type": "plain_text", "text": "Label" },
+        "element": {
+          "type": "plain_text_input",
+          "action_id": "note_input"
+        }
+      }
+    ],
+    "private_metadata": "",
+    "callback_id": "connect_form",
+    "state": {
+      "values": {
+        "note": {
+          "note_input": { "type": "plain_text_input", "value": "Hi there!" }
+        }
+      }
+    },
+    "hash": "1664950703.CmTS8F7U",
+    "title": { "type": "plain_text", "text": "My App" },
+    "close": { "type": "plain_text", "text": "Cancel" },
+    "submit": { "type": "plain_text", "text": "Submit" },
+    "root_view_id": "V00FAKEVIEW1",
+    "app_id": "A00FAKEAPP01",
+    "external_id": "",
+    "app_installed_team_id": "T00FAKE00AA",
+    "bot_id": "B00FAKEBOT01"
+  },
+  "response_urls": [],
+  "is_enterprise_install": false,
+  "enterprise": { "id": "E00FAKEORG02", "name": "Other Side Org" }
+}

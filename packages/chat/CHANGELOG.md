@@ -1,5 +1,24 @@
 # chat
 
+## 4.49.0
+
+### Minor Changes
+
+- 51f0cda: feat(cards): add a semantic text color
+  
+  `CardText` takes an optional `color`: `"default"`, `"accent"`, `"good"`, `"warning"`, or `"attention"`. These are Adaptive Cards color names, and all five are also `Table` `gridStyle` values. Teams renders it as the `TextBlock` color, next to the `weight` or `isSubtle` that `style` sets, on cards and in dialogs. The `@chat-adapter/teams/cards` and `@chat-adapter/teams/modals` subpaths emit the same element. Other adapters ignore it: Slack Block Kit has no text color, and the other adapters don't emit one. The option survives `CardText()`, the JSX runtime, and `fromReactElement`. `TextColor` and `TextOptions` are exported next to `TextStyle`, and `TextProps` now extends `TextOptions`. Every field is optional, so no existing call site changes.
+- 8f6eb23: Add opt-in traces and metrics for webhooks, handlers, message processing, and outgoing posts. Install `@opentelemetry/api` and pass `telemetry: new OpenTelemetry()` from `chat/otel` to use your app's tracer and meter providers. Counters and histograms, including queue depth, work independently of trace sampling. You can also implement `ChatTelemetry` to use a different provider.
+- ee67682: Adapters can register a running turn with `addCancellationScope` and stop related turns across conversations with `abortScope`. Handlers keep using `thread.signal`. A delayed stop leaves turns that started after the event running. State adapters gain an optional atomic `setMax` method for monotonic numeric updates.
+- 36541bc: Enable `code: true` on the Slack adapter to create a dedicated code channel from a message or continue a session started in Slack. Use `slack.code.create()` and `slack.code.from()` in message handlers, or `slack.code.openFromAction()` in a button handler. Follow-ups share thread state and subscriptions, and the channel's Stop button cancels the active work through `thread.signal`.
+  
+  Adapters can use `runMessageTurn` to bind session context and cancellation scopes to the turn that runs a message handler, including queued turns. `createTurnThread` builds a thread for a session the turn continues in, and `thread.signal.reason` records whether `abortTurn` or `abortScope` stopped the turn.
+- 852986d: Add `MultiSelect` and `Checkboxes` to Slack modals. Read selected option values as arrays in `event.multiValues` on submission or when `dispatchAction` is enabled. Single-value fields keep using `event.values`.
+
+### Patch Changes
+
+- Updated dependencies [dcc6517]
+  - @chat-adapter/catalog@4.49.0
+
 ## 4.48.0
 
 ### Minor Changes

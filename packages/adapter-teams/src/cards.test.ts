@@ -4,6 +4,7 @@ import {
   Actions,
   Button,
   Card,
+  type CardElement,
   CardLink,
   CardText,
   Divider,
@@ -20,6 +21,7 @@ import {
   type TableOptions,
   TextInput,
   type TextInputOptions,
+  type TextOptions,
 } from "chat";
 import { describe, expect, it } from "vitest";
 import {
@@ -27,7 +29,10 @@ import {
   cardToFallbackText,
   prepareTeamsMessage,
 } from "./cards";
-import { cardToAdaptiveCard as primitivesCardToAdaptiveCard } from "./cards-primitives";
+import {
+  cardToAdaptiveCard as primitivesCardToAdaptiveCard,
+  type TeamsCardElement,
+} from "./cards-primitives";
 import { modalToAdaptiveCard } from "./modals";
 
 describe("cardToAdaptiveCard", () => {
@@ -463,6 +468,537 @@ describe("cardToAdaptiveCard with select and radio_select in Actions", () => {
       type: "Action.Submit",
       title: "Submit",
     });
+  });
+});
+
+describe("cardToAdaptiveCard with Actions among body content", () => {
+  const radio = (id: string) =>
+    RadioSelect({
+      id,
+      label: "Status",
+      options: [
+        SelectOption({ label: "On track", value: "on" }),
+        SelectOption({ label: "At risk", value: "risk" }),
+      ],
+    });
+
+  // `withSeparator` builds the divider Container, and the library leaves
+  // `undefined` fields on its objects, so compare the serialized card.
+  const toJson = (value: unknown) => JSON.parse(JSON.stringify(value));
+  const bodyTypes = (card: { body: { type: string }[] }) =>
+    card.body.map((element) => element.type);
+
+  it("keeps trailing buttons in the card's action bar", () => {
+    const adaptive = cardToAdaptiveCard(
+      Card({
+        children: [
+          CardText("Deploy v2.4.1?"),
+          Actions([Button({ id: "approve", label: "Approve" })]),
+          Actions([Button({ id: "deny", label: "Deny" })]),
+        ],
+      })
+    );
+
+    expect(adaptive.body).toHaveLength(1);
+    expect(adaptive.actions).toHaveLength(2);
+    expect(adaptive.actions?.[0]).toMatchObject({
+      type: "Action.Submit",
+      data: { actionId: "approve" },
+    });
+  });
+
+  it("renders each Actions in place as an ActionSet once content follows a button", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            CardText("Goal 1", { style: "bold" }),
+            Actions([
+              Button({ id: "on", label: "On track", value: "g1" }),
+              Button({ id: "risk", label: "At risk", value: "g1" }),
+            ]),
+            Divider(),
+            CardText("Goal 2", { style: "bold" }),
+            Actions([Button({ id: "on", label: "On track", value: "g2" })]),
+          ],
+        })
+      )
+    );
+
+    expect(adaptive.actions).toBeUndefined();
+    expect(bodyTypes(adaptive)).toEqual([
+      "TextBlock",
+      "ActionSet",
+      "Container",
+      "TextBlock",
+      "ActionSet",
+    ]);
+    expect(adaptive.body[1].actions).toEqual([
+      expect.objectContaining({
+        type: "Action.Submit",
+        title: "On track",
+        data: { actionId: "on", value: "g1" },
+      }),
+      expect.objectContaining({
+        type: "Action.Submit",
+        title: "At risk",
+        data: { actionId: "risk", value: "g1" },
+      }),
+    ]);
+    // The last item's buttons render in place too, so every item looks the same.
+    expect(adaptive.body[4].actions).toEqual([
+      expect.objectContaining({ data: { actionId: "on", value: "g2" } }),
+    ]);
+  });
+
+  it("renders an ActionSet inside the section that holds it", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            Section([
+              CardText("Goal 1"),
+              Actions([Button({ id: "done", label: "Done" })]),
+            ]),
+            Section([CardText("Goal 2")]),
+          ],
+        })
+      )
+    );
+
+    expect(adaptive.actions).toBeUndefined();
+    expect(adaptive.body[0]).toMatchObject({
+      type: "Container",
+      items: [
+        { type: "TextBlock", text: "Goal 1" },
+        {
+          type: "ActionSet",
+          actions: [{ type: "Action.Submit", title: "Done" }],
+        },
+      ],
+    });
+  });
+
+  it("keeps a group's inputs in place, followed by its buttons", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            Actions([Button({ id: "save", label: "Save" }), radio("goal-1")]),
+            CardText("Next goal"),
+          ],
+        })
+      )
+    );
+
+    expect(adaptive.actions).toBeUndefined();
+    expect(bodyTypes(adaptive)).toEqual([
+      "Input.ChoiceSet",
+      "ActionSet",
+      "TextBlock",
+    ]);
+  });
+
+  it("treats an input after a button as content", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            Actions([Button({ id: "refresh", label: "Refresh" })]),
+            Actions([radio("goal-1")]),
+          ],
+        })
+      )
+    );
+
+    expect(bodyTypes(adaptive)).toEqual(["ActionSet", "Input.ChoiceSet"]);
+    // The auto-injected Submit goes to the action bar, below the input it sends.
+    expect(adaptive.actions).toEqual([
+      expect.objectContaining({ data: { actionId: "__auto_submit" } }),
+    ]);
+  });
+
+  it("ignores an empty section or a table with no columns after a button", () => {
+    const card: TeamsCardElement = {
+      children: [
+        {
+          children: [{ id: "ok", label: "OK", type: "button" }],
+          type: "actions",
+        },
+        { children: [], type: "section" },
+        { headers: [], rows: [], type: "table" },
+      ],
+      type: "card",
+    };
+
+    for (const adaptive of [
+      toJson(primitivesCardToAdaptiveCard(card)),
+      toJson(cardToAdaptiveCard(card as CardElement)),
+    ]) {
+      expect(adaptive.body).toHaveLength(0);
+      expect(adaptive.actions).toHaveLength(1);
+    }
+  });
+
+  it("drops a section left empty when its buttons move to the action bar", () => {
+    const card: TeamsCardElement = {
+      children: [
+        { content: "Deploy v2.4.1?", type: "text" },
+        {
+          children: [
+            {
+              children: [{ id: "ok", label: "OK", type: "button" }],
+              type: "actions",
+            },
+          ],
+          type: "section",
+        },
+      ],
+      type: "card",
+    };
+
+    for (const adaptive of [
+      toJson(primitivesCardToAdaptiveCard(card)),
+      toJson(cardToAdaptiveCard(card as CardElement)),
+    ]) {
+      expect(bodyTypes(adaptive)).toEqual(["TextBlock"]);
+      expect(adaptive.actions).toHaveLength(1);
+    }
+  });
+
+  it("renders a LinkButton-only group in place when content follows it", () => {
+    const card: TeamsCardElement = {
+      children: [
+        {
+          children: [
+            {
+              label: "Open",
+              type: "link-button",
+              url: "https://example.com/g1",
+            },
+          ],
+          type: "actions",
+        },
+        { content: "Details", type: "text" },
+      ],
+      type: "card",
+    };
+
+    for (const adaptive of [
+      toJson(primitivesCardToAdaptiveCard(card)),
+      toJson(cardToAdaptiveCard(card as CardElement)),
+    ]) {
+      expect(adaptive.actions).toBeUndefined();
+      expect(bodyTypes(adaptive)).toEqual(["ActionSet", "TextBlock"]);
+      expect(adaptive.body[0].actions).toEqual([
+        expect.objectContaining({
+          title: "Open",
+          type: "Action.OpenUrl",
+          url: "https://example.com/g1",
+        }),
+      ]);
+    }
+  });
+
+  it("keeps a dialog button's associatedInputs when it renders in place", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            Actions([
+              Button({ id: "why", label: "Explain", actionType: "modal" }),
+            ]),
+            CardText("Details"),
+          ],
+        })
+      )
+    );
+
+    expect(adaptive.body[0].actions[0]).toMatchObject({
+      associatedInputs: "none",
+      data: { actionId: "why", msteams: { type: "task/fetch" } },
+    });
+  });
+
+  it("adds one auto-injected Submit for several groups of inputs", () => {
+    const adaptive = toJson(
+      cardToAdaptiveCard(
+        Card({
+          children: [
+            CardText("Goal 1", { style: "bold" }),
+            Actions([radio("goal-1")]),
+            Divider(),
+            CardText("Goal 2", { style: "bold" }),
+            Actions([radio("goal-2")]),
+            Divider(),
+          ],
+        })
+      )
+    );
+
+    expect(bodyTypes(adaptive)).toEqual([
+      "TextBlock",
+      "Input.ChoiceSet",
+      "Container",
+      "TextBlock",
+      "Input.ChoiceSet",
+      "Container",
+    ]);
+    expect(adaptive.actions).toEqual([
+      expect.objectContaining({
+        type: "Action.Submit",
+        title: "Submit",
+        data: { actionId: "__auto_submit" },
+      }),
+    ]);
+  });
+
+  it("still adds the auto-injected Submit when another group has buttons", () => {
+    const adaptive = cardToAdaptiveCard(
+      Card({
+        children: [
+          Actions([radio("goal-1")]),
+          Actions([Button({ id: "skip", label: "Skip" })]),
+        ],
+      })
+    );
+
+    expect(
+      toJson(adaptive.actions).map((action: { data: unknown }) => action.data)
+    ).toEqual([{ actionId: "__auto_submit" }, { actionId: "skip" }]);
+  });
+
+  it("preserves an explicit dialog button with the auto-submit ID", () => {
+    const card = Card({
+      children: [
+        Actions([radio("goal-1")]),
+        Actions([radio("goal-2")]),
+        Actions([
+          Button({
+            id: "__auto_submit",
+            label: "Explain",
+            actionType: "modal",
+          }),
+        ]),
+      ],
+    });
+
+    expect(toJson(cardToAdaptiveCard(card)).actions).toMatchObject([
+      { title: "Submit", data: { actionId: "__auto_submit" } },
+      {
+        title: "Explain",
+        associatedInputs: "none",
+        data: { actionId: "__auto_submit", msteams: { type: "task/fetch" } },
+      },
+    ]);
+    // The cards subpath has no dialog metadata, but it keeps the button too.
+    expect(
+      toJson(
+        primitivesCardToAdaptiveCard(card as unknown as TeamsCardElement)
+      ).actions.map((action: { title: string }) => action.title)
+    ).toEqual(["Submit", "Explain"]);
+  });
+
+  it("emits the same card as the cards subpath", () => {
+    const radioJson = (id: string) => ({
+      id,
+      label: "Status",
+      options: [{ label: "On track", value: "on" }],
+      type: "radio_select" as const,
+    });
+    const card: TeamsCardElement = {
+      children: [
+        { content: "Goal 1", style: "bold", type: "text" },
+        {
+          children: [
+            { id: "on", label: "On track", type: "button", value: "g1" },
+            {
+              label: "Open",
+              type: "link-button",
+              url: "https://example.com/g1",
+            },
+          ],
+          type: "actions",
+        },
+        { type: "divider" },
+        {
+          children: [{ children: [radioJson("goal-2")], type: "actions" }],
+          type: "section",
+        },
+        { children: [radioJson("goal-3")], type: "actions" },
+      ],
+      type: "card",
+    };
+
+    const primitives = toJson(primitivesCardToAdaptiveCard(card));
+    const full = toJson(cardToAdaptiveCard(card as CardElement));
+
+    // The library stamps its own defaults (spacing, isVisible, …) on every
+    // element, so match on the subpath's keys, then pin what the subpath emits
+    // for the elements this rule produces: `toMatchObject` alone would pass if
+    // the subpath dropped a key from both sides.
+    expect(full).toMatchObject(primitives);
+    expect(bodyTypes(primitives)).toEqual([
+      "TextBlock",
+      "ActionSet",
+      "Container",
+      "Container",
+      "Input.ChoiceSet",
+    ]);
+    expect(primitives.body[1]).toEqual({
+      actions: [
+        {
+          data: { actionId: "on", value: "g1" },
+          title: "On track",
+          type: "Action.Submit",
+        },
+        {
+          title: "Open",
+          type: "Action.OpenUrl",
+          url: "https://example.com/g1",
+        },
+      ],
+      type: "ActionSet",
+    });
+    expect(primitives.actions).toEqual([
+      {
+        data: { actionId: "__auto_submit" },
+        title: "Submit",
+        type: "Action.Submit",
+      },
+    ]);
+  });
+
+  it("counts only buttons and link buttons as buttons", () => {
+    const card = {
+      children: [
+        { children: [{ type: "unknown" }], type: "actions" },
+        { content: "Below", type: "text" },
+        {
+          children: [{ id: "ok", label: "OK", type: "button" }],
+          type: "actions",
+        },
+      ],
+      type: "card",
+    } as unknown as TeamsCardElement;
+
+    for (const adaptive of [
+      toJson(primitivesCardToAdaptiveCard(card)),
+      toJson(cardToAdaptiveCard(card as unknown as CardElement)),
+    ]) {
+      expect(adaptive.body).toHaveLength(1);
+      expect(adaptive.actions).toEqual([
+        expect.objectContaining({ data: { actionId: "ok" } }),
+      ]);
+    }
+  });
+});
+
+describe("cardToAdaptiveCard with text color", () => {
+  const renderText = (
+    content: string,
+    options?: TextOptions
+  ): Record<string, unknown> =>
+    JSON.parse(
+      JSON.stringify(
+        cardToAdaptiveCard(Card({ children: [CardText(content, options)] }))
+      )
+    ).body[0];
+
+  it.each([
+    ["default", "Default"],
+    ["accent", "Accent"],
+    ["good", "Good"],
+    ["warning", "Warning"],
+    ["attention", "Attention"],
+  ] as const)("renders %s as the TextBlock color %s", (color, expected) => {
+    expect(renderText("Status", { color })).toMatchObject({
+      type: "TextBlock",
+      text: "Status",
+      color: expected,
+    });
+  });
+
+  it("combines a color with a style", () => {
+    expect(
+      renderText("Off track", { color: "attention", style: "bold" })
+    ).toMatchObject({ weight: "Bolder", color: "Attention" });
+    expect(
+      renderText("Note", { color: "accent", style: "muted" })
+    ).toMatchObject({ isSubtle: true, color: "Accent" });
+  });
+
+  it("leaves color off a TextBlock without one", () => {
+    expect(renderText("Plain")).not.toHaveProperty("color");
+  });
+
+  it.each([
+    "red",
+    "__proto__",
+    "toString",
+    "constructor",
+  ])("drops an unknown color %s on both converters", (value) => {
+    const color = value as TextOptions["color"];
+    const primitives = primitivesCardToAdaptiveCard({
+      children: [{ color, content: "Status", type: "text" }],
+      type: "card",
+    }).body[0] as Record<string, unknown>;
+
+    expect(Object.keys(primitives)).not.toContain("color");
+    expect(Object.keys(renderText("Status", { color }))).not.toContain("color");
+  });
+
+  // `Object.hasOwn` coerces its key, and `["good"]` coerces to "good".
+  it("drops a color that isn't a string on both converters", () => {
+    const color = ["good"] as unknown as TextOptions["color"];
+    const primitives = primitivesCardToAdaptiveCard({
+      children: [{ color, content: "Status", type: "text" }],
+      type: "card",
+    }).body[0] as Record<string, unknown>;
+
+    expect(Object.keys(primitives)).not.toContain("color");
+    expect(Object.keys(renderText("Status", { color }))).not.toContain("color");
+  });
+
+  it.each([
+    "default",
+    "accent",
+    "good",
+    "warning",
+    "attention",
+  ] as const)("emits the same %s TextBlock as the cards subpath", (color) => {
+    const primitives = primitivesCardToAdaptiveCard({
+      children: [{ color, content: "Status", style: "bold", type: "text" }],
+      type: "card",
+    }).body[0] as Record<string, unknown>;
+    const sdk = renderText("Status", { color, style: "bold" });
+
+    // Pin the key set the subpath owns, as the Input.Text parity test does, so
+    // a dropped `color` fails instead of vanishing from both sides.
+    expect(Object.keys(primitives).sort()).toEqual([
+      "color",
+      "text",
+      "type",
+      "weight",
+      "wrap",
+    ]);
+    expect(
+      Object.fromEntries(Object.keys(primitives).map((key) => [key, sdk[key]]))
+    ).toEqual(primitives);
+    // Everything else the full adapter emits must be a library default, so an
+    // SDK-only style field such as `isSubtle` fails here too.
+    expect(
+      Object.keys(sdk)
+        .filter((key) => !(key in primitives))
+        .sort()
+    ).toEqual([
+      "height",
+      "isSortKey",
+      "isVisible",
+      "requires",
+      "separator",
+      "spacing",
+    ]);
   });
 });
 
@@ -922,6 +1458,350 @@ describe("cardToAdaptiveCard with TextInput", () => {
       Object.keys(primitives).map((key) => [key, sdk[key]])
     );
     expect(shared).toEqual(primitives);
+  });
+});
+
+describe("portable section layouts", () => {
+  it.each([
+    ["SDK", cardToAdaptiveCard],
+    ["primitives", primitivesCardToAdaptiveCard],
+  ] as const)("%s preserves button order before native columns and fallback", (_, render) => {
+    const row = (id: string) => Actions([Button({ id, label: id })]);
+    const columns = [Section([row("A2")]), Section([row("A3")])];
+    const renderColumns = (children: typeof columns) =>
+      render(
+        Card({
+          children: [row("A1"), Section(children, { layout: "columns" })],
+        })
+      );
+    const submit = (actionId: string) => ({ data: { actionId } });
+    const actionSet = (id: string) => ({
+      type: "ActionSet",
+      actions: [submit(id)],
+    });
+
+    const native = renderColumns(columns);
+    expect(native.actions ?? []).toEqual([]);
+    expect(native.body).toMatchObject([
+      actionSet("A1"),
+      {
+        type: "ColumnSet",
+        columns: [{ items: [actionSet("A2")] }, { items: [actionSet("A3")] }],
+      },
+    ]);
+
+    const fallback = renderColumns([...columns, Section([])]);
+    expect(fallback.body).toEqual([]);
+    expect(fallback.actions).toMatchObject([
+      submit("A1"),
+      submit("A2"),
+      submit("A3"),
+    ]);
+  });
+
+  it("keeps buttons and input controls within their native column", () => {
+    const card = Card({
+      children: [
+        Section(
+          [
+            Section([
+              CardText("Choose a deployment"),
+              Actions([
+                Select({
+                  id: "environment",
+                  label: "Environment",
+                  initialOption: "production",
+                  options: [
+                    SelectOption({ label: "Production", value: "production" }),
+                  ],
+                }),
+                Button({ id: "deploy", label: "Deploy", value: "web" }),
+              ]),
+              CardText("This follows the controls"),
+            ]),
+            Section([
+              CardText("Documentation"),
+              Actions([
+                LinkButton({
+                  label: "Open docs",
+                  url: "https://example.com/docs",
+                }),
+              ]),
+            ]),
+          ],
+          { layout: "columns" }
+        ),
+      ],
+    });
+    const native = cardToAdaptiveCard(card);
+    expect(native.actions ?? []).toEqual([]);
+    expect(native.body).toMatchObject([
+      {
+        type: "ColumnSet",
+        columns: [
+          {
+            type: "Column",
+            width: "stretch",
+            items: [
+              { type: "TextBlock", text: "Choose a deployment" },
+              {
+                type: "Input.ChoiceSet",
+                id: "environment",
+                value: "production",
+              },
+              {
+                type: "ActionSet",
+                actions: [
+                  {
+                    type: "Action.Submit",
+                    data: { actionId: "deploy", value: "web" },
+                  },
+                ],
+              },
+              { type: "TextBlock", text: "This follows the controls" },
+            ],
+          },
+          {
+            type: "Column",
+            items: [
+              { type: "TextBlock", text: "Documentation" },
+              {
+                type: "ActionSet",
+                actions: [
+                  { type: "Action.OpenUrl", url: "https://example.com/docs" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(JSON.parse(JSON.stringify(native))).toMatchObject(
+      JSON.parse(JSON.stringify(primitivesCardToAdaptiveCard(card)))
+    );
+  });
+
+  it.each([
+    Section([]),
+    Actions([]),
+    Table({ headers: [], rows: [] }),
+  ])("stacks the whole group if a column converts to nothing ($type)", (empty) => {
+    const columns = [Section([empty]), Section([CardText("Visible")])];
+    const native = Card({
+      children: [Section(columns, { layout: "columns" })],
+    });
+    const stacked = Card({ children: [Section(columns)] });
+    for (const render of [cardToAdaptiveCard, primitivesCardToAdaptiveCard]) {
+      expect(render(native)).toEqual(render(stacked));
+      expect(JSON.stringify(render(native))).toContain("Visible");
+    }
+  });
+
+  it("uses up to three native columns and keeps wider groups in source order", () => {
+    const labels = ["One", "Two", "Three", "Four"];
+    const sections = labels.map((label) =>
+      Section([CardText(label), Actions([Button({ id: label, label })])])
+    );
+    for (const render of [cardToAdaptiveCard, primitivesCardToAdaptiveCard]) {
+      const renderColumns = (count: number) =>
+        render(
+          Card({
+            children: [
+              Section(sections.slice(0, count), { layout: "columns" }),
+            ],
+          })
+        );
+      expect(renderColumns(3).body).toMatchObject([
+        {
+          type: "ColumnSet",
+          columns: [{ type: "Column" }, { type: "Column" }, { type: "Column" }],
+        },
+      ]);
+      expect(renderColumns(4)).toMatchObject({
+        body: [
+          {
+            type: "Container",
+            items: labels.map((actionId) => ({
+              items: [
+                { text: actionId },
+                { type: "ActionSet", actions: [{ data: { actionId } }] },
+              ],
+            })),
+          },
+        ],
+      });
+    }
+  });
+
+  it("flattens descendant layout hints without moving inline actions", () => {
+    const card = Card({
+      children: [
+        Section(
+          [
+            Section([
+              Section(
+                [
+                  Section([CardText("Nested column")]),
+                  Section([CardText("Another nested column")]),
+                ],
+                { layout: "columns" }
+              ),
+              Section(
+                [
+                  CardText("Before"),
+                  Actions([
+                    Button({ id: "choose", label: "Choose", value: "chosen" }),
+                  ]),
+                  CardText("After"),
+                ],
+                { layout: "columns" }
+              ),
+              CardText("Last"),
+            ]),
+          ],
+          { layout: "columns" }
+        ),
+      ],
+    });
+    for (const render of [cardToAdaptiveCard, primitivesCardToAdaptiveCard]) {
+      const output = render(card);
+      expect(output.actions ?? []).toEqual([]);
+      expect(output.body).toMatchObject([
+        {
+          type: "ColumnSet",
+          columns: [
+            {
+              items: [
+                { type: "TextBlock", text: "Nested column" },
+                { type: "TextBlock", text: "Another nested column" },
+                { type: "TextBlock", text: "Before" },
+                {
+                  type: "ActionSet",
+                  actions: [{ data: { actionId: "choose", value: "chosen" } }],
+                },
+                { type: "TextBlock", text: "After" },
+                { type: "TextBlock", text: "Last" },
+              ],
+            },
+          ],
+        },
+      ]);
+    }
+  });
+
+  it.each([
+    true,
+    false,
+  ])("keeps one automatic submit in the action bar (native: %s)", (native) => {
+    const choice = (id: string) =>
+      RadioSelect({
+        id,
+        label: "Choose",
+        options: [SelectOption({ label: "Yes", value: "yes" })],
+      });
+    const card = Card({
+      children: [
+        Section(
+          [
+            Section([Actions([choice("in-column")])]),
+            ...(native ? [] : [Section([])]),
+          ],
+          { layout: "columns" }
+        ),
+        Actions([choice("outside-column")]),
+      ],
+    });
+
+    for (const render of [cardToAdaptiveCard, primitivesCardToAdaptiveCard]) {
+      const output = render(card);
+      expect(output.body).toMatchObject([
+        native
+          ? {
+              type: "ColumnSet",
+              columns: [
+                { items: [{ id: "in-column", type: "Input.ChoiceSet" }] },
+              ],
+            }
+          : {
+              type: "Container",
+              items: [
+                { items: [{ id: "in-column", type: "Input.ChoiceSet" }] },
+              ],
+            },
+        { id: "outside-column", type: "Input.ChoiceSet" },
+      ]);
+      expect(output.actions).toMatchObject([
+        { type: "Action.Submit", data: { actionId: "__auto_submit" } },
+      ]);
+    }
+  });
+
+  it("stacks carousel groups without requiring a newer Teams host", () => {
+    const card = Card({
+      children: [
+        Section(
+          [
+            Section([
+              CardText("First"),
+              Actions([Button({ id: "first", label: "Choose first" })]),
+            ]),
+            Section([
+              CardText("Second"),
+              Actions([Button({ id: "second", label: "Choose second" })]),
+            ]),
+          ],
+          { layout: "carousel" }
+        ),
+      ],
+    });
+    const rendered = cardToAdaptiveCard(card);
+    expect(JSON.stringify(rendered)).not.toContain('"Carousel"');
+    expect(rendered.body).toMatchObject([
+      {
+        type: "Container",
+        items: [
+          ...["first", "second"].map((actionId) => ({
+            type: "Container",
+            items: [
+              { type: "TextBlock" },
+              { type: "ActionSet", actions: [{ data: { actionId } }] },
+            ],
+          })),
+        ],
+      },
+    ]);
+    expect(rendered.actions ?? []).toEqual([]);
+    expect(JSON.parse(JSON.stringify(rendered))).toMatchObject(
+      JSON.parse(JSON.stringify(primitivesCardToAdaptiveCard(card)))
+    );
+  });
+
+  it("stacks mixed column children without dropping buttons", () => {
+    const rendered = cardToAdaptiveCard(
+      Card({
+        children: [
+          Section(
+            [
+              CardText("Before"),
+              Actions([Button({ id: "choose", label: "Choose" })]),
+              CardText("After"),
+            ],
+            { layout: "columns" }
+          ),
+        ],
+      })
+    );
+    expect(rendered.body).toMatchObject([
+      {
+        type: "Container",
+        items: [
+          { text: "Before" },
+          { type: "ActionSet", actions: [{ data: { actionId: "choose" } }] },
+          { text: "After" },
+        ],
+      },
+    ]);
+    expect(rendered.actions ?? []).toEqual([]);
   });
 });
 

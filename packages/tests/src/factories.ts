@@ -337,3 +337,13 @@ export function createTestMessage(
     ...overrides,
   });
 }
+
+/** Build a live queue entry with a real SDK message and a 90-second lifetime. */
+export function createTestQueueEntry(id: string, threadId: string): QueueEntry {
+  const now = Date.now();
+  return {
+    enqueuedAt: now,
+    expiresAt: now + 90_000,
+    message: createTestMessage(id, `Queued message ${id}`, { threadId }),
+  };
+}

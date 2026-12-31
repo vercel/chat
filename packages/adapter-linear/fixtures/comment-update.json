@@ -1,0 +1,35 @@
+{
+  "type": "Comment",
+  "action": "update",
+  "organizationId": "org-123",
+  "webhookId": "webhook-1",
+  "createdAt": "2026-04-01T12:04:05.000Z",
+  "actor": {
+    "type": "user",
+    "id": "editor",
+    "name": "Editor",
+    "email": "editor@example.com",
+    "url": "https://linear.app/example/profiles/editor"
+  },
+  "data": {
+    "id": "reply",
+    "issueId": "issue-123",
+    "parentId": "root",
+    "userId": "author",
+    "user": {
+      "id": "author",
+      "name": "Author",
+      "url": "https://linear.app/example/profiles/author",
+      "email": "author@example.com"
+    },
+    "body": "The **new** text",
+    "createdAt": "2026-04-01T12:00:00.000Z",
+    "updatedAt": "2026-04-01T12:04:04.000Z",
+    "editedAt": "2026-04-01T12:04:03.000Z",
+    "reactionData": []
+  },
+  "updatedFrom": {
+    "body": "Original text",
+    "updatedAt": "2026-04-01T12:00:00.000Z"
+  }
+}

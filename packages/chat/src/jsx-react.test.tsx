@@ -160,6 +160,19 @@ describe("fromReactElement - React JSX mode", () => {
         style: "bold",
       });
     });
+
+    it("converts Text with color", () => {
+      const reactText = createReactElement(Text, {
+        children: "On track",
+        color: "good",
+      });
+
+      expect(fromReactElement(reactText)).toEqual({
+        type: "text",
+        content: "On track",
+        color: "good",
+      });
+    });
   });
 
   describe("Actions and Button conversion", () => {
@@ -285,6 +298,23 @@ describe("fromReactElement - React JSX mode", () => {
   });
 
   describe("Section conversion", () => {
+    it("preserves portable layout hints in React elements", () => {
+      const result = fromReactElement(
+        createReactElement(Section, {
+          layout: "carousel",
+          children: [
+            createReactElement(Section, {
+              children: createReactElement(Text, { children: "Item" }),
+            }),
+          ],
+        })
+      );
+      expect(result).toMatchObject({
+        type: "section",
+        layout: "carousel",
+        children: [{ type: "section" }],
+      });
+    });
     it("converts Section with children", () => {
       const reactSection = createReactElement(Section, {
         children: [

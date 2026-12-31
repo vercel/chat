@@ -4,11 +4,17 @@ import {
   AuthenticationError,
   ValidationError,
 } from "@chat-adapter/shared";
+import { threadIdContract } from "@chat-adapter/tests";
 import type { ChatInstance, Logger, Message } from "chat";
 import { emoji, link, paragraph, root, text } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import events from "../fixtures/events.json";
-import { createXAdapter, XAdapter, type XRawMessage } from "./index";
+import {
+  createXAdapter,
+  XAdapter,
+  type XRawMessage,
+  type XThreadId,
+} from "./index";
 
 const CONSUMER_SECRET = "test-consumer-secret";
 const ACCESS_TOKEN = "test-access-token";
@@ -461,7 +467,7 @@ describe("XAdapter", () => {
                 id: "9102",
                 message_create: {
                   message_data: { text: "second of batch" },
-                  sender_id: "111",
+                  sender_id: "222",
                   target: { recipient_id: BOT_USER_ID },
                 },
                 type: "message_create",
@@ -471,18 +477,38 @@ describe("XAdapter", () => {
               "111": {
                 data: { id: "111", name: "Ada Lovelace", username: "ada" },
               },
+              "222": {
+                data: { id: "222", name: "Grace Hopper", username: "grace" },
+              },
             },
           },
         },
       };
       await adapter.handleWebhook(webhookRequest(envelope));
-      const processMessage = chat.processMessage as ReturnType<typeof vi.fn>;
-      expect(processMessage).toHaveBeenCalledTimes(2);
+      const calls = vi.mocked(chat.processMessage).mock.calls;
+      expect(calls).toHaveLength(2);
       expect(
-        processMessage.mock.calls.map(
-          (c) => (c[2] as Message<XRawMessage>).text
-        )
-      ).toEqual(["first of batch", "second of batch"]);
+        calls.map(([, threadId, message]) => ({ threadId, message }))
+      ).toMatchObject([
+        {
+          threadId: "x:dm:111",
+          message: {
+            threadId: "x:dm:111",
+            id: "9101",
+            author: { userId: "111", userName: "ada" },
+            text: "first of batch",
+          },
+        },
+        {
+          threadId: "x:dm:222",
+          message: {
+            threadId: "x:dm:222",
+            id: "9102",
+            author: { userId: "222", userName: "grace" },
+            text: "second of batch",
+          },
+        },
+      ]);
     });
 
     it("ignores unknown event types", async () => {
@@ -583,6 +609,32 @@ describe("XAdapter", () => {
 
       const secondBody = JSON.parse(String(mockFetch.mock.calls[1][1]?.body));
       expect(secondBody.reply.in_reply_to_tweet_id).toBe("600");
+    });
+
+    it("drops the least recently updated reply target after 1,000 conversations", async () => {
+      const { adapter } = await createInitializedAdapter();
+      const data = Array.from(
+        { length: 1000 },
+        (_, i) =>
+          mentionEnvelope({
+            conversation_id: String(1000 + i),
+            id: String(2000 + i),
+          }).data
+      );
+      await adapter.handleWebhook(webhookRequest({ data }));
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { id: "3000" } }));
+      await adapter.postMessage("x:post:1000", "first");
+
+      await adapter.handleWebhook(webhookRequest(mentionEnvelope()));
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { id: "3001" } }));
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { id: "3002" } }));
+      await adapter.postMessage("x:post:1001", "back to the root");
+      await adapter.postMessage("x:post:1000", "second");
+
+      const targets = mockFetch.mock.calls.map(
+        ([, init]) => JSON.parse(String(init?.body)).reply.in_reply_to_tweet_id
+      );
+      expect(targets).toEqual(["2000", "1001", "3000"]);
     });
 
     it("sends DMs through the by-participant endpoint", async () => {
@@ -864,6 +916,34 @@ describe("XAdapter", () => {
       expect(init?.method).toBe("DELETE");
     });
 
+    it("removes a deleted reply from history and stops targeting it", async () => {
+      const { adapter } = await createInitializedAdapter();
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { id: "600" } }));
+      await adapter.postMessage("x:post:500", "first");
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { deleted: true } }));
+      await adapter.deleteMessage("x:post:500", "600");
+
+      expect((await adapter.fetchMessages("x:post:500")).messages).toEqual([]);
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { id: "601" } }));
+      await adapter.postMessage("x:post:500", "second");
+      const body = JSON.parse(String(mockFetch.mock.calls[2][1]?.body));
+      expect(body.reply.in_reply_to_tweet_id).toBe("500");
+    });
+
+    it("only removes a cached DM when X confirms deletion", async () => {
+      const { adapter } = await createInitializedAdapter();
+      await adapter.handleWebhook(
+        webhookRequest(dmEnvelope({ id: "9002", text: "hi" }))
+      );
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { deleted: false } }));
+      await adapter.deleteMessage("x:dm:111", "9002");
+      expect((await adapter.fetchMessage("x:dm:111", "9002"))?.text).toBe("hi");
+
+      mockFetch.mockResolvedValueOnce(apiOk({ data: { deleted: true } }));
+      await adapter.deleteMessage("x:dm:111", "9002");
+      expect(await adapter.fetchMessage("x:dm:111", "9002")).toBeNull();
+    });
+
     it("deletes DM events", async () => {
       const { adapter } = await createInitializedAdapter();
       mockFetch.mockResolvedValueOnce(apiOk({ data: { deleted: true } }));
@@ -942,33 +1022,38 @@ describe("XAdapter", () => {
   });
 
   describe("thread IDs", () => {
-    it("round-trips post and dm thread IDs", () => {
-      const adapter = createAdapter();
-      expect(
-        adapter.encodeThreadId({ conversationId: "500", kind: "post" })
-      ).toBe("x:post:500");
-      expect(adapter.decodeThreadId("x:dm:111")).toEqual({
-        conversationId: "111",
-        kind: "dm",
-      });
-    });
-
-    it("derives channel IDs from thread IDs", () => {
-      const adapter = createAdapter();
-      expect(adapter.channelIdFromThreadId("x:post:500")).toBe("x:public");
-      // A DM has no broader channel, so the thread is its own channel.
-      expect(adapter.channelIdFromThreadId("x:dm:111")).toBe("x:dm:111");
-    });
-
-    it("rejects malformed thread IDs", () => {
-      const adapter = createAdapter();
-      expect(() => adapter.decodeThreadId("slack:C123:456")).toThrow(
-        ValidationError
-      );
-      expect(() => adapter.decodeThreadId("x:group:1")).toThrow(
-        ValidationError
-      );
-      expect(() => adapter.decodeThreadId("x:post:")).toThrow(ValidationError);
+    const adapter = createAdapter();
+    threadIdContract<XThreadId>({
+      name: "x",
+      encode: (data) => adapter.encodeThreadId(data),
+      decode: (id) => adapter.decodeThreadId(id),
+      cases: [
+        {
+          decoded: { conversationId: "500", kind: "post" },
+          encoded: "x:post:500",
+        },
+        {
+          decoded: { conversationId: "111", kind: "dm" },
+          encoded: "x:dm:111",
+        },
+      ],
+      invalidIds: [
+        ["slack:C123:456", ValidationError],
+        ["x:group:1", ValidationError],
+        ["x:post:", ValidationError],
+      ],
+      channelIdFromThreadId: {
+        fn: (id) => adapter.channelIdFromThreadId(id),
+        cases: [
+          ["x:post:500", "x:public"],
+          ["x:dm:111", "x:dm:111"],
+        ],
+      },
+      isDM: {
+        fn: (id) => adapter.isDM(id),
+        dmThreadId: "x:dm:111",
+        nonDmThreadId: "x:post:500",
+      },
     });
 
     it("opens DMs as participant-keyed dm threads", async () => {
@@ -1057,6 +1142,51 @@ describe("XAdapter", () => {
       expect(String(mockFetch.mock.calls[0][0])).toContain(
         "pagination_token=cursor-1"
       );
+    });
+
+    it("shares the cache budget across DM threads", async () => {
+      const adapter = createAdapter();
+      // Each message weighs about 4 MB across its text and formatted tree.
+      const large = "x".repeat(1_000_000);
+      for (let i = 1; i <= 17; i++) {
+        adapter.parseMessage({
+          dmEvent: { id: String(i), sender_id: String(i), text: large },
+          kind: "dm",
+        });
+      }
+
+      const retained = await Promise.all(
+        Array.from({ length: 17 }, (_, i) =>
+          adapter.fetchMessage(`x:dm:${i + 1}`, String(i + 1))
+        )
+      );
+      expect(retained).toContain(null);
+      expect(retained.at(-1)?.id).toBe("17");
+    });
+
+    it("keeps the newest 100 posts by send time across pages", async () => {
+      const adapter = createAdapter();
+      for (let id = 101; id >= 1; id--) {
+        adapter.parseMessage({
+          kind: "post",
+          post: {
+            conversation_id: "500",
+            created_at: new Date(id * 1000).toISOString(),
+            id: String(id),
+            text: "hello",
+          },
+        });
+      }
+
+      const recent = await adapter.fetchMessages("x:post:500");
+      expect(recent.nextCursor).toBe("52");
+      const older = await adapter.fetchMessages("x:post:500", {
+        cursor: recent.nextCursor,
+      });
+      expect(older.nextCursor).toBeUndefined();
+      expect(
+        [...older.messages, ...recent.messages].map((message) => message.id)
+      ).toEqual(Array.from({ length: 100 }, (_, i) => String(i + 2)));
     });
 
     it("serves post threads from the inbound cache", async () => {

@@ -1,10 +1,11 @@
 import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from "@workflow/serde";
 import type { Root } from "mdast";
-import { processCardCallbackUrls } from "./callback-url";
+import { type CallbackOptions, processCardCallbackUrls } from "./callback-url";
 import { cardToFallbackText } from "./cards";
 import { ChannelImpl, deriveChannelId } from "./channel";
 import { ChatBinding, type ChatSingleton } from "./chat-singleton";
 import { fromFullStream } from "./from-full-stream";
+import { hasNextPage } from "./history/pagination";
 import { type ChatElement, isJSX, toCardElement } from "./jsx-runtime";
 import type { Logger } from "./logger";
 import {
@@ -14,7 +15,12 @@ import {
   text as textNode,
   toPlainText,
 } from "./markdown";
-import { Message, type SerializedMessage, setMessageAdapter } from "./message";
+import {
+  Message,
+  type SerializedMessage,
+  sentMessageMetadata,
+  setMessageAdapter,
+} from "./message";
 import { isPostableObject, postPostableObject } from "./postable-object";
 import { StreamingMarkdownRenderer } from "./streaming-markdown";
 import { type ChatTelemetry, traceOperation } from "./telemetry";
@@ -27,6 +33,7 @@ import type {
   Channel,
   ChannelVisibility,
   EphemeralMessage,
+  MessageMetadata,
   PostableMarkdown,
   PostableMessage,
   PostableObject,
@@ -211,7 +218,8 @@ async function* textOnly(
 
 async function* takeUntilAborted<T>(
   source: AsyncIterable<T>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  onComplete: () => void
 ): AsyncIterable<T> {
   const iterator = source[Symbol.asyncIterator]();
   let onAbort: (() => void) | undefined;
@@ -227,7 +235,11 @@ async function* takeUntilAborted<T>(
       if (onAbort) {
         signal.removeEventListener("abort", onAbort);
       }
-      if (result.done || signal.aborted) {
+      if (signal.aborted) {
+        return;
+      }
+      if (result.done) {
+        onComplete();
         return;
       }
       yield result.value;
@@ -268,7 +280,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
   /** Direct state adapter instance (if provided) */
   private _stateAdapterInstance?: StateAdapter;
   private _recentMessages: Message[] = [];
-  private readonly _isSubscribedContext: boolean;
+  private _isSubscribedContext: boolean;
   /** Current message context for streaming - provides userId/teamId */
   private readonly _currentMessage?: Message;
   /** Update interval for fallback streaming */
@@ -431,6 +443,14 @@ export class ThreadImpl<TState = Record<string, unknown>>
    * Auto-paginates lazily.
    */
   get messages(): AsyncIterable<Message> {
+    return this.iterateMessages();
+  }
+
+  /** @internal Bound SDK history reads without bypassing the state cache. */
+  iterateMessages(budget?: {
+    maxPages: number;
+    pageSize: number;
+  }): AsyncIterable<Message> {
     const adapter = this.adapter;
     const threadId = this.id;
     const threadHistory = this._threadHistory;
@@ -439,12 +459,15 @@ export class ThreadImpl<TState = Record<string, unknown>>
       async *[Symbol.asyncIterator]() {
         let cursor: string | undefined;
         let yieldedAny = false;
+        let pages = 0;
 
-        while (true) {
+        while (!budget || pages < budget.maxPages) {
           const result = await adapter.fetchMessages(threadId, {
             cursor,
             direction: "backward",
+            ...(budget && { limit: budget.pageSize, singleNativePage: true }),
           });
+          pages++;
 
           // Messages within a page are chronological (oldest first),
           // but we want newest first, so reverse the page
@@ -454,7 +477,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
             yield message;
           }
 
-          if (!result.nextCursor || result.messages.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.messages)) {
             break;
           }
 
@@ -463,7 +486,10 @@ export class ThreadImpl<TState = Record<string, unknown>>
 
         // Fall back to cached history if adapter returned nothing
         if (!yieldedAny && threadHistory) {
-          const cached = await threadHistory.getMessages(threadId);
+          const cached = await threadHistory.getMessages(
+            threadId,
+            budget && budget.pageSize * budget.maxPages
+          );
           // Yield newest first
           for (let i = cached.length - 1; i >= 0; i--) {
             yield cached[i];
@@ -496,8 +522,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
             yield message;
           }
 
-          // No more pages if no nextCursor or no messages returned
-          if (!result.nextCursor || result.messages.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.messages)) {
             break;
           }
 
@@ -560,6 +585,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
 
   async unsubscribe(): Promise<void> {
     await this._stateAdapter.unsubscribe(this.id);
+    this._isSubscribedContext = false;
   }
 
   async post<T extends PostableObject>(message: T): Promise<T>;
@@ -843,7 +869,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
 
   private async processCallbackUrls(
     postable: string | AdapterPostableMessage,
-    scope: { id: string; type: "channel" | "thread" } = {
+    options: CallbackOptions = {
       id: this.id,
       type: "thread",
     }
@@ -853,14 +879,14 @@ export class ThreadImpl<TState = Record<string, unknown>>
     }
 
     if ("type" in postable && postable.type === "card") {
-      return processCardCallbackUrls(postable, this._stateAdapter, scope);
+      return processCardCallbackUrls(postable, this._stateAdapter, options);
     }
 
     if ("card" in postable && postable.card?.type === "card") {
       const processed = await processCardCallbackUrls(
         postable.card,
         this._stateAdapter,
-        scope
+        options
       );
       if (processed !== postable.card) {
         return { ...postable, card: processed };
@@ -886,10 +912,6 @@ export class ThreadImpl<TState = Record<string, unknown>>
       postable = message as AdapterPostableMessage;
     }
 
-    postable = (await this.processCallbackUrls(
-      postable
-    )) as AdapterPostableMessage;
-
     if (!this.adapter.scheduleMessage) {
       throw new NotImplementedError(
         "Scheduled messages are not supported by this adapter",
@@ -897,6 +919,11 @@ export class ThreadImpl<TState = Record<string, unknown>>
       );
     }
 
+    postable = await this.processCallbackUrls(postable, {
+      id: this.id,
+      type: "thread",
+      postAt: options.postAt,
+    });
     return this.adapter.scheduleMessage(this.id, postable, options);
   }
 
@@ -928,11 +955,16 @@ export class ThreadImpl<TState = Record<string, unknown>>
     // Normalize: handles plain strings, AI SDK fullStream events, and StreamChunk objects
     const adapter = this.adapter;
     const normalized = fromFullStream(rawStream);
+    // Delivery can finish after a late stop. Only an interrupted source loses its reply.
+    let sourceComplete = false;
     const textStream = takeUntilAborted(
       adapter.supportsReasoningChunks
         ? normalized
         : withoutReasoning(normalized),
-      this.signal
+      this.signal,
+      () => {
+        sourceComplete = true;
+      }
     );
     const defaults = this._binding
       ?.resolveOwner(adapter)
@@ -964,7 +996,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
       );
     }
 
-    // Use adapter-provided streaming if available.
+    let sent: SentMessage | undefined;
     if (adapter.stream) {
       let accumulated = "";
       const wrappedStream = tapText(textStream, (text) => {
@@ -980,21 +1012,19 @@ export class ThreadImpl<TState = Record<string, unknown>>
       }
       if (raw) {
         this._typingStarted = false;
-        const sent = this.createSentMessage(
+        sent = this.createSentMessage(
           raw.id,
           withMessageFlags({ markdown: accumulated }, options),
           raw.threadId
         );
-
-        if (this._threadHistory) {
-          await this._threadHistory.append(this.id, new Message(sent));
-        }
-
-        return sent;
       }
     }
 
-    return this.fallbackStream(textOnly(textStream), options);
+    sent ??= await this.fallbackStream(textOnly(textStream), options);
+    if (this._threadHistory && (sourceComplete || !this.signal.aborted)) {
+      await this._threadHistory.append(this.id, new Message(sent));
+    }
+    return sent;
   }
 
   /**
@@ -1241,17 +1271,11 @@ export class ThreadImpl<TState = Record<string, unknown>>
       }
     }
 
-    const sent = this.createSentMessage(
+    return this.createSentMessage(
       msg.id,
       withMessageFlags({ markdown: accumulated }, options),
       threadIdForEdits
     );
-
-    if (this._threadHistory) {
-      await this._threadHistory.append(this.id, new Message(sent));
-    }
-
-    return sent;
   }
 
   async refresh(): Promise<void> {
@@ -1356,7 +1380,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
     messageId: string,
     postable: AdapterPostableMessage,
     threadIdOverride?: string,
-    replyTo?: Message
+    replyTo?: Message,
+    previousMetadata?: MessageMetadata
   ): SentMessage {
     const adapter = this.adapter;
     // Use the threadId returned by postMessage if available (may differ after thread creation)
@@ -1381,12 +1406,11 @@ export class ThreadImpl<TState = Record<string, unknown>>
         isBot: true,
         isMe: true,
       },
-      metadata: {
-        dateSent: new Date(),
-        edited: false,
-      },
+      metadata: sentMessageMetadata(previousMetadata),
       attachments,
       replyTo,
+
+      toMarkdown: Message.prototype.toMarkdown,
 
       toJSON() {
         return new Message(this).toJSON();
@@ -1407,7 +1431,13 @@ export class ThreadImpl<TState = Record<string, unknown>>
         }
         postable = await self.processCallbackUrls(postable);
         await adapter.editMessage(threadId, messageId, postable);
-        return self.createSentMessage(messageId, postable, threadId, replyTo);
+        return self.createSentMessage(
+          messageId,
+          postable,
+          threadId,
+          replyTo,
+          sentMessage.metadata
+        );
       },
 
       async delete(): Promise<void> {
@@ -1445,6 +1475,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
       links: message.links,
       isMention: message.isMention,
 
+      toMarkdown: Message.prototype.toMarkdown,
+
       toJSON() {
         return message.toJSON();
       },
@@ -1468,7 +1500,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
           messageId,
           postable,
           threadId,
-          message.replyTo
+          message.replyTo,
+          message.metadata
         );
       },
 

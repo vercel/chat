@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeCallbackValue } from "./callback-url";
 import { Actions, Button, Card, Text } from "./cards";
+import {
+  isPostableObject,
+  POSTABLE_OBJECT,
+  type PostableObject,
+} from "./index";
 import { jsx, jsxs } from "./jsx-runtime";
+import { parseMarkdown } from "./markdown";
 import type { Message } from "./message";
 import {
   createMockAdapter,
@@ -9,9 +15,10 @@ import {
   createTestMessage,
   mockLogger,
 } from "./mock-adapter";
-import { Plan } from "./plan";
+import { Plan, type PlanContent } from "./plan";
 import { StreamingPlan } from "./streaming-plan";
 import { ThreadImpl } from "./thread";
+import { ThreadHistoryCache } from "./thread-history";
 import type { Adapter, ScheduledMessage, StreamChunk } from "./types";
 import { NotImplementedError } from "./types";
 
@@ -102,6 +109,58 @@ describe("ThreadImpl", () => {
     });
   });
 
+  it.each([
+    "thread",
+    "channel",
+    "existing message",
+  ] as const)("preserves the send time across edits (%s)", async (source) => {
+    const adapter = createMockAdapter();
+    vi.mocked(adapter.editMessage).mockImplementation(async (threadId, id) => {
+      vi.advanceTimersByTime(1000);
+      return { id, threadId, raw: {} };
+    });
+    const thread = new ThreadImpl({
+      id: "slack:C123:1234.5678",
+      adapter,
+      channelId: "slack:C123",
+      stateAdapter: createMockState(),
+    });
+    const start = Date.UTC(2026, 0, 1);
+    vi.useFakeTimers({ now: start });
+    try {
+      const sent =
+        source === "existing message"
+          ? thread.createSentMessageFromMessage(
+              createTestMessage("msg-1", "one")
+            )
+          : await (source === "channel" ? thread.channel : thread).post("one");
+      const dateSent = new Date(sent.metadata.dateSent);
+      const firstEdit = new Date(start + 1000);
+      const lastEdit = new Date(start + 2000);
+      const edited = await sent.edit("two");
+      const final = await edited.edit("three");
+
+      expect(sent.metadata).toEqual({ dateSent, edited: false });
+      expect(edited.metadata).toEqual({
+        dateSent,
+        edited: true,
+        editedAt: firstEdit,
+      });
+      expect(final.metadata).toEqual({
+        dateSent,
+        edited: true,
+        editedAt: lastEdit,
+      });
+      expect(final.toJSON().metadata).toEqual({
+        dateSent: dateSent.toISOString(),
+        edited: true,
+        editedAt: lastEdit.toISOString(),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe("post with different message formats", () => {
     let thread: ThreadImpl;
     let mockAdapter: Adapter;
@@ -117,6 +176,32 @@ describe("ThreadImpl", () => {
         channelId: "C123",
         stateAdapter: mockState,
       });
+    });
+
+    it("posts a custom object marked with the public symbol and binds the result", async () => {
+      const poll = {
+        $$typeof: POSTABLE_OBJECT,
+        kind: "poll",
+        getFallbackText: () => "Ship today?",
+        getPostData: () => ({ question: "Ship today?" }),
+        isSupported: () => false,
+        onPosted: vi.fn(),
+      } satisfies PostableObject;
+      expect(
+        isPostableObject({ ...poll, $$typeof: Symbol("chat.postable") })
+      ).toBe(false);
+      expect(await thread.post(poll)).toBe(poll);
+      expect(mockAdapter.postMessage).toHaveBeenCalledExactlyOnceWith(
+        thread.id,
+        "Ship today?"
+      );
+      expect(poll.onPosted).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          adapter: mockAdapter,
+          threadId: thread.id,
+          messageId: "msg-1",
+        })
+      );
     });
 
     it("should post a string message", async () => {
@@ -144,6 +229,11 @@ describe("ThreadImpl", () => {
       const result = await thread.post({ markdown: "**bold** text" });
 
       expect(result.text).toBe("bold text");
+      expect(result.toMarkdown()).toBe("**bold** text\n");
+      const edited = await result.edit({
+        markdown: "[two](https://example.org)",
+      });
+      expect(edited.toMarkdown()).toBe("[two](https://example.org)\n");
     });
 
     it("should set correct author on sent message", async () => {
@@ -197,6 +287,50 @@ describe("ThreadImpl", () => {
         yield chunk;
       }
     }
+
+    it.each([
+      "native",
+      "fallback",
+    ])("caches the complete reply when cancellation arrives during final %s delivery", async (mode) => {
+      const controller = new AbortController();
+      const history = new ThreadHistoryCache(mockState);
+      const target = new ThreadImpl({
+        id: thread.id,
+        adapter: mockAdapter,
+        channelId: "C123",
+        stateAdapter: mockState,
+        threadHistory: history,
+        signal: controller.signal,
+      });
+      if (mode === "native") {
+        mockAdapter.stream = async (threadId, stream) => {
+          let text = "";
+          for await (const chunk of stream) {
+            text += chunk;
+          }
+          controller.abort();
+          return mockAdapter.postMessage(threadId, { markdown: text });
+        };
+      } else {
+        mockAdapter.stream = undefined;
+        vi.mocked(mockAdapter.editMessage).mockImplementation(
+          async (threadId, id) => {
+            controller.abort();
+            return { id, threadId, raw: {} };
+          }
+        );
+      }
+
+      await target.post(createTextStream(["Hello", " world"]));
+      expect(controller.signal.aborted).toBe(true);
+      const delivery =
+        mode === "native" ? mockAdapter.postMessage : mockAdapter.editMessage;
+      expect(vi.mocked(delivery).mock.calls.at(-1)?.at(-1)).toEqual({
+        markdown: "Hello world",
+      });
+      const cached = await history.getMessages(thread.id);
+      expect(cached.map((message) => message.text)).toEqual(["Hello world"]);
+    });
 
     it("should use adapter native streaming when available", async () => {
       const mockStream = vi.fn().mockResolvedValue({
@@ -1388,6 +1522,34 @@ describe("ThreadImpl", () => {
         "post failed"
       );
       expect(closed).toBe(true);
+    });
+
+    it("caches completed fallback streams but not interrupted ones", async () => {
+      const controller = new AbortController();
+      const adapter = createMockAdapter();
+      adapter.stream = undefined;
+      const state = createMockState();
+      const history = new ThreadHistoryCache(state);
+      const thread = new ThreadImpl({
+        id: "slack:C123:1234.5678",
+        adapter,
+        channelId: "C123",
+        stateAdapter: state,
+        threadHistory: history,
+        fallbackStreamingPlaceholderText: null,
+        signal: controller.signal,
+      });
+      async function* reply(stop: boolean) {
+        yield "first";
+        if (stop) {
+          controller.abort();
+        }
+        yield " second";
+      }
+      expect((await thread.post(reply(false))).text).toBe("first second");
+      expect((await thread.post(reply(true))).text).toBe("first");
+      const cached = await history.getMessages(thread.id);
+      expect(cached.map((message) => message.text)).toEqual(["first second"]);
     });
 
     it("closes the source when the thread is aborted", async () => {
@@ -2761,6 +2923,98 @@ describe("ThreadImpl", () => {
       const current = plan.currentTask;
       expect(current?.status).toBe("error");
     });
+
+    it("should change only the status when updateTask has no output", async () => {
+      const mockEditObject = vi.fn().mockResolvedValue(undefined);
+      mockAdapter.postObject = vi.fn().mockResolvedValue({
+        id: "plan-msg-1",
+        threadId: "slack:C123:1234.5678",
+      });
+      mockAdapter.editObject = mockEditObject;
+
+      const plan = new Plan({ initialMessage: "Start" });
+      await thread.post(plan);
+      const fetchTask = await plan.addTask({ title: "Fetch data" });
+      const transformTask = await plan.addTask({
+        title: "Transform",
+        autoCompletePrevious: false,
+      });
+      await plan.updateTask({ id: fetchTask?.id, output: "Got 42 rows" });
+      await plan.updateTask("Transformed 10 rows");
+
+      const byId = await plan.updateTask({
+        id: fetchTask?.id,
+        status: "complete",
+      });
+      const current = await plan.updateTask({ status: "error" });
+
+      expect(byId).toEqual({
+        id: fetchTask?.id,
+        title: "Fetch data",
+        status: "complete",
+      });
+      expect(current).toEqual({
+        id: transformTask?.id,
+        title: "Transform",
+        status: "error",
+      });
+      expect(mockEditObject.mock.lastCall?.[3].tasks.slice(1)).toEqual([
+        {
+          id: fetchTask?.id,
+          title: "Fetch data",
+          status: "complete",
+          output: "Got 42 rows",
+        },
+        {
+          id: transformTask?.id,
+          title: "Transform",
+          status: "error",
+          output: "Transformed 10 rows",
+        },
+      ]);
+    });
+
+    it("should keep the output when updateTask has only an id", async () => {
+      const mockEditObject = vi.fn().mockResolvedValue(undefined);
+      mockAdapter.postObject = vi.fn().mockResolvedValue({
+        id: "plan-msg-1",
+        threadId: "slack:C123:1234.5678",
+      });
+      mockAdapter.editObject = mockEditObject;
+
+      const plan = new Plan({ initialMessage: "Start" });
+      await thread.post(plan);
+      await plan.updateTask("Got 42 rows");
+      const updated = await plan.updateTask({ id: plan.currentTask?.id });
+
+      expect(updated?.status).toBe("in_progress");
+      expect(mockEditObject.mock.lastCall?.[3].tasks[0].output).toBe(
+        "Got 42 rows"
+      );
+    });
+
+    it.each<[string, PlanContent]>([
+      ["string", "Got 42 rows"],
+      ["string array", ["Got 42 rows", "Skipped 1"]],
+      ["markdown", { markdown: "Got **42** rows" }],
+      ["AST", { ast: parseMarkdown("Got **42** rows") }],
+    ])("should store %s content passed to updateTask as output", async (_, content) => {
+      const mockEditObject = vi.fn().mockResolvedValue(undefined);
+      mockAdapter.postObject = vi.fn().mockResolvedValue({
+        id: "plan-msg-1",
+        threadId: "slack:C123:1234.5678",
+      });
+      mockAdapter.editObject = mockEditObject;
+
+      const plan = new Plan({ initialMessage: "Start" });
+      await thread.post(plan);
+      await plan.updateTask(content);
+
+      expect(mockEditObject.mock.lastCall?.[3].tasks[0]).toMatchObject({
+        status: "in_progress",
+        output: content,
+      });
+    });
   });
 
   describe("subscribe and unsubscribe", () => {
@@ -3236,6 +3490,7 @@ describe("ThreadImpl", () => {
 
       expect(sent.id).toBe("msg-1");
       expect(sent.text).toBe("Hello world");
+      expect(sent.toMarkdown()).toBe("Hello world\n");
       expect(sent.threadId).toBe(msg.threadId);
       expect(sent.author).toBe(msg.author);
       expect(sent.metadata).toBe(msg.metadata);

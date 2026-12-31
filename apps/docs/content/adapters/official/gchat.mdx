@@ -235,6 +235,12 @@ Domain-wide delegation is required for Workspace Events subscriptions and for in
    ```
 4. Set `GOOGLE_CHAT_IMPERSONATE_USER` to an admin email.
 
+## Card clicks in direct messages
+
+For direct webhooks, `adapter.parseMessage()` returns the same thread ID as `onDirectMessage` and card clicks in that DM. Your `onAction` handler can read state saved by `onDirectMessage` with `await event.thread?.state`. Replies go to the DM, not to a separate thread on the card.
+
+Pub/Sub messages and reactions use the same ID when the event or the fetched message identifies the space as a DM. If Google returns only a space name, `fetchMessages()` preserves the DM ID you passed in. `fetchMessage()` checks the message independently, so it only returns a DM ID when Google identifies the space as a DM.
+
 ## User email addresses
 
 When Google Chat includes the sender's email address in a webhook event, the adapter sets `message.author.email` on incoming messages and `event.user.email` on card button clicks. If the event has no email, the field is `undefined`.

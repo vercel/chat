@@ -139,6 +139,36 @@
       }
     }
   },
+  "groupTextMention": {
+    "update_id": 312744906,
+    "message": {
+      "message_id": 109,
+      "from": {
+        "id": 100000001,
+        "is_bot": false,
+        "first_name": "Test User"
+      },
+      "chat": {
+        "id": -1001000000001,
+        "title": "Test Group",
+        "type": "supergroup"
+      },
+      "date": 1756290060,
+      "text": "Thanks, Test Bot!",
+      "entities": [
+        {
+          "type": "text_mention",
+          "offset": 8,
+          "length": 8,
+          "user": {
+            "id": 8000000001,
+            "is_bot": true,
+            "first_name": "Test Bot"
+          }
+        }
+      ]
+    }
+  },
   "groupReply": {
     "update_id": 312744885,
     "message": {

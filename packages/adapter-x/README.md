@@ -170,7 +170,9 @@ Media upload requires the `media.write` scope on your OAuth 2.0 token, in additi
 | Feature | Supported |
 |---------|-----------|
 | Fetch messages | DMs via API, posts from cache |
-| Fetch single message | Posts via API, DMs from cache |
+| Fetch single message | Cache first, with an API fallback for posts |
+
+The in-memory cache keeps up to 100 messages per thread. Posts and DMs share an estimated 64 MB budget across all threads.
 
 ## Thread ID format
 

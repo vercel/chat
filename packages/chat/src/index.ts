@@ -25,18 +25,20 @@ export {
   /** @deprecated Import `toAiMessages` from `chat/ai` instead. */
   toAiMessages,
 } from "./ai/messages";
+export { attachmentToFile } from "./attachment";
 export {
   ChannelImpl,
   deriveChannelId,
   type SerializedChannel,
 } from "./channel";
-export { Chat } from "./chat";
+export { Chat, type WebhookHandler } from "./chat";
 export { fromFullStream } from "./from-full-stream";
 export {
   HistoryApiImpl,
   type PromptEntry,
   toPromptEntries,
 } from "./history";
+export { mentionsBot } from "./mention";
 export {
   Message,
   type MessageData,
@@ -64,7 +66,7 @@ export type {
   PostableObject,
   PostableObjectContext,
 } from "./postable-object";
-export { isPostableObject } from "./postable-object";
+export { isPostableObject, POSTABLE_OBJECT } from "./postable-object";
 export { reviver } from "./reviver";
 export { StreamingMarkdownRenderer } from "./streaming-markdown";
 export {
@@ -103,6 +105,7 @@ import type {
   CardComponent,
   CardLinkComponent,
   ChartComponent,
+  CheckboxesComponent,
   DateInputComponent,
   DividerComponent,
   ExternalSelectComponent,
@@ -111,6 +114,7 @@ import type {
   ImageComponent,
   LinkButtonComponent,
   ModalComponent,
+  MultiSelectComponent,
   NumberInputComponent,
   RadioSelectComponent,
   SectionComponent,
@@ -149,11 +153,13 @@ export const toModalElement = _toModalElement;
 
 // Modal builders
 import {
+  Checkboxes as _Checkboxes,
   DateInput as _DateInput,
   ExternalSelect as _ExternalSelect,
   fromReactModalElement as _fromReactModalElement,
   isModalElement as _isModalElement,
   Modal as _Modal,
+  MultiSelect as _MultiSelect,
   NumberInput as _NumberInput,
   RadioSelect as _RadioSelect,
   Select as _Select,
@@ -162,10 +168,12 @@ import {
 } from "./modals";
 export const fromReactModalElement = _fromReactModalElement;
 export const isModalElement = _isModalElement;
+export const Checkboxes = _Checkboxes as unknown as CheckboxesComponent;
 export const DateInput = _DateInput as unknown as DateInputComponent;
 export const ExternalSelect =
   _ExternalSelect as unknown as ExternalSelectComponent;
 export const Modal = _Modal as unknown as ModalComponent;
+export const MultiSelect = _MultiSelect as unknown as MultiSelectComponent;
 export const NumberInput = _NumberInput as unknown as NumberInputComponent;
 export const RadioSelect = _RadioSelect as unknown as RadioSelectComponent;
 export const Select = _Select as unknown as SelectComponent;
@@ -197,13 +205,17 @@ export type {
   LinkElement,
   PieChartDefinition,
   SectionElement,
+  SectionLayout,
+  SectionOptions,
   SeriesChartDefinition,
   TableAlignment,
   TableElement,
   TableGridStyle,
   TableOptions,
   TableVerticalAlignment,
+  TextColor,
   TextElement,
+  TextOptions,
   TextStyle,
 } from "./cards";
 // Emoji utilities
@@ -228,7 +240,11 @@ export type {
   CardLinkComponent,
   CardLinkProps,
   CardProps,
+  ChartComponent,
+  ChartProps,
   ChatElement,
+  CheckboxesComponent,
+  CheckboxesProps,
   ContainerProps,
   DateInputComponent,
   DateInputProps,
@@ -245,14 +261,18 @@ export type {
   LinkButtonProps,
   ModalComponent,
   ModalProps,
+  MultiSelectComponent,
+  MultiSelectProps,
   NumberInputComponent,
   NumberInputProps,
   RadioSelectComponent,
   SectionComponent,
+  SectionProps,
   SelectComponent,
   SelectOptionComponent,
   SelectOptionProps,
   SelectProps,
+  TableProps,
   TextComponent,
   TextInputComponent,
   TextInputProps,
@@ -314,6 +334,7 @@ export {
   // Parsing and stringifying
   parseMarkdown,
   root,
+  type StringifyOptions,
   strikethrough,
   stringifyMarkdown,
   strong,
@@ -326,6 +347,8 @@ export {
 } from "./markdown";
 // Modal types
 export type {
+  CheckboxesElement,
+  CheckboxesOptions,
   DateInputElement,
   DateInputOptions,
   ExternalSelectElement,
@@ -333,6 +356,8 @@ export type {
   ModalChild,
   ModalElement,
   ModalOptions,
+  MultiSelectElement,
+  MultiSelectOptions,
   NumberInputElement,
   NumberInputOptions,
   RadioSelectElement,
@@ -379,6 +404,7 @@ export type {
   AssistantThreadStartedHandler,
   Attachment,
   Author,
+  BlocksChunk,
   Channel,
   ChannelHistoryApi,
   ChannelInfo,
@@ -426,7 +452,9 @@ export type {
   MessageContext,
   MessageDeletedEvent,
   MessageDeletedHandler,
+  MessageFilter,
   MessageHandler,
+  MessageHandlerOptions,
   MessageMetadata,
   MessageSubject,
   MessageUpdatedHandler,
@@ -475,6 +503,7 @@ export type {
   TranscriptRole,
   TranscriptsApi,
   TranscriptsConfig,
+  TurnAbortSource,
   TypingOptions,
   UninstalledEvent,
   UninstalledHandler,

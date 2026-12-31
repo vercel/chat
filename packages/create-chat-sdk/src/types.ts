@@ -1,6 +1,21 @@
 import type { AdapterSlug, CatalogAdapter } from "@chat-adapter/catalog";
 
 /**
+ * Frameworks supported by the webhook scaffold.
+ */
+export const frameworkOptions = [
+  { label: "Next.js", value: "nextjs" },
+  { label: "Nuxt", value: "nuxt" },
+  { label: "TanStack Start", value: "tanstack-start" },
+  { label: "Astro", value: "astro" },
+  { label: "Express", value: "express" },
+] as const;
+
+export type Framework = (typeof frameworkOptions)[number]["value"];
+
+export type AiProvider = "ai-sdk" | "tanstack";
+
+/**
  * Package managers supported by generated install commands.
  */
 export type PackageManager = "npm" | "yarn" | "pnpm" | "bun";
@@ -24,9 +39,17 @@ export interface AdapterSelection {
  */
 export interface ProjectConfig extends AdapterSelection {
   /**
+   * AI library for generated replies. Omit to keep the default bot handlers.
+   */
+  ai?: AiProvider;
+  /**
    * Optional package description.
    */
   description: string;
+  /**
+   * Framework for the generated app. Defaults to `nextjs`.
+   */
+  framework: Framework;
   /**
    * Project package name and output directory name.
    */

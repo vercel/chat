@@ -5,6 +5,7 @@
  * intents and partials for receiving DM events.
  */
 
+import { getEventListeners } from "node:events";
 import { createMockChatInstance, mockLogger } from "@chat-adapter/tests";
 import { GatewayIntentBits, Partials } from "discord.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -40,6 +41,43 @@ afterEach(() => {
 });
 
 describe("Gateway client configuration", () => {
+  it("releases expired listeners while a shared shutdown signal still stops active ones", async () => {
+    const adapter = createDiscordAdapter({
+      botToken: "test-token",
+      publicKey: "a".repeat(64),
+      applicationId: "test-app-id",
+      logger: mockLogger,
+    });
+    await adapter.initialize(createMockChatInstance());
+    const controller = new AbortController();
+    const listeners: Promise<unknown>[] = [];
+    const options = {
+      waitUntil: (task: Promise<unknown>) => {
+        listeners.push(task);
+      },
+    };
+    mockClientInstance.destroy.mockClear();
+    vi.useFakeTimers();
+    try {
+      // A cron starts a new listener a minute before the previous one expires.
+      await adapter.startGatewayListener(options, 600_000, controller.signal);
+      await vi.advanceTimersByTimeAsync(540_000);
+      await adapter.startGatewayListener(options, 600_000, controller.signal);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await listeners[0];
+      expect(mockClientInstance.destroy).toHaveBeenCalledOnce();
+      expect(getEventListeners(controller.signal, "abort")).toHaveLength(1);
+
+      controller.abort();
+      await listeners[1];
+      expect(mockClientInstance.destroy).toHaveBeenCalledTimes(2);
+      expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+    } finally {
+      controller.abort();
+      vi.useRealTimers();
+    }
+  });
+
   it("includes Partials.Channel for DM support", async () => {
     MockClient.mockClear();
     mockClientInstance.on.mockClear();

@@ -1,5 +1,29 @@
 # @chat-adapter/teams
 
+## 4.49.0
+
+### Minor Changes
+
+- 51f0cda: feat(cards): add a semantic text color
+  
+  `CardText` takes an optional `color`: `"default"`, `"accent"`, `"good"`, `"warning"`, or `"attention"`. These are Adaptive Cards color names, and all five are also `Table` `gridStyle` values. Teams renders it as the `TextBlock` color, next to the `weight` or `isSubtle` that `style` sets, on cards and in dialogs. The `@chat-adapter/teams/cards` and `@chat-adapter/teams/modals` subpaths emit the same element. Other adapters ignore it: Slack Block Kit has no text color, and the other adapters don't emit one. The option survives `CardText()`, the JSX runtime, and `fromReactElement`. `TextColor` and `TextOptions` are exported next to `TextStyle`, and `TextProps` now extends `TextOptions`. Every field is optional, so no existing call site changes.
+- b6ea54d: feat(teams): render Actions in place when content follows them
+  
+  An Adaptive Card has one action bar, below the whole body, and the Teams adapter used to put every `Button` and `LinkButton` there, wherever its `Actions` sat in the card. A row of buttons under each item in a list ended up as one row at the bottom, detached from the items. Once body content follows a button anywhere in the card, every `Actions` on it now renders in place as an Adaptive Card `ActionSet`, the way Slack places an actions block. A card whose buttons all come after its other content keeps the action bar, so its output doesn't change. Selects and radio groups still render in the body, followed by their group's buttons, and a button in an `ActionSet` submits the same `actionId`, `value`, and card inputs as before.
+  
+  A card now gets at most one auto-injected **Submit** button, in the action bar. Every `Action.Submit` sends every input on the card, so the extra buttons that used to appear for each `Actions` group of inputs without a button sent the same data and fired the same `onAction` calls. The `@chat-adapter/teams/cards` subpath applies the same rules, and a `Section` with nothing left to render there no longer emits an empty `Container`, matching the full adapter.
+
+### Patch Changes
+
+- e30991c: Messages read through Microsoft Graph (`fetchMessages`, `fetchChannelMessages`, and `listThreads`) now include images pasted into a Teams message as image attachments. `fetchData` downloads each one with the app's Graph token, which the adapter sends only to that message's `hostedContents` URLs on Microsoft Graph hosts.
+- Updated dependencies [51f0cda]
+- Updated dependencies [8f6eb23]
+- Updated dependencies [ee67682]
+- Updated dependencies [36541bc]
+- Updated dependencies [852986d]
+  - chat@4.49.0
+  - @chat-adapter/shared@4.49.0
+
 ## 4.48.0
 
 ### Patch Changes

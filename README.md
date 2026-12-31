@@ -5,46 +5,42 @@
 
 Unified TypeScript SDK for building chat bots across Slack, Microsoft Teams, Google Chat, Discord, Telegram, GitHub, Linear, WhatsApp, and more. **Write your bot logic once, deploy everywhere.**
 
-## Installation
+## Create a bot
+
+Use `create-chat-sdk` to generate a Next.js app with the Slack adapter and in-memory state for local development:
 
 ```bash
-npm i chat
+npm create chat-sdk@latest -- my-bot --adapter slack memory -y
 ```
 
-Install one or more adapters for your platforms:
+Follow [Getting Started](https://chat-sdk.dev/docs/getting-started) to connect Slack, mention the bot, and get a second reply without another mention. For other frameworks and adapters, see the [CLI options](https://chat-sdk.dev/docs/create-chat-sdk).
+
+## Add Chat SDK to an existing app
+
+To run the same handlers with shared state in Redis, install the SDK and both adapters:
 
 ```bash
-npm install @chat-adapter/slack @chat-adapter/teams @chat-adapter/gchat
+npm install chat @chat-adapter/slack @chat-adapter/state-redis
 ```
 
-## CLI
-
-Scaffold a minimal Next.js bot app with `create-chat-sdk`:
-
-```bash
-npx create-chat-sdk@latest my-bot
-```
-
-The CLI generates your `Chat` configuration, webhook route, `.env.example` file, dependencies, and optional Web adapter route from the [adapter catalog](#adapter-catalog). See the [CLI docs](https://chat-sdk.dev/docs/create-chat-sdk) for options and non-interactive usage.
-
-## Usage
+Set `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, and `REDIS_URL` on the server. In `lib/bot.ts`, export the bot so your webhook route can import it:
 
 ```typescript
-import { Chat } from "chat";
 import { createSlackAdapter } from "@chat-adapter/slack";
 import { createRedisState } from "@chat-adapter/state-redis";
+import { Chat } from "chat";
 
-const bot = new Chat({
-  userName: "mybot",
+export const bot = new Chat({
+  userName: process.env.BOT_USERNAME ?? "my-bot",
   adapters: {
     slack: createSlackAdapter(),
   },
   state: createRedisState(),
 });
 
-bot.onNewMention(async (thread) => {
+bot.onNewMention(async (thread, message) => {
   await thread.subscribe();
-  await thread.post("Hello! I'm listening to this thread.");
+  await thread.post(`Hello, ${message.author.fullName}! I'm listening to this thread.`);
 });
 
 bot.onSubscribedMessage(async (thread, message) => {
@@ -52,7 +48,7 @@ bot.onSubscribedMessage(async (thread, message) => {
 });
 ```
 
-See the [Getting Started guide](https://chat-sdk.dev/docs/getting-started) for a full walkthrough.
+[Add the Slack webhook route](https://chat-sdk.dev/docs/usage#webhook-routing) to receive mentions and thread replies.
 
 ## Adapters
 

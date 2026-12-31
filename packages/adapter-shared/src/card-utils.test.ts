@@ -6,6 +6,7 @@ import {
   Button,
   Card,
   CardText,
+  Chart,
   Divider,
   Field,
   Fields,
@@ -63,6 +64,17 @@ describe("truncateWithEllipsis", () => {
 
   it("cuts long text and ends with an ellipsis", () => {
     expect(truncateWithEllipsis("hello world", 6)).toBe("hello\u2026");
+  });
+
+  it("keeps a surrogate pair only when both halves fit before the ellipsis", () => {
+    expect(truncateWithEllipsis("A🚀BC", 3)).toBe("A…");
+    expect(truncateWithEllipsis("A🚀BC", 4)).toBe("A🚀…");
+  });
+
+  it("reserves space for the ellipsis only when it fits", () => {
+    expect(truncateWithEllipsis("abc", -1)).toBe("");
+    expect(truncateWithEllipsis("abc", 0)).toBe("");
+    expect(truncateWithEllipsis("abc", 1)).toBe("…");
   });
 });
 
@@ -137,6 +149,67 @@ describe("cardToFallbackText", () => {
     });
     expect(cardToFallbackText(card, { platform: "slack" })).toBe(
       ":memo: Notes"
+    );
+  });
+
+  it("converts emoji in table headers and cells before aligning columns", () => {
+    const card = Card({
+      children: [
+        Table({
+          headers: ["{{emoji:fire}} Job", "State"],
+          rows: [["build", "{{emoji:wave}} ok"]],
+        }),
+      ],
+    });
+    expect(cardToFallbackText(card, { platform: "slack" })).toBe(
+      ":fire: Job | State\n-----------|----------\nbuild      | :wave: ok"
+    );
+  });
+
+  it("converts emoji in pie chart title and segment labels before aligning columns", () => {
+    const card = Card({
+      children: [
+        Chart({
+          title: "{{emoji:fire}} Builds",
+          chart: {
+            type: "pie",
+            segments: [
+              { label: "{{emoji:fire}} ok", value: 1 },
+              { label: "fail", value: 2 },
+            ],
+          },
+        }),
+      ],
+    });
+    expect(cardToFallbackText(card, { platform: "slack" })).toBe(
+      ":fire: Builds\nLabel     | Value\n----------|------\n:fire: ok | 1\nfail      | 2"
+    );
+  });
+
+  it("converts emoji in series chart title, headers, and categories before aligning columns", () => {
+    const card = Card({
+      children: [
+        Chart({
+          title: "{{emoji:fire}} Runs",
+          chart: {
+            type: "bar",
+            xLabel: "{{emoji:wave}} Env",
+            categories: ["{{emoji:fire}} prod", "dev"],
+            series: [
+              {
+                name: "{{emoji:wave}} Ok",
+                data: [
+                  { label: "{{emoji:fire}} prod", value: 10 },
+                  { label: "dev", value: 2 },
+                ],
+              },
+            ],
+          },
+        }),
+      ],
+    });
+    expect(cardToFallbackText(card, { platform: "slack" })).toBe(
+      ":fire: Runs\n:wave: Env  | :wave: Ok\n------------|----------\n:fire: prod | 10\ndev         | 2"
     );
   });
 
@@ -323,6 +396,31 @@ describe("renderGfmTable", () => {
       "| --- | --- |",
       "| Alice | 30 |",
       "| Bob | 25 |",
+    ]);
+  });
+
+  it("writes column alignment and leaves unspecified columns at the default", () => {
+    const table = Table({
+      headers: ["Name", "State", "Time", "Notes"],
+      rows: [["api", "ok", "12", "none"]],
+      align: ["left", "center", "right"],
+    });
+    expect(renderGfmTable(table)).toEqual([
+      "| Name | State | Time | Notes |",
+      "| :--- | :---: | ---: | --- |",
+      "| api | ok | 12 | none |",
+    ]);
+  });
+
+  it("replaces each line break in headers and cells with one space", () => {
+    const table = Table({
+      headers: ["First\r\nname", "Notes"],
+      rows: [["Ada\rLovelace", "a|b\nc\r\nd"]],
+    });
+    expect(renderGfmTable(table)).toEqual([
+      "| First name | Notes |",
+      "| --- | --- |",
+      "| Ada Lovelace | a\\|b c d |",
     ]);
   });
 

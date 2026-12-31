@@ -1,8 +1,9 @@
 import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from "@workflow/serde";
-import { processCardCallbackUrls } from "./callback-url";
+import { type CallbackOptions, processCardCallbackUrls } from "./callback-url";
 import { cardToFallbackText } from "./cards";
 import { ChatBinding, type ChatSingleton } from "./chat-singleton";
 import { fromFullStream } from "./from-full-stream";
+import { hasNextPage } from "./history/pagination";
 import { type ChatElement, isJSX, toCardElement } from "./jsx-runtime";
 import {
   paragraph,
@@ -11,7 +12,7 @@ import {
   text as textNode,
   toPlainText,
 } from "./markdown";
-import { Message } from "./message";
+import { Message, sentMessageMetadata } from "./message";
 import { isPostableObject, postPostableObject } from "./postable-object";
 import type { StreamingPlanData } from "./streaming-plan";
 import { type ChatTelemetry, traceOperation } from "./telemetry";
@@ -24,6 +25,7 @@ import type {
   ChannelInfo,
   ChannelVisibility,
   EphemeralMessage,
+  MessageMetadata,
   PostableMessage,
   PostableObject,
   PostEphemeralOptions,
@@ -219,7 +221,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
             yield message;
           }
 
-          if (!result.nextCursor || result.messages.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.messages)) {
             break;
           }
 
@@ -263,7 +265,7 @@ export class ChannelImpl<TState = Record<string, unknown>>
             yield thread;
           }
 
-          if (!result.nextCursor || result.threads.length === 0) {
+          if (!hasNextPage(cursor, result.nextCursor, result.threads)) {
             break;
           }
 
@@ -465,8 +467,6 @@ export class ChannelImpl<TState = Record<string, unknown>>
       postable = message as AdapterPostableMessage;
     }
 
-    postable = await this.processCallbackUrls(postable);
-
     if (!this.adapter.scheduleMessage) {
       throw new NotImplementedError(
         "Scheduled messages are not supported by this adapter",
@@ -474,12 +474,17 @@ export class ChannelImpl<TState = Record<string, unknown>>
       );
     }
 
+    postable = await this.processCallbackUrls(postable, {
+      id: this.id,
+      type: "channel",
+      postAt: options.postAt,
+    });
     return this.adapter.scheduleMessage(this.id, postable, options);
   }
 
   private async processCallbackUrls(
     postable: string | AdapterPostableMessage,
-    scope: { id: string; type: "channel" | "thread" } = {
+    options: CallbackOptions = {
       id: this.id,
       type: "channel",
     }
@@ -489,14 +494,14 @@ export class ChannelImpl<TState = Record<string, unknown>>
     }
 
     if ("type" in postable && postable.type === "card") {
-      return processCardCallbackUrls(postable, this._stateAdapter, scope);
+      return processCardCallbackUrls(postable, this._stateAdapter, options);
     }
 
     if ("card" in postable && postable.card?.type === "card") {
       const processed = await processCardCallbackUrls(
         postable.card,
         this._stateAdapter,
-        scope
+        options
       );
       if (processed !== postable.card) {
         return { ...postable, card: processed };
@@ -553,7 +558,8 @@ export class ChannelImpl<TState = Record<string, unknown>>
   private createSentMessage(
     messageId: string,
     postable: AdapterPostableMessage,
-    threadIdOverride?: string
+    threadIdOverride?: string,
+    previousMetadata?: MessageMetadata
   ): SentMessage {
     const adapter = this.adapter;
     const threadId = threadIdOverride || this.id;
@@ -575,12 +581,11 @@ export class ChannelImpl<TState = Record<string, unknown>>
         isBot: true,
         isMe: true,
       },
-      metadata: {
-        dateSent: new Date(),
-        edited: false,
-      },
+      metadata: sentMessageMetadata(previousMetadata),
       attachments,
       links: [],
+
+      toMarkdown: Message.prototype.toMarkdown,
 
       toJSON() {
         return new Message(this).toJSON();
@@ -604,7 +609,12 @@ export class ChannelImpl<TState = Record<string, unknown>>
           type: "thread",
         });
         await adapter.editMessage(threadId, messageId, editPostable);
-        return self.createSentMessage(messageId, editPostable, threadId);
+        return self.createSentMessage(
+          messageId,
+          editPostable,
+          threadId,
+          sentMessage.metadata
+        );
       },
 
       async delete(): Promise<void> {

@@ -1,0 +1,62 @@
+{
+  "type": "view_submission",
+  "user": {
+    "id": "U123",
+    "username": "alice"
+  },
+  "view": {
+    "id": "V123",
+    "callback_id": "deploy",
+    "state": {
+      "values": {
+        "a": {
+          "projects": {
+            "type": "multi_static_select",
+            "selected_options": [
+              {
+                "value": "web,docs"
+              },
+              {
+                "value": "api"
+              }
+            ]
+          }
+        },
+        "b": {
+          "options": {
+            "type": "checkboxes",
+            "selected_options": []
+          }
+        },
+        "c": {
+          "notes": {
+            "type": "plain_text_input",
+            "value": null
+          }
+        },
+        "d": {
+          "region": {
+            "type": "static_select",
+            "selected_option": {
+              "value": "iad1"
+            }
+          }
+        },
+        "e": {
+          "constructor": {
+            "type": "plain_text_input",
+            "value": "Acme"
+          }
+        },
+        "f": {
+          "prototype": {
+            "type": "static_select",
+            "selected_option": {
+              "value": "v2"
+            }
+          }
+        }
+      }
+    }
+  }
+}

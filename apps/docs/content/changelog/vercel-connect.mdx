@@ -1,0 +1,26 @@
+---
+title: Set up bots with Vercel Connect
+description: "The CLI can configure Slack, GitHub, and Linear adapters to request credentials at runtime."
+date: "2026-07-07"
+version: "0.2.0"
+release: https://github.com/vercel/chat/releases/tag/create-chat-sdk%400.2.0
+---
+
+Pass `--connect` to `create-chat-sdk` to use Vercel Connect for Slack, GitHub, and Linear. The CLI adds helpers from `@vercel/connect/chat` to request tokens at runtime.
+
+To triage Slack bug reports in Linear, generate a project with both adapters:
+
+```bash
+npm create chat-sdk@0.2.0 -- bug-triage \
+  --adapter slack linear \
+  --connect \
+  --yes
+```
+
+The CLI lists `SLACK_CONNECTOR` and `LINEAR_CONNECTOR` in `.env.example`. Set each variable to the connector ID from your Vercel project.
+
+For adapters without Connect, see `.env.example` for required credentials.
+
+You can test outgoing requests locally with a development OIDC token. Connect forwards incoming webhooks only to deployed URLs, so use a preview deployment to test what happens when someone reports a bug.
+
+[Link each connector to your project](/docs/vercel-connect#set-up-a-connector) and enable trigger forwarding for both webhook routes.

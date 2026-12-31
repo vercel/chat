@@ -45,27 +45,66 @@ import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 
 bot.onNewMention(async (thread, message) => {
-  const abortController = new AbortController();
-  thread.signal.addEventListener("abort", () => abortController.abort(), {
-    once: true,
-  });
+  if (thread.signal.aborted) return;
 
-  const stream = chat({
-    adapter: vercelGatewayText("openai/gpt-6-astra"),
-    systemPrompts: ["You are a helpful assistant."],
-    messages: [{ role: "user", content: message.text }],
-    abortController,
-  });
-  await thread.post(stream);
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      threadId: thread.id,
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      systemPrompts: ["You are a helpful assistant."],
+      messages: [{ role: "user", content: message.text }],
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
 });
 ```
   </CodeBlockTab>
 </CodeBlockTabs>
 
-Use `thread.signal` to stop generation when the platform cancels a reply. In
-Slack Agent messaging, clicking the native stop button aborts this signal even
-when the stop webhook is handled by another serverless instance using the same
-state adapter.
+## Stop a stream
+
+Pass [`thread.signal`](/docs/api/thread#signal) to the model and any tools that support cancellation. If a user types "stop" while the handler holds the lock, the default [`drop` strategy](/docs/concurrency#drop-default) discards that message. Releasing the lock doesn't stop generation.
+
+On Slack, use the native **Stop** button. Enable [Agent messaging](/adapters/official/slack#agent-messaging-experience) with `createSlackAdapter({ agentView: true })` and subscribe to `message.im` and `agent_session_stopped` in your [Slack app manifest](/adapters/official/slack#slack-app-manifest). Calling `thread.startTyping()` without a custom status shows the button.
+
+For a Slack-only bot, keep the AI SDK `agent` above and replace the handler with this one. It answers only [DMs that start a new thread](/docs/direct-messages#when-do-two-dms-share-state), so stopping one request won't cancel another.
+
+```typescript title="lib/bot.ts" lineNumbers
+bot.onDirectMessage(async (thread, message) => {
+  const { threadTs } = bot.getAdapter("slack").decodeThreadId(thread.id);
+  if (threadTs !== message.id) return;
+
+  await thread.startTyping();
+  if (thread.signal.aborted) return;
+
+  try {
+    const result = await agent.stream({
+      prompt: message.text,
+      abortSignal: thread.signal,
+    });
+    await thread.post(result.fullStream);
+  } catch (error) {
+    const isAbort = error instanceof Error && error.name === "AbortError";
+    if (thread.signal.aborted && isAbort) return;
+    throw error;
+  }
+
+  if (thread.signal.aborted) return;
+  await thread.post("Done!");
+});
+```
+
+Slack sends a separate `agent_session_stopped` event. The adapter calls [`bot.abortTurn(threadId)`](/docs/api/chat#abortturn) before running [`onAgentSessionStopped`](/docs/api/chat#onagentsessionstopped). With [shared state](/docs/state-adapters#production-state-on-vercel), this also works across instances. Don't call `abortTurn` again from that handler: it targets the current work in the thread, which could be a later request.
+
+To test it, send a new top-level DM and click **Stop** while text is streaming. The stream can end without throwing, so the check after `thread.post()` skips the separate "Done!" message. Let a second DM finish and you should see "Done!" once.
+
+On [Web](/adapters/official/web#streaming), use the client's `stop()` instead. If your server aborts `request.signal` on disconnect, Chat SDK aborts only that request's `thread.signal`.
 
 ## AI SDK integration
 
@@ -73,7 +112,7 @@ Pass `result.fullStream` or `result.textStream` to `thread.post()`. To tell whet
 
 ### Why `fullStream` over `textStream`?
 
-When AI SDK agents make tool calls between text steps, `textStream` concatenates all text without separators, producing `"hello.how are you?"` instead of `"hello.\n\nhow are you?"`. The `fullStream` contains explicit `finish-step` events that Chat SDK uses to inject paragraph breaks between steps automatically.
+When AI SDK agents make tool calls between text steps, `textStream` concatenates all text without separators, producing `"hello.how are you?"` instead of `"hello.\n\nhow are you?"`. Chat SDK uses `finish-step` events in `fullStream` to insert a paragraph break between steps that emit text. Empty text deltas don't add paragraph breaks.
 
 Both stream types are auto-detected:
 
@@ -100,7 +139,7 @@ await thread.post(
 
 Pass the stream returned by `chat()` to `thread.post()`. To stop generation when the platform cancels a reply, forward `thread.signal` to the `AbortController` you pass to `chat()`.
 
-TanStack AI streams follow the AG-UI protocol. Chat SDK extracts the text from `TEXT_MESSAGE_CONTENT` deltas and treats each `TEXT_MESSAGE_END` as a paragraph break, so when the tool loop runs several model turns their text is separated by `\n\n` (the same behavior as `finish-step` for the AI SDK). Tool call, reasoning, run, and step events are skipped.
+TanStack AI streams follow the AG-UI protocol. Chat SDK extracts non-empty `TEXT_MESSAGE_CONTENT` deltas and uses `TEXT_MESSAGE_END` to separate messages that emit text with `\n\n`. Chat SDK skips tool calls, reasoning, step events, and run events, including `RUN_ERROR`. If the stream ends without throwing, a successful post doesn't tell you whether the model finished. [Check the TanStack AI spans](/docs/observability/tanstack-ai#read-the-combined-trace) to distinguish model errors from delivery failures.
 
 This is for text responses. A structured-output run (`chat({ ..., outputSchema, stream: true })`) streams its JSON as `TEXT_MESSAGE_CONTENT` deltas, so posting that stream would show raw JSON in the channel. Format the result yourself and post the string instead.
 
@@ -220,6 +259,7 @@ await thread.post(stream);
 | `markdown_text` | `text` | Streamed text content |
 | `task_update` | `id`, `title`, `status`, `details?`, `output?` | Tool/step progress updates (`pending`, `in_progress`, `complete`, `error`) with optional extra task context |
 | `plan_update` | `title` | Plan title updates on supported platforms |
+| `blocks` | `blocks` | Slack Block Kit blocks shown between the surrounding text. Other adapters ignore them. See [Stream blocks](/adapters/official/slack#stream-blocks) |
 | `reasoning` | `text` | A delta of the model's reasoning. Only the Web adapter displays it, as a [reasoning part](/adapters/official/web#reasoning) |
 
 ### Reasoning
@@ -253,6 +293,7 @@ import { streamText } from "ai";
 import type { StreamChunk } from "chat";
 
 const result = streamText({
+  abortSignal: thread.signal,
   model: "openai/gpt-6-astra",
   prompt: message.text,
 });
@@ -277,6 +318,7 @@ import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 import type { StreamChunk } from "chat";
 
 const result = chat({
+  threadId: thread.id,
   adapter: vercelGatewayText("openai/gpt-6-astra"),
   messages: [{ role: "user", content: message.text }],
 });
@@ -392,7 +434,7 @@ Adapters that don't support PostableObject editing (e.g. WhatsApp) render the pl
 
 ## Streaming with conversation history
 
-Fetch up to 20 messages and convert them to the format your model expects. This example uses an adapter with a message history API. For adapters without one, use [`thread.messages`](/docs/ai/tanstack-ai#converting-history) to include cached history.
+Use [`bot.history.thread.list`](/docs/history#thread-history) to fetch up to 20 recent messages from the platform or the SDK cache. Merge in the incoming message by ID to keep its attachments available without duplicating the message. For [direct messages](/docs/direct-messages), register the same handler with `bot.onDirectMessage`.
 
 <CodeBlockTabs defaultValue="ai-sdk" groupId="chat-ai-framework" persist>
   <CodeBlockTabsList aria-label="AI framework">
@@ -403,13 +445,17 @@ Fetch up to 20 messages and convert them to the format your model expects. This 
 ```typescript title="lib/bot.ts" lineNumbers
 import { toAiMessages } from "chat/ai";
 
-bot.onSubscribedMessage(async (thread) => {
-  // Fetch recent messages for context
-  const result = await thread.adapter.fetchMessages(thread.id, { limit: 20 });
+bot.onSubscribedMessage(async (thread, message) => {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toAiMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
 
-  const history = await toAiMessages(result.messages);
-
-  const response = await agent.stream({ prompt: history });
+  const response = await agent.stream({
+    prompt: history,
+    abortSignal: thread.signal,
+  });
   await thread.post(response.fullStream);
 });
 ```
@@ -420,16 +466,30 @@ import { chat } from "@tanstack/ai";
 import { vercelGatewayText } from "@tanstack/ai-vercel-gateway";
 import { toTanStackMessages } from "chat/ai/tanstack";
 
-bot.onSubscribedMessage(async (thread) => {
-  const result = await thread.adapter.fetchMessages(thread.id, { limit: 20 });
-  const stream = chat({
-    adapter: vercelGatewayText("openai/gpt-6-astra"),
-    messages: await toTanStackMessages(result.messages),
-  });
-  await thread.post(stream);
+bot.onSubscribedMessage(async (thread, message) => {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toTanStackMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
+
+  const abortController = new AbortController();
+  const stop = () => abortController.abort(thread.signal.reason);
+  thread.signal.addEventListener("abort", stop, { once: true });
+  try {
+    const stream = chat({
+      threadId: thread.id,
+      abortController,
+      adapter: vercelGatewayText("openai/gpt-6-astra"),
+      messages: history,
+    });
+    await thread.post(stream);
+  } finally {
+    thread.signal.removeEventListener("abort", stop);
+  }
 });
 ```
   </CodeBlockTab>
 </CodeBlockTabs>
 
-See [`toAiMessages`](/docs/ai/to-ai-messages) and [`toTanStackMessages`](/docs/ai/tanstack-ai#converting-history) for options and attachment handling.
+See [Message conversion](/docs/ai/messages) for `toAiMessages` and `toTanStackMessages` options and attachment handling.

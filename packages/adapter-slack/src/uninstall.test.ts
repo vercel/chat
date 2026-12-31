@@ -198,6 +198,26 @@ describe("Slack app_uninstalled", () => {
     expect(slackApi).not.toHaveBeenCalled();
   });
 
+  it("runs onUninstalled without a current installation", async () => {
+    // The provider still has the installation, so a missing record can't be
+    // what leaves currentInstallation undefined.
+    const getInstallation = vi.fn().mockResolvedValue({
+      botToken: "xoxb-revoked",
+      botUserId: "U00FAKEBOT01",
+    });
+    const { adapter, deliver, uninstalled } = await setup({
+      installationProvider: { getInstallation },
+    });
+    const observed = vi.fn();
+    uninstalled.mockImplementation(async (event) => {
+      observed(adapter.currentInstallation, event.conversationId);
+    });
+
+    await deliver(signedRequest(appUninstalled));
+
+    expect(observed).toHaveBeenCalledExactlyOnceWith(undefined, "T00FAKE00AA");
+  });
+
   it.each([
     {
       install: "a workspace",

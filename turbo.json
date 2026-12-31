@@ -85,6 +85,14 @@
         "$TURBO_ROOT$/skills/chat/SKILL.md"
       ]
     },
+    "@chat-adapter/state-ioredis#test": {
+      "dependsOn": ["build"],
+      "env": ["REDIS_TEST_URL"]
+    },
+    "@chat-adapter/state-redis#test": {
+      "dependsOn": ["build"],
+      "env": ["REDIS_TEST_URL"]
+    },
     "@chat-adapter/state-pg#test": {
       "dependsOn": ["build"],
       "inputs": [
@@ -106,8 +114,10 @@
         "$TURBO_ROOT$/apps/docs/public/.well-known/agent-skills/chat-sdk/SKILL.md",
         "$TURBO_ROOT$/apps/docs/resources-edge-config.json",
         "$TURBO_ROOT$/examples/*/package.json",
+        "$TURBO_ROOT$/packages/adapter-*/fixtures/*.fixture.json",
         "$TURBO_ROOT$/packages/*/README.md",
         "$TURBO_ROOT$/packages/*/package.json",
+        "$TURBO_ROOT$/packages/*/skills/chat-sdk/SKILL.md",
         "$TURBO_ROOT$/packages/*/src/**",
         "$TURBO_ROOT$/packages/create-chat-sdk/_template/**/SKILL.md",
         "$TURBO_ROOT$/pnpm-workspace.yaml",

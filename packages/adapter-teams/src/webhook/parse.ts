@@ -3,6 +3,7 @@ import {
   extractTeamsContinuation,
   extractTeamsUser,
   isTeamsMention,
+  reactionTargetId,
 } from "./continuation";
 import { parseTeamsFeedbackInvoke } from "./feedback";
 import { parseTeamsSearchInvoke } from "./search";
@@ -54,7 +55,9 @@ export function parseTeamsWebhookBody(
       action: typeof activity.action === "string" ? activity.action : undefined,
       continuation,
       kind: "message_reaction",
-      messageId: activity.replyToId ?? activity.id,
+      messageId:
+        reactionTargetId(activity.replyToId, continuation.conversationId) ??
+        activity.id,
       raw: activity,
       user,
     };
@@ -80,8 +83,13 @@ export function parseTeamsWebhookBody(
       };
     }
     if (activity.name === "adaptiveCard/action") {
+      const action = activity.value?.action;
+      const data =
+        action && typeof action === "object" && "data" in action
+          ? action.data
+          : undefined;
       return {
-        actionId: readActionId(activity.value),
+        actionId: readActionId(data) ?? readActionId(activity.value),
         continuation,
         kind: "card_action",
         raw: activity,

@@ -33,6 +33,12 @@ import {
   chartElementToFallbackText,
   tableElementToAscii,
 } from "chat";
+import { staticSelectOptions } from "./blocks/controls";
+import {
+  flattenOverBudgetLayouts,
+  sectionToNativeLayout,
+} from "./blocks/layouts";
+import { LIMITS } from "./blocks/limits";
 import type { SlackBlock } from "./event";
 import { escapeSlackText, markdownBoldToSlackMrkdwn } from "./format";
 
@@ -76,6 +82,7 @@ interface SlackSelectElement {
   initial_option?: SlackOptionObject;
   options: SlackOptionObject[];
   placeholder?: SlackTextObject;
+  show_search_input?: boolean;
   type: "static_select";
 }
 
@@ -142,7 +149,7 @@ export function cardToBlockKit(card: CardElement): SlackBlock[] {
     blocks.push(...childBlocks);
   }
 
-  return blocks;
+  return flattenOverBudgetLayouts(blocks, 50);
 }
 
 /** Per-message rendering state for Slack's native block usage limits. */
@@ -166,11 +173,15 @@ function convertChildToBlocks(
     case "divider":
       return [convertDividerToBlock(child)];
     case "actions":
-      return [convertActionsToBlock(child)];
+      return convertActionsToBlocks(child);
     case "section":
-      return convertSectionToBlocks(child, state);
+      return (
+        sectionToNativeLayout(child, (nested) =>
+          convertChildToBlocks(nested, state)
+        ) ?? convertSectionToBlocks(child, state)
+      );
     case "fields":
-      return [convertFieldsToBlock(child)];
+      return convertFieldsToBlocks(child);
     case "link":
       return [convertLinkToBlock(child)];
     case "table":
@@ -264,7 +275,16 @@ type SlackActionElement =
   | SlackSelectElement
   | SlackRadioSelectElement;
 
-function convertActionsToBlock(element: ActionsElement): SlackBlock {
+/** Split items into groups that fit Slack's per-block item limit. */
+function chunkItems<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function convertActionsToBlocks(element: ActionsElement): SlackBlock[] {
   const elements: SlackActionElement[] = element.children.map((child) => {
     if (child.type === "link-button") {
       return convertLinkButtonToElement(child);
@@ -278,10 +298,10 @@ function convertActionsToBlock(element: ActionsElement): SlackBlock {
     return convertButtonToElement(child);
   });
 
-  return {
+  return chunkItems(elements, LIMITS.actionsElements).map((chunk) => ({
     type: "actions",
-    elements,
-  };
+    elements: chunk,
+  }));
 }
 
 const MAX_VISIBLE_TO_USER_IDS = 10;
@@ -386,7 +406,7 @@ function convertSelectToElement(select: SelectElement): SlackSelectElement {
   const element: SlackSelectElement = {
     type: "static_select",
     action_id: select.id,
-    options,
+    ...staticSelectOptions(options),
   };
   if (select.placeholder) {
     element.placeholder = {
@@ -748,7 +768,7 @@ function convertSectionToBlocks(
   return blocks;
 }
 
-export function convertFieldsToBlock(element: FieldsElement): SlackBlock {
+export function convertFieldsToBlocks(element: FieldsElement): SlackBlock[] {
   const fields: SlackTextObject[] = [];
 
   // Room for the `*` pair around the label and the newline
@@ -762,10 +782,10 @@ export function convertFieldsToBlock(element: FieldsElement): SlackBlock {
     fields.push({ type: "mrkdwn", text: `*${label}*\n${value}` });
   }
 
-  return {
+  return chunkItems(fields, LIMITS.fields).map((chunk) => ({
     type: "section",
-    fields,
-  };
+    fields: chunk,
+  }));
 }
 
 /**

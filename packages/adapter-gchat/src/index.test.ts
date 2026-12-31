@@ -1,4 +1,4 @@
-import { AdapterRateLimitError } from "@chat-adapter/shared";
+import { AdapterRateLimitError, ValidationError } from "@chat-adapter/shared";
 import {
   createMockChatInstance,
   createMockLogger,
@@ -137,6 +137,7 @@ function makeMessageEvent(
 function makePubSubPushMessage(
   notification: {
     message?: Partial<GoogleChatMessage>;
+    space?: WorkspaceEventNotification["space"];
     reaction?: {
       name: string;
       emoji?: { unicode?: string };
@@ -284,6 +285,22 @@ threadIdContract<GoogleChatThreadId>({
       encoded: "gchat:spaces/DM123:dm",
     },
   ],
+  invalidIds: [
+    ["invalid", ValidationError],
+    ["slack:C123:ts", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      [
+        threadIdAdapter.encodeThreadId({
+          spaceName: "spaces/ABC123",
+          threadName: "spaces/ABC123/threads/T1",
+        }),
+        "gchat:spaces/ABC123",
+      ],
+    ],
+  },
   isDM: {
     fn: (id) => threadIdAdapter.isDM(id),
     dmThreadId: "gchat:spaces/DM123:dm",
@@ -299,17 +316,6 @@ describe("GoogleChatAdapter", () => {
     });
     expect(adapter).toBeInstanceOf(GoogleChatAdapter);
     expect(adapter.name).toBe("gchat");
-  });
-
-  describe("thread ID encoding", () => {
-    it("should throw on invalid thread ID", () => {
-      const adapter = createGoogleChatAdapter({
-        credentials: TEST_CREDENTIALS,
-        logger: mockLogger,
-      });
-
-      expect(() => adapter.decodeThreadId("invalid")).toThrow();
-    });
   });
 
   describe("constructor / initialization", () => {
@@ -1978,6 +1984,145 @@ describe("GoogleChatAdapter", () => {
     });
   });
 
+  describe("conversation thread IDs", () => {
+    const spaceName = "spaces/ABC123";
+    const channelId = `gchat:${spaceName}`;
+    const dmId = `${channelId}:dm`;
+    const threadName = `${spaceName}/threads/T1`;
+    const message = {
+      name: `${spaceName}/messages/T1.T1`,
+      sender: { name: "users/100", displayName: "Test User", type: "HUMAN" },
+      createTime: "2024-01-01T00:00:00Z",
+      text: "Hello",
+      thread: { name: threadName },
+      space: { name: spaceName },
+    };
+
+    it.each([
+      { marker: { type: "DM" }, dm: true },
+      { marker: { spaceType: "DIRECT_MESSAGE" }, dm: true },
+      { marker: { singleUserBotDm: true }, dm: true },
+      { marker: { type: "ROOM" }, dm: false },
+      { marker: { spaceType: "SPACE" }, dm: false },
+      { marker: { spaceType: "GROUP_CHAT" }, dm: false },
+      { marker: {}, dm: false },
+    ])("routes $marker consistently across message sources", async ({
+      marker,
+      dm,
+    }) => {
+      const { adapter, mockChat } = await createInitializedAdapter();
+      const space = { name: spaceName, ...marker };
+      const event = { chat: { messagePayload: { space, message } } };
+      const data = { ...message, space };
+      const expected = dm
+        ? dmId
+        : adapter.encodeThreadId({ spaceName, threadName });
+      const get = stubChatApi(adapter, [data]);
+      get.mockResolvedValue({ data });
+
+      await adapter.handleWebhook(makeWebhookRequest(event));
+      expect((await lastDispatchedMessage(mockChat)).threadId).toBe(expected);
+      const parsed = adapter.parseMessage(event);
+      expect(parsed.threadId).toBe(expected);
+      expect(adapter.isDM(parsed.threadId)).toBe(dm);
+
+      const push = makePubSubPushMessage({ message: data });
+      await adapter.handleWebhook(makeWebhookRequest(push));
+      expect((await lastDispatchedMessage(mockChat)).threadId).toBe(expected);
+      expect(vi.mocked(mockChat.processMessage).mock.calls[1][1]).toBe(
+        expected
+      );
+
+      const fetched = await adapter.fetchMessage(channelId, message.name);
+      expect(fetched?.threadId).toBe(expected);
+      const history = await adapter.fetchMessages(channelId);
+      expect(history.messages[0].threadId).toBe(expected);
+      if (space.type || space.spaceType) {
+        const scoped = await adapter.fetchMessages(dmId);
+        expect(scoped.messages[0].threadId).toBe(expected);
+      }
+    });
+
+    it.each([
+      "forward",
+      "backward",
+    ] as const)("preserves the DM context only for %s history with no space type", async (direction) => {
+      const { adapter } = await createInitializedAdapter();
+      stubChatApi(adapter, [message]);
+      const history = await adapter.fetchMessages(dmId, { direction });
+      expect(history.messages[0].threadId).toBe(dmId);
+    });
+
+    it("does not infer a DM from the caller's ID for a single message", async () => {
+      const { adapter } = await createInitializedAdapter();
+      stubChatApi(adapter).mockResolvedValue({ data: message });
+      const fetched = await adapter.fetchMessage(dmId, message.name);
+      expect(fetched?.threadId).toBe(
+        adapter.encodeThreadId({ spaceName, threadName })
+      );
+    });
+
+    it.each([
+      {
+        source: "event",
+        space: { name: spaceName, type: "DM" },
+        fetchedSpace: message.space,
+      },
+      {
+        source: "message",
+        space: undefined,
+        fetchedSpace: { name: spaceName, spaceType: "DIRECT_MESSAGE" },
+      },
+    ])("uses the $source space for reactions without ce-subject", async ({
+      space,
+      fetchedSpace,
+    }) => {
+      const { adapter, mockChat } = await createInitializedAdapter();
+      stubChatApi(adapter).mockResolvedValue({
+        data: { ...message, space: fetchedSpace },
+      });
+      const push = makePubSubPushMessage({
+        space,
+        reaction: {
+          name: `${message.name}/reactions/r1`,
+          emoji: { unicode: "👍" },
+        },
+      });
+      push.message.attributes = {
+        "ce-type": "google.workspace.chat.reaction.v1.created",
+      };
+      const tasks: Promise<unknown>[] = [];
+      await adapter.handleWebhook(makeWebhookRequest(push), {
+        waitUntil: (task) => tasks.push(task),
+      });
+      await Promise.all(tasks);
+      expect(
+        vi.mocked(mockChat.processReaction).mock.calls[0][0]
+      ).toMatchObject({
+        messageId: message.name,
+        threadId: dmId,
+      });
+    });
+
+    it("groups DM history under the same ID as its root message", async () => {
+      const { adapter } = await createInitializedAdapter();
+      const space = { name: spaceName, singleUserBotDm: true };
+      stubChatApi(adapter, [
+        { ...message, space },
+        {
+          ...message,
+          space,
+          name: `${spaceName}/messages/T2.T2`,
+          thread: { name: `${spaceName}/threads/T2` },
+        },
+      ]);
+      const result = await adapter.listThreads(channelId);
+      expect(result.threads).toMatchObject([
+        { id: dmId, rootMessage: { threadId: dmId }, replyCount: 2 },
+      ]);
+    });
+  });
+
   describe("Pub/Sub message handling", () => {
     it.each([
       { action: "created", added: true },
@@ -2826,23 +2971,6 @@ describe("GoogleChatAdapter", () => {
     });
   });
 
-  describe("channelIdFromThreadId", () => {
-    it("should derive channel ID from thread ID", () => {
-      const adapter = createGoogleChatAdapter({
-        credentials: TEST_CREDENTIALS,
-        logger: mockLogger,
-      });
-
-      const threadId = adapter.encodeThreadId({
-        spaceName: "spaces/ABC123",
-        threadName: "spaces/ABC123/threads/T1",
-      });
-
-      const channelId = adapter.channelIdFromThreadId(threadId);
-      expect(channelId).toBe("gchat:spaces/ABC123");
-    });
-  });
-
   describe("renderFormatted", () => {
     it("should convert mdast to platform format", () => {
       const adapter = createGoogleChatAdapter({
@@ -2925,15 +3053,13 @@ describe("GoogleChatAdapter", () => {
       expect(result.memberCount).toBe(1);
     });
 
-    it("should detect DM channels", async () => {
+    it.each([
+      { type: "DM" },
+      { spaceType: "DIRECT_MESSAGE" },
+      { singleUserBotDm: true },
+    ])("should detect a DM channel marked %o", async (data) => {
       const { adapter } = await createInitializedAdapter();
-
-      const mockGet = vi.fn().mockResolvedValue({
-        data: {
-          spaceType: "DIRECT_MESSAGE",
-          singleUserBotDm: true,
-        },
-      });
+      const mockGet = vi.fn().mockResolvedValue({ data });
       const mockMembersList = vi.fn().mockRejectedValue(new Error("no access"));
       (adapter as any).chatApi = {
         spaces: { get: mockGet, members: { list: mockMembersList } },

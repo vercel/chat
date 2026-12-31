@@ -61,22 +61,24 @@ export interface ChatConfig<
    * How to handle messages that arrive while a handler is already
    * processing on the same thread.
    *
-   * - `'drop'` (default) — discard the message (throw `LockError`)
-   * - `'queue'` — queue the message; when the current handler finishes,
-   *   process only the latest queued message with `context.skipped` containing
-   *   all intermediate messages
-   * - `'debounce'` — messages inside the debounce window replace the pending
-   *   message; only the final message in that window is processed
-   * - `'burst'` — wait once before the first handler, then process the
-   *   latest message with `context.skipped` containing earlier burst messages
-   * - `'concurrent'` — no locking; all messages processed in parallel
-   * - `ConcurrencyConfig` — fine-grained control over strategy and parameters
+   * - `'drop'` (default): discard the message (throw `LockError`)
+   * - `'queue'`: process the first message immediately, then drain the queue
+   * - `'debounce'`: wait `debounceMs` before each queue drain
+   * - `'burst'`: wait `debounceMs` only before the first drain per lock
+   * - `'concurrent'`: no locking; all messages processed in parallel
+   * - `ConcurrencyConfig`: fine-grained control over strategy and parameters
+   *
+   * Each drain routes the latest message with earlier messages from the
+   * same thread in `context.skipped`. Queue limits and expiration apply.
+   *
+   * Adapters that set `supportsQueuedMessages` to `false` (such as Web)
+   * use `concurrent` instead of `queue`, `debounce`, or `burst`.
    */
   concurrency?: ConcurrencyStrategy | ConcurrencyConfig;
   /**
    * TTL for message deduplication entries in milliseconds.
-   * Defaults to 300000 (5 minutes). Increase if your webhook cold starts
-   * cause platform retries that arrive after the default TTL expires.
+   * Defaults to 600000 (10 minutes). Increase this if your platform retries
+   * deliveries after the default TTL expires.
    */
   dedupeTtlMs?: number;
   /**
@@ -393,6 +395,9 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
   getChannelVisibility?(threadId: string): ChannelVisibility;
   getConcurrencyScope?(): string | undefined;
 
+  /** Optional cancellation signal for this specific incoming message, not the whole thread. */
+  getMessageSignal?(message: Message): AbortSignal | undefined;
+
   /**
    * Look up user information by user ID.
    * Optional — not all platforms support this.
@@ -404,6 +409,13 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
 
   /** Handle incoming webhook request */
   handleWebhook(request: Request, options?: WebhookOptions): Promise<Response>;
+
+  /**
+   * Set when a single thread can contain messages for different audiences,
+   * such as private and group email. Decision filters then use only the
+   * current message unless the application supplies its own history.
+   */
+  readonly hasMixedThreadHistory?: boolean;
 
   /** Called when Chat instance is created (internal use) */
   initialize(chat: ChatInstance): Promise<void>;
@@ -575,6 +587,17 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
   ): Promise<RawMessage<TRawMessage>>;
 
   /**
+   * Wrap message handlers in adapter-specific context for this dispatched turn.
+   * Runs inside the cancellation scope, including for messages drained from a queue.
+   */
+  runMessageTurn?(
+    thread: Thread<unknown>,
+    message: Message,
+    hasMention: boolean,
+    dispatch: () => Promise<boolean>
+  ): Promise<boolean>;
+
+  /**
    * Schedule a message for future delivery.
    *
    * Optional — only supported by adapters with native scheduling APIs (e.g., Slack).
@@ -621,6 +644,12 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
     options?: StreamOptions
   ): Promise<RawMessage<TRawMessage> | null>;
   /**
+   * Set to `false` if replies must go through the original request. Chat
+   * then uses `concurrent` instead of letting another request drain the
+   * queue for `queue`, `debounce`, or `burst`. Defaults to `true`.
+   */
+  readonly supportsQueuedMessages?: boolean;
+  /**
    * Whether `stream()` handles `reasoning` chunks. Unless this is `true`,
    * `thread.post()` removes them from the stream before the adapter sees it.
    */
@@ -638,6 +667,7 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
  * - `markdown_text`: Streamed text content
  * - `task_update`: Tool/step progress cards (pending → in_progress → complete → error)
  * - `plan_update`: Plan title updates
+ * - `blocks`: Block Kit blocks shown between the surrounding text (Slack only)
  *
  * `reasoning` chunks carry the model's reasoning. `thread.post()` passes them
  * only to adapters that set `supportsReasoningChunks` (the Web adapter, which
@@ -651,6 +681,7 @@ export type StreamChunk =
   | MarkdownTextChunk
   | TaskUpdateChunk
   | PlanUpdateChunk
+  | BlocksChunk
   | ReasoningChunk;
 
 export interface MarkdownTextChunk {
@@ -670,6 +701,17 @@ export interface TaskUpdateChunk {
 export interface PlanUpdateChunk {
   title: string;
   type: "plan_update";
+}
+
+/**
+ * Platform-native blocks to show at this point in the stream. Slack renders
+ * them as Block Kit. Other adapters ignore the chunk, so stream anything the
+ * reader needs as text too.
+ */
+export interface BlocksChunk {
+  /** Slack Block Kit blocks. */
+  blocks: unknown[];
+  type: "blocks";
 }
 
 /**
@@ -727,13 +769,46 @@ export interface TypingOptions {
   messageId?: string;
 }
 
+/**
+ * What stopped a turn. `Chat` sets `Thread.signal.reason` to an `AbortError`
+ * with this value on its `turnAbort` property: `turn` for `abortTurn`, and
+ * `scope` with the scope ID for `abortScope`.
+ */
+export type TurnAbortSource = { type: "turn" } | { id: string; type: "scope" };
+
 /** Internal interface for Chat instance passed to adapters */
 export interface ChatInstance {
+  /** Stop turns in this installation that joined the scope at or before the event. */
+  abortScope?(adapter: Adapter, id: string, stoppedAt: number): Promise<void>;
+
   /**
    * Abort active work for a conversation, including work running in another
    * process that shares the configured state adapter.
    */
   abortTurn(threadId: string): Promise<void>;
+
+  /**
+   * Bind the current message turn to an additional stop target. Use the
+   * platform event time for both start and stop, in the same units.
+   * Requires supportsTurnCancellation. The first start for each ID wins.
+   */
+  addCancellationScope?(
+    adapter: Adapter,
+    id: string,
+    startedAt: number
+  ): Promise<void>;
+
+  /**
+   * Build a thread for another conversation that the current message turn works
+   * in. It uses the Chat configuration that handler threads use, and shares the
+   * turn's message and signal.
+   */
+  createTurnThread?(
+    adapter: Adapter,
+    threadId: string,
+    message: Message,
+    signal: AbortSignal
+  ): Thread<unknown>;
 
   /** Get the configured logger, optionally with a child prefix */
   getLogger(prefix?: string): Logger;
@@ -975,9 +1050,12 @@ export interface ConcurrencyConfig {
    * thread forever. Default: 600000 (10 minutes).
    */
   maxLockLifetimeMs?: number;
-  /** Max queued messages per thread (queue/burst strategy). Default: 10. */
+  /** Max queued messages per lock (queue, debounce, burst). Default: 10. */
   maxQueueSize?: number;
-  /** What to do when queue is full. Default: 'drop-oldest'. */
+  /**
+   * Overflow policy for queue and burst. Default: 'drop-oldest'.
+   * Debounce ignores this setting and keeps the newest entries.
+   */
   onQueueFull?: "drop-oldest" | "drop-newest";
   /** TTL for queued entries in milliseconds. Default: 90000 (90s). */
   queueEntryTtlMs?: number;
@@ -999,16 +1077,13 @@ export interface QueueEntry {
 }
 
 /**
- * Context provided to message handlers when messages were queued
- * while a previous handler was running or while waiting for burst.
+ * Context for batches dispatched by `queue`, `debounce`, and `burst`.
+ * The first message that acquires the lock under `queue` has no context.
  */
 export interface MessageContext {
-  /**
-   * Messages that arrived while the previous handler was running,
-   * in chronological order, excluding the current message (which is the latest).
-   */
+  /** Earlier messages from the same thread, in queue order. */
   skipped: Message[];
-  /** Total messages received since last handler ran (skipped.length + 1). */
+  /** Number of messages in this batch, including the latest (skipped.length + 1). */
   totalSinceLastHandler: number;
 }
 
@@ -1081,6 +1156,12 @@ export interface StateAdapter {
 
   /** Atomically set a value only if the key does not already exist. Returns true if set, false if key existed. */
   setIfNotExists(key: string, value: unknown, ttlMs?: number): Promise<boolean>;
+
+  /**
+   * Atomically store the greater of the existing live numeric value and `value`,
+   * refreshing TTL when written. Required for cross-conversation cancellation scopes.
+   */
+  setMax?(key: string, value: number, ttlMs?: number): Promise<void>;
 
   /** Subscribe to a thread (persists across restarts) */
   subscribe(threadId: string): Promise<void>;
@@ -1344,8 +1425,8 @@ export interface Thread<TState = Record<string, unknown>, TRawMessage = unknown>
   /**
    * Check if this thread is currently subscribed.
    *
-   * In subscribed message handlers, this is optimized to return true immediately
-   * without a state lookup, since we already know we're in a subscribed context.
+   * In a subscribed message handler, this returns true without a state lookup
+   * until you successfully unsubscribe through this thread.
    *
    * @returns Promise resolving to true if subscribed, false otherwise
    */
@@ -1398,12 +1479,12 @@ export interface Thread<TState = Record<string, unknown>, TRawMessage = unknown>
    * // JSX Card (with @jsxImportSource chat)
    * await thread.post(
    *   <Card title="Welcome!">
-   *     <Text>Hello world</Text>
+   *     <CardText>Hello world</CardText>
    *   </Card>
    * );
    *
    * // Stream from AI SDK
-   * const result = await agent.stream({ prompt: message.text });
+   * const result = await agent.stream({ prompt: message.text, abortSignal: thread.signal });
    * await thread.post(result.textStream);
    *
    * // Stream with options via StreamingPlan PostableObject
@@ -1641,6 +1722,12 @@ export interface FetchOptions {
   direction?: FetchDirection;
   /** Maximum number of messages to fetch. Default varies by adapter (50-100). */
   limit?: number;
+  /**
+   * Ask the adapter not to follow platform pagination links to assemble a
+   * backward thread page. Adapters that only receive oldest-first pages may
+   * return no messages rather than pass off an older page as recent history.
+   */
+  singleNativePage?: boolean;
 }
 
 /**
@@ -1973,13 +2060,32 @@ export interface FileUpload {
 // =============================================================================
 
 /**
+ * Decide whether to run one handler after Chat routes a message.
+ * Return `false` to skip that handler without changing the route or skipping
+ * other handlers. For direct messages, read the channel from `thread.channel`.
+ */
+export type MessageFilter<TState = Record<string, unknown>> = (
+  thread: Thread<TState>,
+  message: Message,
+  context?: MessageContext
+) => boolean | Promise<boolean>;
+
+/** Options for registering a filtered message handler. */
+export interface MessageHandlerOptions<TState = Record<string, unknown>> {
+  /** Chat awaits this filter immediately before running the handler. */
+  filter: MessageFilter<TState>;
+}
+
+/**
  * Handler for new @-mentions of the bot.
  *
  * **Important**: This handler is ONLY called for mentions in **unsubscribed** threads.
  * Once a thread is subscribed (via `thread.subscribe()`), subsequent messages
  * including @-mentions go to `onSubscribedMessage` handlers instead.
  *
- * To detect mentions in subscribed threads, check `message.isMention`:
+ * A mention in `context.skipped` can trigger this handler even when the
+ * latest message has `isMention: false`. Use the `mentionsBot` filter to
+ * check both in subscribed threads:
  *
  * @example
  * ```typescript
@@ -1989,12 +2095,9 @@ export interface FileUpload {
  *   await thread.post("Hello! I'll be watching this thread.");
  * });
  *
- * // Handle all messages in subscribed threads
- * chat.onSubscribedMessage(async (thread, message) => {
- *   if (message.isMention) {
- *     // User @-mentioned us in a thread we're already watching
- *     await thread.post("You mentioned me again!");
- *   }
+ * // Handle mentions in subscribed threads, including skipped messages.
+ * chat.onSubscribedMessage({ filter: mentionsBot }, async (thread) => {
+ *   await thread.post("You mentioned me again!");
  * });
  * ```
  */
@@ -2007,10 +2110,10 @@ export type MentionHandler<TState = Record<string, unknown>> = (
 /**
  * Handler for direct messages (1:1 conversations with the bot).
  *
- * Registered via `chat.onDirectMessage(handler)`. Called for every message
- * received in a DM thread when at least one direct message handler is
- * registered. Direct message handlers run before `onSubscribedMessage`,
- * `onNewMention`, and pattern handlers.
+ * Register with `chat.onDirectMessage(handler)` or
+ * `chat.onDirectMessage({ filter }, handler)`. When you register a direct
+ * message handler, DMs route only to direct message handlers, even if all
+ * filters return `false`.
  *
  * If no `onDirectMessage` handlers are registered, DMs continue through normal
  * routing. Unsubscribed DMs fall through to `onNewMention` for backward
@@ -2024,15 +2127,12 @@ export type DirectMessageHandler<TState = Record<string, unknown>> = (
 ) => void | Promise<void>;
 
 /**
- * Handler for messages reaching pattern routing, optionally filtered by a
- * regex pattern.
+ * Handler for messages that reach pattern routing.
  *
- * Registered via `chat.onNewMessage(handler)` or
- * `chat.onNewMessage(pattern, handler)`. Called when a message matches the
- * pattern in an unsubscribed, unmentioned, non-DM thread. The handler-only
- * form is unfiltered and receives every message reaching pattern routing,
- * including messages without text. All `onNewMessage` handlers run
- * sequentially in registration order.
+ * `chat.onNewMessage(handler)` receives every message that reaches this route,
+ * including messages without text. Use `chat.onNewMessage(pattern, handler)`
+ * to match text or `chat.onNewMessage({ filter }, handler)` to check the
+ * thread, message, or context. Handlers run sequentially in registration order.
  */
 export type MessageHandler<TState = Record<string, unknown>> = (
   thread: Thread<TState>,
@@ -2394,6 +2494,8 @@ export interface ActionEvent<TRawMessage = unknown> {
   adapter: Adapter;
   /** The message ID containing the card */
   messageId: string;
+  /** Selected option values by multi-select or checkbox input ID. Cleared fields have an empty array. */
+  multiValues?: Record<string, string[]>;
   /**
    * Open a modal/dialog form in response to this action.
    *
@@ -2416,9 +2518,8 @@ export interface ActionEvent<TRawMessage = unknown> {
   /** Optional value/payload from the button */
   value?: string;
   /**
-   * Values of the card's own inputs at the moment the action fired, keyed by
-   * input ID — the same shape as `ModalSubmitEvent.values`. Absent on
-   * platforms that cannot put an input on a card, and on cards that have none.
+   * Single-value inputs at the moment the action fired, keyed by input ID.
+   * Absent when the platform supplies no populated single-value inputs.
    */
   values?: Record<string, string>;
 }
@@ -2491,6 +2592,8 @@ export interface ModalSubmitEvent<TRawMessage = unknown> {
   adapter: Adapter;
   /** The callback ID specified when creating the modal */
   callbackId: string;
+  /** Selected option values by multi-select or checkbox input ID. Cleared fields have an empty array. */
+  multiValues?: Record<string, string[]>;
   /**
    * The private metadata string set when the modal was created.
    * Use this to pass arbitrary context (e.g., JSON) through the modal lifecycle.
@@ -2516,7 +2619,7 @@ export interface ModalSubmitEvent<TRawMessage = unknown> {
   relatedThread?: Thread<Record<string, unknown>, TRawMessage>;
   /** The user who submitted the modal */
   user: Author;
-  /** Form field values keyed by input ID */
+  /** Single-value form fields keyed by input ID. See `multiValues` for arrays. */
   values: Record<string, string>;
   /** Platform-specific view/dialog ID */
   viewId: string;

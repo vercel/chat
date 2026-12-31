@@ -42,9 +42,13 @@ function matchText(actual: unknown, expected: string | RegExp): boolean {
   if (typeof actual !== "string") {
     return false;
   }
-  return expected instanceof RegExp
-    ? expected.test(actual)
-    : actual === expected;
+  if (!(expected instanceof RegExp)) {
+    return actual === expected;
+  }
+  // Global and sticky regexes read and update lastIndex on every test.
+  const pattern =
+    expected.global || expected.sticky ? new RegExp(expected) : expected;
+  return pattern.test(actual);
 }
 
 function getCalls(fn: unknown): unknown[][] {
@@ -74,6 +78,52 @@ function extractMessageText(message: unknown): string | undefined {
     return obj.fallbackText;
   }
   return undefined;
+}
+
+function matchMessageCalls(
+  state: MatcherState,
+  adapter: Adapter,
+  method: "postMessage" | "editMessage" | "postChannelMessage",
+  target: [string] | [string, string],
+  textPattern?: string | RegExp
+): SyncExpectationResult {
+  const calls = getCalls(adapter?.[method]);
+  const atTarget = calls.filter((args) =>
+    target.every((id, index) => args[index] === id)
+  );
+  const textOf = (args: unknown[]) => extractMessageText(args[target.length]);
+  const pass =
+    textPattern === undefined
+      ? atTarget.length > 0
+      : atTarget.some((args) => matchText(textOf(args), textPattern));
+
+  return {
+    pass,
+    message: () => {
+      const action = {
+        postMessage: "posted to",
+        editMessage: "edited",
+        postChannelMessage: "posted to channel",
+      }[method];
+      const pattern =
+        textPattern === undefined ? "" : ` matching ${String(textPattern)}`;
+      const expected = `expected adapter ${pass ? "not " : ""}to have ${action} ${target.join("/")}${pattern}`;
+      if (pass) {
+        return expected;
+      }
+      if (calls.length === 0) {
+        return `${expected}, but ${method} was never called`;
+      }
+      if (atTarget.length === 0) {
+        const ids = calls.map((args) =>
+          target.length === 1 ? args[0] : args.slice(0, 2)
+        );
+        return `${expected}, but it was called with: ${state.utils.stringify(ids)}`;
+      }
+      const texts = atTarget.map((args) => textOf(args) ?? "<no text>");
+      return `${expected}, but received: ${state.utils.stringify(texts)}`;
+    },
+  };
 }
 
 /**
@@ -109,29 +159,13 @@ export function toHavePosted(
   threadId: string,
   textPattern?: string | RegExp
 ): SyncExpectationResult {
-  const calls = getCalls(received?.postMessage);
-  const matching = calls.filter((args) => {
-    const calledThreadId = args[0];
-    if (calledThreadId !== threadId) {
-      return false;
-    }
-    if (textPattern === undefined) {
-      return true;
-    }
-    return matchText(extractMessageText(args[1]), textPattern);
-  });
-  const pass = matching.length > 0;
-  return {
-    pass,
-    message: () =>
-      pass
-        ? `expected adapter not to have posted to ${threadId}${
-            textPattern !== undefined ? ` matching ${String(textPattern)}` : ""
-          }`
-        : `expected adapter to have posted to ${threadId}${
-            textPattern !== undefined ? ` matching ${String(textPattern)}` : ""
-          }, but ${calls.length === 0 ? "postMessage was never called" : `it was called with: ${this.utils.stringify(calls.map((c) => c[0]))}`}`,
-  };
+  return matchMessageCalls(
+    this,
+    received,
+    "postMessage",
+    [threadId],
+    textPattern
+  );
 }
 
 /**
@@ -200,28 +234,13 @@ export function toHaveEdited(
   messageId: string,
   textPattern?: string | RegExp
 ): SyncExpectationResult {
-  const calls = getCalls(received?.editMessage);
-  const matching = calls.filter((args) => {
-    if (args[0] !== threadId || args[1] !== messageId) {
-      return false;
-    }
-    if (textPattern === undefined) {
-      return true;
-    }
-    return matchText(extractMessageText(args[2]), textPattern);
-  });
-  const pass = matching.length > 0;
-  return {
-    pass,
-    message: () =>
-      pass
-        ? `expected adapter not to have edited ${threadId}/${messageId}${
-            textPattern !== undefined ? ` matching ${String(textPattern)}` : ""
-          }`
-        : `expected adapter to have edited ${threadId}/${messageId}${
-            textPattern !== undefined ? ` matching ${String(textPattern)}` : ""
-          }, but ${calls.length === 0 ? "editMessage was never called" : `it was called with: ${this.utils.stringify(calls.map((c) => [c[0], c[1]]))}`}`,
-  };
+  return matchMessageCalls(
+    this,
+    received,
+    "editMessage",
+    [threadId, messageId],
+    textPattern
+  );
 }
 
 /**
@@ -311,28 +330,13 @@ export function toHavePostedToChannel(
   channelId: string,
   textPattern?: string | RegExp
 ): SyncExpectationResult {
-  const calls = getCalls(received?.postChannelMessage);
-  const matching = calls.filter((args) => {
-    if (args[0] !== channelId) {
-      return false;
-    }
-    if (textPattern === undefined) {
-      return true;
-    }
-    return matchText(extractMessageText(args[1]), textPattern);
-  });
-  const pass = matching.length > 0;
-  return {
-    pass,
-    message: () =>
-      pass
-        ? `expected adapter not to have posted to channel ${channelId}${
-            textPattern !== undefined ? ` matching ${String(textPattern)}` : ""
-          }`
-        : `expected adapter to have posted to channel ${channelId}${
-            textPattern !== undefined ? ` matching ${String(textPattern)}` : ""
-          }, but ${calls.length === 0 ? "postChannelMessage was never called" : `it was called with: ${this.utils.stringify(calls.map((c) => c[0]))}`}`,
-  };
+  return matchMessageCalls(
+    this,
+    received,
+    "postChannelMessage",
+    [channelId],
+    textPattern
+  );
 }
 
 /** Check that inbound Markdown survived as verbatim text and one serializable text node. */

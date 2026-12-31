@@ -19,22 +19,25 @@ pnpm add @chat-adapter/shared
 
 ### Adapter helpers
 
+- `collectStreamText(chunks)` - collect strings and `markdown_text` chunks in order, ignoring reasoning and status updates
+- `PlainTextFormatConverter` - extend this class to parse bare URLs and render links as plain text
 - `extractCard(message)` - extract a `CardElement` from an `AdapterPostableMessage`
 - `extractFiles(message)` - extract `FileUpload[]` from an `AdapterPostableMessage`
 - `extractPostableAttachments(message)` - extract `Attachment[]` from an `AdapterPostableMessage`
 
 ### Buffer conversion
 
-- `toBuffer(input)` - convert various inputs (Buffer, Blob, string, URL) to Buffer
-- `toBufferSync(input)` - synchronous version of toBuffer
+- `toBuffer(input, { platform })` - convert a `Buffer`, `Blob`, or `ArrayBuffer` to a `Buffer`. Unsupported input throws `ValidationError` unless you pass `throwOnUnsupported: false`, which returns `null`.
+- `toBufferSync(input, { platform })` - convert a `Buffer` or `ArrayBuffer` synchronously
 - `bufferToDataUri(buffer, mimeType)` - convert a Buffer to a data URI string
 
 ### Card conversion
 
+- `cardToMarkdown(card, escapeUrl?)` - render Markdown with GFM tables. Supply a function to escape link and image destinations.
 - `cardToFallbackText(card)` - render a `CardElement` as plain text for platforms that don't support cards
 - `createEmojiConverter(platform)` - create a function that converts emoji placeholders to platform format
 - `mapButtonStyle(style)` - map generic button styles to platform-specific variants
-- `renderGfmTable(headers, rows)` - render a GitHub Flavored Markdown table
+- `renderGfmTable(table)` - render a GitHub Flavored Markdown table
 - `escapeTableCell(text)` - escape pipe characters in table cells
 - `findCardActions(children)` - find the first actions element, searching nested sections
 - `truncateWithEllipsis(text, maxLength)` - cut text to a length limit and end it with `…`
@@ -64,6 +67,8 @@ Used by `@chat-adapter/messenger`, `@chat-adapter/instagram`, and `@chat-adapter
 - `verifyMetaWebhookChallenge(params, verifyToken)` - check the query parameters of a webhook subscription request and return the challenge, or `null`
 - `verifyMetaSignature(body, signature, appSecret)` - verify the `X-Hub-Signature-256` header in constant time
 - `throwMetaGraphApiError(options)` - map a failed Graph API response onto the shared error classes
+
+For Instagram and Messenger, `extractMetaTemplateButtons(actions)` converts the first three supported actions to `MetaTemplateButton` objects. Use `MetaTemplatePayload` for a generic or button template.
 
 ### HTTP headers
 

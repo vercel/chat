@@ -12,6 +12,7 @@ import {
   fetchChannelMessages,
   fetchMessages,
   getUser,
+  isThreadSubscribed,
   postMessage,
   sendDirectMessage,
 } from "./ai-sdk";
@@ -119,6 +120,20 @@ describe("standalone AI SDK tool factories", () => {
         tool.execute?.(readInput(SIBLING_THREAD), TOOL_OPTIONS)
       ).rejects.toThrow(OUT_OF_SCOPE_REGEX);
       expect(mockAdapter.fetchMessages).not.toHaveBeenCalled();
+    });
+
+    it("confines subscription checks to the exact thread with strictScope", async () => {
+      const tool = isThreadSubscribed(chat, {
+        scope: CALLER_THREAD,
+        strictScope: true,
+      });
+      await expect(
+        tool.execute?.({ threadId: SIBLING_THREAD }, TOOL_OPTIONS)
+      ).rejects.toThrow(OUT_OF_SCOPE_REGEX);
+      expect(chat.getState().isSubscribed).not.toHaveBeenCalled();
+      await expect(
+        tool.execute?.({ threadId: CALLER_THREAD }, TOOL_OPTIONS)
+      ).resolves.toEqual({ threadId: CALLER_THREAD, subscribed: false });
     });
 
     it("allows any conversation with scope: false", async () => {

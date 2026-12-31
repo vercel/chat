@@ -9,7 +9,7 @@
     "create",
     "cli"
   ],
-  "version": "0.7.2",
+  "version": "0.8.0",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -23,6 +23,7 @@
     "dist",
     "docs",
     "_template",
+    "_frameworks",
     "README.md"
   ],
   "scripts": {
@@ -40,8 +41,10 @@
   },
   "devDependencies": {
     "@chat-adapter/catalog": "workspace:*",
+    "@types/express": "^5.0.6",
     "@types/node": "^25.9.2",
     "@vitest/coverage-v8": "^5.0.3",
+    "express": "^5.2.1",
     "tsup": "^8.3.5",
     "typescript": "^6.0.3",
     "vitest": "^5.0.3"

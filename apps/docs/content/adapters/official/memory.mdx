@@ -33,7 +33,9 @@ const bot = new Chat({
 });
 ```
 
-`createMemoryState()` takes no arguments. Subscriptions, locks, cache entries, lists, and queues live in the current process and disappear when the process exits.
+`createMemoryState()` takes no arguments. Subscriptions, locks, cache entries, lists, and queues live in the current process. Calling `disconnect()` clears them all, so reconnecting the same adapter starts with empty state.
+
+`getList()` returns a shallow copy. Adding or removing items in the returned array doesn't change the stored list. Objects inside the array are still shared.
 
 Use it for local development and for tests that need a real `StateAdapter` without a Redis or Postgres dependency.
 

@@ -16,8 +16,10 @@ import {
   DEFAULT_MAX_INCOMING_PARSE_LENGTH,
   Message,
   parseMarkdown,
+  type StreamChunk,
 } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import issueOpened from "../fixtures/issue-opened.json";
 import { createGitHubAdapter, GitHubAdapter } from "./index";
 import { GitHubFormatConverter } from "./markdown";
 import type {
@@ -32,13 +34,16 @@ const mockIssuesCreateComment = vi.fn();
 const mockIssuesUpdateComment = vi.fn();
 const mockIssuesDeleteComment = vi.fn();
 const mockIssuesGet = vi.fn();
+const mockIssuesGetComment = vi.fn();
 const mockIssuesListComments = vi.fn();
 const mockPullsCreateReplyForReviewComment = vi.fn();
 const mockPullsUpdateReviewComment = vi.fn();
 const mockPullsDeleteReviewComment = vi.fn();
 const mockPullsListReviewComments = vi.fn();
 const mockPullsGet = vi.fn();
+const mockPullsGetReviewComment = vi.fn();
 const mockPullsList = vi.fn();
+const mockReactionsCreateForIssue = vi.fn();
 const mockReactionsCreateForIssueComment = vi.fn();
 const mockReactionsCreateForPullRequestReviewComment = vi.fn();
 const mockReactionsListForIssueComment = vi.fn();
@@ -59,6 +64,7 @@ vi.mock("@octokit/rest", () => {
       updateComment: mockIssuesUpdateComment,
       deleteComment: mockIssuesDeleteComment,
       get: mockIssuesGet,
+      getComment: mockIssuesGetComment,
       listComments: mockIssuesListComments,
     };
     pulls = {
@@ -67,9 +73,11 @@ vi.mock("@octokit/rest", () => {
       deleteReviewComment: mockPullsDeleteReviewComment,
       listReviewComments: mockPullsListReviewComments,
       get: mockPullsGet,
+      getReviewComment: mockPullsGetReviewComment,
       list: mockPullsList,
     };
     reactions = {
+      createForIssue: mockReactionsCreateForIssue,
       createForIssueComment: mockReactionsCreateForIssueComment,
       createForPullRequestReviewComment:
         mockReactionsCreateForPullRequestReviewComment,
@@ -79,6 +87,14 @@ vi.mock("@octokit/rest", () => {
       deleteForIssueComment: mockReactionsDeleteForIssueComment,
       deleteForPullRequestComment: mockReactionsDeleteForPullRequestComment,
     };
+    paginate = {
+      async *iterator(
+        list: typeof mockReactionsListForIssueComment,
+        params: unknown
+      ) {
+        yield await list(params);
+      },
+    };
     users = {
       getAuthenticated: mockUsersGetAuthenticated,
       getByUsername: mockUsersGetByUsername,
@@ -86,6 +102,7 @@ vi.mock("@octokit/rest", () => {
     apps = {
       getAuthenticated: mockAppsGetAuthenticated,
     };
+    rest = { issues: this.issues, pulls: this.pulls };
     repos = {
       get: mockReposGet,
     };
@@ -589,10 +606,17 @@ describe("GitHubAdapter", () => {
       });
 
       describe.each([
+        [
+          "issues",
+          (overrides?: { installation: { id: number } }) => ({
+            ...issueOpened,
+            ...overrides,
+          }),
+        ],
         ["issue_comment", makeIssueCommentPayload],
         ["pull_request_review_comment", makeReviewCommentPayload],
       ] as const)("%s", (event, payload) => {
-        it("dispatches comments from the configured installation", async () => {
+        it("dispatches messages from the configured installation", async () => {
           const body = JSON.stringify(payload({ installation: { id: 111 } }));
           const response = await fixed.handleWebhook(
             makeWebhookRequest(
@@ -615,7 +639,7 @@ describe("GitHubAdapter", () => {
           ["missing", undefined],
           ["null", null],
           ["empty", {}],
-        ])("dispatches comments with a %s installation", async (_, installation) => {
+        ])("dispatches messages with a %s installation", async (_, installation) => {
           const body = JSON.stringify({ ...payload(), installation });
           const response = await fixed.handleWebhook(
             makeWebhookRequest(
@@ -681,7 +705,7 @@ describe("GitHubAdapter", () => {
       });
 
       it.each([
-        ["issues", { action: "opened" }],
+        ["issues", { ...issueOpened, action: "closed" }],
         ["pull_request", { action: "opened" }],
         ["issue_comment", makeIssueCommentPayload({ action: "edited" })],
       ] as const)("acknowledges %s deliveries from other installations without dispatching", async (event, basePayload) => {
@@ -1030,6 +1054,131 @@ describe("GitHubAdapter", () => {
         }),
         undefined
       );
+    });
+
+    it("delivers a monitoring issue and its comment as distinct messages in one thread", async () => {
+      const chat = createMockChatInstance();
+      mockUsersGetAuthenticated.mockResolvedValueOnce({
+        data: { id: 777, login: "test-bot" },
+      });
+      await adapter.initialize(chat);
+      const options = { waitUntil: vi.fn() };
+      // Distinguish the webhook sender from the author credited on the issue.
+      const body = JSON.stringify({
+        ...issueOpened,
+        sender: { id: 456, login: "reporter", type: "User" },
+      });
+      const response = await adapter.handleWebhook(
+        makeWebhookRequest(body, "issues", signPayload(body)),
+        options
+      );
+      expect(response.status).toBe(200);
+      const comment = JSON.stringify(
+        makeIssueCommentPayload({
+          issue: { number: 42, title: issueOpened.issue.title },
+        })
+      );
+      await adapter.handleWebhook(
+        makeWebhookRequest(comment, "issue_comment", signPayload(comment))
+      );
+
+      const threadId = "github:acme/app:issue:42";
+      expect(chat.processMessage).toHaveBeenCalledTimes(2);
+      expect(chat.processMessage).toHaveBeenNthCalledWith(
+        1,
+        adapter,
+        threadId,
+        expect.objectContaining({
+          id: threadId,
+          threadId,
+          text: "Alert: API unavailable\n\nThe health check failed.\n\n<!-- @test-bot -->",
+          isMention: false,
+          author: expect.objectContaining({
+            userId: "123",
+            isBot: true,
+            isMe: false,
+          }),
+          metadata: expect.objectContaining({
+            dateSent: new Date(issueOpened.issue.created_at),
+            edited: false,
+          }),
+          raw: {
+            type: "issue_comment",
+            threadType: "issue",
+            issue: issueOpened.issue,
+            comment: expect.objectContaining({
+              id: 100,
+              body: `${issueOpened.issue.title}\n\n${issueOpened.issue.body}`,
+            }),
+            repository: issueOpened.repository,
+            prNumber: 42,
+          },
+        }),
+        options
+      );
+      expect(chat.processMessage).toHaveBeenNthCalledWith(
+        2,
+        adapter,
+        threadId,
+        expect.objectContaining({ id: "100", threadId }),
+        undefined
+      );
+    });
+
+    it.each([
+      ["@test-bot triage", null, "@test-bot triage"],
+      ["Alert", "**@test-bot** please help", "Alert\n\n@test-bot please help"],
+    ])("detects mentions in opened issues: %s", async (title, body, text) => {
+      const chat = createMockChatInstance();
+      mockUsersGetAuthenticated.mockResolvedValueOnce({
+        data: { id: 777, login: "test-bot" },
+      });
+      await adapter.initialize(chat);
+      const payload = JSON.stringify({
+        ...issueOpened,
+        issue: { ...issueOpened.issue, title, body },
+      });
+      await adapter.handleWebhook(
+        makeWebhookRequest(payload, "issues", signPayload(payload))
+      );
+      expect(chat.processMessage).toHaveBeenCalledWith(
+        adapter,
+        "github:acme/app:issue:42",
+        expect.objectContaining({ text, isMention: true }),
+        undefined
+      );
+    });
+
+    it.each([
+      "closed",
+      "edited",
+      "reopened",
+      "labeled",
+    ])("ignores issues.%s", async (action) => {
+      const chat = createMockChatInstance();
+      mockUsersGetAuthenticated.mockResolvedValueOnce({
+        data: { id: 777, login: "test-bot" },
+      });
+      await adapter.initialize(chat);
+      const body = JSON.stringify({ ...issueOpened, action });
+      const response = await adapter.handleWebhook(
+        makeWebhookRequest(body, "issues", signPayload(body))
+      );
+      expect(response.status).toBe(200);
+      expect(chat).not.toHaveDispatched("processMessage");
+    });
+
+    it("skips issue events sent by the bot even with a different author", async () => {
+      const chat = createMockChatInstance();
+      const sender = { id: 777, login: "test-bot", type: "Bot" };
+      mockUsersGetAuthenticated.mockResolvedValueOnce({ data: sender });
+      await adapter.initialize(chat);
+      const body = JSON.stringify({ ...issueOpened, sender });
+      const response = await adapter.handleWebhook(
+        makeWebhookRequest(body, "issues", signPayload(body))
+      );
+      expect(response.status).toBe(200);
+      expect(chat).not.toHaveDispatched("processMessage");
     });
 
     it("should ignore issue_comment with action other than created", async () => {
@@ -1420,7 +1569,7 @@ describe("GitHubAdapter", () => {
 
       expect(mockIssuesCreateComment).toHaveBeenCalledWith(
         expect.objectContaining({
-          body: expect.stringContaining("Deploy Status"),
+          body: "**Deploy Status**\n\nDeploy succeeded",
         })
       );
     });
@@ -1509,7 +1658,7 @@ describe("GitHubAdapter", () => {
 
       expect(mockIssuesUpdateComment).toHaveBeenCalledWith(
         expect.objectContaining({
-          body: expect.stringContaining("Updated Card"),
+          body: "**Updated Card**\n\nNew content",
         })
       );
     });
@@ -1598,10 +1747,16 @@ describe("GitHubAdapter", () => {
         },
       });
 
-      async function* mixedStream() {
+      async function* mixedStream(): AsyncGenerator<string | StreamChunk> {
         yield "Hello";
-        yield { type: "markdown_text" as const, text: " World" };
-        yield { type: "task_update" as const, taskId: "1", status: "done" };
+        yield { type: "reasoning", text: "Do not post this" };
+        yield { type: "markdown_text", text: " World" };
+        yield {
+          type: "task_update",
+          id: "1",
+          title: "Build",
+          status: "complete",
+        };
       }
 
       const result = await adapter.stream("github:acme/app:42", mixedStream());
@@ -1737,7 +1892,10 @@ describe("GitHubAdapter", () => {
       });
     });
 
-    it("should remove bot reaction from a review comment", async () => {
+    it.each([
+      "heart",
+      "❤️",
+    ])("removes the bot reaction %s from a review comment", async (emoji) => {
       const botUserId = 777;
       const adapterWithBot = new GitHubAdapter({
         token: "test-token",
@@ -1755,7 +1913,7 @@ describe("GitHubAdapter", () => {
       await adapterWithBot.removeReaction(
         "github:acme/app:42:rc:200",
         "200",
-        "heart"
+        emoji
       );
 
       expect(mockReactionsDeleteForPullRequestComment).toHaveBeenCalledWith({
@@ -1819,6 +1977,21 @@ describe("GitHubAdapter", () => {
       ["confetti", "hooray"],
       ["rocket", "rocket"],
       ["eyes", "eyes"],
+      ["👍", "+1"],
+      ["👎", "-1"],
+      ["👎🏽", "-1"],
+      ["👎\uFE0F🏽", "-1"],
+      ["👎🏽🏽", "+1"],
+      ["rocket\uFE0F", "+1"],
+      ["😄", "laugh"],
+      ["😂", "laugh"],
+      ["😆", "laugh"],
+      ["🎉", "hooray"],
+      ["😕", "confused"],
+      ["❤️", "heart"],
+      ["❤", "heart"],
+      ["🚀", "rocket"],
+      ["👀", "eyes"],
     ];
 
     for (const [input, expected] of cases) {
@@ -2157,7 +2330,7 @@ describe("GitHubAdapter", () => {
     }
   });
 
-  describe("inbound markdown bounds (via handleWebhook)", () => {
+  describe("inbound markdown (via handleWebhook)", () => {
     async function dispatchComment(
       eventType: "issue_comment" | "pull_request_review_comment",
       body: string
@@ -2202,6 +2375,32 @@ describe("GitHubAdapter", () => {
         parseMarkdown(inboundMarkdownSample.body)
       );
     });
+
+    for (const eventType of [
+      "issue_comment",
+      "pull_request_review_comment",
+    ] as const) {
+      it.each([
+        ["@test-bot please review", true],
+        ["run `@test-bot review`", false],
+        ["```\n@test-bot review\n```", false],
+        ["~~~js\n@test-bot\n~~~", false],
+        ["> > **@test-bot**", false],
+        ["<!-- @test-bot -->", false],
+        ["<div>\n@test-bot\n</div>", false],
+        ["> @test-bot\n\n**@TEST-BOT**, review", true],
+        ["@test-botx hi", false],
+        ["@test-bot-extra", false],
+        ["mail jane@test-bot.com", false],
+        ["@777 please review", true],
+        ["`@777`", false],
+      ] as const)(`sets isMention for ${eventType}: %j`, async (body, expected) => {
+        const message = await dispatchComment(eventType, body);
+
+        expect(message.isMention).toBe(expected);
+        expect(message.formatted).toEqual(parseMarkdown(body));
+      });
+    }
 
     const verbatimBodies = [
       ["a maximum-length (65,536-character) body", "`x` ".repeat(16_384)],
@@ -2304,6 +2503,192 @@ describe("GitHubAdapter", () => {
 
       const message = adapter.parseMessage(raw);
       expect(message.author.isMe).toBe(false);
+    });
+  });
+
+  describe("issue roots", () => {
+    const id = "github:acme/app:issue:42";
+    const params = { owner: "acme", repo: "app", issue_number: 42 };
+
+    it("fetches and reparses the root and loads its current issue subject", async () => {
+      mockIssuesGet.mockResolvedValueOnce({ data: issueOpened.issue });
+      const message = await adapter.fetchMessage(id, id);
+      expect(mockIssuesGet).toHaveBeenCalledWith(params);
+      expect(message).toMatchObject({
+        id,
+        threadId: id,
+        raw: {
+          type: "issue_comment",
+          threadType: "issue",
+          issue: issueOpened.issue,
+        },
+        text: "Alert: API unavailable\n\nThe health check failed.\n\n<!-- @test-bot -->",
+      });
+      if (!message) {
+        throw new Error("Missing issue root");
+      }
+      expect(adapter.parseMessage(message.raw)).toMatchObject({
+        id,
+        threadId: id,
+        text: message.text,
+        author: message.author,
+      });
+      mockIssuesGet.mockResolvedValueOnce({
+        data: { ...issueOpened.issue, title: "Updated title" },
+      });
+      expect(await adapter.fetchSubject(message.raw)).toMatchObject({
+        type: "issue",
+        id: "42",
+        title: "Updated title",
+      });
+      expect(mockIssuesGet).toHaveBeenLastCalledWith(params);
+      expect(mockIssuesGetComment).not.toHaveBeenCalled();
+    });
+
+    it("does not resolve a root in another thread, a PR, or a missing issue", async () => {
+      expect(
+        await adapter.fetchMessage("github:acme/app:issue:43", id)
+      ).toBeNull();
+      expect(mockIssuesGet).not.toHaveBeenCalled();
+      mockIssuesGet.mockResolvedValueOnce({
+        data: {
+          ...issueOpened.issue,
+          pull_request: {
+            url: "https://api.github.com/repos/acme/app/pulls/42",
+          },
+        },
+      });
+      expect(await adapter.fetchMessage(id, id)).toBeNull();
+      mockIssuesGet.mockRejectedValueOnce({ status: 404 });
+      expect(await adapter.fetchMessage(id, id)).toBeNull();
+      expect(mockIssuesGet).toHaveBeenCalledTimes(2);
+    });
+
+    it("adds a reaction to the issue, not a comment", async () => {
+      await adapter.addReaction(id, id, "eyes");
+      expect(mockReactionsCreateForIssue).toHaveBeenCalledWith({
+        ...params,
+        content: "eyes",
+      });
+      expect(mockReactionsCreateForIssueComment).not.toHaveBeenCalled();
+    });
+
+    it("rejects editing or deleting a root as a comment", async () => {
+      await expect(adapter.editMessage(id, id, "replacement")).rejects.toThrow(
+        ValidationError
+      );
+      await expect(adapter.deleteMessage(id, id)).rejects.toThrow(
+        ValidationError
+      );
+      expect(mockIssuesUpdateComment).not.toHaveBeenCalled();
+      expect(mockIssuesDeleteComment).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("fetchMessage", () => {
+    it.each([
+      "issue",
+      "pr",
+    ] as const)("fetches a single %s conversation comment", async (type) => {
+      const threadId =
+        type === "issue" ? "github:acme/app:issue:42" : "github:acme/app:42";
+      mockIssuesGetComment.mockResolvedValueOnce({
+        data: {
+          ...makeIssueCommentPayload().comment,
+          issue_url: "https://api.github.com/repos/acme/app/issues/42",
+          body: "Hello **@test-bot**",
+        },
+      });
+      const message = await adapter.fetchMessage(threadId, "100");
+      expect(mockIssuesGetComment).toHaveBeenCalledWith({
+        owner: "acme",
+        repo: "app",
+        comment_id: 100,
+      });
+      expect(message).toMatchObject({
+        id: "100",
+        threadId,
+        text: "Hello @test-bot",
+        isMention: true,
+        raw: { type: "issue_comment", threadType: type, prNumber: 42 },
+      });
+    });
+
+    it.each([
+      undefined,
+      200,
+    ])("fetches a review comment with parent %s", async (parent) => {
+      const threadId = "github:acme/app:42:rc:200";
+      const id = parent ? 201 : 200;
+      mockPullsGetReviewComment.mockResolvedValueOnce({
+        data: {
+          ...makeReviewCommentPayload().comment,
+          id,
+          in_reply_to_id: parent,
+          pull_request_url: "https://api.github.com/repos/acme/app/pulls/42",
+        },
+      });
+      const message = await adapter.fetchMessage(threadId, String(id));
+      expect(mockPullsGetReviewComment).toHaveBeenCalledWith({
+        owner: "acme",
+        repo: "app",
+        comment_id: id,
+      });
+      expect(message).toMatchObject({
+        id: String(id),
+        threadId,
+        raw: { type: "review_comment", comment: { path: "src/index.ts" } },
+      });
+    });
+
+    it("does not return a comment from a different conversation or review thread", async () => {
+      mockIssuesGetComment.mockResolvedValueOnce({
+        data: {
+          ...makeIssueCommentPayload().comment,
+          issue_url: "https://api.github.com/repos/acme/app/issues/42",
+        },
+      });
+      expect(
+        await adapter.fetchMessage("github:acme/app:43", "100")
+      ).toBeNull();
+      mockPullsGetReviewComment.mockResolvedValue({
+        data: {
+          ...makeReviewCommentPayload().comment,
+          pull_request_url: "https://api.github.com/repos/acme/app/pulls/42",
+        },
+      });
+      expect(
+        await adapter.fetchMessage("github:acme/app:42:rc:201", "200")
+      ).toBeNull();
+      expect(
+        await adapter.fetchMessage("github:acme/app:43:rc:200", "200")
+      ).toBeNull();
+    });
+
+    it("returns null for missing comments and propagates other errors", async () => {
+      const error = Object.assign(new Error("API unavailable"), {
+        status: 503,
+      });
+      mockIssuesGetComment
+        .mockRejectedValueOnce({ status: 404 })
+        .mockRejectedValueOnce(error);
+      expect(
+        await adapter.fetchMessage("github:acme/app:42", "100")
+      ).toBeNull();
+      await expect(
+        adapter.fetchMessage("github:acme/app:42", "100")
+      ).rejects.toBe(error);
+    });
+
+    it.each([
+      "100abc",
+      "0",
+      "-1",
+      "1e2",
+      "9007199254740993",
+    ])("skips invalid comment ID %s", async (id) => {
+      expect(await adapter.fetchMessage("github:acme/app:42", id)).toBeNull();
+      expect(mockIssuesGetComment).not.toHaveBeenCalled();
     });
   });
 
@@ -2417,6 +2802,46 @@ describe("GitHubAdapter", () => {
       expect(result.messages[2].id).toBe("109");
     });
 
+    it("takes the latest comments when a bounded read fits in one native page", async () => {
+      const comments = [1, 2, 3].map((id) => ({
+        id,
+        body: `Comment ${id}`,
+        user: { id: 1, login: "user1", type: "User" },
+        created_at: `2024-01-0${id}T00:00:00Z`,
+        updated_at: `2024-01-0${id}T00:00:00Z`,
+        html_url: `https://github.com/acme/app/pull/42#issuecomment-${id}`,
+      }));
+      mockIssuesListComments.mockResolvedValueOnce({
+        data: comments,
+        headers: {},
+      });
+      const result = await adapter.fetchMessages("github:acme/app:42", {
+        limit: 2,
+        singleNativePage: true,
+      });
+      expect(mockIssuesListComments).toHaveBeenCalledWith(
+        expect.objectContaining({ per_page: 100 })
+      );
+      expect(result.messages.map((message) => message.id)).toEqual(["2", "3"]);
+    });
+
+    it("omits incomplete oldest-first pages for bounded reads", async () => {
+      const page = {
+        data: [{ id: 200 }],
+        headers: {
+          link: '<https://api.github.com/example?page=2>; rel="next"',
+        },
+      };
+      mockIssuesListComments.mockResolvedValueOnce(page);
+      mockPullsListReviewComments.mockResolvedValueOnce(page);
+      for (const id of ["github:acme/app:42", "github:acme/app:42:rc:200"]) {
+        const result = await adapter.fetchMessages(id, {
+          singleNativePage: true,
+        });
+        expect(result.messages).toEqual([]);
+      }
+    });
+
     it("should respect forward direction with limit", async () => {
       const manyComments = Array.from({ length: 10 }, (_, i) => ({
         id: 100 + i,
@@ -2459,7 +2884,7 @@ describe("GitHubAdapter", () => {
         pull_number: 42,
       });
       expect(result.id).toBe("github:acme/app:42");
-      expect(result.channelId).toBe("acme/app");
+      expect(result.channelId).toBe("github:acme/app");
       expect(result.channelName).toBe("app #42");
       expect(result.isDM).toBe(false);
       expect(result.metadata).toEqual({
@@ -2483,6 +2908,7 @@ describe("GitHubAdapter", () => {
 
       const result = await adapter.fetchThread("github:acme/app:42:rc:200");
 
+      expect(result.channelId).toBe("github:acme/app");
       expect(result.metadata.reviewCommentId).toBe(200);
     });
 
@@ -2504,7 +2930,7 @@ describe("GitHubAdapter", () => {
       });
       expect(mockPullsGet).not.toHaveBeenCalled();
       expect(result.id).toBe("github:acme/app:issue:10");
-      expect(result.channelId).toBe("acme/app");
+      expect(result.channelId).toBe("github:acme/app");
       expect(result.channelName).toBe("app #10");
       expect(result.isDM).toBe(false);
       expect(result.metadata).toEqual({
@@ -2719,18 +3145,6 @@ describe("GitHubAdapter", () => {
     });
   });
 
-  describe("channelIdFromThreadId", () => {
-    it("should derive channel ID from PR-level thread", () => {
-      const result = adapter.channelIdFromThreadId("github:acme/app:42");
-      expect(result).toBe("github:acme/app");
-    });
-
-    it("should derive channel ID from review comment thread", () => {
-      const result = adapter.channelIdFromThreadId("github:acme/app:42:rc:200");
-      expect(result).toBe("github:acme/app");
-    });
-  });
-
   describe("startTyping", () => {
     it("should be a no-op", async () => {
       // Should not throw
@@ -2753,23 +3167,6 @@ describe("GitHubAdapter", () => {
           reviewCommentId: 999,
         })
       ).toThrow("Review comments are not supported on issue threads");
-    });
-  });
-
-  describe("decodeThreadId", () => {
-    // PR/issue/review-comment decode + round-trip coverage lives in the shared
-    // `threadIdContract` at the bottom of this file; only the malformed-id and
-    // invalid-prefix errors the contract does not cover are kept here.
-    it("should throw for invalid thread ID prefix", () => {
-      expect(() => adapter.decodeThreadId("slack:C123:ts")).toThrow(
-        "Invalid GitHub thread ID"
-      );
-    });
-
-    it("should throw for malformed thread ID", () => {
-      expect(() => adapter.decodeThreadId("github:invalid")).toThrow(
-        "Invalid GitHub thread ID format"
-      );
     });
   });
 
@@ -2868,6 +3265,18 @@ threadIdContract<GitHubThreadId>({
       encoded: "github:my-org/my-cool-app:42",
     },
   ],
+  invalidIds: [
+    ["slack:C123:ts", "Invalid GitHub thread ID"],
+    ["github:invalid", "Invalid GitHub thread ID format"],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      ["github:acme/app:42", "github:acme/app"],
+      ["github:acme/app:42:rc:200", "github:acme/app"],
+      ["github:my-org/my-cool-app:42", "github:my-org/my-cool-app"],
+    ],
+  },
 });
 
 selfMessageContract({

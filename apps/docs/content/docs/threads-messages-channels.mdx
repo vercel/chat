@@ -134,6 +134,8 @@ for await (const msg of thread.allMessages) {
 }
 ```
 
+If an adapter returns the same cursor it received, thread and channel iterators yield the current page and stop. This prevents repeated requests without discarding messages from that page.
+
 For adapters without a server-side history API, such as Telegram and WhatsApp, the SDK keeps a per-thread cache in your state adapter. Read it with `bot.history.thread`:
 
 ```typescript title="lib/bot.ts" lineNumbers
@@ -233,7 +235,7 @@ When you post a message, you get back a `SentMessage` with methods to edit, dele
 ```typescript title="lib/bot.ts" lineNumbers
 const sent = await thread.post("Processing...");
 // Do some work...
-await sent.edit("Done!");
+const updated = await sent.edit("Done!");
 
 // Or delete
 await sent.delete();
@@ -242,6 +244,8 @@ await sent.delete();
 await sent.addReaction(emoji.check);
 await sent.removeReaction(emoji.check);
 ```
+
+`edit()` returns a new `SentMessage` with the original `metadata.dateSent`, `metadata.edited` set to `true`, and `metadata.editedAt` set to the time the SDK completed the edit. The original `SentMessage` stays unchanged.
 
 ## Channels
 

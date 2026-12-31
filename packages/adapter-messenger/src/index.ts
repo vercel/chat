@@ -1,4 +1,5 @@
 import {
+  collectStreamText,
   compareMessagesByTime,
   messageSequence as defaultMessageSequence,
   extractCard,
@@ -278,16 +279,9 @@ export class MessengerAdapter
   }
 
   protected handleEcho(event: MessengerMessagingEvent): void {
-    if (!event.message) {
-      return;
+    if (event.message) {
+      this.parseMessage(event);
     }
-
-    const threadId = this.encodeThreadId({
-      recipientId: event.recipient.id,
-    });
-
-    const parsedMessage = this.parseMessengerMessage(event, threadId);
-    this.cacheMessage(parsedMessage);
   }
 
   protected handleReaction(
@@ -468,15 +462,8 @@ export class MessengerAdapter
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<MessengerRawMessage>> {
-    let accumulated = "";
-    for await (const chunk of textStream) {
-      if (typeof chunk === "string") {
-        accumulated += chunk;
-      } else if (chunk.type === "markdown_text") {
-        accumulated += chunk.text;
-      }
-    }
-    return this.postMessage(threadId, { markdown: accumulated });
+    const text = await collectStreamText(textStream);
+    return this.postMessage(threadId, { markdown: text });
   }
 
   async deleteMessage(_threadId: string, _messageId: string): Promise<void> {
@@ -610,7 +597,7 @@ export class MessengerAdapter
 
   parseMessage(raw: MessengerRawMessage): Message<MessengerRawMessage> {
     const threadId = this.encodeThreadId({
-      recipientId: raw.sender.id,
+      recipientId: raw.message?.is_echo ? raw.recipient.id : raw.sender.id,
     });
 
     const message = this.parseMessengerMessage(raw, threadId);

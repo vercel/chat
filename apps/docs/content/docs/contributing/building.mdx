@@ -179,7 +179,6 @@ Create an adapter class that implements the `Adapter` interface from `chat`. Sta
 
 ```typescript title="src/adapter.ts" lineNumbers
 import {
-  extractCard,
   extractFiles,
   toBuffer,
   ValidationError,
@@ -400,22 +399,19 @@ async postMessage(
 ): Promise<RawMessage<unknown>> {
   const { roomId, eventId } = this.decodeThreadId(threadId);
 
-  const card = extractCard(message);
   const files = extractFiles(message);
 
   // Upload files if present
   for (const file of files) {
-    const buffer = await toBuffer(file.data);
+    const buffer = await toBuffer(file.data, { platform: "matrix" });
     // Upload to Matrix media repo...
   }
 
   // Render text content
-  const text = card
-    ? this.converter.renderPostable({ card: message.card })
-    : this.converter.renderPostable(message);
+  const text = this.converter.renderPostable(message);
 
   const response = await this.sendMatrixMessage(roomId, text, eventId);
-  return { raw: response, id: response.event_id };
+  return { raw: response, id: response.event_id, threadId };
 }
 
 async editMessage(
@@ -426,7 +422,7 @@ async editMessage(
   const { roomId } = this.decodeThreadId(threadId);
   const text = this.converter.renderPostable(message);
   const response = await this.editMatrixMessage(roomId, messageId, text);
-  return { raw: response, id: response.event_id };
+  return { raw: response, id: response.event_id, threadId };
 }
 
 async deleteMessage(threadId: string, messageId: string): Promise<void> {
@@ -520,6 +516,10 @@ async removeReaction(
 ### Fetching and typing
 
 `fetchMessages` should return messages in chronological order (oldest first). The `nextCursor` enables pagination.
+
+For backward reads with [`singleNativePage`](/docs/api/history#fetchoptions), avoid following platform pagination links. If the API returns the oldest messages first and the results span multiple pages, return an empty page rather than stale history.
+
+If a thread can mix audiences, such as private replies and group email, set `readonly hasMixedThreadHistory = true` on your adapter. [Decision filters](/docs/ai/decision-filters#choose-which-messages-to-include) then use only the current message unless the application supplies its own history.
 
 ```typescript title="src/adapter.ts" lineNumbers
 async fetchMessages(
@@ -656,6 +656,20 @@ For multi-tenant adapters whose conversation IDs can overlap, implement `getConc
 
 Returning `undefined` preserves unscoped keys for single-tenant adapters. If tenant context is required but unavailable, throw rather than silently using unscoped keys. This hook does not change public conversation IDs or scope subscriptions, thread state, or history.
 
+### Cancellation across conversations
+
+If work starts in one thread and continues in a separate session, let users stop it from either place. Set `supportsTurnCancellation` to `true` on the adapter. During message handling, call `await chat.addCancellationScope?.(this, sessionId, startedAt)` on the `ChatInstance` passed to `initialize`. Register each turn that belongs to the session. A turn can join multiple scopes without changing its thread ID, lock, or subscription.
+
+If the adapter needs to register a scope before application handlers run, implement `runMessageTurn(thread, message, hasMention, dispatch)`. This hook runs inside the cancellation context for each turn, including turns drained from a queue. `hasMention` includes mentions in messages grouped with the current one. Call `await dispatch()` once inside your turn context and return its result to report whether a handler matched.
+
+When the platform sends a stop event, call `await chat.abortScope?.(this, sessionId, stoppedAt)` from the same authenticated installation. Use numeric platform timestamps in the same units for both calls. Use the original event times, not delivery times, so a retried stop won't cancel a newer turn. The SDK aborts `thread.signal` for turns that started at or before the stop. Pass that signal to any operation that should stop with the turn.
+
+`thread.signal.reason` is an `AbortError` that records what stopped the turn. Its `turnAbort` property is `{ type: "scope", id }` for `abortScope` and `{ type: "turn" }` for `abortTurn`. Read it when the cleanup differs, for example when the platform finalizes a session it stopped but leaves the other conversation's status for the adapter to reset.
+
+To give handlers a thread for the separate session, call `chat.createTurnThread?.(this, threadId, message, thread.signal)`. The thread uses the same Chat configuration as handler threads and shares the turn's message and signal.
+
+Local turns receive the abort immediately. Other instances poll for stops through the shared state adapter. Registration also checks for a stop that arrived while the adapter was opening the session. The state adapter stores the latest stop timestamp per scope for one hour using `setMax`, which all built-in state adapters implement.
+
 ## Factory function
 
 Export a factory function that creates your adapter with environment variable fallbacks:
@@ -736,7 +750,13 @@ import {
 } from "@chat-adapter/shared";
 ```
 
+If your platform posts a single message at the end of a stream, use `await collectStreamText(chunks)` to collect strings and `markdown_text` chunks in order. It ignores reasoning and status updates. Your adapter decides whether to post an empty result.
+
+For plain-text platforms, extend `PlainTextFormatConverter`. Pass an array of paragraphs to `this.parsePlainTextBlocks()` to turn bare URLs into links without parsing Markdown. Use `this.nodeToText()` to render links with their destinations.
+
 ### Card helpers
+
+Use `cardToMarkdown(card)` for platforms that accept Markdown comments. To escape link and image destinations, pass a function as the second argument. For Instagram and Messenger templates, `extractMetaTemplateButtons(actions)` returns up to three buttons in the original order.
 
 ```typescript
 import {

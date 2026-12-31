@@ -317,6 +317,77 @@ describe("SlackFormatConverter", () => {
       expect(toPlainText(converter.toAst(text))).toBe(text.replaceAll("`", ""));
     });
 
+    it.each([
+      "Compare width*height and cost*count.",
+      "width~height and cost~count",
+      "2*3\n4*5",
+      "foo*bar* and *bar*foo",
+    ])("keeps in-word markers as text in %j", (value) => {
+      expect(converter.toAst(value).children).toMatchObject([
+        { type: "paragraph", children: [{ type: "text", value }] },
+      ]);
+    });
+
+    it("preserves literal placeholder characters in text, code, and links", () => {
+      const literal = "\uFDD0\uFDD1\uFDD2\uFDD0\uFDD2\uFDD2";
+      const url = `https://example.com/${literal}/x*y`;
+      const ast = converter.toAst(
+        `a~b ${literal} \`${literal}\` <${url}|link>`
+      );
+
+      expect(ast.children[0]).toMatchObject({
+        type: "paragraph",
+        children: [
+          { type: "text", value: `a~b ${literal} ` },
+          { type: "inlineCode", value: literal },
+          { type: "text", value: " " },
+          { type: "link", url },
+        ],
+      });
+    });
+
+    it("keeps in-word markers beside and inside bold", () => {
+      expect(converter.toAst("2*3 and *bold x*y*").children).toMatchObject([
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: "2*3 and " },
+            { type: "strong", children: [{ type: "text", value: "bold x*y" }] },
+          ],
+        },
+      ]);
+    });
+
+    it.each([
+      ["an indented block", "    a*b;\n    c~d;", "a*b;\nc~d;"],
+      ["an unclosed fence", "```\na*b; c~d;", "a*b; c~d;"],
+    ])("keeps in-word markers inside %s", (_name, mrkdwn, value) => {
+      expect(converter.toAst(mrkdwn).children).toMatchObject([
+        { type: "code", value },
+      ]);
+    });
+
+    it("keeps in-word markers in quoted code and bare URLs", () => {
+      const url = "https://example.com/a*b/c~d";
+      const ast = converter.toAst(`&gt; \`\`\`a*b\`\`\` ${url}`);
+
+      expect(ast.children).toMatchObject([
+        {
+          type: "blockquote",
+          children: [
+            {
+              type: "paragraph",
+              children: [
+                { type: "inlineCode", value: "a*b" },
+                { type: "text", value: " " },
+                { type: "link", url, children: [{ type: "text", value: url }] },
+              ],
+            },
+          ],
+        },
+      ]);
+    });
+
     it("retains bold around literal inline code", () => {
       const ast = converter.toAst("*before `*code*` after*");
 
@@ -634,6 +705,24 @@ describe("SlackFormatConverter", () => {
   });
 
   describe("mentions", () => {
+    it("rewrites bare @USER_ID mentions to Slack mentions", () => {
+      expect(converter.toSlackPayload("Hey @U12345 and @W67890.")).toEqual({
+        text: "Hey <@U12345> and <@W67890>.",
+      });
+    });
+
+    it("keeps a suffix outside a bare user ID mention", () => {
+      expect(
+        converter.toSlackPayload("@U098E8E5WRZ-san and @W0123ABCD.Thanks")
+      ).toEqual({ text: "<@U098E8E5WRZ>-san and <@W0123ABCD>.Thanks" });
+    });
+
+    it("does not split dotted or hyphenated names", () => {
+      expect(
+        converter.toSlackPayload({ markdown: "Hi @jane.doe and @jane-doe." })
+      ).toEqual({ markdown_text: "Hi @jane.doe and @jane-doe." });
+    });
+
     it("does not double-wrap existing <@U123> mentions in plain strings", () => {
       expect(converter.toSlackPayload("Hey <@U12345>. Please select")).toEqual({
         text: "Hey <@U12345>. Please select",
@@ -646,16 +735,16 @@ describe("SlackFormatConverter", () => {
       ).toEqual({ markdown_text: "Hey <@U12345>. Please select" });
     });
 
-    it("rewrites bare @mentions in plain strings", () => {
+    it("leaves unresolved bare @mentions as text in plain strings", () => {
       expect(converter.toSlackPayload("Hey @george. Please select")).toEqual({
-        text: "Hey <@george>. Please select",
+        text: "Hey @george. Please select",
       });
     });
 
-    it("rewrites bare @mentions in markdown", () => {
+    it("leaves unresolved bare @mentions as text in markdown", () => {
       expect(
         converter.toSlackPayload({ markdown: "Hey @george. Please select" })
-      ).toEqual({ markdown_text: "Hey <@george>. Please select" });
+      ).toEqual({ markdown_text: "Hey @george. Please select" });
     });
 
     it("does not mangle email addresses in plain strings", () => {
@@ -670,9 +759,9 @@ describe("SlackFormatConverter", () => {
       ).toEqual({ text: "Email <mailto:user@example.com>" });
     });
 
-    it("converts mentions adjacent to non-word punctuation", () => {
+    it("leaves mentions adjacent to non-word punctuation as text", () => {
       expect(converter.toSlackPayload("(cc @george, @anne)")).toEqual({
-        text: "(cc <@george>, <@anne>)",
+        text: "(cc @george, @anne)",
       });
     });
 
@@ -728,7 +817,7 @@ describe("SlackFormatConverter", () => {
       expect(
         converter.toSlackPayload("Use `@vercel/postgres` and ping @george")
       ).toEqual({
-        text: "Use `@vercel/postgres` and ping <@george>",
+        text: "Use `@vercel/postgres` and ping @george",
       });
     });
 
@@ -740,7 +829,7 @@ describe("SlackFormatConverter", () => {
         })
       ).toEqual({
         markdown_text:
-          "Install:\n```\nnpm install @vercel/postgres\n```\ncc <@george>",
+          "Install:\n```\nnpm install @vercel/postgres\n```\ncc @george",
       });
     });
 
@@ -750,23 +839,23 @@ describe("SlackFormatConverter", () => {
       });
     });
 
-    it("rewrites slash-separated mentions", () => {
+    it("leaves slash-separated mentions as text", () => {
       expect(converter.toSlackPayload("cc @george/@anne")).toEqual({
-        text: "cc <@george>/<@anne>",
+        text: "cc @george/@anne",
       });
     });
 
-    it("rewrites mentions after schemeless host punctuation", () => {
+    it("leaves mentions after schemeless host punctuation as text", () => {
       expect(converter.toSlackPayload("See example.com,@george")).toEqual({
-        text: "See example.com,<@george>",
+        text: "See example.com,@george",
       });
     });
 
-    it("still rewrites a real mention that follows a URL", () => {
+    it("still scans a real mention that follows a URL", () => {
       expect(
         converter.toSlackPayload("See https://hackmd.io/@jkyang/abc cc @george")
       ).toEqual({
-        text: "See https://hackmd.io/@jkyang/abc cc <@george>",
+        text: "See https://hackmd.io/@jkyang/abc cc @george",
       });
     });
 
@@ -775,7 +864,7 @@ describe("SlackFormatConverter", () => {
         converter.toResponseUrlText({
           markdown: "See hackmd.io/@jkyang/abc cc @george",
         })
-      ).toBe("See hackmd.io/@jkyang/abc cc <@george>");
+      ).toBe("See hackmd.io/@jkyang/abc cc @george");
     });
 
     it("handles malformed angle text without rescanning it", () => {
@@ -785,7 +874,7 @@ describe("SlackFormatConverter", () => {
           `${prefix} https://example.com/@jkyang cc @george`
         )
       ).toEqual({
-        text: `${prefix} https://example.com/@jkyang cc <@george>`,
+        text: `${prefix} https://example.com/@jkyang cc @george`,
       });
     });
   });

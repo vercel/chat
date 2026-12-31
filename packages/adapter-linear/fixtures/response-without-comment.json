@@ -1,0 +1,19 @@
+{
+  "data": {
+    "agentActivity": {
+      "__typename": "AgentActivity",
+      "id": "activity-123",
+      "agentSession": { "id": "session-789" },
+      "content": {
+        "__typename": "AgentActivityResponseContent",
+        "type": "response",
+        "body": "Agent **response**."
+      },
+      "createdAt": "2025-06-01T12:00:00.000Z",
+      "updatedAt": "2025-06-01T12:00:00.000Z",
+      "ephemeral": false,
+      "sourceComment": null,
+      "user": { "id": "bot-user-id" }
+    }
+  }
+}

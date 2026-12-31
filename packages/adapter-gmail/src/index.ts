@@ -78,6 +78,8 @@ function attachmentType(mimeType: string): Attachment["type"] {
 export class GmailAdapter implements Adapter<GmailThreadId, GmailRawMessage> {
   readonly name = "gmail";
   readonly lockScope = "thread";
+  // Sender-only replies and private deliveries stay in the original thread.
+  readonly hasMixedThreadHistory = true;
   readonly userName: string;
   readonly botUserId: string;
   private readonly api: GmailApiOptions;

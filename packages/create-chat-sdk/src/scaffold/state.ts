@@ -1,11 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
+import { frameworks } from "../frameworks.js";
+import type { Framework } from "../types.js";
 import { readProjectJson, writeProjectJson } from "./fs.js";
 
 const paths = [
-  "src/app/api/chat/route.ts",
-  "src/app/api/discord/gateway/route.ts",
-  "src/lib/auth-stub.ts",
+  ...Object.values(frameworks).flatMap(({ auth, discord, web }) => [
+    auth,
+    discord,
+    web,
+  ]),
   "vercel.json",
 ] as const;
 
@@ -13,6 +17,7 @@ type File = (typeof paths)[number];
 
 export interface State {
   files: File[];
+  framework?: Framework;
   version: 1;
 }
 
@@ -36,6 +41,12 @@ export const readState = (projectDir: string): State => {
     ) {
       return { files: [], version: 1 };
     }
+    if (
+      typeof state.framework === "string" &&
+      Object.hasOwn(frameworks, state.framework)
+    ) {
+      return { files: state.files, framework: state.framework, version: 1 };
+    }
     return { files: state.files, version: 1 };
   } catch {
     return { files: [], version: 1 };
@@ -44,7 +55,8 @@ export const readState = (projectDir: string): State => {
 
 export const writeState = (
   projectDir: string,
-  files: readonly File[]
+  files: readonly File[],
+  framework: Framework
 ): void => {
-  writeProjectJson(projectDir, file, { files, version: 1 });
+  writeProjectJson(projectDir, file, { files, framework, version: 1 });
 };

@@ -264,6 +264,8 @@ Your application also owns migrations for future adapter schema changes. The cha
 
 ## Locking under high contention
 
+`acquireLock()` and `extendLock()` use the PostgreSQL clock to set the expiration stored in the database. The returned lock's `expiresAt` uses the application clock so the SDK can check its renewal deadline locally.
+
 The Redis adapters use atomic `SET NX PX` for lock acquisition. The Postgres adapter uses `INSERT ... ON CONFLICT DO UPDATE WHERE expires_at <= now()`, which relies on row-level locking. This is safe for typical workloads, but under extreme contention prefer a Redis adapter.
 
 ## Expired row cleanup

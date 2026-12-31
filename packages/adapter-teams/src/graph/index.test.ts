@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import plainTextMessage from "../../fixtures/graph-plain-text.json";
 import {
   getTeamsChannel,
   getTeamsChannelMessage,
@@ -59,6 +60,18 @@ describe("Teams graph primitives", () => {
       cursor: "https://graph.microsoft.com/v1.0/next",
       items: [{ id: "message-id", text: "Hello world" }],
     });
+  });
+
+  it("preserves literal tags, entities, and whitespace in plain text", async () => {
+    const message = await getTeamsChannelMessage({
+      channelId: "channel",
+      credentials: { accessToken: "graph-token" },
+      fetch: async () => jsonResponse(plainTextMessage),
+      messageId: plainTextMessage.id,
+      teamId: "team",
+    });
+
+    expect(message.text).toBe("  List<T> &amp; <br>\n");
   });
 
   it("lists channel messages and replies", async () => {

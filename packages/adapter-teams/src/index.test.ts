@@ -33,6 +33,7 @@ import {
   type MockInstance,
   vi,
 } from "vitest";
+import channelMention from "../fixtures/channel-mention.json";
 import {
   createTeamsAttachment,
   type TeamsActivityAttachment,
@@ -160,6 +161,11 @@ threadIdContract<TeamsThreadId>({
       encoded:
         "teams:MTk6bWVldGluZ19NREU0T1dJNE4yVXROekV6TkMwMFpHRTJMVGt4TUdFdE5ETTNAdGhyZWFkLnYy:aHR0cHM6Ly9zbWJhLnRyYWZmaWNtYW5hZ2VyLm5ldC9hbWVyLz9zcGVjaWFsPWNoYXJzJmZvbz1iYXI",
     },
+  ],
+  invalidIds: [
+    ["invalid", ValidationError],
+    ["slack:abc:def", ValidationError],
+    ["teams", ValidationError],
   ],
   isDM: {
     fn: (id) => contractAdapter.isDM(id),
@@ -372,25 +378,6 @@ describe("TeamsAdapter", () => {
     });
     expect(adapter).toBeInstanceOf(TeamsAdapter);
     expect(adapter.name).toBe("teams");
-  });
-
-  // Round-trip, prefix, pinned-encoding, and DM detection coverage lives in the
-  // top-level threadIdContract. These remain because the contract does not
-  // exercise malformed-id / wrong-prefix decode errors.
-  describe("thread ID decode errors", () => {
-    it("should throw ValidationError for invalid thread IDs", () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-
-      expect(() => adapter.decodeThreadId("invalid")).toThrow(ValidationError);
-      expect(() => adapter.decodeThreadId("slack:abc:def")).toThrow(
-        ValidationError
-      );
-      expect(() => adapter.decodeThreadId("teams")).toThrow(ValidationError);
-    });
   });
 
   // ==========================================================================
@@ -1229,6 +1216,57 @@ describe("TeamsAdapter", () => {
       ]);
     });
 
+    it("keeps the link in a long channel mention with nested formatting", () => {
+      const adapter = new TestTeamsAdapter({
+        appId,
+        appPassword: "test",
+        logger,
+      });
+      const padding = "x".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH);
+      const message = adapter.parseMessage({
+        ...channelMention,
+        text: `${channelMention.text} <a href="https://example.com/a>b"><span>docs</span></a> ${padding}`,
+      });
+      expect(message.text).toBe(`@Chat SDK Demo test docs ${padding}`);
+      expect(message.formatted.children).toMatchObject([
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: "@Chat SDK Demo test " },
+            {
+              type: "link",
+              url: "https://example.com/a>b",
+              children: [{ type: "text", value: "docs" }],
+            },
+            { type: "text", value: ` ${padding}` },
+          ],
+        },
+      ]);
+    });
+
+    it("should preserve explicit link destinations when over the budget", async () => {
+      const { message, parsed } = await receive(
+        `<p><at>Bot</at> see <a href="https://example.com/a?b=1&amp;c=2" target="_blank"><b>the docs</b></a></p>${"[1] ".repeat(130)}`
+      );
+
+      expect(parsed).toBe(false);
+      expect(message?.text).toContain("@Bot see the docs");
+      expect(message?.formatted.children).toMatchObject([
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: "@Bot see " },
+            {
+              type: "link",
+              url: "https://example.com/a?b=1&c=2",
+              children: [{ type: "text", value: "the docs" }],
+            },
+            { type: "text", value: `\n${"[1] ".repeat(130).trimEnd()}` },
+          ],
+        },
+      ]);
+    });
+
     it.each([
       ["unclosed hrefs", '<a href="'.repeat(1820)],
       ["unclosed attributes", '<a b href="x"'.repeat(1260)],
@@ -1296,18 +1334,12 @@ describe("TeamsAdapter", () => {
   // where a ;messageid= suffix must not flip a channel thread to a DM.
   describe("isDM", () => {
     it("should return false for channel threads with messageid", () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-
-      const threadId = adapter.encodeThreadId({
+      const threadId = contractAdapter.encodeThreadId({
         conversationId: "19:abc@thread.tacv2;messageid=1767297849909",
         serviceUrl: "https://smba.trafficmanager.net/teams/",
       });
 
-      expect(adapter.isDM(threadId)).toBe(false);
+      expect(contractAdapter.isDM(threadId)).toBe(false);
     });
   });
 
@@ -1317,38 +1349,26 @@ describe("TeamsAdapter", () => {
 
   describe("channelIdFromThreadId", () => {
     it("should strip messageid from thread ID", () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-
-      const threadId = adapter.encodeThreadId({
+      const threadId = contractAdapter.encodeThreadId({
         conversationId: "19:abc@thread.tacv2;messageid=1767297849909",
         serviceUrl: "https://smba.trafficmanager.net/teams/",
       });
 
-      const channelId = adapter.channelIdFromThreadId(threadId);
-      const decoded = adapter.decodeThreadId(channelId);
+      const channelId = contractAdapter.channelIdFromThreadId(threadId);
+      const decoded = contractAdapter.decodeThreadId(channelId);
 
       expect(decoded.conversationId).toBe("19:abc@thread.tacv2");
       expect(decoded.conversationId).not.toContain(";messageid=");
     });
 
     it("should return same ID when no messageid present", () => {
-      const adapter = createTeamsAdapter({
-        appId: "test",
-        appPassword: "test",
-        logger,
-      });
-
-      const threadId = adapter.encodeThreadId({
+      const threadId = contractAdapter.encodeThreadId({
         conversationId: "19:abc@thread.tacv2",
         serviceUrl: "https://smba.trafficmanager.net/teams/",
       });
 
-      const channelId = adapter.channelIdFromThreadId(threadId);
-      const decoded = adapter.decodeThreadId(channelId);
+      const channelId = contractAdapter.channelIdFromThreadId(threadId);
+      const decoded = contractAdapter.decodeThreadId(channelId);
 
       expect(decoded.conversationId).toBe("19:abc@thread.tacv2");
     });
@@ -4082,7 +4102,7 @@ describe("TeamsAdapter", () => {
     });
   });
 
-  describe("sender bot classification on events", () => {
+  describe("activity events", () => {
     class EventTestAdapter extends TeamsAdapter {
       reaction(activity: Record<string, unknown>) {
         this.handleReactionFromContext({ activity } as never);
@@ -4123,6 +4143,33 @@ describe("TeamsAdapter", () => {
       from: { ...from, name: "Sender" },
       conversation: { id: "19:abc@thread.tacv2;messageid=1767297849909" },
       serviceUrl: TEST_SERVICE_URL,
+    });
+
+    it.each([
+      { replyToId: "1767297850020", target: "1767297850020" },
+      { replyToId: undefined, target: "1767297849909" },
+    ])("targets $target for reaction additions and removals", async ({
+      replyToId,
+      target,
+    }) => {
+      const { adapter, chat } = await setup();
+      adapter.reaction({
+        ...baseActivity({ id: "29:human" }),
+        type: "messageReaction",
+        replyToId,
+        reactionsAdded: [{ type: "like" }],
+        reactionsRemoved: [{ type: "heart" }],
+      });
+
+      expect(
+        vi.mocked(chat.processReaction).mock.calls.map(([event]) => ({
+          added: event.added,
+          messageId: event.messageId,
+        }))
+      ).toEqual([
+        { added: true, messageId: target },
+        { added: false, messageId: target },
+      ]);
     });
 
     it.each([

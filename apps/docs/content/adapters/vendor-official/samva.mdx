@@ -1,0 +1,158 @@
+---
+title: Samva
+description: Receive email and WhatsApp messages through signed Samva mailbox webhooks. Replies follow the mailbox's approval rules.
+packageName: "@samva/chat-adapter"
+slug: samva
+type: platform
+tagline: Reply to email threads and WhatsApp direct messages from one Samva mailbox.
+community: true
+vendorOfficial: true
+author: Samva
+mdxBody: true
+---
+
+## Create a new bot
+
+Use [`create-chat-sdk`](/docs/create-chat-sdk) to create a Next.js bot with Samva and in-memory state:
+
+<CreateChatSdk adapters="samva memory" />
+
+The generated bot uses `concurrency: "concurrent"` for all adapters in the same `Chat` instance. For an existing app, start at [Install](#install).
+
+## Install
+
+<PackageInstall package="@samva/chat-adapter chat samva @chat-adapter/state-memory" />
+
+## Quick start
+
+The adapter requires Node.js 22 or later. This bot acknowledges incoming email and WhatsApp messages and logs the action ID when Samva holds a reply for approval.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { createSamvaAdapter, receiptOf } from "@samva/chat-adapter";
+import { Chat, type Message, type Thread } from "chat";
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Set ${name}`);
+  return value;
+}
+
+const samva = createSamvaAdapter({
+  apiKey: required("SAMVA_API_KEY"),
+  mailboxId: required("SAMVA_MAILBOX_ID"),
+  webhookSecret: () => required("SAMVA_WEBHOOK_SECRET"),
+});
+
+export const bot = new Chat({
+  userName: "Support",
+  adapters: { samva },
+  state: createMemoryState(),
+  concurrency: "concurrent",
+});
+
+async function acknowledge(thread: Thread, message: Message) {
+  if (message.author.isMe) return;
+  const posted = await samva.postMessage(thread.id, "Thanks for your message.");
+  const receipt = receiptOf(posted);
+  if (receipt?.state === "approvalRequired") {
+    console.info("Reply held for approval", receipt.actionId);
+  }
+}
+
+bot.onNewMention(acknowledge);
+bot.onSubscribedMessage(acknowledge);
+bot.onDirectMessage(acknowledge);
+```
+
+Use `concurrency: "concurrent"` so each handler replies to the message that triggered it, even when another message arrives in the same thread. If you run multiple instances, use shared state such as [Redis](/adapters/official/redis) to deduplicate deliveries across instances.
+
+Pass the original request to the webhook handler. Samva verifies the signature against the exact body bytes.
+
+```typescript title="app/api/webhooks/samva/route.ts" lineNumbers
+import { bot } from "@/lib/bot";
+
+export function POST(request: Request) {
+  return bot.webhooks.samva(request);
+}
+```
+
+## Platform setup
+
+1. [Create a mailbox](https://samva.dev/docs/mailboxes) and a [mailbox-scoped API key](https://samva.dev/docs/mailboxes/agents-and-keys). Set `SAMVA_MAILBOX_ID` and `SAMVA_API_KEY` in your app's environment.
+2. To review replies before they go out, [require approval](https://samva.dev/docs/mailboxes/approvals) for sends from that key. Without a matching rule, Samva submits replies for sending.
+3. Deploy the route at a public HTTPS URL. The example reads the signing secret on each delivery because Samva creates it in the next step.
+4. [Create a webhook](https://samva.dev/docs/integrations/webhooks) for `mailbox.message.received` on your mailbox. Set its URL to your deployed `/api/webhooks/samva` route. Copy the signing secret into `SAMVA_WEBHOOK_SECRET` and restart or redeploy the app.
+5. Send a test email to the mailbox. If the rule requires approval, look for the reply under **Needs you** in the Samva dashboard. The sender won't receive it until you approve it.
+
+## Configuration
+
+Pass these options to `createSamvaAdapter`. The adapter doesn't cache values returned by credential functions.
+
+<TypeTable
+  type={{
+    apiKey: {
+      type: "string | (() => string | Promise<string>)",
+      required: true,
+      description: "Mailbox-scoped API key. The adapter calls the function before each API request.",
+    },
+    mailboxId: {
+      type: "string",
+      required: true,
+      description: "ID of the mailbox that receives messages and sends replies.",
+    },
+    webhookSecret: {
+      type: "string | (() => string | Promise<string>)",
+      required: true,
+      description: "Signing secret for the mailbox webhook. The adapter calls the function for each delivery.",
+    },
+    userName: {
+      type: "string",
+      default: "Samva",
+      description: "Bot name on the adapter.",
+    },
+    includeAutomatedEmail: {
+      type: "boolean",
+      default: "false",
+      description: "Pass automated email to your handlers.",
+    },
+  }}
+/>
+
+### Environment variables
+
+The example and the generated bot read these variables and pass them to the adapter. The adapter doesn't read them automatically.
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `SAMVA_API_KEY` | Yes | Mailbox-scoped API key |
+| `SAMVA_MAILBOX_ID` | Yes | Mailbox ID |
+| `SAMVA_WEBHOOK_SECRET` | Yes, for deliveries | Webhook signing secret |
+
+## Webhooks
+
+The adapter returns `401` for an invalid signature. It returns `204` for both handled and ignored events, including `webhook.test`. To check that your handler ran, send a message to the mailbox rather than a test event.
+
+The adapter skips automated email by default. It checks the sender address and the `Auto-Submitted` and `Precedence` headers when available.
+
+## Thread IDs
+
+Incoming messages use `samva:{mailboxId}:{threadId}`. Email arrives as a thread with the subject followed by the body in `message.text`. WhatsApp arrives as a direct message. Outside a webhook handler, a reply targets the latest inbound message in the thread.
+
+To start a conversation, call `samva.openDM(address)` with an email address or an E.164 phone number and post to the returned ID.
+
+## Limitations
+
+- WhatsApp requires an open service window for free-text replies.
+- The adapter buffers streams and submits one message when the stream ends. Cards use fallback text.
+- You can't edit or delete messages, upload files, or add reactions.
+
+## Feature support
+
+<FeatureSupport />
+
+## Resources
+
+- [Samva's Chat SDK guide](https://samva.dev/docs/mailboxes/chat-sdk)
+- [Samva's Next.js example](https://github.com/SamvaHQ/samva/tree/main/examples/mailbox-agent-chat-sdk)
+- [Samva adapter on npm](https://www.npmjs.com/package/@samva/chat-adapter)

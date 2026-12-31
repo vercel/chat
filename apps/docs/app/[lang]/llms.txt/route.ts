@@ -128,6 +128,7 @@ export const GET = async (
     "",
     "## Optional",
     "",
+    `- [Changelog](${baseUrl}/changelog.md): Selected Chat SDK releases and examples.`,
     `- [Full documentation](${baseUrl}/llms-full.txt): Every documentation page concatenated into a single file.`,
     `- [Documentation sitemap](${baseUrl}/sitemap.md): Semantic index of every documentation page.`
   );

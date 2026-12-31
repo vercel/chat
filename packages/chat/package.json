@@ -1,6 +1,6 @@
 {
   "name": "chat",
-  "version": "4.48.0",
+  "version": "4.49.0",
   "description": "Chat SDK — universal TypeScript toolkit for building multi-platform chat bots and AI agents on Slack, Teams, Google Chat, Discord, WhatsApp, and more",
   "type": "module",
   "engines": {
@@ -50,7 +50,8 @@
   "files": [
     "dist",
     "docs",
-    "resources"
+    "resources",
+    "skills"
   ],
   "scripts": {
     "build": "pnpm clean && tsup && node scripts/check-workflow-serialization-bundle.mjs && cp -r ../../apps/docs/content/docs ./docs",
@@ -78,7 +79,7 @@
     "@tanstack/ai": "0.54.0",
     "@types/mdast": "^4.0.4",
     "@types/node": "^25.3.2",
-    "ai": "^7.0.0",
+    "ai": "^7.1.4",
     "es-module-lexer": "^2.3.0",
     "tsup": "^8.3.5",
     "typescript": "^5.7.2",

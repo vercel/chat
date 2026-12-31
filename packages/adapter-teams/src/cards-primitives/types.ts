@@ -9,6 +9,12 @@ export type TeamsTableGridStyle =
   | "good"
   | "warning";
 export type TeamsTableVerticalAlignment = "bottom" | "center" | "top";
+export type TeamsTextColor =
+  | "accent"
+  | "attention"
+  | "default"
+  | "good"
+  | "warning";
 export type TeamsTextStyle = "bold" | "muted" | "plain";
 
 export interface TeamsCardElement {
@@ -33,6 +39,8 @@ export type TeamsCardChild =
   | TeamsTextInputElement;
 
 export interface TeamsTextElement {
+  /** Semantic color, rendered as the TextBlock `color` */
+  color?: TeamsTextColor;
   content: string;
   style?: TeamsTextStyle;
   type: "text";
@@ -96,6 +104,7 @@ export interface TeamsSelectOptionElement {
 
 export interface TeamsSelectElement {
   id: string;
+  initialOption?: string;
   label: string;
   optional?: boolean;
   options: TeamsSelectOptionElement[];
@@ -110,6 +119,7 @@ export interface TeamsRadioSelectElement
 
 export interface TeamsSectionElement {
   children: TeamsCardChild[];
+  layout?: "stack" | "columns" | "carousel";
   type: "section";
 }
 

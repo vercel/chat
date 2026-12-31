@@ -1,0 +1,24 @@
+---
+title: Introducing Chat SDK in public beta
+description: "Share TypeScript event handlers across six platforms and stream replies with the AI SDK."
+date: "2026-02-23"
+---
+
+Chat SDK is now in public beta. With this open-source TypeScript library, you can build one bot for Slack, Microsoft Teams, Google Chat, Discord, GitHub, and Linear.
+
+Someone in Slack asks how to roll back a deployment. Someone in Discord asks the same question. Both adapters pass a typed message and a thread to the same handler.
+
+This handler in `lib/bot.ts` streams the answer from an AI SDK `agent`. It assumes you've configured `bot` with both adapters:
+
+```ts
+bot.onNewMention(async (thread, message) => {
+  const result = await agent.stream({ prompt: message.text });
+  await thread.post(result.textStream);
+});
+```
+
+On Slack, `thread.post()` can use the native streaming API. On Discord, Chat SDK posts a message and edits it as more text arrives.
+
+On platforms with interactive cards, you can offer an **Open a ticket** button in JSX. Register an `onAction` handler to file a ticket if the answer didn't help.
+
+[Get started with Chat SDK](/docs/getting-started) to connect your first platform and handle a mention.

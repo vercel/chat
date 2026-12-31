@@ -1,4 +1,10 @@
+import {
+  markdownExtractionContract,
+  markdownParserContract,
+  renderPostableContract,
+} from "@chat-adapter/tests";
 import { describe, expect, it } from "vitest";
+import { parseTelegramText } from "../test/tdlib";
 import {
   endsWithOrphanBackslash,
   escapeMarkdownV2,
@@ -12,7 +18,7 @@ const TRAILING_TRIPLE_BACKTICK_PATTERN = /```\s*$/;
 const BASH_CODE_BLOCK_PATTERN = /```bash\n([\s\S]*?)\n```/;
 const ESCAPED_ELLIPSIS_PATTERN = /\\\.\\\.\\\.$/;
 
-// All 20 MarkdownV2 special characters per the Telegram Bot API spec.
+// MarkdownV2 reserved characters and the escape character.
 // Each must be escaped with a backslash when appearing in normal text.
 // https://core.telegram.org/bots/api#markdownv2-style
 const MARKDOWNV2_SPECIAL_CHARS = [
@@ -63,6 +69,14 @@ describe("escapeMarkdownV2", () => {
 
 describe("TelegramFormatConverter", () => {
   const converter = new TelegramFormatConverter();
+
+  markdownParserContract({ name: "telegram", converter });
+  markdownExtractionContract({ name: "telegram", converter });
+  renderPostableContract({
+    name: "telegram",
+    converter,
+    expectedBold: "*bold*",
+  });
 
   describe("fromAst — inline formatting", () => {
     it("passes plain text through unchanged", () => {
@@ -204,6 +218,33 @@ describe("TelegramFormatConverter", () => {
       );
     });
 
+    it("keeps a quoted blank line between blockquote paragraphs", () => {
+      const output = converter.fromMarkdown("> first\n>\n> second\n> third");
+      expect(output).toBe(">first\n>\n>second\n>third");
+      expect(parseTelegramText(output)).toMatchObject({
+        text: "first\n\nsecond\nthird",
+        entities: [
+          { offset: 0, length: 19, type: { _: "textEntityTypeBlockQuote" } },
+        ],
+      });
+    });
+
+    it("keeps a quoted blank line between a blockquote paragraph and a list", () => {
+      expect(
+        converter.fromAst(converter.toAst("> intro\n>\n> - one\n> - two"))
+      ).toBe(">intro\n>\n>\\- one\n>\\- two");
+    });
+
+    it("adds no blank lines for a definition inside a blockquote", () => {
+      expect(
+        converter.fromAst(
+          converter.toAst(
+            "> [docs]\n>\n> [docs]: https://example.com/docs\n>\n> after"
+          )
+        )
+      ).toBe(">docs\n>\n>after");
+    });
+
     it("renders thematic break as escaped em-dashes", () => {
       expect(converter.fromAst(converter.toAst("---"))).toBe("———");
     });
@@ -220,6 +261,24 @@ describe("TelegramFormatConverter", () => {
   });
 
   describe("fromAst — nested formatting", () => {
+    it("preserves pairs of reserved characters inside nested entities", () => {
+      for (const first of MARKDOWNV2_SPECIAL_CHARS) {
+        for (const second of MARKDOWNV2_SPECIAL_CHARS) {
+          const output = converter.fromMarkdown(
+            `🚀 **bold *a\\${first}\\${second}z***`
+          );
+          // Entity offsets count UTF-16 units, including both halves of 🚀.
+          expect(parseTelegramText(output), output).toMatchObject({
+            text: `🚀 bold a${first}${second}z`,
+            entities: [
+              { offset: 3, length: 9, type: { _: "textEntityTypeBold" } },
+              { offset: 8, length: 4, type: { _: "textEntityTypeItalic" } },
+            ],
+          });
+        }
+      }
+    });
+
     it("renders bold containing italic", () => {
       // Markdown: **bold _italic_** → MarkdownV2: *bold _italic_*
       const ast = converter.toAst("**bold _italic_**");
@@ -262,7 +321,10 @@ describe("TelegramFormatConverter", () => {
     it("escapes HTML input literally rather than interpreting it", () => {
       // Telegram MarkdownV2 has no HTML support; raw HTML must not crash.
       const output = converter.fromAst(converter.toAst("<b>hi</b>"));
-      expect(output).not.toContain("<b>");
+      expect(parseTelegramText(output)).toMatchObject({
+        text: "<b>hi</b>",
+        entities: [],
+      });
     });
   });
 
@@ -322,26 +384,21 @@ describe("TelegramFormatConverter", () => {
       expect(output).toContain("———");
     });
 
-    it("escapes every in-text MarkdownV2 special character outside code and link URLs", () => {
-      const output = converter.fromAst(converter.toAst(LLM_CORPUS));
-
-      // Strip code blocks and link URLs — inside those, different rules apply.
-      const withoutCodeBlocks = output.replace(/```[\s\S]*?```/g, "");
-      const withoutInlineCode = withoutCodeBlocks.replace(/`[^`]*`/g, "");
-      const withoutLinkUrls = withoutInlineCode.replace(/\]\([^)]*\)/g, "]()");
-
-      // For each special char other than the ones that carry markdown
-      // structure (* _ ~ [ ] ( ) > ` # whose positions we control), any
-      // occurrence in plain text must be preceded by a backslash.
-      const TEXT_ONLY_SPECIAL_CHARS = ["+", "=", "{", "}", ".", "!", "|"];
-      for (const char of TEXT_ONLY_SPECIAL_CHARS) {
-        const pattern = new RegExp(`(?<!\\\\)\\${char}`, "g");
-        const matches = withoutLinkUrls.match(pattern);
-        expect(
-          matches,
-          `Found unescaped ${char} in: ${JSON.stringify(withoutLinkUrls)}`
-        ).toBeNull();
-      }
+    it("keeps prices, punctuation, and the restaurant link when Telegram parses the itinerary", () => {
+      const parsed = parseTelegramText(converter.fromMarkdown(LLM_CORPUS));
+      expect(parsed.text).toContain(
+        "Price: $2,450 per person (all-inclusive)!"
+      );
+      expect(parsed.entities).toContainEqual(
+        expect.objectContaining({
+          offset: parsed.text.indexOf("La Mamounia"),
+          length: "La Mamounia".length,
+          type: {
+            _: "textEntityTypeTextUrl",
+            url: "https://www.mamounia.com/restaurants",
+          },
+        })
+      );
     });
 
     it("preserves code block contents verbatim (no over-escaping)", () => {
@@ -357,31 +414,12 @@ describe("TelegramFormatConverter", () => {
   });
 
   describe("renderPostable", () => {
-    it("returns a plain string as-is", () => {
-      expect(converter.renderPostable("Hello world")).toBe("Hello world");
-    });
-
-    it("returns an empty string unchanged", () => {
-      expect(converter.renderPostable("")).toBe("");
-    });
-
-    it("returns a raw message directly", () => {
-      expect(converter.renderPostable({ raw: "raw content" })).toBe(
-        "raw content"
-      );
-    });
-
     it("renders a markdown message as MarkdownV2", () => {
       const result = converter.renderPostable({
         markdown: "**bold** and *italic*",
       });
       expect(result).toContain("*bold*");
       expect(result).toContain("_italic_");
-    });
-
-    it("renders an AST message", () => {
-      const ast = converter.toAst("Hello from AST");
-      expect(converter.renderPostable({ ast })).toContain("Hello from AST");
     });
 
     it("renders a markdown table as a code block", () => {
@@ -392,90 +430,28 @@ describe("TelegramFormatConverter", () => {
       expect(result).toContain("A");
     });
   });
-
-  describe("toAst", () => {
-    it("parses plain text", () => {
-      const ast = converter.toAst("Hello world");
-      expect(ast.type).toBe("root");
-      expect(ast.children.length).toBeGreaterThan(0);
-    });
-
-    it("parses bold", () => {
-      const ast = converter.toAst("**bold**");
-      expect(ast.type).toBe("root");
-      expect(ast.children.length).toBeGreaterThan(0);
-    });
-
-    it("parses italic", () => {
-      const ast = converter.toAst("*italic*");
-      expect(ast.type).toBe("root");
-      expect(ast.children.length).toBeGreaterThan(0);
-    });
-
-    it("parses inline code", () => {
-      const ast = converter.toAst("`code`");
-      expect(ast.type).toBe("root");
-      expect(ast.children.length).toBeGreaterThan(0);
-    });
-  });
-
-  describe("extractPlainText", () => {
-    it("strips bold markers", () => {
-      expect(converter.extractPlainText("Hello **world**!")).toBe(
-        "Hello world!"
-      );
-    });
-
-    it("strips italic markers", () => {
-      expect(converter.extractPlainText("Hello *world*!")).toBe("Hello world!");
-    });
-
-    it("strips strikethrough markers", () => {
-      expect(converter.extractPlainText("Hello ~~world~~!")).toBe(
-        "Hello world!"
-      );
-    });
-
-    it("extracts link text", () => {
-      expect(
-        converter.extractPlainText("Check [this](https://example.com)")
-      ).toBe("Check this");
-    });
-
-    it("preserves inline code content", () => {
-      expect(converter.extractPlainText("Use `const x = 1`")).toContain(
-        "const x = 1"
-      );
-    });
-
-    it("preserves code block content", () => {
-      expect(converter.extractPlainText("```js\nconst x = 1;\n```")).toContain(
-        "const x = 1;"
-      );
-    });
-
-    it("returns plain text unchanged", () => {
-      expect(converter.extractPlainText("Hello world")).toBe("Hello world");
-    });
-
-    it("returns empty string unchanged", () => {
-      expect(converter.extractPlainText("")).toBe("");
-    });
-
-    it("strips all formatting from complex input", () => {
-      const result = converter.extractPlainText(
-        "**Bold** and *italic* with [link](https://x.com)"
-      );
-      expect(result).toContain("Bold");
-      expect(result).toContain("italic");
-      expect(result).toContain("link");
-      expect(result).not.toContain("**");
-      expect(result).not.toContain("](");
-    });
-  });
 });
 
 describe("truncateForTelegram", () => {
+  it.each([
+    ["**bold *nested***", "bold nested"],
+    ["[link](https://example.com/a(b))", "link"],
+    ["`a*b`", "a*b"],
+    ["```js\nfn()\n```", "fn()\n"],
+    ["!", "!"],
+  ])("keeps only complete %s markup at every cut", (markdown, visible) => {
+    const rendered = new TelegramFormatConverter().fromMarkdown(markdown);
+    const input = `start ${rendered} extra text`;
+    for (let cut = 0; cut <= rendered.length; cut++) {
+      const limit = "start ".length + cut + "\\.\\.\\.".length;
+      const output = truncateForTelegram(input, limit, "MarkdownV2");
+      const kept = cut === rendered.length ? visible : "";
+      expect(parseTelegramText(output).text, `cut at ${cut}`).toBe(
+        `start ${kept}...`
+      );
+    }
+  });
+
   it("returns text unchanged when under limit", () => {
     expect(truncateForTelegram("hello", 100, "plain")).toBe("hello");
   });

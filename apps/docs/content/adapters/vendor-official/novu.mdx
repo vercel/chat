@@ -1,10 +1,10 @@
 ---
 title: Novu
-description: Multi-channel adapter for Chat SDK backed by Novu. Put your agent in front of customers on Slack, Microsoft Teams, WhatsApp, Telegram, and email with one handler set, while Novu manages credentials, identity, and delivery.
+description: Multi-channel adapter for Chat SDK backed by Novu. Connects bots to Slack, Microsoft Teams, WhatsApp, Telegram, and email while Novu manages channel credentials, subscriber identity, and delivery.
 packageName: "@novu/chat-sdk-adapter"
 slug: novu
 type: platform
-tagline: Put your Chat SDK agent in front of customers on Slack, Teams, WhatsApp, Telegram, and email. Novu manages the credentials, identity, and delivery for every channel.
+tagline: Multi-channel Chat SDK adapter backed by Novu for Slack, Microsoft Teams, WhatsApp, Telegram, and email, with managed credentials, subscriber identity, and workflow delivery.
 community: true
 vendorOfficial: true
 author: Novu
@@ -51,7 +51,7 @@ chat.onSubscribedMessage(async (thread, message) => {
 await chat.initialize();
 ```
 
-Then connect your agent to a real channel. Run the command below and pick Slack, Email, Telegram, WhatsApp, or Microsoft Teams:
+Then connect a channel. Run the command below and pick Slack, Email, Telegram, WhatsApp, or Microsoft Teams:
 
 ```bash
 npx novu connect --runtime chat-sdk
@@ -116,7 +116,7 @@ Set these through the environment (the CLI writes them for you) or pass them to 
 
 ## Channels
 
-One handler set serves Slack, Microsoft Teams, WhatsApp, Telegram, and email, with no per-channel code.
+The adapter routes Slack, Microsoft Teams, WhatsApp, Telegram, and email messages through the same Chat SDK handlers.
 
 ## Novu context
 
@@ -129,7 +129,7 @@ chat.onSubscribedMessage(async (thread, message) => {
   const ctx = getNovuContext(thread);
 
   const subscriber = await ctx.getSubscriber(); // email, phone, locale, custom data
-  const history = await ctx.getHistory(); // canonical transcript, ideal for LLM context
+  const history = await ctx.getHistory(); // conversation transcript
   const ticketId = await ctx.getMetadata("ticketId");
 
   if (subscriber?.data?.plan === "enterprise") {
@@ -196,11 +196,10 @@ Use `getNovuContext(thread).getEmailContext()` inside handlers for email-specifi
 
 - Adapter reference: [@novu/chat-sdk-adapter](https://www.npmjs.com/package/@novu/chat-sdk-adapter)
 - [Novu docs](https://docs.novu.co)
-- [Novu official website](https://novu.co)
 
 ### Example app
 
-[novu-chat-sdk-example](https://github.com/novuhq/novu-chat-sdk-example) is a complete Next.js boilerplate with a live bridge route, setup UI, bridge-status panel, and a handler set covering every capability. It ships one bot that exercises each handler. Message it on any connected channel:
+[novu-chat-sdk-example](https://github.com/novuhq/novu-chat-sdk-example) is a Next.js example app with a bridge route, setup UI, bridge-status panel, and handlers for mentions, subscribed messages, card actions, and reactions. Message the bot on any connected channel:
 
 | Message | Demonstrates |
 | --- | --- |

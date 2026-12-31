@@ -2,17 +2,11 @@ import { createFileRoute } from "@tanstack/react-router";
 import { waitUntil } from "@vercel/functions";
 import { bot } from "../../../lib/bot";
 
-type Platform = keyof typeof bot.webhooks;
-
-function getHandler(platform: string) {
-  return bot.webhooks[platform as Platform];
-}
-
 export const Route = createFileRoute("/api/webhooks/$platform")({
   server: {
     handlers: {
       GET: ({ params }) => {
-        if (!getHandler(params.platform)) {
+        if (!bot.getWebhook(params.platform)) {
           return new Response(`Unknown platform: ${params.platform}`, {
             status: 404,
           });
@@ -20,7 +14,7 @@ export const Route = createFileRoute("/api/webhooks/$platform")({
         return new Response(`${params.platform} webhook endpoint is active`);
       },
       POST: ({ request, params }) => {
-        const handler = getHandler(params.platform);
+        const handler = bot.getWebhook(params.platform);
         if (!handler) {
           return new Response(`Unknown platform: ${params.platform}`, {
             status: 404,

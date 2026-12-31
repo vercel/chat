@@ -3,13 +3,14 @@ import type { App } from "@microsoft/teams.apps";
 import type { Client as GraphClient } from "@microsoft/teams.graph";
 import { chats, shares, teams } from "@microsoft/teams.graph-endpoints";
 import type {
-  Attachment,
+  Author,
   ChannelInfo,
   FetchOptions,
   FetchResult,
   ListThreadsOptions,
   ListThreadsResult,
   Logger,
+  MessageMetadata,
   ThreadInfo,
   ThreadSummary,
 } from "chat";
@@ -29,10 +30,10 @@ import type {
 
 const MESSAGEID_STRIP_PATTERN = /;messageid=\d+/;
 const SEMICOLON_MESSAGEID_CAPTURE_PATTERN = /;messageid=(\d+)/;
-const IMG_TAG_PATTERN = /<img(?=[\s/>])/gi;
-// Match one separator, tag end, or complete attribute at the current offset.
-const IMG_TOKEN_PATTERN =
-  /[\s/]+|>|([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?/y;
+const HTML_TAG_PATTERN = /<(!--|[^\s/<>]*)/g;
+// Consume unterminated quoted values through EOF so they can't become caption text.
+const HTML_TOKEN_PATTERN =
+  /[\s/]+|>|([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"?|'([^']*)'?|([^\s"'<>]+)?))?|(["'=]+)/y;
 const HOSTED_CONTENT_OWNER_PATTERN =
   /^(?:chats\/[^/]+\/messages\/[^/]+|teams\/[^/]+\/channels\/[^/]+\/messages\/[^/]+(?:\/replies\/[^/]+)?)$/;
 
@@ -45,6 +46,18 @@ type ChatMessageListResponse = Awaited<
   ReturnType<typeof App.prototype.graph.call<typeof chats.messages.list>>
 >;
 type GraphMessage = NonNullable<ChatMessageListResponse["value"]>[number];
+type GraphIdentity =
+  | GraphMessage["from"]
+  | NonNullable<GraphMessage["mentions"]>[number]["mentioned"];
+
+function graphMessageMetadata(msg: GraphMessage): MessageMetadata {
+  const dateSent = msg.createdDateTime
+    ? new Date(msg.createdDateTime)
+    : new Date();
+  return msg.lastEditedDateTime
+    ? { dateSent, edited: true, editedAt: new Date(msg.lastEditedDateTime) }
+    : { dateSent, edited: false };
+}
 
 interface GraphMessagePage {
   "@odata.nextLink"?: string | null;
@@ -106,27 +119,42 @@ export function isGraphHostedContentUrl(value: string): boolean {
   return graphHostedContentOwner(value) !== undefined;
 }
 
-/** The `src` of each `<img>` tag, scanned in linear time. */
-function extractImgSrcs(html: string): string[] {
-  const tags = new RegExp(IMG_TAG_PATTERN);
-  const tokens = new RegExp(IMG_TOKEN_PATTERN);
-  const srcs: string[] = [];
-  while (tags.exec(html)) {
+function parseGraphHtml(html: string) {
+  const tags = new RegExp(HTML_TAG_PATTERN);
+  const tokens = new RegExp(HTML_TOKEN_PATTERN);
+  const imageSources: string[] = [];
+  let text = "";
+  let offset = 0;
+  for (let tag = tags.exec(html); tag; tag = tags.exec(html)) {
+    text += html.slice(offset, tag.index);
+    if (tag[1] === "!--") {
+      const end = html.indexOf("-->", tags.lastIndex);
+      offset = end === -1 ? html.length : end + 3;
+      tags.lastIndex = offset;
+      continue;
+    }
+
+    let isImage = tag[1]?.toLowerCase() === "img";
     tokens.lastIndex = tags.lastIndex;
     let src: string | undefined;
     let token = tokens.exec(html);
     while (token && token[0] !== ">") {
-      if (token[1]?.toLowerCase() === "src") {
+      // Stray quotes or equals signs invalidate the image, but stay inside the tag.
+      if (token[5]) {
+        isImage = false;
+      } else if (isImage && token[1]?.toLowerCase() === "src") {
         src ??= token[2] ?? token[3] ?? token[4];
       }
       tags.lastIndex = tokens.lastIndex;
       token = tokens.exec(html);
     }
-    if (token && src) {
-      srcs.push(src);
+    if (token && isImage && src) {
+      imageSources.push(src);
     }
+    offset = token ? tokens.lastIndex : tags.lastIndex;
+    tags.lastIndex = offset;
   }
-  return srcs;
+  return { text: (text + html.slice(offset)).trim(), imageSources };
 }
 
 export interface TeamsGraphReaderDeps {
@@ -216,66 +244,12 @@ export class TeamsGraphReader {
       }
 
       const chatId = this.chatIdFromContext(graphContext, baseConversationId);
-      let graphMessages: GraphMessage[];
-      let hasMoreMessages = false;
-
-      if (direction === "forward") {
-        const response = await this.deps.graph.call(chats.messages.list, {
-          "chat-id": chatId,
-          $top: limit,
-          $orderby: ["createdDateTime asc"],
-          $filter: cursor ? `createdDateTime gt ${cursor}` : undefined,
-        });
-        graphMessages = (response.value || []) as GraphMessage[];
-        hasMoreMessages = graphMessages.length >= limit;
-      } else {
-        const response = await this.deps.graph.call(chats.messages.list, {
-          "chat-id": chatId,
-          $top: limit,
-          $orderby: ["createdDateTime desc"],
-          $filter: cursor ? `createdDateTime lt ${cursor}` : undefined,
-        });
-        graphMessages = (response.value || []) as GraphMessage[];
-        graphMessages.reverse();
-        hasMoreMessages = graphMessages.length >= limit;
-      }
-
-      if (threadMessageId && !graphContext) {
-        graphMessages = graphMessages.filter((msg) => {
-          return msg.id && msg.id >= threadMessageId;
-        });
-        this.deps.logger.debug("Filtered group chat messages to thread", {
-          threadMessageId,
-          filteredCount: graphMessages.length,
-        });
-      }
-
-      this.deps.logger.debug("Teams Graph API: fetched messages", {
-        count: graphMessages.length,
-        direction,
-        hasMoreMessages,
-      });
-
-      const messages = this.mapGraphMessages(graphMessages, threadId, {
+      return await this.fetchChatHistory(
         chatId,
-      });
-
-      let nextCursor: string | undefined;
-      if (hasMoreMessages && graphMessages.length > 0) {
-        if (direction === "forward") {
-          const lastMsg = graphMessages.at(-1);
-          if (lastMsg?.createdDateTime) {
-            nextCursor = lastMsg.createdDateTime;
-          }
-        } else {
-          const oldestMsg = graphMessages[0];
-          if (oldestMsg?.createdDateTime) {
-            nextCursor = oldestMsg.createdDateTime;
-          }
-        }
-      }
-
-      return { messages, nextCursor };
+        threadId,
+        options,
+        graphContext ? undefined : threadMessageId
+      );
     } catch (error) {
       this.deps.logger.error("Teams Graph API: fetchMessages error", {
         error,
@@ -317,9 +291,6 @@ export class TeamsGraphReader {
         direction,
       });
 
-      let graphMessages: GraphMessage[];
-      let hasMoreMessages = false;
-
       if (graphContext && graphContext.type !== "dm") {
         const allMessages = await this.fetchAllChannelRoots(graphContext);
         return this.pageChannelMessages(
@@ -330,51 +301,7 @@ export class TeamsGraphReader {
         );
       }
       const chatId = this.chatIdFromContext(graphContext, baseConversationId);
-      if (direction === "forward") {
-        const response = await this.deps.graph.call(chats.messages.list, {
-          "chat-id": chatId,
-          $top: limit,
-          $orderby: ["createdDateTime asc"],
-          $filter: options.cursor
-            ? `createdDateTime gt ${options.cursor}`
-            : undefined,
-        });
-        graphMessages = (response.value || []) as GraphMessage[];
-        hasMoreMessages = graphMessages.length >= limit;
-      } else {
-        const response = await this.deps.graph.call(chats.messages.list, {
-          "chat-id": chatId,
-          $top: limit,
-          $orderby: ["createdDateTime desc"],
-          $filter: options.cursor
-            ? `createdDateTime lt ${options.cursor}`
-            : undefined,
-        });
-        graphMessages = (response.value || []) as GraphMessage[];
-        graphMessages.reverse();
-        hasMoreMessages = graphMessages.length >= limit;
-      }
-
-      const messages = this.mapGraphMessages(graphMessages, channelId, {
-        chatId,
-      });
-
-      let nextCursor: string | undefined;
-      if (hasMoreMessages && graphMessages.length > 0) {
-        if (direction === "forward") {
-          const lastMsg = graphMessages.at(-1);
-          if (lastMsg?.createdDateTime) {
-            nextCursor = lastMsg.createdDateTime;
-          }
-        } else {
-          const oldestMsg = graphMessages[0];
-          if (oldestMsg?.createdDateTime) {
-            nextCursor = oldestMsg.createdDateTime;
-          }
-        }
-      }
-
-      return { messages, nextCursor };
+      return await this.fetchChatHistory(chatId, channelId, options);
     } catch (error) {
       this.deps.logger.error("Teams Graph API: fetchChannelMessages error", {
         error,
@@ -472,24 +399,18 @@ export class TeamsGraphReader {
       let nextCursor: string | undefined;
 
       if (graphContext && graphContext.type !== "dm") {
-        let response: GraphMessagePage = options.cursor
-          ? await this.fetchChannelRootContinuation(
-              options.cursor,
-              graphContext
-            )
-          : await this.deps.graph.call(teams.channels.messages.list, {
-              "team-id": graphContext.teamId,
-              "channel-id": graphContext.channelId,
-              $top: Math.min(limit, 50),
-            });
-        while (
-          !(response.value ?? []).some((msg) => !!msg.id) &&
-          response["@odata.nextLink"]
-        ) {
-          response = await this.graphGetNextLink<GraphMessagePage>(
-            response["@odata.nextLink"]
-          );
-        }
+        const response = await this.skipEmptyPages(
+          options.cursor
+            ? await this.fetchThreadContinuation(
+                options.cursor,
+                `teams/${graphContext.teamId}/channels/${graphContext.channelId}/messages`
+              )
+            : await this.deps.graph.call(teams.channels.messages.list, {
+                "team-id": graphContext.teamId,
+                "channel-id": graphContext.channelId,
+                $top: Math.min(limit, 50),
+              })
+        );
         nextCursor = response["@odata.nextLink"] ?? undefined;
         const messages = response.value || [];
 
@@ -503,44 +424,16 @@ export class TeamsGraphReader {
             serviceUrl,
           });
 
-          const isFromBot =
-            msg.from?.application?.id === this.deps.botId ||
-            msg.from?.user?.id === this.deps.botId;
-
           threads.push({
             id: threadId,
             rootMessage: new Message({
               id: msg.id as string,
               threadId,
-              text: this.extractTextFromGraphMessage(msg),
-              formatted: this.deps.formatConverter.parseIncoming(
-                this.extractTextFromGraphMessage(msg)
-              ).formatted,
+              isMention: this.mentionsBot(msg),
+              ...this.graphMessageContent(msg, graphContext),
               raw: msg,
-              author: {
-                userId:
-                  msg.from?.user?.id || msg.from?.application?.id || "unknown",
-                userName:
-                  msg.from?.user?.displayName ||
-                  msg.from?.application?.displayName ||
-                  "unknown",
-                fullName:
-                  msg.from?.user?.displayName ||
-                  msg.from?.application?.displayName ||
-                  "unknown",
-                isBot: !!msg.from?.application,
-                isMe: isFromBot,
-              },
-              metadata: {
-                dateSent: msg.createdDateTime
-                  ? new Date(msg.createdDateTime)
-                  : new Date(),
-                edited: !!msg.lastEditedDateTime,
-              },
-              attachments: this.extractAttachmentsFromGraphMessage(
-                msg,
-                graphContext
-              ),
+              author: this.authorFromGraph(msg.from),
+              metadata: graphMessageMetadata(msg),
             }),
             lastReplyAt: msg.lastModifiedDateTime
               ? new Date(msg.lastModifiedDateTime)
@@ -549,11 +442,19 @@ export class TeamsGraphReader {
         }
       } else {
         const chatId = this.chatIdFromContext(graphContext, baseConversationId);
-        const response = await this.deps.graph.call(chats.messages.list, {
-          "chat-id": chatId,
-          $top: limit,
-          $orderby: ["createdDateTime desc"],
-        });
+        const response = await this.skipEmptyPages(
+          options.cursor
+            ? await this.fetchThreadContinuation(
+                options.cursor,
+                `chats/${chatId}/messages`
+              )
+            : await this.deps.graph.call(chats.messages.list, {
+                "chat-id": chatId,
+                $top: Math.min(limit, 50),
+                $orderby: ["createdDateTime desc"],
+              })
+        );
+        nextCursor = response["@odata.nextLink"] ?? undefined;
         const messages = response.value || [];
         const threadConversationType =
           conversationType ??
@@ -569,43 +470,16 @@ export class TeamsGraphReader {
             serviceUrl,
           });
 
-          const isFromBot =
-            msg.from?.application?.id === this.deps.botId ||
-            msg.from?.user?.id === this.deps.botId;
-
           threads.push({
             id: threadId,
             rootMessage: new Message({
               id: msg.id as string,
               threadId,
-              text: this.extractTextFromGraphMessage(msg),
-              formatted: this.deps.formatConverter.parseIncoming(
-                this.extractTextFromGraphMessage(msg)
-              ).formatted,
+              isMention: this.mentionsBot(msg),
+              ...this.graphMessageContent(msg, { chatId }),
               raw: msg,
-              author: {
-                userId:
-                  msg.from?.user?.id || msg.from?.application?.id || "unknown",
-                userName:
-                  msg.from?.user?.displayName ||
-                  msg.from?.application?.displayName ||
-                  "unknown",
-                fullName:
-                  msg.from?.user?.displayName ||
-                  msg.from?.application?.displayName ||
-                  "unknown",
-                isBot: !!msg.from?.application,
-                isMe: isFromBot,
-              },
-              metadata: {
-                dateSent: msg.createdDateTime
-                  ? new Date(msg.createdDateTime)
-                  : new Date(),
-                edited: !!msg.lastEditedDateTime,
-              },
-              attachments: this.extractAttachmentsFromGraphMessage(msg, {
-                chatId,
-              }),
+              author: this.authorFromGraph(msg.from),
+              metadata: graphMessageMetadata(msg),
             }),
           });
         }
@@ -620,6 +494,97 @@ export class TeamsGraphReader {
       this.deps.logger.error("Teams Graph API: listThreads error", { error });
       throw error;
     }
+  }
+
+  /**
+   * Read a chat's messages, newest first. Graph lists chat messages only in that
+   * order, at most 50 per request, and filters `createdDateTime` only with `lt`.
+   */
+  private async listChatMessages(
+    chatId: string,
+    options: {
+      /** Stop once a page reaches messages older than this time in milliseconds. */
+      after?: number;
+      before?: string;
+      limit?: number;
+      singleNativePage?: boolean;
+    }
+  ): Promise<{ hasMore: boolean; messages: GraphMessage[] }> {
+    const {
+      after = Number.NEGATIVE_INFINITY,
+      limit = Number.POSITIVE_INFINITY,
+    } = options;
+    const pageSize = Math.min(limit, 50);
+    const listBefore = (before?: string | null): Promise<GraphMessagePage> =>
+      this.deps.graph.call(chats.messages.list, {
+        "chat-id": chatId,
+        $top: pageSize,
+        $orderby: ["createdDateTime desc"],
+        $filter: before ? `createdDateTime lt ${before}` : undefined,
+      });
+
+    const messages: GraphMessage[] = [];
+    let page = await listBefore(options.before);
+    while (true) {
+      const value = page.value ?? [];
+      messages.push(...value);
+      const nextLink = page["@odata.nextLink"];
+      const oldest = value.at(-1)?.createdDateTime;
+      const hasOlder = !!nextLink || (!!oldest && value.length >= pageSize);
+      if (
+        !hasOlder ||
+        messages.length >= limit ||
+        options.singleNativePage ||
+        Date.parse(oldest ?? "") < after
+      ) {
+        return {
+          hasMore: hasOlder || messages.length > limit,
+          messages: messages.slice(0, limit),
+        };
+      }
+      page = nextLink
+        ? await this.graphGetNextLink<GraphMessagePage>(nextLink)
+        : await listBefore(oldest);
+    }
+  }
+
+  /**
+   * Fetch one page of DM or group chat history. Graph can't start from the oldest
+   * message, so a forward page is cut from every message after the cursor.
+   */
+  private async fetchChatHistory(
+    chatId: string,
+    threadId: string,
+    options: FetchOptions,
+    threadMessageId?: string
+  ): Promise<FetchResult<unknown>> {
+    const { cursor, singleNativePage } = options;
+    const forward = options.direction === "forward";
+    const { hasMore, messages } = await this.listChatMessages(
+      chatId,
+      forward
+        ? {
+            after: cursor
+              ? this.parseChannelHistoryCursor(cursor).timestamp
+              : undefined,
+          }
+        : { before: cursor, limit: options.limit || 50, singleNativePage }
+    );
+    const inThread = threadMessageId
+      ? messages.filter((msg) => msg.id && msg.id >= threadMessageId)
+      : messages;
+    this.deps.logger.debug("Teams Graph API: fetched chat messages", {
+      count: messages.length,
+      inThreadCount: inThread.length,
+      hasMore,
+    });
+    if (forward) {
+      return this.pageChannelMessages(inThread, threadId, options, { chatId });
+    }
+    return {
+      messages: this.mapGraphMessages(inThread.reverse(), threadId, { chatId }),
+      nextCursor: (hasMore && inThread[0]?.createdDateTime) || undefined,
+    };
   }
 
   private async fetchChannelThreadMessages(
@@ -660,8 +625,14 @@ export class TeamsGraphReader {
           });
           return null;
         }),
-      this.fetchAllChannelReplies(channelMsgParams),
+      this.fetchChannelReplies(
+        channelMsgParams,
+        direction === "backward" && options.singleNativePage
+      ),
     ]);
+    if (allReplies === null) {
+      return { messages: [] };
+    }
     const allMessages = parentMessage
       ? [parentMessage, ...allReplies]
       : allReplies;
@@ -732,7 +703,7 @@ export class TeamsGraphReader {
     graphMessages: GraphMessage[],
     channelId: string,
     options: FetchOptions,
-    context: TeamsChannelContext
+    conversation: GraphConversation
   ): FetchResult<unknown> {
     const direction = options.direction ?? "backward";
     const limit = options.limit || 50;
@@ -767,7 +738,7 @@ export class TeamsGraphReader {
       messages: this.mapGraphMessages(
         page.map(({ msg }) => msg),
         channelId,
-        context
+        conversation
       ),
       nextCursor,
     };
@@ -794,9 +765,10 @@ export class TeamsGraphReader {
     return messages;
   }
 
-  private async fetchChannelRootContinuation(
+  /** Follow a `listThreads` cursor after checking that it stays in `collection`. */
+  private async fetchThreadContinuation(
     cursor: string,
-    context: TeamsChannelContext
+    collection: string
   ): Promise<GraphMessagePage> {
     let url: URL;
     let pathname: string;
@@ -809,14 +781,13 @@ export class TeamsGraphReader {
         "Invalid channel thread continuation cursor"
       );
     }
-    const expectedPath = `/v1.0/teams/${context.teamId}/channels/${context.channelId}/messages`;
     if (
       url.protocol !== "https:" ||
       !TRUSTED_GRAPH_HOSTS.has(url.hostname.toLowerCase()) ||
       url.username ||
       url.password ||
       url.port ||
-      pathname.toLowerCase() !== expectedPath.toLowerCase()
+      pathname.toLowerCase() !== `/v1.0/${collection}`.toLowerCase()
     ) {
       throw new ValidationError(
         "teams",
@@ -826,21 +797,40 @@ export class TeamsGraphReader {
     return this.graphGetNextLink<GraphMessagePage>(cursor);
   }
 
-  /**
-   * Fetch all replies for a channel message, following pagination.
-   */
-  private async fetchAllChannelReplies(params: {
-    "team-id": string;
-    "channel-id": string;
-    "chatMessage-id": string;
-  }): Promise<GraphMessage[]> {
-    const allReplies: GraphMessage[] = [];
+  /** Advance to the next page with messages. Callers stop at an empty page. */
+  private async skipEmptyPages(
+    page: GraphMessagePage
+  ): Promise<GraphMessagePage> {
+    let current = page;
+    while (
+      !(current.value ?? []).some((msg) => !!msg.id) &&
+      current["@odata.nextLink"]
+    ) {
+      current = await this.graphGetNextLink<GraphMessagePage>(
+        current["@odata.nextLink"]
+      );
+    }
+    return current;
+  }
 
+  private async fetchChannelReplies(
+    params: {
+      "team-id": string;
+      "channel-id": string;
+      "chatMessage-id": string;
+    },
+    singleNativePage = false
+  ): Promise<GraphMessage[] | null> {
     const firstPage = await this.deps.graph.call(
       teams.channels.messages.replies.list,
       { ...params, $top: 50 }
     );
-    allReplies.push(...(firstPage.value || []));
+    // A partial reply list can't establish creation order across pages. Omit
+    // the entire thread, including its parent, rather than report stale history.
+    if (singleNativePage && firstPage["@odata.nextLink"]) {
+      return null;
+    }
+    const allReplies = [...(firstPage.value ?? [])];
 
     let nextLink = firstPage["@odata.nextLink"] ?? undefined;
     while (nextLink) {
@@ -880,44 +870,30 @@ export class TeamsGraphReader {
   }
 
   extractTextFromGraphMessage(msg: GraphMessage): string {
+    return this.extractGraphMessageBody(msg).text;
+  }
+
+  extractGraphMessageBody(msg: GraphMessage) {
     if (msg.body?.contentType === "text") {
-      return msg.body.content || "";
+      return { text: msg.body.content ?? "", imageSources: [] };
     }
 
-    let text = "";
-    if (msg.body?.content) {
-      let stripped = "";
-      let inTag = false;
-      for (const ch of msg.body.content) {
-        if (ch === "<") {
-          inTag = true;
-        } else if (ch === ">") {
-          inTag = false;
-        } else if (!inTag) {
-          stripped += ch;
-        }
-      }
-      text = stripped.trim();
-    }
-
-    if (!text && msg.attachments?.length) {
+    const body = parseGraphHtml(msg.body?.content ?? "");
+    if (!body.text && msg.attachments?.length) {
       for (const att of msg.attachments) {
         if (att.contentType === "application/vnd.microsoft.card.adaptive") {
           try {
             const card = JSON.parse(att.content || "{}");
-            const title = this.extractCardTitle(card);
-            if (title) {
-              return title;
-            }
-            return "[Card]";
+            body.text = this.extractCardTitle(card) || "[Card]";
           } catch {
-            return "[Card]";
+            body.text = "[Card]";
           }
+          break;
         }
       }
     }
 
-    return text;
+    return body;
   }
 
   extractCardTitle(card: unknown): string | null {
@@ -964,32 +940,68 @@ export class TeamsGraphReader {
     return null;
   }
 
-  private extractAttachmentsFromGraphMessage(
+  private graphMessageContent(
     msg: GraphMessage,
     conversation: GraphConversation
-  ): Attachment[] {
-    const attachments = (msg.attachments ?? []).map(
-      (att: {
-        contentType?: string | null;
-        contentUrl?: string | null;
-        name?: string | null;
-      }) => createTeamsGraphAttachment(att, this.deps.attachmentFetchers)
+  ) {
+    const { text, imageSources } = this.extractGraphMessageBody(msg);
+    const { attachmentFetchers, formatConverter } = this.deps;
+    const attachments = (msg.attachments ?? []).map((att) =>
+      createTeamsGraphAttachment(att, attachmentFetchers)
     );
-    if (msg.body?.contentType !== "html" || !msg.body.content) {
-      return attachments;
+    if (msg.body?.contentType === "html" && imageSources.length) {
+      // An <img> may point at any conversation; the token must only read this message's images.
+      const owner = (
+        "chatId" in conversation
+          ? `chats/${conversation.chatId}/messages/${msg.id}`
+          : `teams/${conversation.teamId}/channels/${conversation.channelId}/messages/${msg.replyToId ? `${msg.replyToId}/replies/` : ""}${msg.id}`
+      ).toLowerCase();
+      for (const src of imageSources) {
+        if (graphHostedContentOwner(src) === owner) {
+          attachments.push(
+            createTeamsGraphInlineImage(src, attachmentFetchers)
+          );
+        }
+      }
     }
-    // An <img> may point at any conversation; the token must only read this message's images.
-    const owner = (
-      "chatId" in conversation
-        ? `chats/${conversation.chatId}/messages/${msg.id}`
-        : `teams/${conversation.teamId}/channels/${conversation.channelId}/messages/${msg.replyToId ? `${msg.replyToId}/replies/` : ""}${msg.id}`
-    ).toLowerCase();
-    const images = extractImgSrcs(msg.body.content)
-      .filter((src) => graphHostedContentOwner(src) === owner)
-      .map((url) =>
-        createTeamsGraphInlineImage(url, this.deps.attachmentFetchers)
-      );
-    return [...attachments, ...images];
+    return {
+      text,
+      formatted: formatConverter.parseIncoming(text).formatted,
+      attachments,
+    };
+  }
+
+  private isBotIdentity(identity: GraphIdentity): boolean {
+    const botId = this.deps.botId.toLowerCase();
+    if (!botId) {
+      return false;
+    }
+    return [identity?.application?.id, identity?.user?.id].some((id) => {
+      const accountId = id?.toLowerCase();
+      return accountId === botId || accountId === `28:${botId}`;
+    });
+  }
+
+  private authorFromGraph(from: GraphMessage["from"]): Author {
+    const userId = from?.user?.id || from?.application?.id || "unknown";
+    const displayName =
+      from?.user?.displayName || from?.application?.displayName || "unknown";
+    const isMe = this.isBotIdentity(from);
+    return {
+      userId,
+      userName: displayName,
+      fullName: displayName,
+      isBot: isMe || !!from?.application || userId.startsWith("28:"),
+      isMe,
+    };
+  }
+
+  private mentionsBot({ mentions }: GraphMessage): boolean | undefined {
+    if (!this.deps.botId && mentions?.length) {
+      return;
+    }
+    // A missing collection is unknown. An empty collection rules out a mention.
+    return mentions?.some(({ mentioned }) => this.isBotIdentity(mentioned));
   }
 
   private mapGraphMessages(
@@ -1000,42 +1012,14 @@ export class TeamsGraphReader {
     return graphMessages
       .filter((msg) => msg.id)
       .map((msg) => {
-        const isFromBot =
-          msg.from?.application?.id === this.deps.botId ||
-          msg.from?.user?.id === this.deps.botId;
-
         return new Message({
           id: msg.id as string,
           threadId,
-          text: this.extractTextFromGraphMessage(msg),
-          formatted: this.deps.formatConverter.parseIncoming(
-            this.extractTextFromGraphMessage(msg)
-          ).formatted,
+          isMention: this.mentionsBot(msg),
+          ...this.graphMessageContent(msg, conversation),
           raw: msg,
-          author: {
-            userId:
-              msg.from?.user?.id || msg.from?.application?.id || "unknown",
-            userName:
-              msg.from?.user?.displayName ||
-              msg.from?.application?.displayName ||
-              "unknown",
-            fullName:
-              msg.from?.user?.displayName ||
-              msg.from?.application?.displayName ||
-              "unknown",
-            isBot: !!msg.from?.application,
-            isMe: isFromBot,
-          },
-          metadata: {
-            dateSent: msg.createdDateTime
-              ? new Date(msg.createdDateTime)
-              : new Date(),
-            edited: !!msg.lastEditedDateTime,
-          },
-          attachments: this.extractAttachmentsFromGraphMessage(
-            msg,
-            conversation
-          ),
+          author: this.authorFromGraph(msg.from),
+          metadata: graphMessageMetadata(msg),
         });
       });
   }

@@ -38,6 +38,7 @@ Use these instructions when an AI coding agent edits this app.
 | Configure AI-readable markdown output | `app/[lang]/agents.md/route.ts`, `app/[lang]/llms.txt/route.ts` (curated index), `app/[lang]/llms-full.txt/route.ts`, `app/[lang]/llms.mdx/[[...slug]]/route.ts`, `app/[lang]/adapters.mdx/[[...slug]]/route.ts`, `app/[lang]/sitemap.md/route.ts` |
 | Configure the search API | `app/api/search/route.ts` |
 | Add request handling before or after Geistdocs routing | `proxy.ts` |
+| Publish a changelog entry | `content/changelog/<slug>.mdx` |
 | Edit the marketing home page | `app/[lang]/(home)/**` |
 | Edit shared styles | `app/global.css`, `app/styles/geistdocs.css` |
 
@@ -49,6 +50,12 @@ Use these instructions when an AI coding agent edits this app.
 - Keep slugs stable unless the task explicitly includes redirects or link updates.
 - Use `CopyPrompt` when a page should give readers a prompt they can copy into a coding agent.
 
+## Changelog entries
+
+- Write one MDX file per developer-facing change. The filename sets the URL at `/changelog/<slug>`. The index groups entries by date, even when packages have different versions. Leave routine package updates in the release notes.
+- Provide `title`, `description`, and a quoted `date` (`YYYY-MM-DD`). For a package release, include `version` without the `v` prefix and `release` with the package's GitHub release URL. The article uses the full tag (for example, `create-chat-sdk@0.2.0`) as its badge. Use the UTC date developers could first install that package. For an unversioned announcement, use its publication date and omit both release fields.
+- Lead with what developers can do. Show a short code example, name the setup it assumes, and check it against the published version. After the example, link to the docs section that helps the reader take the next step. The page supplies the heading, date, and release link.
+
 ## Routing and proxy guidelines
 
 - Keep App Router route files as thin adapters around package helpers such as `createDocsPage`, `createProxy`, and the route factories under `@vercel/geistdocs/routes/*`.
@@ -58,8 +65,8 @@ Use these instructions when an AI coding agent edits this app.
 - Use `prefetch={true}` for app-owned links to fully static documentation pages so navigation does not stop at the generic route shell.
 - Keep `export const config` in `proxy.ts` as a static object. Next.js must parse proxy matchers at build time.
 - Use proxy matcher exclusions that only match `/api` and `/api/...`, such as `api(?:/|$)`. Do not exclude broad prefixes like `api`, because that also excludes routes such as `/api-reference`.
-- Preserve markdown negotiation unless the task explicitly changes AI-readable output. This site serves `/agents.md`, `/llms.txt`, `/llms-full.txt`, `/sitemap.md`, and per-page Markdown for `.md`, `.mdx`, `Accept: text/markdown`, and AI-agent requests across both the `/docs` and `/adapters` families.
-- When adding custom proxy behavior, prefer `before`, `after`, and `markdownRoutes` options on `createProxy` instead of replacing the proxy. This site maps `/docs/*` and `/adapters/*` explicitly because the two families use different markdown route handlers.
+- Preserve markdown negotiation unless the task explicitly changes AI-readable output. This site serves `/agents.md`, `/llms.txt`, `/llms-full.txt`, `/sitemap.md`, and per-page Markdown for `.md`, `.mdx`, `Accept: text/markdown`, and AI-agent requests across `/docs`, `/adapters`, `/prompts`, and `/changelog`.
+- When adding custom proxy behavior, prefer `before`, `after`, and `markdownRoutes` options on `createProxy` instead of replacing the proxy. Each route family maps to its own Markdown handler.
 - `llms.txt` is a curated index with section descriptions; do not replace it with the concatenated `createLlmsRoute` output. `llms-full.txt` serves the concatenated corpus.
 - WebMCP exposes `search_docs` through `/api/mcp` and `read_current_page` in the browser. The discovery manifest at `/.well-known/mcp.json` and `/agents.md` both list the server from `agent.mcp.servers` in `geistdocs.tsx`. Keep the manifest route outside `[lang]` because the proxy skips `/.well-known`.
 - `/sitemap.xml` is served by an external rewrite in `next.config.ts`, not an app route.

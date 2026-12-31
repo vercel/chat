@@ -1,0 +1,30 @@
+---
+title: Start a code channel from a Slack mention
+description: "Give a bug investigation its own Slack channel where teammates can follow up without mentioning the bot again."
+date: "2026-12-14"
+version: "4.49.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/slack%404.49.0
+---
+
+Your bot can move a bug investigation into a dedicated Slack code channel. Teammates can share test cases there without filling the original thread with debugging updates.
+
+Enable code channels in your app manifest and reinstall with the new scopes. Set `code: true` on the Slack adapter. To cancel work, use a state adapter with `setMax`.
+
+Here, `slack` is your configured adapter. The handler looks for the word "investigate" before it opens or joins a session:
+
+```ts
+bot.onNewMention(async (thread, message) => {
+  if (!/\binvestigate\b/i.test(message.text)) return;
+  const existing = await slack.code.from(thread);
+  const session =
+    existing ?? (await slack.code.create({ origin: message }));
+  if (thread.signal.aborted) return;
+  await session.post("What steps reproduce the bug?");
+});
+```
+
+In a code channel, `slack.code.from(thread)` returns the session. New channels inherit the original conversation's privacy. Retries reuse the same channel.
+
+The adapter subscribes in either case, so `onSubscribedMessage` receives follow-ups even when teammates leave out the mention.
+
+Learn how to [manage a Slack code session](/adapters/official/slack#manage-the-session), update its status, and share a summary back in the original thread.

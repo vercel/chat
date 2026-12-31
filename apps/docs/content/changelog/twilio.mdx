@@ -1,0 +1,30 @@
+---
+title: Send and receive SMS and MMS with Twilio
+description: "Handle text messages and photos sent to a Twilio number."
+date: "2026-06-02"
+version: "4.30.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/twilio%404.30.0
+---
+
+Texts and photos sent to your Twilio number can now reach your bot's `onDirectMessage` handler. At a bike shop, a customer can text a photo of a broken part to open a repair ticket.
+
+The Twilio adapter lists MMS files in `message.attachments`. Your handler can check the file type, then call `fetchData()` to download the first image using your Twilio credentials.
+
+This example assumes `bot` uses the Twilio adapter and the shop's `openRepairTicket` function accepts an image buffer and returns a ticket number:
+
+```ts
+bot.onDirectMessage(async (thread, { attachments }) => {
+  const photo = attachments.find((item) => item.type === "image");
+  if (!photo?.fetchData) {
+    await thread.post("Please text a photo of the broken part.");
+    return;
+  }
+  const image = await photo.fetchData();
+  const ticket = await openRepairTicket(image);
+  await thread.post(`Your repair ticket is #${ticket}.`);
+});
+```
+
+If the customer texts first, the bot asks for a photo without opening a ticket. The adapter groups messages by the pair of phone numbers, keeping the photo in the same thread.
+
+To show the customer a replacement part, [attach a public image URL](/adapters/official/twilio#media) that Twilio can fetch.

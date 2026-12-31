@@ -35,7 +35,7 @@ export function listCliPlatformAdapters(
 /**
  * List state adapters the CLI can scaffold.
  *
- * Filters out catalog state adapters the generated Next.js runtime cannot host
+ * Filters out catalog state adapters the generated server runtime cannot host
  * (for example, Cloudflare Agents, which runs inside a Worker with Durable
  * Objects) so they never appear in the interactive state picker.
  *

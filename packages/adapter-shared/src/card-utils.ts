@@ -10,6 +10,7 @@ import type {
   ButtonElement,
   CardChild,
   CardElement,
+  ChartElement,
   TableElement,
 } from "chat";
 import {
@@ -43,14 +44,23 @@ export function findCardActions(children: CardChild[]): ActionsElement | null {
 }
 
 /**
- * Truncate text to at most `maxLength` UTF-16 code units, replacing the last
- * kept character with an ellipsis (`…`) when it is cut.
+ * Truncate text to at most `maxLength` UTF-16 code units without splitting a
+ * surrogate pair. End truncated text with an ellipsis (`…`) if it fits.
  */
 export function truncateWithEllipsis(text: string, maxLength: number): string {
   if (text.length <= maxLength) {
     return text;
   }
-  return `${text.slice(0, maxLength - 1)}\u2026`;
+  if (maxLength < 1) {
+    return "";
+  }
+
+  let end = Math.trunc(maxLength) - 1;
+  // A code point above U+FFFF needs both UTF-16 code units.
+  if ((text.codePointAt(end - 1) ?? 0) > 0xffff) {
+    end--;
+  }
+  return `${text.slice(0, end)}\u2026`;
 }
 
 /**
@@ -192,14 +202,53 @@ function childToFallbackText(
         .filter(Boolean)
         .join("\n");
     case "table":
-      return tableElementToAscii(child.headers, child.rows);
+      return tableElementToAscii(
+        child.headers.map(convertText),
+        child.rows.map((row) => row.map(convertText))
+      );
+    case "chart":
+      return chartToFallbackText(child, convertText);
     case "divider":
       return "---";
     case "text_input":
       return convertText(child.label);
-    default:
-      return coreCardChildToFallbackText(child);
+    default: {
+      const fallback = coreCardChildToFallbackText(child);
+      return fallback ? convertText(fallback) : null;
+    }
   }
+}
+
+function chartToFallbackText(
+  element: ChartElement,
+  convertText: (t: string) => string
+): string {
+  const title = convertText(element.title);
+  const { chart } = element;
+
+  if (chart.type === "pie") {
+    const table = tableElementToAscii(
+      ["Label", "Value"],
+      chart.segments.map((segment) => [
+        convertText(segment.label),
+        String(segment.value),
+      ])
+    );
+    return `${title}\n${table}`;
+  }
+
+  const headers = [
+    convertText(chart.xLabel ?? ""),
+    ...chart.series.map((series) => convertText(series.name)),
+  ];
+  const rows = chart.categories.map((category) => [
+    convertText(category),
+    ...chart.series.map((series) => {
+      const point = series.data.find((entry) => entry.label === category);
+      return point ? String(point.value) : "";
+    }),
+  ]);
+  return `${title}\n${tableElementToAscii(headers, rows)}`;
 }
 
 /**
@@ -207,8 +256,13 @@ function childToFallbackText(
  * Escapes `|` to `\|` and replaces newlines with spaces.
  */
 export function escapeTableCell(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, " ");
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .replace(/\r\n|[\r\n]/g, " ");
 }
+
+const GFM_ALIGNMENT = { left: ":---", center: ":---:", right: "---:" } as const;
 
 /**
  * Render a TableElement as a GFM markdown table with properly escaped cells.
@@ -218,7 +272,11 @@ export function renderGfmTable(table: TableElement): string[] {
   const headers = table.headers.map(escapeTableCell);
   const lines: string[] = [];
   lines.push(`| ${headers.join(" | ")} |`);
-  lines.push(`| ${headers.map(() => "---").join(" | ")} |`);
+  const separators = headers.map((_, index) => {
+    const align = table.align?.[index];
+    return align ? GFM_ALIGNMENT[align] : "---";
+  });
+  lines.push(`| ${separators.join(" | ")} |`);
   for (const row of table.rows) {
     const cells = row.map(escapeTableCell);
     lines.push(`| ${cells.join(" | ")} |`);

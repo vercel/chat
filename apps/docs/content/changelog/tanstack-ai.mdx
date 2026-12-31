@@ -1,0 +1,35 @@
+---
+title: Stream TanStack AI responses into chat
+description: "Give TanStack AI the conversation so far and post its response without parsing stream events yourself."
+date: "2026-09-18"
+version: "4.41.0"
+release: https://github.com/vercel/chat/releases/tag/chat%404.41.0
+---
+
+Pass the stream from TanStack AI's `chat()` straight to `thread.post()`. Chat SDK now extracts the text for you and skips tool calls and reasoning events as it builds the reply.
+
+Someone asks your bot for a list of note-taking apps, then mentions it again to ask, "Which ones work offline?" The model needs the original list to know which apps to compare.
+
+The handler requests 20 messages. `toTanStackMessages()` orders them by time and marks the bot's replies as `assistant` messages so the model sees the list before the question.
+
+Here, `bot` is your Chat SDK bot and `adapter` is the TanStack AI model adapter you use to generate the reply:
+
+```ts
+import { chat } from "@tanstack/ai";
+import { toTanStackMessages } from "chat/ai/tanstack";
+
+bot.onNewMention(async (thread) => {
+  const page = await bot.history.thread.list(thread.id, {
+    limit: 20,
+  });
+  const messages = await toTanStackMessages(page.messages);
+  const stream = chat({ adapter, messages });
+  await thread.post(stream);
+});
+```
+
+Other participants share the `user` role. Pass `{ includeNames: true }` as the second argument to `toTanStackMessages()` to identify each speaker by name.
+
+If you give the model a search tool, it might write a sentence before the search and a comparison afterward. Chat SDK inserts a paragraph break between the two turns.
+
+[Give your TanStack AI agent tools](/docs/ai/tanstack-ai#giving-the-agent-tools) to read messages and reply in chat.

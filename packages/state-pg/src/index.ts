@@ -301,18 +301,20 @@ export class PostgresStateAdapter implements StateAdapter {
     this.ensureConnected();
 
     const token = generateToken();
-    const expiresAt = new Date(Date.now() + ttlMs);
+    // Chat compares the heartbeat deadline to Date.now(). Start it before
+    // the query so round-trip time doesn't extend the local deadline.
+    const expiresAt = Date.now() + ttlMs;
 
     const result = await this.pool.query(
       `INSERT INTO chat_state_locks (key_prefix, thread_id, token, expires_at)
-       VALUES ($1, $2, $3, $4)
+       VALUES ($1, $2, $3, now() + $4 * interval '1 millisecond')
        ON CONFLICT (key_prefix, thread_id) DO UPDATE
          SET token = EXCLUDED.token,
              expires_at = EXCLUDED.expires_at,
              updated_at = now()
          WHERE chat_state_locks.expires_at <= now()
-       RETURNING thread_id, token, expires_at`,
-      [this.keyPrefix, threadId, token, expiresAt]
+       RETURNING thread_id, token`,
+      [this.keyPrefix, threadId, token, ttlMs]
     );
 
     if (result.rows.length === 0) {
@@ -322,7 +324,7 @@ export class PostgresStateAdapter implements StateAdapter {
     return {
       threadId: result.rows[0].thread_id as string,
       token: result.rows[0].token as string,
-      expiresAt: (result.rows[0].expires_at as Date).getTime(),
+      expiresAt,
     };
   }
 
@@ -367,16 +369,21 @@ export class PostgresStateAdapter implements StateAdapter {
   async get<T = unknown>(key: string): Promise<T | null> {
     this.ensureConnected();
 
-    const result = await this.pool.query(
-      `SELECT value FROM chat_state_cache
-       WHERE key_prefix = $1 AND cache_key = $2
-         AND (expires_at IS NULL OR expires_at > now())
-       LIMIT 1`,
+    // The value column is NOT NULL, so SQL NULL marks an expired row
+    // without transferring its payload. A missing key returns no row.
+    const { rows } = await this.pool.query<{ value: string | null }>(
+      `SELECT CASE WHEN expires_at <= now() THEN NULL ELSE value END AS value
+       FROM chat_state_cache
+       WHERE key_prefix = $1 AND cache_key = $2`,
       [this.keyPrefix, key]
     );
 
-    if (result.rows.length === 0) {
-      // Opportunistic cleanup of expired entry
+    const row = rows[0];
+    if (!row) {
+      return null;
+    }
+    if (row.value === null) {
+      // Another writer may have renewed the entry since the read.
       await this.pool.query(
         `DELETE FROM chat_state_cache
          WHERE key_prefix = $1 AND cache_key = $2
@@ -388,9 +395,9 @@ export class PostgresStateAdapter implements StateAdapter {
     }
 
     try {
-      return JSON.parse(result.rows[0].value as string) as T;
+      return JSON.parse(row.value) as T;
     } catch {
-      return result.rows[0].value as unknown as T;
+      return row.value as T;
     }
   }
 
@@ -435,6 +442,33 @@ export class PostgresStateAdapter implements StateAdapter {
     );
 
     return result.rows.length > 0;
+  }
+
+  async setMax(key: string, value: number, ttlMs?: number): Promise<void> {
+    this.ensureConnected();
+    if (!Number.isFinite(value)) {
+      throw new Error("setMax requires a finite number");
+    }
+
+    const serialized = JSON.stringify(value);
+    const expiresAt = ttlMs ? new Date(Date.now() + ttlMs) : null;
+
+    await this.pool.query(
+      `INSERT INTO chat_state_cache (key_prefix, cache_key, value, expires_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (key_prefix, cache_key) DO UPDATE
+         SET value = EXCLUDED.value,
+             expires_at = EXCLUDED.expires_at,
+             updated_at = now()
+         WHERE (chat_state_cache.expires_at IS NOT NULL
+                AND chat_state_cache.expires_at <= now())
+            OR CASE
+                 WHEN chat_state_cache.value ~ '^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$'
+                 THEN (chat_state_cache.value)::double precision < ($5)::double precision
+                 ELSE true
+               END`,
+      [this.keyPrefix, key, serialized, expiresAt, value]
+    );
   }
 
   async delete(key: string): Promise<void> {
@@ -568,16 +602,14 @@ export class PostgresStateAdapter implements StateAdapter {
   async dequeue(threadId: string): Promise<QueueEntry | null> {
     this.ensureConnected();
 
-    // Purge expired entries first
-    await this.pool.query(
-      `DELETE FROM chat_state_queues
-       WHERE key_prefix = $1 AND thread_id = $2 AND expires_at <= now()`,
-      [this.keyPrefix, threadId]
-    );
-
-    // Atomically select + delete the oldest non-expired entry
+    // Both deletes share a snapshot. Keep their predicates disjoint because
+    // the live-row lookup cannot see the purge's effects.
     const result = await this.pool.query(
-      `DELETE FROM chat_state_queues
+      `WITH purged AS (
+         DELETE FROM chat_state_queues
+         WHERE key_prefix = $1 AND thread_id = $2 AND expires_at <= now()
+       )
+       DELETE FROM chat_state_queues
        WHERE key_prefix = $1 AND thread_id = $2
          AND seq = (
            SELECT seq FROM chat_state_queues

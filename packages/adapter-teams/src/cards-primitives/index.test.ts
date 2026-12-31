@@ -234,25 +234,14 @@ describe("Teams card primitives", () => {
       url: "https://example.com/banner.png",
     });
 
-    expect(card.actions).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          style: "destructive",
-          title: "Deny",
-          type: "Action.Submit",
-        }),
-        expect.objectContaining({
-          style: "positive",
-          title: "Docs",
-          type: "Action.OpenUrl",
-          url: "https://example.com",
-        }),
-        expect.objectContaining({
-          data: { actionId: "__auto_submit" },
-          title: "Submit",
-        }),
-      ])
-    );
+    // Content follows the buttons, so they render in place, and only the
+    // auto-injected Submit for the input-only group goes to the action bar.
+    expect(card.actions).toEqual([
+      expect.objectContaining({
+        data: { actionId: "__auto_submit" },
+        title: "Submit",
+      }),
+    ]);
 
     expect(card.body).toEqual(
       expect.arrayContaining([
@@ -262,6 +251,22 @@ describe("Teams card primitives", () => {
           type: "Image",
         }),
         expect.objectContaining({ separator: true, type: "Container" }),
+        {
+          actions: [
+            expect.objectContaining({
+              style: "destructive",
+              title: "Deny",
+              type: "Action.Submit",
+            }),
+            expect.objectContaining({
+              style: "positive",
+              title: "Docs",
+              type: "Action.OpenUrl",
+              url: "https://example.com",
+            }),
+          ],
+          type: "ActionSet",
+        },
         expect.objectContaining({
           id: "env",
           isRequired: false,
@@ -278,6 +283,24 @@ describe("Teams card primitives", () => {
         expect.objectContaining({ type: "FactSet" }),
       ])
     );
+  });
+
+  it("renders a text color as the TextBlock color", () => {
+    const card = cardToAdaptiveCard({
+      children: [
+        { color: "warning", content: "At risk", type: "text" },
+        { content: "Plain", type: "text" },
+      ],
+      type: "card",
+    });
+
+    expect(card.body[0]).toEqual({
+      color: "Warning",
+      text: "At risk",
+      type: "TextBlock",
+      wrap: true,
+    });
+    expect(card.body[1]).not.toHaveProperty("color");
   });
 
   it("renders fallback text for every child type", () => {
@@ -465,5 +488,71 @@ describe("Teams card primitives tables", () => {
         type: "card",
       })
     ).toBe("Feedback\n\nNotes");
+  });
+});
+
+describe("portable column primitives", () => {
+  it("preserves inline actions and their input controls", () => {
+    const rendered = cardToAdaptiveCard({
+      type: "card",
+      children: [
+        {
+          type: "section",
+          layout: "columns",
+          children: [
+            {
+              type: "section",
+              children: [
+                { type: "text", content: "Choose" },
+                {
+                  type: "actions",
+                  children: [
+                    {
+                      type: "select",
+                      id: "choice",
+                      label: "Choice",
+                      options: [{ label: "One", value: "one" }],
+                    },
+                    {
+                      type: "button",
+                      id: "submit",
+                      label: "Submit",
+                      value: "first",
+                    },
+                  ],
+                },
+                { type: "text", content: "After" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(rendered.body).toMatchObject([
+      {
+        type: "ColumnSet",
+        columns: [
+          {
+            type: "Column",
+            width: "stretch",
+            items: [
+              { type: "TextBlock", text: "Choose" },
+              { type: "Input.ChoiceSet", id: "choice" },
+              {
+                type: "ActionSet",
+                actions: [
+                  {
+                    type: "Action.Submit",
+                    data: { actionId: "submit", value: "first" },
+                  },
+                ],
+              },
+              { type: "TextBlock", text: "After" },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(rendered.actions).toBeUndefined();
   });
 });

@@ -60,6 +60,8 @@ function setFixtures(
     ["/", { body: CLEAN_PAGE }],
     ["/adapters", { body: CLEAN_PAGE }],
     ["/resources", { body: CLEAN_PAGE }],
+    ["/prompts", { body: CLEAN_PAGE }],
+    ["/prompts/daily-digest", { body: CLEAN_PAGE }],
     ...Object.entries(pages),
   ]);
 }
@@ -98,15 +100,22 @@ test("checks each discovered page once per theme and accepts accessible pages", 
   );
   const { code, output } = await runAudit();
   assert.equal(code, 0, output);
-  assert.ok(output.includes("All 8 page checks passed."), output);
+  assert.ok(output.includes("All 12 page checks passed."), output);
   assert.ok(
     output.includes("KNOWN_VIOLATIONS entries no longer match anything"),
     output
   );
   assert.ok(output.includes("label-content-name-mismatch on"), output);
   const progress = output.match(PROGRESS_LINE) ?? [];
-  assert.equal(progress.length, 8, output);
-  for (const path of ["/", "/adapters", "/resources", "/docs/guide"]) {
+  assert.equal(progress.length, 12, output);
+  for (const path of [
+    "/",
+    "/adapters",
+    "/resources",
+    "/prompts",
+    "/prompts/daily-digest",
+    "/docs/guide",
+  ]) {
     for (const theme of ["light", "dark"]) {
       assert.equal(
         progress.filter((line) => line.endsWith(`✓ ${path} (${theme})`)).length,
@@ -137,7 +146,7 @@ test("fails for a dark-only axe violation and HTTP errors while checking other p
     assert.ok(output.includes(`✗ /docs/missing (${theme}): HTTP 404`), output);
     assert.ok(output.includes(`✓ /resources (${theme})`), output);
   }
-  assert.ok(output.includes("3 of 10 page checks failed."), output);
+  assert.ok(output.includes("3 of 14 page checks failed."), output);
 });
 
 test("rejects a failed sitemap request before scanning pages", async () => {
@@ -162,7 +171,7 @@ test("warns for the dependency sidebar button on adapter detail pages", async ()
   );
   const { code, output } = await runAudit();
   assert.equal(code, 0, output);
-  assert.ok(output.includes("All 12 page checks passed."), output);
+  assert.ok(output.includes("All 16 page checks passed."), output);
   assert.ok(
     output.includes("Known violations (not failing the check):"),
     output
@@ -212,7 +221,7 @@ test("fails other nodes under the known rule and the same button outside adapter
       );
     }
   }
-  assert.ok(output.includes("6 of 12 page checks failed."), output);
+  assert.ok(output.includes("6 of 16 page checks failed."), output);
 });
 
 test("does not accept frame or shadow targets that resemble the dependency button", async () => {
@@ -244,7 +253,7 @@ test("does not accept frame or shadow targets that resemble the dependency butto
       output
     );
   }
-  assert.ok(output.includes("2 of 8 page checks failed."), output);
+  assert.ok(output.includes("2 of 12 page checks failed."), output);
 });
 
 for (const [name, body] of [

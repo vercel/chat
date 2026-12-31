@@ -34,6 +34,7 @@ const makeConfig = (
   stateSlug = "memory"
 ): ProjectConfig => ({
   description: "A generated bot",
+  framework: "nextjs",
   name: "test-bot",
   packageManager: "pnpm",
   platformAdapters: platformSlugs.map(adapter),

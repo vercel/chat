@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   AuthenticationError,
-  extractCard,
+  collectStreamText,
+  markdownMentionsUser,
   ValidationError,
 } from "@chat-adapter/shared";
 import { createAppAuth } from "@octokit/auth-app";
@@ -29,23 +30,28 @@ import type {
   UserInfo,
   WebhookOptions,
 } from "chat";
-import { ConsoleLogger, convertEmojiPlaceholders, Message } from "chat";
-import { cardToGitHubMarkdown } from "./cards";
+import { ConsoleLogger, Message } from "chat";
+import { renderGitHubComment } from "./cards";
 import { GitHubFormatConverter } from "./markdown";
 import type {
   GitHubAdapterAutoConfig,
   GitHubAdapterConfig,
+  GitHubIssue,
   GitHubIssueComment,
   GitHubRawMessage,
   GitHubReactionContent,
+  GitHubRepository,
   GitHubReviewComment,
   GitHubThreadId,
   GitHubUser,
   GitHubWebhookVerifier,
   IssueCommentWebhookPayload,
+  IssueOpenedWebhookPayload,
   PullRequestReviewCommentWebhookPayload,
 } from "./types";
 
+const UNICODE_REACTION = /^(\p{Emoji})\uFE0F?\p{Emoji_Modifier}?$/u;
+const COMMENT_ID_PATTERN = /^[1-9]\d*$/;
 const REVIEW_COMMENT_THREAD_PATTERN = /^([^/]+)\/([^:]+):(\d+):rc:(\d+)$/;
 const ISSUE_THREAD_PATTERN = /^([^/]+)\/([^:]+):issue:(\d+)$/;
 const PR_THREAD_PATTERN = /^([^/]+)\/([^:]+):(\d+)$/;
@@ -75,6 +81,14 @@ function normalizeInstallationTokenProvider(
   return () => Promise.resolve(value);
 }
 
+function parseCommentId(messageId: string): number {
+  const id = Number(messageId);
+  if (!(COMMENT_ID_PATTERN.test(messageId) && Number.isSafeInteger(id))) {
+    throw new ValidationError("github", "Expected a numeric GitHub comment ID");
+  }
+  return id;
+}
+
 function isValidInstallationId(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0;
 }
@@ -83,7 +97,7 @@ function isValidInstallationId(value: unknown): value is number {
  * GitHub adapter for chat SDK.
  *
  * Supports PR-level comments (Conversation tab), review comment threads
- * (Files Changed tab - line-specific), and issue comments.
+ * (Files Changed tab - line-specific), new issues, and issue comments.
  *
  * @example Single-tenant (your own org)
  * ```typescript
@@ -586,7 +600,7 @@ export class GitHubAdapter
 
   async getUser(userId: string): Promise<UserInfo | null> {
     try {
-      const { data: user } = await this.getOctokit().request(
+      const { data: user } = await this.octokit.request(
         "GET /user/{account_id}",
         { account_id: Number(userId) }
       );
@@ -654,6 +668,7 @@ export class GitHubAdapter
 
     // Parse the JSON payload
     let payload:
+      | IssueOpenedWebhookPayload
       | IssueCommentWebhookPayload
       | PullRequestReviewCommentWebhookPayload;
     try {
@@ -669,6 +684,12 @@ export class GitHubAdapter
       );
     }
 
+    const isIssueOpened = eventType === "issues" && payload.action === "opened";
+    const isCommentCreated =
+      (eventType === "issue_comment" ||
+        eventType === "pull_request_review_comment") &&
+      payload.action === "created";
+
     // Extract and store installation ID for multi-tenant mode
     const rawInstallationId = (payload as { installation?: { id?: unknown } })
       .installation?.id;
@@ -680,11 +701,7 @@ export class GitHubAdapter
       rawInstallationId != null &&
       installationId !== this.fixedInstallationId
     ) {
-      const wouldDispatch =
-        (eventType === "issue_comment" ||
-          eventType === "pull_request_review_comment") &&
-        payload.action === "created";
-      if (!wouldDispatch) {
+      if (!(isIssueOpened || isCommentCreated)) {
         return new Response("ok", { status: 200 });
       }
       this.logger.warn("GitHub webhook rejected for unknown installation", {
@@ -714,23 +731,23 @@ export class GitHubAdapter
     // `config.botUserId` / `GITHUB_BOT_USER_ID` or is learned from the first
     // comment the bot posts (see captureBotUserId).
 
-    // Handle events
-    const ctx = { installationId };
-    if (eventType === "issue_comment") {
-      const issuePayload = payload as IssueCommentWebhookPayload;
-      if (issuePayload.action === "created") {
-        this.requestContext.run(ctx, () => {
-          this.handleIssueComment(issuePayload, installationId, options);
-        });
+    this.requestContext.run({ installationId }, () => {
+      if (isIssueOpened) {
+        this.handleIssueOpened(payload as IssueOpenedWebhookPayload, options);
+      } else if (isCommentCreated && eventType === "issue_comment") {
+        this.handleIssueComment(
+          payload as IssueCommentWebhookPayload,
+          installationId,
+          options
+        );
+      } else if (isCommentCreated) {
+        this.handleReviewComment(
+          payload as PullRequestReviewCommentWebhookPayload,
+          installationId,
+          options
+        );
       }
-    } else if (eventType === "pull_request_review_comment") {
-      const reviewPayload = payload as PullRequestReviewCommentWebhookPayload;
-      if (reviewPayload.action === "created") {
-        this.requestContext.run(ctx, () => {
-          this.handleReviewComment(reviewPayload, installationId, options);
-        });
-      }
-    }
+    });
 
     return new Response("ok", { status: 200 });
   }
@@ -758,6 +775,17 @@ export class GitHubAdapter
     } catch {
       return false;
     }
+  }
+
+  protected handleIssueOpened(
+    { issue, repository, sender }: IssueOpenedWebhookPayload,
+    options?: WebhookOptions
+  ): void {
+    if (!this.chat || sender.id === this._botUserId) {
+      return;
+    }
+    const message = this.parseIssue(issue, repository);
+    this.chat.processMessage(this, message.threadId, message, options);
   }
 
   /**
@@ -850,6 +878,53 @@ export class GitHubAdapter
     this.chat.processMessage(this, threadId, message, options);
   }
 
+  private parseCommentBody(body: string) {
+    const { formatted, text } = this.formatConverter.parseIncoming(body);
+    return {
+      formatted,
+      text,
+      isMention: markdownMentionsUser(formatted, this.userName, this.botUserId),
+    };
+  }
+
+  private parseIssue(
+    issue: GitHubIssue,
+    repository: GitHubRepository
+  ): Message<GitHubRawMessage> {
+    const threadId = this.encodeThreadId({
+      owner: repository.owner.login,
+      repo: repository.name,
+      prNumber: issue.number,
+      type: "issue",
+    });
+    const body = issue.body ? `${issue.title}\n\n${issue.body}` : issue.title;
+    // Keep the public comment shape used by PR roots, but don't treat an
+    // issue's numeric ID as a comment ID. The two namespaces can overlap.
+    return new Message({
+      id: threadId,
+      threadId,
+      ...this.parseCommentBody(body),
+      raw: {
+        type: "issue_comment",
+        threadType: "issue",
+        issue,
+        comment: {
+          id: issue.id,
+          body,
+          user: issue.user,
+          html_url: issue.html_url,
+          created_at: issue.created_at,
+          updated_at: issue.updated_at,
+        },
+        repository,
+        prNumber: issue.number,
+      },
+      author: this.parseAuthor(issue.user),
+      metadata: { dateSent: new Date(issue.created_at), edited: false },
+      attachments: [],
+    });
+  }
+
   /**
    * Parse an issue comment into a normalized Message.
    */
@@ -865,7 +940,7 @@ export class GitHubAdapter
     return new Message({
       id: comment.id.toString(),
       threadId,
-      ...this.formatConverter.parseIncoming(comment.body),
+      ...this.parseCommentBody(comment.body),
       raw: {
         type: "issue_comment",
         comment,
@@ -905,7 +980,7 @@ export class GitHubAdapter
     return new Message({
       id: comment.id.toString(),
       threadId,
-      ...this.formatConverter.parseIncoming(comment.body),
+      ...this.parseCommentBody(comment.body),
       raw: {
         type: "review_comment",
         comment,
@@ -967,17 +1042,7 @@ export class GitHubAdapter
 
     const octokit = await this.getOctokitForThread(owner, repo);
 
-    // Render message to GitHub markdown
-    let body: string;
-    const card = extractCard(message);
-    if (card) {
-      body = cardToGitHubMarkdown(card);
-    } else {
-      body = this.formatConverter.renderPostable(message);
-    }
-
-    // Convert emoji placeholders to unicode
-    body = convertEmojiPlaceholders(body, "github");
+    const body = renderGitHubComment(message, this.formatConverter);
 
     if (reviewCommentId) {
       // Review comment thread - reply with in_reply_to
@@ -1047,21 +1112,11 @@ export class GitHubAdapter
   ): Promise<RawMessage<GitHubRawMessage>> {
     const { owner, repo, prNumber, type, reviewCommentId } =
       this.decodeThreadId(threadId);
-    const commentId = Number.parseInt(messageId, 10);
+    const commentId = parseCommentId(messageId);
 
     const octokit = await this.getOctokitForThread(owner, repo);
 
-    // Render message to GitHub markdown
-    let body: string;
-    const card = extractCard(message);
-    if (card) {
-      body = cardToGitHubMarkdown(card);
-    } else {
-      body = this.formatConverter.renderPostable(message);
-    }
-
-    // Convert emoji placeholders to unicode
-    body = convertEmojiPlaceholders(body, "github");
+    const body = renderGitHubComment(message, this.formatConverter);
 
     if (reviewCommentId) {
       // Review comment
@@ -1126,14 +1181,7 @@ export class GitHubAdapter
     textStream: AsyncIterable<string | StreamChunk>,
     _options?: StreamOptions
   ): Promise<RawMessage<GitHubRawMessage>> {
-    let text = "";
-    for await (const chunk of textStream) {
-      if (typeof chunk === "string") {
-        text += chunk;
-      } else if (chunk.type === "markdown_text") {
-        text += chunk.text;
-      }
-    }
+    const text = await collectStreamText(textStream);
     return this.postMessage(threadId, { markdown: text });
   }
 
@@ -1142,7 +1190,7 @@ export class GitHubAdapter
    */
   async deleteMessage(threadId: string, messageId: string): Promise<void> {
     const { owner, repo, reviewCommentId } = this.decodeThreadId(threadId);
-    const commentId = Number.parseInt(messageId, 10);
+    const commentId = parseCommentId(messageId);
 
     const octokit = await this.getOctokitForThread(owner, repo);
 
@@ -1169,14 +1217,20 @@ export class GitHubAdapter
     messageId: string,
     emoji: EmojiValue | string
   ): Promise<void> {
-    const { owner, repo, reviewCommentId } = this.decodeThreadId(threadId);
-    const commentId = Number.parseInt(messageId, 10);
-
+    const { owner, repo, type, prNumber, reviewCommentId } =
+      this.decodeThreadId(threadId);
     const octokit = await this.getOctokitForThread(owner, repo);
-
-    // Convert emoji to GitHub reaction content
     const content = this.emojiToGitHubReaction(emoji);
-
+    if (type === "issue" && messageId === threadId) {
+      await octokit.reactions.createForIssue({
+        owner,
+        repo,
+        issue_number: prNumber,
+        content,
+      });
+      return;
+    }
+    const commentId = parseCommentId(messageId);
     if (reviewCommentId) {
       await octokit.reactions.createForPullRequestReviewComment({
         owner,
@@ -1202,8 +1256,8 @@ export class GitHubAdapter
     messageId: string,
     emoji: EmojiValue | string
   ): Promise<void> {
-    const { owner, repo, reviewCommentId } = this.decodeThreadId(threadId);
-    const commentId = Number.parseInt(messageId, 10);
+    const { owner, repo, type, prNumber, reviewCommentId } =
+      this.decodeThreadId(threadId);
     const content = this.emojiToGitHubReaction(emoji);
 
     const octokit = await this.getOctokitForThread(owner, repo);
@@ -1212,43 +1266,40 @@ export class GitHubAdapter
       await this.detectBotUserId(octokit);
     }
 
-    // List reactions to find the one to delete
-    const reactions = reviewCommentId
-      ? (
-          await octokit.reactions.listForPullRequestReviewComment({
-            owner,
-            repo,
-            comment_id: commentId,
-          })
-        ).data
-      : (
-          await octokit.reactions.listForIssueComment({
-            owner,
-            repo,
-            comment_id: commentId,
-          })
-        ).data;
+    if (type === "issue" && messageId === threadId) {
+      const params = { owner, repo, issue_number: prNumber };
+      for await (const { data } of octokit.paginate.iterator(
+        octokit.reactions.listForIssue,
+        params
+      )) {
+        const reaction = data.find(
+          (r) => r.content === content && r.user?.id === this._botUserId
+        );
+        if (reaction) {
+          await octokit.reactions.deleteForIssue({
+            ...params,
+            reaction_id: reaction.id,
+          });
+          return;
+        }
+      }
+      return;
+    }
 
-    // Find the bot's reaction with matching content
-    const reaction = reactions.find(
-      (r) => r.content === content && r.user?.id === this._botUserId
-    );
-
-    if (reaction) {
-      if (reviewCommentId) {
-        await octokit.reactions.deleteForPullRequestComment({
-          owner,
-          repo,
-          comment_id: commentId,
-          reaction_id: reaction.id,
-        });
-      } else {
-        await octokit.reactions.deleteForIssueComment({
-          owner,
-          repo,
-          comment_id: commentId,
-          reaction_id: reaction.id,
-        });
+    const params = { owner, repo, comment_id: parseCommentId(messageId) };
+    const list = reviewCommentId
+      ? octokit.reactions.listForPullRequestReviewComment
+      : octokit.reactions.listForIssueComment;
+    for await (const { data } of octokit.paginate.iterator(list, params)) {
+      const reaction = data.find(
+        (r) => r.content === content && r.user?.id === this._botUserId
+      );
+      if (reaction) {
+        const remove = reviewCommentId
+          ? octokit.reactions.deleteForPullRequestComment
+          : octokit.reactions.deleteForIssueComment;
+        await remove({ ...params, reaction_id: reaction.id });
+        return;
       }
     }
   }
@@ -1261,8 +1312,17 @@ export class GitHubAdapter
   ): GitHubReactionContent {
     const emojiName = typeof emoji === "string" ? emoji : emoji.name;
 
-    // Map common emoji names to GitHub reactions
     const mapping: Record<string, GitHubReactionContent> = {
+      "👍": "+1",
+      "👎": "-1",
+      "😄": "laugh",
+      "😆": "laugh",
+      "😂": "laugh",
+      "🎉": "hooray",
+      "😕": "confused",
+      "❤": "heart",
+      "🚀": "rocket",
+      "👀": "eyes",
       thumbs_up: "+1",
       "+1": "+1",
       thumbs_down: "-1",
@@ -1280,7 +1340,9 @@ export class GitHubAdapter
       eyes: "eyes",
     };
 
-    return mapping[emojiName] || "+1";
+    // GitHub has one reaction per emoji, regardless of presentation or skin tone.
+    const key = UNICODE_REACTION.exec(emojiName)?.[1] ?? emojiName;
+    return Object.hasOwn(mapping, key) ? mapping[key] : "+1";
   }
 
   /**
@@ -1288,6 +1350,91 @@ export class GitHubAdapter
    */
   async startTyping(_threadId: string, _status?: string): Promise<void> {
     // GitHub doesn't support typing indicators
+  }
+
+  /** Fetch an issue root by thread ID or a comment by numeric GitHub ID. */
+  async fetchMessage(
+    threadId: string,
+    messageId: string
+  ): Promise<Message<GitHubRawMessage> | null> {
+    const { owner, repo, prNumber, type, reviewCommentId } =
+      this.decodeThreadId(threadId);
+    const isIssueRoot = type === "issue" && messageId === threadId;
+    const commentId = Number(messageId);
+    if (
+      !(
+        isIssueRoot ||
+        (COMMENT_ID_PATTERN.test(messageId) && Number.isSafeInteger(commentId))
+      )
+    ) {
+      return null;
+    }
+    const octokit = await this.getOctokitForThread(owner, repo);
+    const repository = {
+      owner: { id: 0, login: owner, type: "User" as const },
+      name: repo,
+    };
+
+    try {
+      if (isIssueRoot) {
+        const { data: issue } = await octokit.issues.get({
+          owner,
+          repo,
+          issue_number: prNumber,
+        });
+        // GitHub also returns pull requests from the issues endpoint.
+        if (issue.pull_request || !issue.user || issue.number !== prNumber) {
+          return null;
+        }
+        return this.parseIssue(
+          {
+            ...issue,
+            body: issue.body ?? null,
+            user: issue.user as GitHubUser,
+          },
+          { ...repository, id: 0, full_name: `${owner}/${repo}` }
+        );
+      }
+      // GitHub looks up comments by repository, not by thread.
+      const params = { owner, repo, comment_id: commentId };
+      if (reviewCommentId !== undefined) {
+        const { data: comment } = await octokit.pulls.getReviewComment(params);
+        if (
+          !comment.pull_request_url.endsWith(`/pulls/${prNumber}`) ||
+          (comment.in_reply_to_id ?? comment.id) !== reviewCommentId
+        ) {
+          return null;
+        }
+        return this.parseReviewComment(
+          comment as GitHubReviewComment,
+          repository,
+          prNumber,
+          threadId
+        );
+      }
+
+      const { data: comment } = await octokit.issues.getComment(params);
+      if (!comment.issue_url.endsWith(`/issues/${prNumber}`)) {
+        return null;
+      }
+      return this.parseIssueComment(
+        comment as GitHubIssueComment,
+        repository,
+        prNumber,
+        threadId,
+        type
+      );
+    } catch (error) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "status" in error &&
+        error.status === 404
+      ) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -1301,6 +1448,7 @@ export class GitHubAdapter
       this.decodeThreadId(threadId);
     const limit = options?.limit ?? 100;
     const direction = options?.direction ?? "backward";
+    const bounded = options?.singleNativePage && direction === "backward";
 
     const octokit = await this.getOctokitForThread(owner, repo);
 
@@ -1308,12 +1456,16 @@ export class GitHubAdapter
 
     if (reviewCommentId) {
       // Fetch review comments for the PR and filter by thread
-      const { data: allComments } = await octokit.pulls.listReviewComments({
-        owner,
-        repo,
-        pull_number: prNumber,
-        per_page: 100, // Fetch more to filter
-      });
+      const { data: allComments, headers } =
+        await octokit.pulls.listReviewComments({
+          owner,
+          repo,
+          pull_number: prNumber,
+          per_page: 100, // Fetch more to filter
+        });
+      if (bounded && headers.link?.includes('rel="next"')) {
+        return { messages: [] };
+      }
 
       // Filter to comments in this thread (same in_reply_to_id or the root itself)
       const threadComments = allComments.filter(
@@ -1332,13 +1484,17 @@ export class GitHubAdapter
         )
       );
     } else {
-      // Fetch issue comments
-      const { data: comments } = await octokit.issues.listComments({
+      // GitHub lists the oldest comments first. For a bounded history
+      // window, slice the end of one complete page, not the first `limit`.
+      const { data: comments, headers } = await octokit.issues.listComments({
         owner,
         repo,
         issue_number: prNumber,
-        per_page: limit,
+        per_page: bounded ? 100 : limit,
       });
+      if (bounded && headers.link?.includes('rel="next"')) {
+        return { messages: [] };
+      }
 
       messages = comments.map((comment) =>
         this.parseIssueComment(
@@ -1390,7 +1546,7 @@ export class GitHubAdapter
 
       return {
         id: threadId,
-        channelId: `${owner}/${repo}`,
+        channelId: this.channelIdFromThreadId(threadId),
         channelName: `${repo} #${prNumber}`,
         isDM: false,
         metadata: {
@@ -1412,7 +1568,7 @@ export class GitHubAdapter
 
     return {
       id: threadId,
-      channelId: `${owner}/${repo}`,
+      channelId: this.channelIdFromThreadId(threadId),
       channelName: `${repo} #${prNumber}`,
       isDM: false,
       metadata: {
@@ -1652,6 +1808,9 @@ export class GitHubAdapter
    */
   parseMessage(raw: GitHubRawMessage): Message<GitHubRawMessage> {
     if (raw.type === "issue_comment") {
+      if (raw.issue) {
+        return this.parseIssue(raw.issue, raw.repository);
+      }
       const threadType = raw.threadType ?? "pr";
       const threadId = this.encodeThreadId({
         owner: raw.repository.owner.login,
@@ -1697,7 +1856,7 @@ export class GitHubAdapter
       githubRaw.type === "issue_comment" && githubRaw.threadType === "issue";
 
     try {
-      const octokit = this.octokit;
+      const octokit = await this.getOctokitForThread(owner, repo);
 
       if (isIssue) {
         const { data } = await octokit.rest.issues.get({

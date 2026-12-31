@@ -11,6 +11,7 @@ import { Upsell } from "@/components/geistdocs/upsell";
 import { getAdapterJsonLd } from "@/lib/geistdocs/adapter-jsonld";
 import { getAdapter } from "@/lib/geistdocs/adapter-readme";
 import { adaptersSource } from "@/lib/geistdocs/adapters-source";
+import { getAdapterPrompt } from "../../../components/adapter-prompt";
 import { MoreAdapters } from "../../../components/more-adapters";
 
 interface AdapterFrontmatter {
@@ -48,6 +49,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
   const data = page.data as unknown as AdapterFrontmatter;
   const MDX = page.data.body;
   const adapter = getAdapter(slug);
+  const prompt = getAdapterPrompt(page);
   const markdownPath = `/adapters/official/${slug}.md`;
   const jsonLd = getAdapterJsonLd({
     adapter,
@@ -73,7 +75,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
         ),
       }}
       tableOfContentPopover={{ enabled: false }}
-      toc={page.data.toc}
+      toc={prompt.toc}
     >
       <DocsBody>
         <JsonLd data={jsonLd} />
@@ -96,10 +98,12 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
         />
         <MDX
           components={getMDXComponents({
+            ...prompt.components,
             a: createRelativeLink(adaptersSource, page),
             FeatureSupport: BoundFeatureSupport,
           })}
         />
+        {prompt.afterBody}
         <MoreAdapters page={page} />
       </DocsBody>
     </DocsPage>

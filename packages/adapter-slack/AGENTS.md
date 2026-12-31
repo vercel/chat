@@ -206,6 +206,9 @@ writes themselves if they need to round-trip them.
   in-flight call. Unknown IDs and failed calls are retried at most every
   five minutes, and the token is left unlabeled. It needs the
   `usergroups:read` scope.
+  A `*` or `~` inside a word (`2*3`) is text. CommonMark can pair one, so
+  `toAst` swaps it for a placeholder while parsing. Don't escape it with a
+  backslash instead: code and bare URLs would show the backslash.
 - `fromAst(ast)` — mdast → mrkdwn. Lists, blockquotes, inline emphasis,
   links and code blocks all round-trip. Tables are flattened to fenced
   text because Slack mrkdwn has no table primitive.
@@ -260,7 +263,17 @@ markdown stays valid (no half-formed tags); structured `task_update` /
 `plan_update` chunks are passed through as native chunk payloads
 (`task_display_mode: "plan"` groups them into a plan). `stopBlocks`
 (the `StreamingPlan` `endWith` option) attach Block Kit to the final
-message on `chat.stopStream`.
+message on `chat.stopStream`. `blocks` chunks go out in order with the text
+(`sendBlocks`). Slack keeps 50 of them per message, rejects a single chunk
+with more, and counts the text inside them toward the 12,000-character limit,
+so a segment rotates before either limit. Each run of text counts as a block
+too (`STREAM_SEGMENT_MAX_BLOCKS`), because the edit that repairs an expired
+message is limited to 50 blocks in total. A block that reuses a `block_id`
+replaces the earlier one in place and doesn't count again. The adapter budgets their JSON
+length, which is never less than what Slack counts. Blocks that Slack
+rejects as invalid or too long (`BLOCKS_REJECTED_ERRORS`) are skipped without
+turning off task and plan chunks. Other failures propagate once native content
+has rendered, and switch to post-and-edit before that.
 
 With `agentView` enabled, `startTyping` and stream completion manage the
 Agent Sessions lifecycle through `agents.sessions.setStatus`, and
@@ -283,14 +296,29 @@ Fallback to post-and-edit (`chat.update` deltas, throttled by
 
 Failures after native content has rendered still propagate — mixing the
 two surfaces would duplicate output. The one exception is Slack expiring
-a stream (`message_not_in_streaming_state`): the adapter continues in a
-new message with any text Slack had not confirmed.
+a stream (`message_not_in_streaming_state`): the adapter makes a
+best-effort `chat.update` to rewrite the expired message with the text and
+streamed blocks Slack had confirmed (Slack otherwise shows it as "Something
+went wrong"), leaving task cards and plans out and skipping segments with
+neither, then continues in a new message with the rest.
 
-Slack expires a native stream after roughly five minutes, so `stream()`
-works in segments: once a segment is `streamSegmentMaxAgeMs` old (the
-clock starts at the first call Slack accepts, not at construction), the
-next paragraph break (or, after a 30 s grace, the next line break)
-finalizes it and a new `chatStream` continues the reply. Rotation closes
+Slack rejects appends with `stopped_by_user` once the user presses Stop.
+In a code channel turn the adapter reports that as the stop itself: the
+stream throws an `AbortError`, further output in the channel is blocked,
+and the turn counts as handled, even if `agent_session_stopped` has not
+arrived yet.
+
+Slack finalizes a native stream 10 minutes after it starts, and appending
+does not extend that, so `stream()` works in segments: once a segment is
+`streamSegmentMaxAgeMs` old (the clock starts at the first call Slack
+accepts, not at construction), the next paragraph break (or, after a 30 s
+grace, the next line break) finalizes it and a new `chatStream` continues
+the reply. Slack also caps a stream's `markdown_text` at 12,000 characters
+in total, so a segment rotates early at a paragraph or line break that fits
+under `STREAM_SEGMENT_MAX_CHARS`. Slack renders only the first 100 rows of a
+streamed table, header included, and drops the rest without an error, so a
+segment also rotates before a table's 101st row
+(`SLACK_STREAM_MAX_TABLE_ROWS`). Rotation closes
 open task cards in the retired segment, replays them into the new segment,
 closes and reopens an open code fence, repeats a table header, replays the
 plan, and keeps `session_status: "processing"` with
@@ -320,8 +348,30 @@ falling back to `appToken`).
 - **Slack truncates blocks** silently at 50 per message; the adapter
   splits oversize Block Kit payloads into multiple messages and links
   them with a "View more" actions row.
+- **A mention can arrive under an ID the adapter does not know.** An
+  Enterprise Grid workspace can name a `U…` bot by its `W…` ID, so only the
+  `app_mention` delivery shows the message is a mention. In a code channel
+  nobody has subscribed yet, that delivery bypasses message deduplication
+  (`resolveAliasMention`), so the mention starts the session whichever
+  delivery arrives first.
+- **Code channel messages are routed one at a time per channel.** A message
+  waits until the one before it is parsed and its turn has subscribed and
+  bound, or its processing ended. The wait after parsing is capped at 250 ms
+  so a debounced message still coalesces, and the whole wait at three
+  seconds. Chat applies the configured concurrency strategy after that. The
+  order holds within one process, not across serverless instances.
 - **Reaction events** include both `reaction_added` and `reaction_removed`
   — keep `addReaction` / `removeReaction` symmetric.
+- **A modal payload's `team` is not always the installed workspace.** A
+  modal opened from a Slack Connect channel can be submitted from the other
+  workspace, so `view_submission` and `view_closed` on a workspace install
+  resolve `view.app_installed_team_id` first and fall back to `team.id`
+  (`resolveInteractiveRequestContext`). Only a missing installation falls
+  back; a lookup that throws drops the payload. Slack doesn't document the
+  field, so the adapter only takes a `T…` workspace ID from it. Its value on
+  org-wide installs is unconfirmed, so those still resolve by
+  `enterprise.id`. `block_actions`, `block_suggestion`, and slash commands
+  resolve by team.
 - **Uninstalls arrive after token revocation.** `app_uninstalled` is
   dispatched to `onUninstalled` without resolving an installation token, so
   a missing installation can't drop it. `tokens_revoked` also skips token
@@ -337,14 +387,12 @@ falling back to `appToken`).
   parsers, format converter, card builder, and crypto helpers in
   isolation using `createMockState` from `packages/chat/src/mock-adapter.ts`.
 - **Replay tests** — `packages/integration-tests/src/replay-*.test.ts`
-  feed recorded fixtures through the full webhook flow. Re-record by
-  running the bot locally against a real workspace and exporting via
-  `pnpm recording:export <session-id>` from `examples/nextjs-chat`.
+  feed recorded fixtures through the full webhook flow.
 - **Adapter contract tests** — exercise `Adapter` interface conformance
   via the shared test kit at `packages/tests`.
 
-When you change mention detection, extend `fixtures/app-mentions.json`
-and the assertions in `src/mention.test.ts` together.
+When you change mention detection, add a case with its expected results
+to `fixtures/app-mentions.fixture.json`. `src/mention.test.ts` runs the parser cases.
 
 ## Coding conventions
 

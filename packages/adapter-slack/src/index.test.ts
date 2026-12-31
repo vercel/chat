@@ -24,6 +24,7 @@ import type {
   Logger,
   Message,
   StateAdapter,
+  StreamChunk,
 } from "chat";
 import {
   Actions,
@@ -46,6 +47,8 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import multiValueSubmission from "../fixtures/multi-value-submission.json";
+import slackConnectViewSubmission from "../fixtures/slack-connect-view-submission.json";
 import { cardToBlockKit, cardToFallbackText } from "./cards";
 import type {
   SlackAdapterConfig,
@@ -367,6 +370,19 @@ threadIdContract<SlackThreadId>({
     // Top-level (non-threaded) messages encode with an empty threadTs.
     { decoded: { channel: "C12345", threadTs: "" }, encoded: "slack:C12345:" },
   ],
+  invalidIds: [
+    ["invalid", ValidationError],
+    ["slack", ValidationError],
+    ["teams:C12345:123", ValidationError],
+    ["slack:A:B:C:D", ValidationError],
+  ],
+  channelIdFromThreadId: {
+    fn: (id) => threadIdAdapter.channelIdFromThreadId(id),
+    cases: [
+      ["slack:C123:1234567890.000000", "slack:C123"],
+      ["slack:C456:", "slack:C456"],
+    ],
+  },
   isDM: {
     fn: (id) => threadIdAdapter.isDM(id),
     dmThreadId: "slack:D12345:1234567890.123456",
@@ -375,41 +391,18 @@ threadIdContract<SlackThreadId>({
 });
 
 describe("decodeThreadId edge cases", () => {
-  const adapter = createSlackAdapter({
-    botToken: "xoxb-test-token",
-    signingSecret: "test-secret",
-    logger: mockLogger,
-  });
-
   it("decodes channel-only ID (no threadTs)", () => {
-    const result = adapter.decodeThreadId("slack:C12345");
+    const result = threadIdAdapter.decodeThreadId("slack:C12345");
     expect(result).toEqual({
       channel: "C12345",
       threadTs: "",
     });
   });
-
-  it("throws on invalid thread ID format", () => {
-    expect(() => adapter.decodeThreadId("invalid")).toThrow(ValidationError);
-    expect(() => adapter.decodeThreadId("slack")).toThrow(ValidationError);
-    expect(() => adapter.decodeThreadId("teams:C12345:123")).toThrow(
-      ValidationError
-    );
-    expect(() => adapter.decodeThreadId("slack:A:B:C:D")).toThrow(
-      ValidationError
-    );
-  });
 });
 
 describe("isDM edge cases", () => {
-  const adapter = createSlackAdapter({
-    botToken: "xoxb-test-token",
-    signingSecret: "test-secret",
-    logger: mockLogger,
-  });
-
   it("returns false for private channels (G prefix)", () => {
-    expect(adapter.isDM("slack:G12345:1234567890.123456")).toBe(false);
+    expect(threadIdAdapter.isDM("slack:G12345:1234567890.123456")).toBe(false);
   });
 });
 
@@ -906,6 +899,27 @@ describe("handleWebhook - interactive payloads", () => {
     });
   });
 
+  it("keeps selections and cleared fields separate from scalar modal values", async () => {
+    const { chat } = await dispatchWebhook(
+      new URLSearchParams({
+        payload: JSON.stringify(multiValueSubmission),
+      }).toString(),
+      secret,
+      "application/x-www-form-urlencoded"
+    );
+    const [event] = vi.mocked(chat.processModalSubmit).mock.calls[0];
+    expect(event.values).toEqual({
+      constructor: "Acme",
+      notes: "",
+      prototype: "v2",
+      region: "iad1",
+    });
+    expect(event.multiValues).toEqual({
+      projects: ["web,docs", "api"],
+      options: [],
+    });
+  });
+
   it("flattens datepicker and number_input state into submitted values", async () => {
     const state = createMockState();
     const chatInstance = createMockChatInstance({ state });
@@ -1209,6 +1223,70 @@ describe("handleWebhook - interactive payloads", () => {
     });
   });
 
+  it("preserves multi-value state and a cleared action even without its state entry", async () => {
+    const payload = {
+      type: "block_actions",
+      user: { id: "U123", username: "alice" },
+      container: { type: "view", view_id: "V123" },
+      view: {
+        state: {
+          values: {
+            a: {
+              options: {
+                type: "checkboxes",
+                selected_options: [{ value: "notify" }],
+              },
+            },
+            b: { notes: { type: "plain_text_input", value: "ship" } },
+          },
+        },
+      },
+      actions: [
+        {
+          action_id: "projects",
+          type: "multi_static_select",
+          selected_options: [],
+        },
+      ],
+    };
+    const { chat } = await dispatchWebhook(
+      new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+      secret,
+      "application/x-www-form-urlencoded"
+    );
+    const [event] = vi.mocked(chat.processAction).mock.calls[0];
+    expect(event.value).toBeUndefined();
+    expect(event.values).toEqual({ notes: "ship" });
+    expect(event.multiValues).toEqual({ projects: [], options: ["notify"] });
+  });
+
+  it("omits duplicate and reserved multi-value IDs even on the triggering action", async () => {
+    const selection = {
+      type: "checkboxes",
+      selected_options: [{ value: "web" }],
+    };
+    const payload = {
+      type: "block_actions",
+      user: { id: "U123", username: "alice" },
+      container: { type: "view", view_id: "V123" },
+      state: {
+        values: {
+          a: { projects: selection, constructor: selection },
+          b: { projects: selection },
+        },
+      },
+      actions: [{ action_id: "projects", ...selection }],
+    };
+    const { chat } = await dispatchWebhook(
+      new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+      secret,
+      "application/x-www-form-urlencoded"
+    );
+    const [event] = vi.mocked(chat.processAction).mock.calls[0];
+    expect(event).not.toHaveProperty("multiValues");
+    expect(event).not.toHaveProperty("values");
+  });
+
   it("extracts payload.state.values into ActionEvent.values on block_actions", async () => {
     const slackAdapter = createSlackAdapter({
       botToken: "xoxb-test-token",
@@ -1393,6 +1471,7 @@ describe("handleWebhook - interactive payloads", () => {
     const dispatched = (mockChat.processAction as ReturnType<typeof vi.fn>).mock
       .calls[0]?.[0] as Record<string, unknown>;
     expect("values" in dispatched).toBe(false);
+    expect("multiValues" in dispatched).toBe(false);
   });
 });
 
@@ -4059,6 +4138,141 @@ describe("multi-workspace mode", () => {
 describe("installationProvider", () => {
   const secret = "test-signing-secret";
 
+  it.each([
+    { team_id: "T_RECIPIENT", is_enterprise_install: false, id: "T_RECIPIENT" },
+    { team_id: null, is_enterprise_install: true, id: "E_ORG" },
+  ])("exposes the resolved installation $id in a mention handler", async ({
+    id,
+    ...authorization
+  }) => {
+    const getInstallation = vi.fn().mockResolvedValue({
+      botToken: "xoxb-recipient",
+      botUserId: "U_BOT",
+    });
+    const slack = createSlackAdapter({
+      signingSecret: secret,
+      installationProvider: { getInstallation },
+      logger: mockLogger,
+    });
+    mockUserLookup(slack);
+    const bot = new Chat({
+      userName: "bot",
+      adapters: { slack },
+      state: createMockState(),
+      logger: mockLogger,
+    });
+    onTestFinished(() => bot.shutdown());
+    const capture = vi.fn();
+    bot.onNewMention(() => {
+      capture(bot.getAdapter("slack").currentInstallation);
+    });
+
+    const body = JSON.stringify({
+      type: "event_callback",
+      team_id: "T_SENDER",
+      authorizations: [{ enterprise_id: "E_ORG", ...authorization }],
+      event: {
+        type: "app_mention",
+        team: "T_SENDER",
+        channel: "C_SHARED",
+        user: "U_USER",
+        text: "<@U_BOT> hello",
+        ts: "1234567890.123456",
+      },
+    });
+    const tasks: Promise<unknown>[] = [];
+    await bot.webhooks.slack(createWebhookRequest(body, secret), {
+      waitUntil: (task) => tasks.push(task),
+    });
+    await Promise.all(tasks);
+
+    expect(capture).toHaveBeenCalledWith({
+      installationId: id,
+      botToken: "xoxb-recipient",
+    });
+    expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+      id,
+      authorization.is_enterprise_install
+    );
+    expect(slack.currentInstallation).toBeUndefined();
+  });
+
+  it("handles a queued message with the token of the delivery that holds the lock", async () => {
+    const getInstallation = vi
+      .fn()
+      .mockResolvedValueOnce({ botToken: "xoxb-first", botUserId: "U_BOT" })
+      .mockResolvedValueOnce({ botToken: "xoxb-second", botUserId: "U_BOT" });
+    const slack = createSlackAdapter({
+      signingSecret: secret,
+      installationProvider: { getInstallation },
+      logger: mockLogger,
+    });
+    mockUserLookup(slack);
+    const bot = new Chat({
+      userName: "bot",
+      adapters: { slack },
+      state: createMockState(),
+      logger: mockLogger,
+      concurrency: "queue",
+    });
+    onTestFinished(() => bot.shutdown());
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const observed: unknown[] = [];
+    bot.onNewMention(async (_thread, message) => {
+      observed.push([message.id, slack.currentInstallation]);
+      if (observed.length === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      }
+    });
+
+    const deliver = async (ts: string) => {
+      const tasks: Promise<unknown>[] = [];
+      await bot.webhooks.slack(
+        createWebhookRequest(
+          JSON.stringify({
+            type: "event_callback",
+            team_id: "T_QUEUE",
+            authorizations: [{ team_id: "T_QUEUE" }],
+            event: {
+              type: "app_mention",
+              channel: "C_QUEUE",
+              user: "U_USER",
+              text: "<@U_BOT> hello",
+              ts,
+              thread_ts: "1700000000.000100",
+            },
+          }),
+          secret
+        ),
+        { waitUntil: (task) => tasks.push(task) }
+      );
+      return Promise.all(tasks);
+    };
+
+    const first = deliver("1700000000.000100");
+    await firstStarted.promise;
+    // The second delivery resolves its own token, finds the thread locked,
+    // and returns after queueing the message.
+    await deliver("1700000000.000200");
+    expect(getInstallation).toHaveBeenCalledTimes(2);
+    expect(observed).toHaveLength(1);
+    releaseFirst.resolve();
+    await first;
+
+    expect(observed).toEqual([
+      [
+        "1700000000.000100",
+        { installationId: "T_QUEUE", botToken: "xoxb-first" },
+      ],
+      [
+        "1700000000.000200",
+        { installationId: "T_QUEUE", botToken: "xoxb-first" },
+      ],
+    ]);
+  });
+
   it("uses installationProvider for token resolution in event_callback", async () => {
     const mockProvider = {
       getInstallation: vi.fn().mockResolvedValue({
@@ -4424,6 +4638,248 @@ describe("installationProvider", () => {
       "T_INTER_PROVIDER",
       false
     );
+  });
+
+  // The fixture follows the Slack Connect payload in Bolt for Python's
+  // test_view_submission.py with sanitized IDs. It is not captured traffic.
+  // `team` is the submitter's workspace (T00FAKE00BB) and
+  // `view.app_installed_team_id` the workspace with the app (T00FAKE00AA).
+  describe("modal payloads from a Slack Connect channel", () => {
+    async function deliverInteractive(
+      payload: Record<string, unknown>,
+      installed: string[],
+      failing: string[] = []
+    ) {
+      const logger = createMockLogger();
+      // Each ID gets its own token, so the token shows which lookup was used.
+      const getInstallation = vi.fn(async (installationId: string) => {
+        if (failing.includes(installationId)) {
+          throw new Error(`lookup timed out for ${installationId}`);
+        }
+        return installed.includes(installationId)
+          ? { botToken: `xoxb-${installationId}`, botUserId: "U_BOT" }
+          : null;
+      });
+      const slack = createSlackAdapter({
+        signingSecret: secret,
+        installationProvider: { getInstallation },
+        logger,
+      });
+      const bot = new Chat({
+        userName: "bot",
+        adapters: { slack },
+        state: createMockState(),
+        logger,
+      });
+      onTestFinished(() => bot.shutdown());
+      const observed = vi.fn();
+      const observe = () => {
+        observed(slack.currentInstallation);
+      };
+      bot.onModalSubmit(observe);
+      bot.onModalClose(observe);
+      bot.onAction(observe);
+
+      const tasks: Promise<unknown>[] = [];
+      const response = await bot.webhooks.slack(
+        createWebhookRequest(
+          new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+          secret,
+          { contentType: "application/x-www-form-urlencoded" }
+        ),
+        { waitUntil: (task) => tasks.push(task) }
+      );
+      await Promise.all(tasks);
+      return { getInstallation, logger, observed, response };
+    }
+
+    it.each([
+      "view_submission",
+      "view_closed",
+    ])("runs %s under the installation the view names", async (type) => {
+      const { getInstallation, observed } = await deliverInteractive(
+        { ...slackConnectViewSubmission, type },
+        ["T00FAKE00AA", "T00FAKE00BB"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "T00FAKE00AA",
+        botToken: "xoxb-T00FAKE00AA",
+      });
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "T00FAKE00AA",
+        false
+      );
+    });
+
+    it("falls back to the team when the view's ID has no installation", async () => {
+      const { getInstallation, logger, observed } = await deliverInteractive(
+        slackConnectViewSubmission,
+        ["T00FAKE00BB"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "T00FAKE00BB",
+        botToken: "xoxb-T00FAKE00BB",
+      });
+      expect(getInstallation.mock.calls).toEqual([
+        ["T00FAKE00AA", false],
+        ["T00FAKE00BB", false],
+      ]);
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it("drops the payload when neither ID has an installation", async () => {
+      const { getInstallation, logger, observed, response } =
+        await deliverInteractive(slackConnectViewSubmission, []);
+
+      expect(response.status).toBe(200);
+      expect(observed).not.toHaveBeenCalled();
+      expect(getInstallation.mock.calls).toEqual([
+        ["T00FAKE00AA", false],
+        ["T00FAKE00BB", false],
+      ]);
+      expect(logger.warn.mock.calls).toEqual([
+        [
+          "No installation found for interactive payload",
+          {
+            installationId: "T00FAKE00AA",
+            fallbackInstallationId: "T00FAKE00BB",
+            isEnterpriseInstall: false,
+          },
+        ],
+        ["Could not resolve token for interactive payload"],
+      ]);
+    });
+
+    it.each([
+      "view_submission",
+      "view_closed",
+    ])("drops %s when the lookup for the view's ID fails", async (type) => {
+      const { getInstallation, logger, observed, response } =
+        await deliverInteractive(
+          { ...slackConnectViewSubmission, type },
+          ["T00FAKE00BB"],
+          ["T00FAKE00AA"]
+        );
+
+      expect(response.status).toBe(200);
+      expect(observed).not.toHaveBeenCalled();
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "T00FAKE00AA",
+        false
+      );
+      expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+        "Failed to resolve token for team",
+        expect.objectContaining({ installationId: "T00FAKE00AA" })
+      );
+    });
+
+    it("drops the payload when the fallback lookup fails", async () => {
+      const { getInstallation, logger, observed } = await deliverInteractive(
+        slackConnectViewSubmission,
+        [],
+        ["T00FAKE00BB"]
+      );
+
+      expect(observed).not.toHaveBeenCalled();
+      expect(getInstallation.mock.calls).toEqual([
+        ["T00FAKE00AA", false],
+        ["T00FAKE00BB", false],
+      ]);
+      expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+        "Failed to resolve token for team",
+        expect.objectContaining({ installationId: "T00FAKE00BB" })
+      );
+    });
+
+    // Slack's Work Objects guide shows a workspace-install view_submission
+    // whose `app_installed_team_id` is the enterprise ID.
+    it("ignores a view ID that isn't a workspace ID", async () => {
+      const { getInstallation, observed } = await deliverInteractive(
+        {
+          ...slackConnectViewSubmission,
+          view: {
+            ...slackConnectViewSubmission.view,
+            app_installed_team_id: "E00FAKEORG01",
+          },
+        },
+        ["E00FAKEORG01", "T00FAKE00BB"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "T00FAKE00BB",
+        botToken: "xoxb-T00FAKE00BB",
+      });
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "T00FAKE00BB",
+        false
+      );
+    });
+
+    it("resolves a payload without a team by the view's ID", async () => {
+      const { getInstallation, observed } = await deliverInteractive(
+        { ...slackConnectViewSubmission, team: null },
+        ["T00FAKE00AA"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "T00FAKE00AA",
+        botToken: "xoxb-T00FAKE00AA",
+      });
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "T00FAKE00AA",
+        false
+      );
+    });
+
+    // Synthetic org-wide shape, unverified against live traffic.
+    it("keeps resolving an org-wide install by its enterprise ID", async () => {
+      const { getInstallation, observed } = await deliverInteractive(
+        {
+          ...slackConnectViewSubmission,
+          team: null,
+          enterprise: { id: "E00FAKEORG01", name: "Installed Org" },
+          is_enterprise_install: true,
+        },
+        ["E00FAKEORG01", "T00FAKE00AA"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "E00FAKEORG01",
+        botToken: "xoxb-E00FAKEORG01",
+      });
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "E00FAKEORG01",
+        true
+      );
+    });
+
+    // Synthetic payload: a button in a view whose installed team differs.
+    it("resolves block_actions by the team", async () => {
+      const { getInstallation, observed } = await deliverInteractive(
+        {
+          type: "block_actions",
+          team: slackConnectViewSubmission.team,
+          user: slackConnectViewSubmission.user,
+          trigger_id: "111.222.xxx",
+          view: slackConnectViewSubmission.view,
+          container: { type: "view", view_id: "V00FAKEVIEW1" },
+          actions: [{ type: "button", action_id: "approve", value: "v" }],
+          is_enterprise_install: false,
+        },
+        ["T00FAKE00AA", "T00FAKE00BB"]
+      );
+
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        installationId: "T00FAKE00BB",
+        botToken: "xoxb-T00FAKE00BB",
+      });
+      expect(getInstallation).toHaveBeenCalledExactlyOnceWith(
+        "T00FAKE00BB",
+        false
+      );
+    });
   });
 
   it("drops interactive payloads when no installation is found", async () => {
@@ -5114,28 +5570,59 @@ describe("withBotToken", () => {
     expect(callbackRan).toBe(true);
   });
 
-  it("concurrent calls with different tokens are isolated", async () => {
-    const state = createMockState();
+  it("isolates currentInstallation across concurrent and nested calls", async () => {
     const adapter = createSlackAdapter({
       signingSecret: secret,
+      botToken: "xoxb-default",
       logger: mockLogger,
     });
-    await adapter.initialize(createMockChatInstance({ state }));
+    const installations = await Promise.all(
+      ["T_A", "T_B"].map((installationId) =>
+        adapter.withBotToken(
+          `xoxb-${installationId}`,
+          async () => {
+            await Promise.resolve();
+            const inner = adapter.withBotToken(
+              "xoxb-unscoped",
+              () => adapter.currentInstallation
+            );
+            expect(inner).toBeUndefined();
+            return adapter.currentInstallation;
+          },
+          { installationId }
+        )
+      )
+    );
 
-    const tokens: string[] = [];
-
-    await Promise.all([
-      adapter.withBotToken("xoxb-token-A", async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        tokens.push("A");
-      }),
-      adapter.withBotToken("xoxb-token-B", () => {
-        tokens.push("B");
-      }),
+    expect(installations).toEqual([
+      { installationId: "T_A", botToken: "xoxb-T_A" },
+      { installationId: "T_B", botToken: "xoxb-T_B" },
     ]);
+    expect(adapter.currentInstallation).toBeUndefined();
+  });
 
-    expect(tokens).toContain("A");
-    expect(tokens).toContain("B");
+  it("reports no currentInstallation when the bound token is empty", () => {
+    const adapter = createSlackAdapter({
+      signingSecret: secret,
+      botToken: "xoxb-default",
+      logger: mockLogger,
+    });
+
+    const observed = adapter.withBotToken(
+      "",
+      () => ({
+        installation: adapter.currentInstallation,
+        clientToken: adapter.webClient.token,
+      }),
+      { installationId: "T_A" }
+    );
+
+    // API calls fall back to the default token, so there is no installation
+    // token to report.
+    expect(observed).toEqual({
+      installation: undefined,
+      clientToken: "xoxb-default",
+    });
   });
 
   it("recognizes the bot's own messages when botUserId is passed", async () => {
@@ -6891,6 +7378,67 @@ describe("Attachment.fetchData token resolution", () => {
 // postMessage Tests
 // ============================================================================
 
+describe("card fallback text", () => {
+  const card = Card({ title: "Deployment" });
+  const threadId = "slack:C123:1.1";
+  const blocks = [
+    {
+      type: "header",
+      text: { type: "plain_text", text: "Deployment", emoji: true },
+    },
+  ];
+
+  it.each([
+    ["custom", { card, fallbackText: "Preview ready" }, "Preview ready"],
+    ["empty", { card, fallbackText: "" }, "*Deployment*"],
+    ["omitted", { card }, "*Deployment*"],
+    ["direct card", card, "*Deployment*"],
+  ] as const)("sends the correct text alongside blocks (%s)", async (_, message, text) => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response("ok"));
+    const adapter = createSlackAdapter({
+      botToken: "xoxb-test",
+      signingSecret: "s",
+      fetch,
+      logger: mockLogger,
+    });
+    const post = vi.fn().mockResolvedValue({ ts: "1.2" });
+    const edit = vi.fn().mockResolvedValue({ ts: "1.2" });
+    const ephemeral = vi.fn().mockResolvedValue({ message_ts: "1.3" });
+    const schedule = vi.fn().mockResolvedValue({ scheduled_message_id: "Q1" });
+    mockClientMethod(adapter, "chat.postMessage", post);
+    mockClientMethod(adapter, "chat.update", edit);
+    mockClientMethod(adapter, "chat.postEphemeral", ephemeral);
+    mockClientMethod(adapter, "chat.scheduleMessage", schedule);
+
+    await adapter.postMessage(threadId, message);
+    await adapter.editMessage(threadId, "1.2", message);
+    await adapter.postEphemeral(threadId, "U123", message);
+    await adapter.scheduleMessage(threadId, message, {
+      postAt: new Date(Date.now() + 60_000),
+    });
+    for (const send of [post, edit, ephemeral, schedule]) {
+      expect
+        .soft(send)
+        .toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ text, blocks })
+        );
+    }
+
+    const data = JSON.stringify({
+      responseUrl: "https://hooks.slack.com/respond",
+      userId: "U123",
+    });
+    await adapter.editMessage(threadId, `ephemeral:1.3:${btoa(data)}`, message);
+    expect(JSON.parse(fetch.mock.calls[0][1]?.body as string)).toMatchObject({
+      replace_original: true,
+      text,
+      blocks,
+    });
+  });
+});
+
 describe("postMessage", () => {
   const secret = "test-signing-secret";
 
@@ -8287,6 +8835,35 @@ describe("fetchMessages", () => {
     expect(exhausted.nextCursor).toBeUndefined();
   });
 
+  it.each([
+    { has_more: true },
+    { response_metadata: { next_cursor: "more" } },
+  ])("does not return the oldest replies or follow a cursor on a bounded read: %j", async (pagination) => {
+    const adapter = createSlackAdapter({
+      botToken: "xoxb-test-token",
+      signingSecret: secret,
+      logger: mockLogger,
+      botUserId: "U_BOT",
+    });
+    const replies = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      messages: [
+        { type: "message", user: "U1", text: "old", ts: "1000.000000" },
+      ],
+      ...pagination,
+    });
+    mockClientMethod(adapter, "conversations.replies", replies);
+    await adapter.initialize(
+      createMockChatInstance({ state: createMockState() })
+    );
+    const result = await adapter.fetchMessages("slack:C123:1000.000000", {
+      limit: 8,
+      singleNativePage: true,
+    });
+    expect(result.messages).toEqual([]);
+    expect(replies).toHaveBeenCalledOnce();
+  });
+
   it("continues through an empty Slack page with a next cursor", async () => {
     const adapter = createSlackAdapter({
       botToken: "xoxb-test-token",
@@ -8880,30 +9457,6 @@ describe("listThreads", () => {
     await expect(adapter.listThreads("invalid")).rejects.toThrow(
       ValidationError
     );
-  });
-});
-
-// ============================================================================
-// channelIdFromThreadId Tests
-// ============================================================================
-
-describe("channelIdFromThreadId", () => {
-  const adapter = createSlackAdapter({
-    botToken: "xoxb-test-token",
-    signingSecret: "test-secret",
-    logger: mockLogger,
-  });
-
-  it("extracts channel ID from thread ID", () => {
-    const channelId = adapter.channelIdFromThreadId(
-      "slack:C123:1234567890.000000"
-    );
-    expect(channelId).toBe("slack:C123");
-  });
-
-  it("works with empty threadTs", () => {
-    const channelId = adapter.channelIdFromThreadId("slack:C456:");
-    expect(channelId).toBe("slack:C456");
   });
 });
 
@@ -12249,6 +12802,40 @@ describe("reverse user lookup", () => {
       expect(result).toBe("Hey <@U_DOM_123>, check this out");
     });
 
+    it("resolves names that contain dots and hyphens", async () => {
+      const { adapter, state } = createAdapterWithState();
+
+      await state.appendToList("slack:user-by-name:jane.doe", "U_JANE_DOT");
+      await state.appendToList("slack:user-by-name:jane-doe", "U_JANE_DASH");
+
+      const result = await (
+        adapter as unknown as MentionAdapter
+      ).resolveOutgoingMentions(
+        "Hi @jane.doe and @jane-doe.",
+        "slack:C123:1234567890.123456"
+      );
+
+      expect(result).toBe("Hi <@U_JANE_DOT> and <@U_JANE_DASH>.");
+    });
+
+    it.each([
+      "@jane.smith",
+      "@jane-smith",
+    ])("leaves %s as text when only the shorter name is known", async (mention) => {
+      const { adapter, state } = createAdapterWithState();
+
+      await state.appendToList("slack:user-by-name:jane", "U00000001");
+
+      const result = await (
+        adapter as unknown as MentionAdapter
+      ).resolveOutgoingMentions(
+        `Ask ${mention} about it`,
+        "slack:C123:1234567890.123456"
+      );
+
+      expect(result).toBe(`Ask ${mention} about it`);
+    });
+
     it("handles case insensitivity", async () => {
       const { adapter, state } = createAdapterWithState();
 
@@ -14646,7 +15233,11 @@ describe("native stream rotation", () => {
       .fn()
       .mockImplementation(() => segments[chatStream.mock.calls.length - 1]);
     mockClientMethod(adapter, "chatStream", chatStream);
-    return { adapter, segments, chatStream };
+    const update = vi.fn().mockResolvedValue({ ok: true });
+    Object.defineProperty(adapter, "streamRepairClient", {
+      value: { chat: { update } },
+    });
+    return { adapter, segments, chatStream, update };
   }
 
   /** Runs `run` with a controllable Date.now(); `tick(ms)` sets the clock. */
@@ -14812,9 +15403,52 @@ describe("native stream rotation", () => {
     });
   });
 
+  it.each([
+    { caller: true, feedback: false },
+    { caller: false, feedback: true },
+    { caller: true, feedback: true },
+    { caller: false, feedback: false },
+  ])("preserves final controls after age rotation (caller: $caller, feedback: $feedback)", async ({
+    caller,
+    feedback,
+  }) => {
+    await withClock(async (tick) => {
+      const { adapter, segments } = setup({ feedbackButtons: feedback });
+      const stopBlocks = caller ? [{ type: "divider" }] : [];
+      async function* stream() {
+        yield "First paragraph.\n\n";
+        tick(MAX_AGE + 1);
+        yield "Final paragraph.\n\n";
+      }
+      const result = await adapter.stream(THREAD, stream(), { stopBlocks });
+      expect(segments[0].stop).toHaveBeenCalledWith({
+        token: TOKEN,
+        markdown_text: "Final paragraph.\n\n",
+      });
+      if (!(caller || feedback)) {
+        expect(segments[1].stop).not.toHaveBeenCalled();
+        expect(result?.messageIds).toEqual([segments[0].ts]);
+        return;
+      }
+      expect(segments[1].stop).toHaveBeenCalledExactlyOnceWith({
+        token: TOKEN,
+        blocks: [
+          ...stopBlocks,
+          ...(feedback
+            ? [expect.objectContaining({ type: "context_actions" })]
+            : []),
+        ],
+      });
+      expect(result).toMatchObject({
+        id: segments[1].ts,
+        messageIds: [segments[0].ts, segments[1].ts],
+      });
+    });
+  });
+
   it("continues in a new message when Slack expired the segment before rotation", async () => {
     await withClock(async (tick) => {
-      const { adapter, segments } = setup();
+      const { adapter, segments, update } = setup();
       segments[0].append
         .mockResolvedValueOnce({ ok: true })
         .mockResolvedValueOnce(null);
@@ -14829,6 +15463,14 @@ describe("native stream rotation", () => {
 
       const result = await adapter.stream(THREAD, stream());
 
+      // The expired message is rewritten with what Slack already had, so it
+      // does not stay on Slack's "Something went wrong" error.
+      expect(update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.0",
+        token: TOKEN,
+        markdown_text: "first\n",
+      });
       // Everything after the last confirmed flush is resent.
       expect(segments[1].append).toHaveBeenNthCalledWith(1, {
         markdown_text: "second\nthird\n\nfourth\n",
@@ -14847,7 +15489,7 @@ describe("native stream rotation", () => {
   });
 
   it("delivers unconfirmed text in a new message when the last segment expired before stop", async () => {
-    const { adapter, segments } = setup();
+    const { adapter, segments, update } = setup();
     segments[0].append
       .mockResolvedValueOnce({ ok: true })
       .mockResolvedValueOnce(null);
@@ -14859,6 +15501,12 @@ describe("native stream rotation", () => {
 
     const result = await adapter.stream(THREAD, stream());
 
+    expect(update).toHaveBeenCalledExactlyOnceWith({
+      channel: "D123",
+      ts: "1234567890.0",
+      token: TOKEN,
+      markdown_text: "first\n",
+    });
     expect(segments[1].append).not.toHaveBeenCalled();
     expect(segments[1].stop).toHaveBeenCalledWith({
       token: TOKEN,
@@ -14871,7 +15519,7 @@ describe("native stream rotation", () => {
   });
 
   it("returns the finalized message when the last segment expired with everything delivered", async () => {
-    const { adapter, segments, chatStream } = setup({
+    const { adapter, segments, chatStream, update } = setup({
       feedbackButtons: true,
     });
     segments[0].stop.mockRejectedValue(expiredStreamError());
@@ -14883,6 +15531,12 @@ describe("native stream rotation", () => {
 
     // No empty message is posted just to carry the feedback buttons.
     expect(chatStream).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledExactlyOnceWith({
+      channel: "D123",
+      ts: "1234567890.0",
+      token: TOKEN,
+      markdown_text: "first\n",
+    });
     expect(result).toMatchObject({
       id: "1234567890.0",
       messageIds: ["1234567890.0"],
@@ -14891,6 +15545,245 @@ describe("native stream rotation", () => {
       expect.stringContaining("stream-end blocks skipped"),
       expect.objectContaining({ skippedBlocks: 1 })
     );
+  });
+
+  it("still continues when repairing the expired message fails", async () => {
+    const { adapter, segments, update } = setup();
+    const failure = new Error("update failed");
+    update.mockRejectedValue(failure);
+    segments[0].append
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce(null);
+    segments[0].stop.mockRejectedValue(expiredStreamError());
+    async function* stream() {
+      yield "first\n";
+      yield "second\n";
+    }
+
+    const result = await adapter.stream(THREAD, stream());
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(segments[1].stop).toHaveBeenCalledWith({
+      token: TOKEN,
+      markdown_text: "second\n",
+    });
+    expect(result).toMatchObject({
+      id: "1234567890.1",
+      messageIds: ["1234567890.0", "1234567890.1"],
+    });
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("expired stream segment repair failed"),
+      expect.objectContaining({ error: failure })
+    );
+  });
+
+  it("closes an unfinished code fence when repairing an expired segment", async () => {
+    const { adapter, segments, update } = setup();
+    segments[0].append
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce(null);
+    segments[0].stop.mockRejectedValue(expiredStreamError());
+    async function* stream() {
+      yield "```ts\nconst ok = true;\n";
+      yield "const pending = true;\n";
+    }
+
+    await adapter.stream(THREAD, stream());
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ts: "1234567890.0",
+        markdown_text: "```ts\nconst ok = true;\n```",
+      })
+    );
+    expect(segments[1].stop).toHaveBeenCalledWith({
+      token: TOKEN,
+      markdown_text: "```ts\nconst pending = true;\n",
+    });
+  });
+
+  it("repairs an expired segment that still has an open task card", async () => {
+    await withClock(async (tick) => {
+      const { adapter, segments, update } = setup();
+      const task = {
+        type: "task_update" as const,
+        id: "t1",
+        title: "One",
+        status: "in_progress" as const,
+      };
+      // The text is buffered until the task chunk flushes it.
+      segments[0].append.mockResolvedValueOnce(null);
+      segments[0].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield "first\n";
+        yield task;
+        tick(MAX_AGE + 1);
+        yield "second\n\nthird\n";
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      // The repair keeps only the text; the open task card is replayed into
+      // the next segment as on any rotation.
+      expect(update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.0",
+        token: TOKEN,
+        markdown_text: "first\n",
+      });
+      expect(segments[1].append).toHaveBeenNthCalledWith(1, {
+        chunks: [task],
+        token: TOKEN,
+      });
+      expect(result).toMatchObject({
+        id: "1234567890.1",
+        messageIds: ["1234567890.0", "1234567890.1"],
+      });
+    });
+  });
+
+  it("repairs a later segment with only its own text and its reopened fence", async () => {
+    await withClock(async (tick) => {
+      const { adapter, segments, update } = setup();
+      segments[1].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield "```ts\nconst first = true;\n";
+        tick(MAX_AGE + 1);
+        yield "const second = true;\n\nconst third = true;\n";
+      }
+
+      await adapter.stream(THREAD, stream());
+
+      expect(update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.1",
+        token: TOKEN,
+        markdown_text: "```ts\nconst third = true;\n```",
+      });
+    });
+  });
+
+  it("does not repair an expired segment Slack accepted no text for", async () => {
+    await withClock(async (tick) => {
+      const { adapter, segments, update } = setup();
+      segments[1].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield "first\n";
+        yield {
+          type: "task_update" as const,
+          id: "t1",
+          title: "One",
+          status: "in_progress" as const,
+        };
+        tick(MAX_AGE + 1);
+        yield "second\n\n";
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      // The second segment holds only the replayed task card.
+      expect(update).not.toHaveBeenCalled();
+      expect(result?.id).toBe("1234567890.1");
+    });
+  });
+
+  /**
+   * Stream `parts` where Slack accepts only the first append and has expired
+   * the stream by the time it is stopped.
+   */
+  async function streamExpiringAfterFirstAppend(
+    parts: string[],
+    segments: ReturnType<typeof setup>["segments"],
+    adapter: ReturnType<typeof setup>["adapter"]
+  ) {
+    segments[0].append
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValue(null);
+    segments[0].stop.mockRejectedValue(expiredStreamError());
+    async function* stream() {
+      yield* parts;
+    }
+    return await adapter.stream(THREAD, stream());
+  }
+
+  it("does not repair an expired segment Slack accepted only whitespace for", async () => {
+    const { adapter, segments, update } = setup();
+
+    const result = await streamExpiringAfterFirstAppend(
+      ["   \n", "second\n"],
+      segments,
+      adapter
+    );
+
+    expect(update).not.toHaveBeenCalled();
+    expect(result?.id).toBe("1234567890.1");
+  });
+
+  it("leaves an open fence unclosed when the closer would pass Slack's limit", async () => {
+    const { adapter, segments, update } = setup();
+    const marker = "`".repeat(150);
+    const confirmed = `${marker}\n${"c".repeat(11_740)}\n`;
+
+    await streamExpiringAfterFirstAppend(
+      [confirmed, "more\n"],
+      segments,
+      adapter
+    );
+
+    expect(confirmed.length + marker.length).toBeGreaterThan(12_000);
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ markdown_text: confirmed })
+    );
+  });
+
+  it("closes an open fence on a new line when the confirmed text ends mid-line", async () => {
+    const { adapter, segments, update } = setup();
+
+    await streamExpiringAfterFirstAppend(
+      ["```ts\nconst a", " = 1;\n"],
+      segments,
+      adapter
+    );
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ markdown_text: "```ts\nconst a\n```" })
+    );
+  });
+
+  it("repairs a later segment with the table header it repeated", async () => {
+    await withClock(async (tick) => {
+      const { adapter, segments, update } = setup();
+      segments[1].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield "| a | b |\n|---|---|\n| 1 | 2 |\n";
+        tick(PAST_GRACE);
+        yield "| 3 | 4 |\n";
+        yield "| 5 | 6 |\n";
+      }
+
+      await adapter.stream(THREAD, stream());
+
+      expect(update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.1",
+        token: TOKEN,
+        markdown_text: "| a | b |\n|---|---|\n| 5 | 6 |\n",
+      });
+    });
+  });
+
+  it("does not repair an expired segment without a message ts", async () => {
+    const { adapter, segments, update } = setup();
+    (segments[0] as { ts?: string }).ts = undefined;
+
+    const result = await streamExpiringAfterFirstAppend(
+      ["first\n", "second\n"],
+      segments,
+      adapter
+    );
+
+    expect(update).not.toHaveBeenCalled();
+    expect(result?.id).toBe("1234567890.1");
   });
 
   it("still propagates non-expiry failures during rotation", async () => {
@@ -15228,6 +16121,1078 @@ describe("native stream rotation", () => {
       expect(chatStream).toHaveBeenCalledTimes(1);
     });
   });
+
+  // Slack caps markdown_text at 12,000 characters across a whole stream.
+  describe("markdown length limit", () => {
+    /** The markdown_text each segment received across its append and stop calls. */
+    function segmentTexts(
+      segments: ReturnType<typeof setup>["segments"],
+      count: number
+    ): string[] {
+      return segments
+        .slice(0, count)
+        .map((segment) =>
+          [...segment.append.mock.calls, ...segment.stop.mock.calls]
+            .map(([args]) => (args as { markdown_text?: string }).markdown_text)
+            .join("")
+        );
+    }
+
+    async function streamParts(parts: string[]) {
+      // Age-based rotation is off, so every rotation here is for length.
+      const { adapter, segments, chatStream } = setup({
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      });
+      async function* stream() {
+        yield* parts;
+      }
+      const result = await adapter.stream(THREAD, stream());
+      return {
+        result,
+        texts: segmentTexts(segments, chatStream.mock.calls.length),
+      };
+    }
+
+    it("continues in a new message before the reply passes the limit", async () => {
+      const first = `${"a".repeat(7000)}\n\n`;
+      const second = `${"b".repeat(7000)}\n\n`;
+
+      const { result, texts } = await streamParts([first, second]);
+
+      expect(texts).toEqual([first, second]);
+      expect(result).toMatchObject({
+        id: "1234567890.1",
+        messageIds: ["1234567890.0", "1234567890.1"],
+      });
+    });
+
+    it("rotates at a line break when small deltas add up past the limit", async () => {
+      const line = `${"x".repeat(999)}\n`;
+      const parts = Array.from({ length: 13 }, () => line);
+
+      const { texts } = await streamParts(parts);
+
+      expect(texts).toEqual([line.repeat(11), line.repeat(2)]);
+    });
+
+    it("moves a line that does not fit to the next message whole", async () => {
+      const link = `https://example.com/${"p".repeat(980)}\n`;
+      const first = `${"a".repeat(11_000)}\n`;
+
+      const { texts } = await streamParts([first, link]);
+
+      expect(texts).toEqual([first, link]);
+    });
+
+    it("splits a line longer than a message without breaking an emoji", async () => {
+      const line = `${"a".repeat(11_899)}\u{1F600}${"b".repeat(100)}`;
+
+      const { texts } = await streamParts([line]);
+
+      expect(texts).toEqual([
+        "a".repeat(11_899),
+        `\u{1F600}${"b".repeat(100)}`,
+      ]);
+    });
+
+    it("closes and reopens a code fence cut by the limit", async () => {
+      const { texts } = await streamParts([
+        "```ts\n",
+        `${"c".repeat(7000)}\n`,
+        `${"d".repeat(7000)}\n`,
+        "```\n",
+      ]);
+
+      expect(texts).toEqual([
+        `\`\`\`ts\n${"c".repeat(7000)}\n\`\`\``,
+        `\`\`\`ts\n${"d".repeat(7000)}\n\`\`\`\n`,
+      ]);
+    });
+
+    it("repeats the table header when the limit cuts a table", async () => {
+      const header = "| a | b |\n|---|---|\n";
+      const { texts } = await streamParts([
+        header,
+        `| ${"1".repeat(7000)} | 2 |\n`,
+        `| ${"3".repeat(7000)} | 4 |\n`,
+      ]);
+
+      expect(texts).toHaveLength(2);
+      expect(texts[0].length).toBeLessThanOrEqual(12_000);
+      expect(texts[1]).toBe(`${header}| ${"3".repeat(7000)} | 4 |\n`);
+    });
+
+    it("keeps a rotation for age within the limit", async () => {
+      await withClock(async (tick) => {
+        const { adapter, segments, chatStream } = setup();
+        const first = `${"a".repeat(11_000)}\n\n`;
+        // Past the max age with a paragraph break, but the text before the
+        // break no longer fits in the old message.
+        const second = `${"b".repeat(1000)}\n\nc\n`;
+        async function* stream() {
+          yield first;
+          tick(MAX_AGE + 1);
+          yield second;
+        }
+
+        await adapter.stream(THREAD, stream());
+
+        expect(segmentTexts(segments, chatStream.mock.calls.length)).toEqual([
+          first,
+          second,
+        ]);
+      });
+    });
+
+    it("does not fall back to post-and-edit after a rotation rendered text", async () => {
+      const { adapter, segments } = setup({
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      });
+      const postSpy = vi.spyOn(adapter, "postMessage");
+      // The oversized first delta is cut by stopping the first segment, the
+      // first call Slack accepts; the next call then fails.
+      segments[1].append.mockRejectedValue(new Error("ratelimited"));
+      async function* stream() {
+        yield "a".repeat(15_000);
+      }
+
+      await expect(adapter.stream(THREAD, stream())).rejects.toThrow(
+        "ratelimited"
+      );
+      expect(segments[0].stop).toHaveBeenCalledTimes(1);
+      expect(postSpy).not.toHaveBeenCalled();
+    });
+
+    /**
+     * Make a mock segment behave like ChatStreamer before Slack starts the
+     * stream: append() buffers (resolves null) and `ts` stays unset until
+     * stop() calls chat.startStream, which `stopError` then fails after.
+     */
+    function bufferUntilStop(
+      segment: ReturnType<typeof setup>["segments"][number],
+      stopError?: Error
+    ) {
+      const ts = segment.ts;
+      (segment as { ts?: string }).ts = undefined;
+      segment.append.mockResolvedValue(null);
+      segment.stop.mockImplementation(async () => {
+        (segment as { ts?: string }).ts = ts;
+        if (stopError) {
+          throw stopError;
+        }
+        return { ok: true, ts };
+      });
+    }
+
+    function longest(texts: string[]): number {
+      return Math.max(...texts.map((text) => text.length));
+    }
+
+    it("rotates a buffered segment whose stop is the first call Slack accepts", async () => {
+      const { adapter, segments, chatStream } = setup({
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      });
+      bufferUntilStop(segments[0]);
+      const postSpy = vi.spyOn(adapter, "postMessage");
+      const first = "hello\n";
+      const second = `${"a".repeat(11_898)}\n`;
+      async function* stream() {
+        yield first;
+        yield second;
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      expect(segmentTexts(segments, chatStream.mock.calls.length)).toEqual([
+        first,
+        second,
+      ]);
+      expect(result).toMatchObject({
+        messageIds: ["1234567890.0", "1234567890.1"],
+      });
+      expect(postSpy).not.toHaveBeenCalled();
+    });
+
+    it("does not fall back when a rotation started the stream but failed to stop it", async () => {
+      const { adapter, segments } = setup({
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      });
+      bufferUntilStop(segments[0], new Error("ratelimited"));
+      const postSpy = vi.spyOn(adapter, "postMessage");
+      async function* stream() {
+        yield "a".repeat(15_000);
+      }
+
+      await expect(adapter.stream(THREAD, stream())).rejects.toThrow(
+        "ratelimited"
+      );
+      expect(postSpy).not.toHaveBeenCalled();
+    });
+
+    it("does not fall back when the final stop started the stream but failed", async () => {
+      const { adapter, segments } = setup();
+      bufferUntilStop(segments[0], new Error("ratelimited"));
+      const postSpy = vi.spyOn(adapter, "postMessage");
+      async function* stream() {
+        yield "hello\n";
+      }
+
+      await expect(adapter.stream(THREAD, stream())).rejects.toThrow(
+        "ratelimited"
+      );
+      expect(postSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["with", "```\n"],
+      ["without", "```"],
+    ])("keeps a fence closer %s a newline that lands at the limit in the same message", async (_, closing) => {
+      const { adapter, segments, chatStream } = setup({
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      });
+      const body = `\`\`\`ts\n${"c".repeat(11_891)}\n`;
+      async function* stream() {
+        yield body;
+        yield closing;
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      const texts = segmentTexts(segments, chatStream.mock.calls.length);
+      expect(texts[0]).toBe(body + closing);
+      expect(chatStream).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({
+        id: "1234567890.0",
+        messageIds: ["1234567890.0"],
+      });
+    });
+
+    it("leaves out a fence closer that would pass the limit", async () => {
+      const marker = "`".repeat(150);
+      const { texts } = await streamParts([
+        `${marker}\n${"c".repeat(11_740)}\n`,
+        `${"d".repeat(100)}\n`,
+        `${marker}\n`,
+      ]);
+
+      expect(longest(texts)).toBeLessThanOrEqual(12_000);
+      expect(texts[1]).toBe(`${marker}\n${"d".repeat(100)}\n${marker}\n`);
+    });
+
+    it("does not merge a closing line that would pass the limit", async () => {
+      const { texts } = await streamParts([
+        `\`\`\`\n${"c".repeat(11_886)}\n`,
+        `\`\`\`${" ".repeat(150)}`,
+      ]);
+
+      expect(longest(texts)).toBeLessThanOrEqual(12_000);
+      expect(texts).toHaveLength(2);
+    });
+
+    it("reopens a fence with a long info string without it", async () => {
+      const opening = `\`\`\`${"x".repeat(11_896)}\n`;
+      const { texts } = await streamParts([opening, "hello world!\n"]);
+
+      expect(longest(texts)).toBeLessThanOrEqual(12_000);
+      expect(texts).toEqual([`${opening}\`\`\``, "```\nhello world!\n"]);
+    });
+
+    it("leaves out a table header too long to repeat", async () => {
+      const header = `| ${"h".repeat(5945)} |\n|${"-".repeat(5940)}|\n`;
+      const { texts } = await streamParts([header, "| val |\n"]);
+
+      expect(longest(texts)).toBeLessThanOrEqual(12_000);
+      expect(texts).toEqual([header, "| val |\n"]);
+    });
+
+    it.each([
+      ["    ", "return x"],
+      ["`", "hello world`;"],
+      ["~~", "literal"],
+    ])("keeps a streamed %j token with the rest of its code line", async (prefix, rest) => {
+      const body = `\`\`\`py\n${"x".repeat(11_893)}\n`;
+      const { texts } = await streamParts([body, prefix, `${rest}\n\`\`\`\n`]);
+      expect(texts).toEqual([
+        `${body}\`\`\``,
+        `\`\`\`py\n${prefix}${rest}\n\`\`\`\n`,
+      ]);
+    });
+
+    it.each([
+      "```",
+      "~~~",
+    ])("moves an opening %s fence with its block", async (marker) => {
+      const prose = `${"a".repeat(11_898)}\n\n`;
+      const block = `${marker}\nconst x = 1;\n${marker}\n`;
+      const split = await streamParts([
+        prose,
+        `${marker}\n`,
+        `const x = 1;\n${marker}\n`,
+      ]);
+      expect(split.texts).toEqual([prose, block]);
+      const paragraph = `${"a".repeat(11_800)}\n\n`;
+      const longBlock = `${marker}\n${"const x = 1;\n".repeat(20)}${marker}\n`;
+      expect((await streamParts([`${paragraph}${longBlock}`])).texts).toEqual([
+        paragraph,
+        longBlock,
+      ]);
+    });
+
+    it("reserves a closer when the next line uses a different marker", async () => {
+      const body = `\`\`\`ts\n${"c".repeat(11_893)}\n`;
+      const literal = `${"~".repeat(99)}\n`;
+      const { texts } = await streamParts([body, literal, "after\n```\n"]);
+      expect(texts).toEqual([
+        `${body}\`\`\``,
+        `\`\`\`ts\n${literal}after\n\`\`\`\n`,
+      ]);
+    });
+
+    it("rotates for an aged task boundary after using the closing reserve", async () => {
+      await withClock(async (tick) => {
+        const { adapter, segments } = setup();
+        const task = {
+          type: "task_update" as const,
+          id: "t1",
+          title: "One",
+          status: "in_progress" as const,
+        };
+        async function* stream() {
+          yield `${"x".repeat(11_900)}\n`;
+          tick(MAX_AGE + 1);
+          yield task;
+          yield { ...task, status: "complete" as const };
+        }
+        await adapter.stream(THREAD, stream());
+        expect(segments[0].stop).toHaveBeenCalledWith({ token: TOKEN });
+        expect(segments[1].append).toHaveBeenNthCalledWith(1, {
+          chunks: [task],
+          token: TOKEN,
+        });
+        expect(segments[1].append).toHaveBeenNthCalledWith(2, {
+          chunks: [{ ...task, status: "complete" }],
+          token: TOKEN,
+        });
+      });
+    });
+
+    it("recovers after separate expiries with only task progress between them", async () => {
+      await withClock(async (tick) => {
+        const { adapter, segments } = setup();
+        segments[0].stop.mockRejectedValue(expiredStreamError());
+        segments[1].stop.mockRejectedValue(expiredStreamError());
+        const plan = { type: "plan_update" as const, title: "Plan" };
+        const task = {
+          type: "task_update" as const,
+          id: "t1",
+          title: "One",
+          status: "in_progress" as const,
+        };
+        const next = { ...task, id: "t2", title: "Two" };
+        async function* stream() {
+          yield plan;
+          yield task;
+          tick(605_000);
+          yield { ...task, status: "complete" as const };
+          yield next;
+          tick(1_210_000);
+          yield "Final answer.\n\n";
+        }
+        const result = await adapter.stream(THREAD, stream());
+        expect(result?.messageIds).toEqual(
+          segments.map((segment) => segment.ts)
+        );
+        expect(segments[2].append).toHaveBeenNthCalledWith(1, {
+          chunks: [plan, next],
+          token: TOKEN,
+        });
+        expect(segments[2].append).toHaveBeenNthCalledWith(2, {
+          markdown_text: "Final answer.\n\n",
+          token: TOKEN,
+        });
+      });
+    });
+
+    it("does not treat replaying the same plan as progress during expiry retries", async () => {
+      const { adapter, segments, chatStream } = setup();
+      segments[0].stop.mockRejectedValue(expiredStreamError());
+      segments[1].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield { type: "plan_update" as const, title: "Plan" };
+        yield "x".repeat(15_000);
+      }
+      await expect(adapter.stream(THREAD, stream())).rejects.toThrow(
+        "message_not_in_streaming_state"
+      );
+      expect(chatStream).toHaveBeenCalledTimes(2);
+    });
+
+    it("repairs a segment that expired before a rotation for length", async () => {
+      const { adapter, segments, update } = setup();
+      segments[0].stop.mockRejectedValue(expiredStreamError());
+      const first = `${"a".repeat(7000)}\n\n`;
+      const second = `${"b".repeat(7000)}\n\n`;
+      async function* stream() {
+        yield first;
+        yield second;
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      expect(update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.0",
+        token: TOKEN,
+        markdown_text: first,
+      });
+      expect(segmentTexts([segments[1]], 1)).toEqual([second]);
+      expect(result?.messageIds).toEqual(["1234567890.0", "1234567890.1"]);
+    });
+
+    it("stops retrying when consecutive expiries confirm no new text", async () => {
+      const { adapter, segments, chatStream } = setup();
+      segments[0].stop.mockRejectedValue(expiredStreamError());
+      segments[1].stop.mockRejectedValue(expiredStreamError());
+      async function* stream() {
+        yield "x".repeat(15_000);
+      }
+
+      await expect(adapter.stream(THREAD, stream())).rejects.toThrow(
+        "message_not_in_streaming_state"
+      );
+      expect(chatStream).toHaveBeenCalledTimes(2);
+      expect(segments[1].stop).toHaveBeenCalledWith(
+        expect.objectContaining({ markdown_text: "x".repeat(11_900) })
+      );
+    });
+
+    it("recovers again after a successful rotation advances the reply", async () => {
+      const { adapter, segments } = setup({}, 5);
+      segments[0].stop.mockRejectedValue(expiredStreamError());
+      segments[2].stop.mockRejectedValue(expiredStreamError());
+      const text = `${"a".repeat(11_900)}${"b".repeat(11_900)}end`;
+      async function* stream() {
+        yield text;
+      }
+
+      await adapter.stream(THREAD, stream());
+      expect(
+        segmentTexts([segments[1], segments[3], segments[4]], 3).join("")
+      ).toBe(text);
+    });
+
+    it.each([
+      "```",
+      "~~~",
+    ])("keeps a fragmented %s closer and final blocks together", async (marker) => {
+      const { adapter, segments, chatStream } = setup({
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      });
+      const body = `${marker}ts\n${"c".repeat(11_891)}\n`;
+      const blocks = [{ type: "divider" }];
+      async function* stream() {
+        yield body;
+        yield* marker;
+        yield "\n";
+      }
+
+      await adapter.stream(THREAD, stream(), { stopBlocks: blocks });
+      expect(chatStream).toHaveBeenCalledOnce();
+      expect(segmentTexts(segments, 1)).toEqual([`${body}${marker}\n`]);
+      expect(segments[0].stop).toHaveBeenCalledWith(
+        expect.objectContaining({ blocks })
+      );
+    });
+
+    it.each([
+      "\n",
+      "\n\n",
+      "\r\n",
+    ])("keeps a trailing %j with a line at the soft limit", async (ending) => {
+      const line = `${"x".repeat(11_900)}${ending}`;
+      expect((await streamParts([line])).texts).toEqual([line]);
+    });
+
+    it("keeps a separately streamed blank line with the preceding message", async () => {
+      const line = `${"x".repeat(11_899)}\n`;
+      expect((await streamParts([line, "\n", "next\n"])).texts).toEqual([
+        `${line}\n`,
+        "next\n",
+      ]);
+    });
+
+    it("retains the full continuation after a near-limit fence opening", async () => {
+      const opening = `\`\`\`${"x".repeat(11_895)}\n`;
+      const body = `${"y".repeat(1000)}\n\`\`\`\n`;
+      const { texts } = await streamParts([opening, body]);
+      expect(texts).toEqual([`${opening}\`\`\``, `\`\`\`\n${body}`]);
+    });
+
+    it("keeps half a segment for new text after the longest repeated prefix", async () => {
+      const opening = `\`\`\`${"x".repeat(5946)}\n`;
+      const line = `${"a".repeat(5949)}\n`;
+      const { texts } = await streamParts([opening, line, line, line]);
+      expect(texts).toEqual([
+        `${opening}${line}\`\`\``,
+        `${opening}${line}\`\`\``,
+        `${opening}${line}`,
+      ]);
+    });
+
+    it("applies the table header budgeted for a row cut mid-line", async () => {
+      const header = `| ${"a".repeat(100)} | ${"b".repeat(100)} |\n|---|---|\n`;
+      // The first row fills the first message, so the second, not a table
+      // row as a whole, starts the next one and is split there.
+      const { texts } = await streamParts([
+        header,
+        `| ${"1".repeat(11_000)} |\n`,
+        `| ${"x".repeat(11_897)}| trailing text\n`,
+      ]);
+
+      expect(longest(texts)).toBeLessThanOrEqual(12_000);
+      expect(texts[1].startsWith("| x")).toBe(true);
+    });
+  });
+
+  describe("blocks chunks", () => {
+    const section = (text: string, block_id?: string) => ({
+      type: "section",
+      ...(block_id ? { block_id } : {}),
+      text: { type: "mrkdwn", text },
+    });
+    const blocksChunk = (...blocks: unknown[]) => ({
+      type: "blocks" as const,
+      blocks,
+    });
+    const sections = (count: number) =>
+      Array.from({ length: count }, (_, i) => section(`${i}`));
+    const NO_AGE_LIMIT = { streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY };
+
+    async function streamParts(
+      parts: (string | StreamChunk)[],
+      context = setup(NO_AGE_LIMIT)
+    ) {
+      async function* stream() {
+        yield* parts;
+      }
+      const result = await context.adapter.stream(THREAD, stream());
+      /** What each segment received: text as strings, blocks as arrays. */
+      const sent = context.segments
+        .slice(0, context.chatStream.mock.calls.length)
+        .map((segment) =>
+          [...segment.append.mock.calls, ...segment.stop.mock.calls].flatMap(
+            ([args]) => [
+              ...(args.markdown_text ? [args.markdown_text] : []),
+              ...(args.chunks ?? []).map(
+                (chunk: { blocks?: unknown[] }) => chunk.blocks ?? chunk
+              ),
+            ]
+          )
+        );
+      return { ...context, result, sent };
+    }
+
+    it("sends blocks between the surrounding text", async () => {
+      const block = section("result");
+      const { sent } = await streamParts([
+        "Before\n",
+        blocksChunk(block),
+        "After\n",
+      ]);
+      expect(sent).toEqual([["Before\n", [block], "After\n"]]);
+    });
+
+    it.each([
+      ["Before ", "after.\n"],
+      ["Total: **4", "2**\n"],
+      ["| a | b |", "\n"],
+    ])("sends the unfinished line %j before the blocks", async (before, after) => {
+      const block = section("result");
+      const { sent } = await streamParts([before, blocksChunk(block), after]);
+      expect(sent).toEqual([[before, [block], after]]);
+    });
+
+    it("closes a code fence before blocks and reopens it after", async () => {
+      const block = section("inside");
+      const { sent } = await streamParts([
+        "```ts\nconst a = 1;\n",
+        blocksChunk(block),
+        "const b = 2;\n```\n",
+      ]);
+      expect(sent).toEqual([
+        [
+          "```ts\nconst a = 1;\n",
+          { type: "markdown_text", text: "```\n" },
+          [block],
+          "```ts\nconst b = 2;\n```\n",
+        ],
+      ]);
+    });
+
+    it.each([
+      ["```\nDone\n", "Done\n"],
+      ["\n```\nDone\n", "Done\n"],
+    ])("drops the closer %j when it follows blocks", async (after, expected) => {
+      const block = section("card");
+      const { sent } = await streamParts([
+        "```js\nx\n",
+        blocksChunk(block),
+        after,
+      ]);
+      expect(sent).toEqual([
+        [
+          "```js\nx\n",
+          { type: "markdown_text", text: "```\n" },
+          [block],
+          expected,
+        ],
+      ]);
+    });
+
+    it("does not resend a suppressed closer when the final stop expires", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      const block = section("card");
+      const { result, update } = await streamParts(
+        ["```js\nx\n", blocksChunk(block), "```\n"],
+        context
+      );
+      expect(result?.messageIds).toEqual(["1234567890.0"]);
+      expect(update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          blocks: [{ type: "markdown", text: "```js\nx\n```\n" }, block],
+        })
+      );
+    });
+
+    it("replays only buffered text after a suppressed closer on expiry", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce(null);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      const { sent } = await streamParts(
+        ["```js\nx\n", blocksChunk(section("card")), "```\nDone\n"],
+        context
+      );
+      expect(sent[1]).toEqual(["Done\n"]);
+    });
+
+    it("does not close a fence twice when rotating right after blocks", async () => {
+      const { sent } = await streamParts([
+        "```\na\n",
+        blocksChunk(...sections(48)),
+        blocksChunk(section("next")),
+        "b\n```\n",
+      ]);
+      expect(sent).toEqual([
+        ["```\na\n", { type: "markdown_text", text: "```\n" }, sections(48)],
+        [[section("next")], "```\nb\n```\n"],
+      ]);
+    });
+
+    it("repeats the table header when blocks split a table", async () => {
+      const block = section("inside");
+      const { sent } = await streamParts([
+        "| a |\n|---|\n| 1 |\n",
+        blocksChunk(block),
+        "| 2 |\n",
+      ]);
+      expect(sent).toEqual([
+        ["| a |\n|---|\n| 1 |\n", [block], "| a |\n|---|\n| 2 |\n"],
+      ]);
+    });
+
+    it("continues in a new message before text and blocks pass 50", async () => {
+      const { sent, result } = await streamParts([
+        "Intro\n",
+        blocksChunk(...sections(30)),
+        blocksChunk(...sections(18)),
+        blocksChunk(section("last")),
+      ]);
+      expect(sent).toEqual([
+        ["Intro\n", sections(30), sections(18)],
+        [[section("last")]],
+      ]);
+      expect(result?.messageIds).toEqual(["1234567890.0", "1234567890.1"]);
+    });
+
+    it("does not count replaced blocks towards either limit", async () => {
+      const updates = Array.from({ length: 60 }, (_, i) =>
+        section(`${i} ${"x".repeat(2000)}`, "status")
+      );
+      const { sent } = await streamParts([
+        "Working\n",
+        ...updates.map((update) => blocksChunk(update)),
+        "Done\n",
+      ]);
+      expect(sent).toEqual([
+        ["Working\n", ...updates.map((update) => [update]), "Done\n"],
+      ]);
+    });
+
+    it("caps each outgoing chunk at 50 even when every block replaces the same ID", async () => {
+      const updates = Array.from({ length: 60 }, (_, i) =>
+        section(`${i}`, "status")
+      );
+      const { sent } = await streamParts([blocksChunk(...updates)]);
+      expect(sent).toEqual([[updates.slice(0, 50), updates.slice(50)]]);
+    });
+
+    it("continues with the next batch when Slack rejects a chunk", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      const failure = Object.assign(new Error("invalid_chunks"), {
+        code: "slack_webapi_platform_error",
+        data: { error: "invalid_chunks" },
+      });
+      context.segments[0].append.mockRejectedValueOnce(failure);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      const updates = Array.from({ length: 50 }, (_, i) =>
+        section(`${i}`, "status")
+      );
+      const accepted = section("result");
+      const { update } = await streamParts(
+        [blocksChunk(...updates, accepted)],
+        context
+      );
+      expect(update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ blocks: [accepted] })
+      );
+    });
+
+    it("splits one chunk of more than 50 blocks", async () => {
+      const blocks = sections(60);
+      const { sent } = await streamParts([blocksChunk(...blocks)]);
+      expect(sent).toEqual([[blocks.slice(0, 49)], [blocks.slice(49)]]);
+    });
+
+    it("fills the current message before splitting a large chunk", async () => {
+      const blocks = sections(60);
+      const { sent } = await streamParts(["Intro\n", blocksChunk(...blocks)]);
+      expect(sent).toEqual([
+        ["Intro\n", blocks.slice(0, 48)],
+        [blocks.slice(48)],
+      ]);
+    });
+
+    it("splits one chunk whose text passes the length limit", async () => {
+      const blocks = Array.from({ length: 5 }, (_, i) =>
+        section(`${i}`.repeat(2900))
+      );
+      const { sent } = await streamParts([blocksChunk(...blocks)]);
+      expect(sent).toEqual([[blocks.slice(0, 4)], [blocks.slice(4)]]);
+    });
+
+    it("sends blocks in a new message when the stream has expired", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockRejectedValueOnce(expiredStreamError());
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      const block = section("card");
+      const { sent, result } = await streamParts(
+        ["Before\n", blocksChunk(block), "After\n"],
+        context
+      );
+      expect(sent[1]).toEqual([[block], "After\n"]);
+      expect(context.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ts: "1234567890.0",
+          markdown_text: "Before\n",
+        })
+      );
+      expect(result?.messageIds).toEqual(["1234567890.0", "1234567890.1"]);
+    });
+
+    it("fails the reply when an expired stream cannot be continued", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockRejectedValueOnce(expiredStreamError());
+      context.segments[0].stop.mockRejectedValue(new Error("network down"));
+      await expect(
+        streamParts(["Before\n", blocksChunk(section("card"))], context)
+      ).rejects.toThrow("network down");
+    });
+
+    it("keeps every message small enough to repair", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      await streamParts(
+        Array.from({ length: 26 }, (_, i) => [
+          `Text ${i}\n\n`,
+          blocksChunk(section(`${i}`)),
+        ]).flat(),
+        context
+      );
+      expect(context.update).toHaveBeenCalledOnce();
+      expect(context.update.mock.calls[0][0].blocks.length).toBeLessThanOrEqual(
+        50
+      );
+    });
+
+    it("counts block text towards the length limit", async () => {
+      const text = `${"a".repeat(6000)}\n`;
+      const block = section("b".repeat(2900));
+      const more = `${"c".repeat(4000)}\n`;
+      const { sent } = await streamParts([text, blocksChunk(block), more]);
+      expect(sent).toEqual([[text, [block]], [more]]);
+    });
+
+    it("moves blocks that do not fit after the text to a new message", async () => {
+      const text = `${"a".repeat(10_000)}\n`;
+      const block = section("b".repeat(2900));
+      const { sent } = await streamParts([text, blocksChunk(block)]);
+      expect(sent).toEqual([[text], [[block]]]);
+    });
+
+    it.each([
+      new Error("transport timeout"),
+      Object.assign(new Error("internal_error"), {
+        code: "slack_webapi_platform_error",
+        data: { error: "internal_error" },
+      }),
+    ])("propagates a failed block append after text: %s", async (failure) => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockRejectedValueOnce(failure);
+      await expect(
+        streamParts(["Before\n", blocksChunk(section("card"))], context)
+      ).rejects.toBe(failure);
+      expect(context.segments[0].append).toHaveBeenCalledTimes(2);
+    });
+
+    it("propagates a second expiry instead of dropping the retried blocks", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockRejectedValueOnce(expiredStreamError());
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      const failure = expiredStreamError();
+      context.segments[1].append.mockRejectedValueOnce(failure);
+      await expect(
+        streamParts(["Before\n", blocksChunk(section("card"))], context)
+      ).rejects.toBe(failure);
+    });
+
+    it("falls back with the full text when blocks are the first call to fail", async () => {
+      const { adapter, segments } = setup(NO_AGE_LIMIT);
+      const failure = Object.assign(new Error("unknown_method"), {
+        code: "slack_webapi_platform_error",
+        data: { error: "unknown_method" },
+      });
+      // Short text stays in the SDK's buffer, so the blocks start the stream.
+      segments[0].append
+        .mockResolvedValueOnce(null)
+        .mockRejectedValueOnce(failure);
+      const post = vi
+        .spyOn(adapter, "postMessage")
+        .mockResolvedValue({ id: "1.0", raw: {}, threadId: THREAD });
+      const edit = vi
+        .spyOn(adapter, "editMessage")
+        .mockResolvedValue({ id: "1.0", raw: {}, threadId: THREAD });
+      async function* stream() {
+        yield "Before\n";
+        yield blocksChunk(section("card"));
+        yield "After\n";
+      }
+
+      const result = await adapter.stream(THREAD, stream());
+
+      expect(post).toHaveBeenCalledExactlyOnceWith(THREAD, {
+        markdown: "Before\n",
+      });
+      expect(edit).toHaveBeenLastCalledWith(THREAD, "1.0", {
+        markdown: "Before\nAfter\n",
+      });
+      expect(result?.id).toBe("1.0");
+    });
+
+    it.each([
+      "invalid_arguments",
+      "invalid_blocks",
+      "invalid_chunks",
+      "msg_too_long",
+    ])("skips only the blocks Slack rejects with %s", async (code) => {
+      const context = setup(NO_AGE_LIMIT);
+      const failure = Object.assign(new Error(code), {
+        code: "slack_webapi_platform_error",
+        data: { error: code },
+      });
+      context.segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockRejectedValueOnce(failure);
+      const task = {
+        type: "task_update" as const,
+        id: "t1",
+        title: "One",
+        status: "complete" as const,
+      };
+      const block = section("good");
+      const { sent } = await streamParts(
+        [
+          "Before\n",
+          blocksChunk({ type: "section" }),
+          task,
+          blocksChunk(block),
+          "After\n",
+        ],
+        context
+      );
+      expect(sent).toEqual([
+        ["Before\n", [{ type: "section" }], task, [block], "After\n"],
+      ]);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        "Slack: streamed blocks skipped",
+        expect.objectContaining({ error: failure })
+      );
+    });
+
+    it("keeps blocks when repairing an expired message", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      await streamParts(
+        [
+          "First\n",
+          blocksChunk(section("old", "status"), { type: "divider" }),
+          "```ts\nconst a = 1;\n",
+          blocksChunk(section("new", "status"), section("inside")),
+          "const b = 2;\n```\n",
+        ],
+        context
+      );
+      expect(context.update).toHaveBeenCalledExactlyOnceWith({
+        channel: "D123",
+        ts: "1234567890.0",
+        token: TOKEN,
+        text: "First\n```ts\nconst a = 1;\n```\n```ts\nconst b = 2;\n```\n",
+        blocks: [
+          { type: "markdown", text: "First\n" },
+          section("new", "status"),
+          { type: "divider" },
+          { type: "markdown", text: "```ts\nconst a = 1;\n```\n" },
+          section("inside"),
+          { type: "markdown", text: "```ts\nconst b = 2;\n```\n" },
+        ],
+      });
+    });
+
+    it("repairs an expired message that holds only blocks", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[0].stop.mockRejectedValue(expiredStreamError());
+      await streamParts([blocksChunk(section("only"))], context);
+      expect(context.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ blocks: [section("only")], text: " " })
+      );
+    });
+
+    it("does not repeat blocks from an earlier message in a repair", async () => {
+      const context = setup(NO_AGE_LIMIT);
+      context.segments[1].stop.mockRejectedValue(expiredStreamError());
+      await streamParts(
+        [blocksChunk(...sections(49)), blocksChunk(section("next"))],
+        context
+      );
+      expect(context.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ts: "1234567890.1",
+          blocks: [section("next")],
+        })
+      );
+    });
+  });
+
+  describe("table row limit", () => {
+    const HEADER = "| a | b |\n|---|---|\n";
+    const rows = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, i) => `| r${from + i} | x |\n`);
+
+    async function streamParts(
+      parts: string[],
+      config: Parameters<typeof setup>[0] = {
+        streamSegmentMaxAgeMs: Number.POSITIVE_INFINITY,
+      }
+    ) {
+      const { adapter, segments, chatStream } = setup(config);
+      async function* stream() {
+        yield* parts;
+      }
+      await adapter.stream(THREAD, stream());
+      return segments
+        .slice(0, chatStream.mock.calls.length)
+        .map((segment) =>
+          [...segment.append.mock.calls, ...segment.stop.mock.calls]
+            .map(([args]) => (args as { markdown_text?: string }).markdown_text)
+            .join("")
+        );
+    }
+
+    it("keeps a header and 99 rows in one message", async () => {
+      const table = [HEADER, ...rows(0, 99)];
+      expect(await streamParts([...table, "\nAfter.\n"])).toEqual([
+        `${table.join("")}\nAfter.\n`,
+      ]);
+    });
+
+    it("continues a longer table in a new message with its header", async () => {
+      expect(await streamParts([HEADER, ...rows(0, 100)])).toEqual([
+        HEADER + rows(0, 99).join(""),
+        HEADER + rows(99, 100).join(""),
+      ]);
+    });
+
+    it("splits one delta as often as its rows need", async () => {
+      expect(
+        await streamParts([`Intro\n\n${HEADER}${rows(0, 250).join("")}`])
+      ).toEqual([
+        `Intro\n\n${HEADER}${rows(0, 99).join("")}`,
+        HEADER + rows(99, 198).join(""),
+        HEADER + rows(198, 250).join(""),
+      ]);
+    });
+
+    it("counts each table in a message separately", async () => {
+      const table = HEADER + rows(0, 60).join("");
+      const text = `${table}\nBetween.\n\n${table}`;
+      expect(await streamParts([text])).toEqual([text]);
+    });
+
+    it("does not count rows inside a code fence", async () => {
+      const text = `\`\`\`\n${HEADER}${rows(0, 150).join("")}\`\`\`\n`;
+      expect(await streamParts([text])).toEqual([text]);
+    });
+
+    it("repeats the header when the next row is committed in pieces", async () => {
+      // The renderer holds the row back from its unclosed marker on.
+      const row = "| **bold | x |\n";
+      expect(await streamParts([HEADER, ...rows(0, 99), row])).toEqual([
+        HEADER + rows(0, 99).join(""),
+        HEADER + row,
+      ]);
+    });
+
+    it("applies the limit to rows sent by a rotation for age", async () => {
+      await withClock(async (tick) => {
+        const { adapter, segments } = setup();
+        async function* stream() {
+          yield HEADER + rows(0, 90).join("");
+          tick(MAX_AGE + 1);
+          yield `${rows(90, 120).join("")}\nAfter.\n\n`;
+        }
+        await adapter.stream(THREAD, stream());
+        expect(segments[0].stop).toHaveBeenCalledWith(
+          expect.objectContaining({ markdown_text: rows(90, 99).join("") })
+        );
+        expect(segments[1].append).toHaveBeenCalledWith(
+          expect.objectContaining({
+            markdown_text: `${HEADER}${rows(99, 120).join("")}\nAfter.\n\n`,
+          })
+        );
+      });
+    });
+  });
 });
 
 describe("native streaming fallback", () => {
@@ -15540,6 +17505,22 @@ describe("native streaming outgoing mention resolution", () => {
     await adapter.stream("slack:D123:1234567890.000000", stream());
 
     expect(appendedText(append)).toBe("Thanks, <@U_ALICE_1>");
+  });
+
+  it("mentions bare user IDs on the native streaming path", async () => {
+    const { adapter, append } = createMentionStreamAdapter();
+
+    async function* stream() {
+      yield "Hi @U098E8E5WRZ, @W01";
+      yield "23ABCD-san and `@U098E8E5WRZ`\n";
+      yield "```\n@U098E8E5WRZ\n```\n";
+    }
+
+    await adapter.stream("slack:D123:1234567890.000000", stream());
+
+    expect(appendedText(append)).toBe(
+      "Hi <@U098E8E5WRZ>, <@W0123ABCD>-san and `@U098E8E5WRZ`\n```\n@U098E8E5WRZ\n```\n"
+    );
   });
 
   it("resolves mentions that span source chunks", async () => {
@@ -16566,6 +18547,90 @@ describe("socket mode - multi-workspace token resolution", () => {
     expect(chatInstance).toHaveDispatched("processAction");
   });
 
+  it("runs a Slack Connect view_submission under the installation the view names", async () => {
+    const { adapter, chatInstance, routing } =
+      await createMultiWorkspaceAdapter();
+    await adapter.setInstallation("T00FAKE00AA", {
+      botToken: "xoxb-installed",
+    });
+    await adapter.setInstallation("T00FAKE00BB", {
+      botToken: "xoxb-submitter",
+    });
+    const observed = vi.fn();
+    chatInstance.processModalSubmit = vi.fn(async () => {
+      observed(adapter.currentInstallation);
+      return undefined;
+    });
+
+    await routing.routeSocketEvent(
+      slackConnectViewSubmission,
+      "interactive",
+      vi.fn().mockResolvedValue(undefined)
+    );
+
+    expect(observed).toHaveBeenCalledExactlyOnceWith({
+      installationId: "T00FAKE00AA",
+      botToken: "xoxb-installed",
+    });
+  });
+
+  it("falls back to the team without a warning when the view's ID isn't stored", async () => {
+    const logger = createMockLogger();
+    const chatInstance = createMockChatInstance({ state: createMockState() });
+    const adapter = createSlackAdapter({
+      signingSecret: "test-signing-secret",
+      logger,
+    });
+    await adapter.initialize(chatInstance);
+    await adapter.setInstallation("T00FAKE00BB", {
+      botToken: "xoxb-submitter",
+    });
+    const observed = vi.fn();
+    chatInstance.processModalSubmit = vi.fn(async () => {
+      observed(adapter.currentInstallation);
+      return undefined;
+    });
+
+    await (adapter as unknown as SocketRoutingAdapter).routeSocketEvent(
+      slackConnectViewSubmission,
+      "interactive",
+      vi.fn().mockResolvedValue(undefined)
+    );
+
+    expect(observed).toHaveBeenCalledExactlyOnceWith({
+      installationId: "T00FAKE00BB",
+      botToken: "xoxb-submitter",
+    });
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("drops a Slack Connect view_submission when the lookup for the view's ID fails", async () => {
+    const { adapter, chatInstance, routing } =
+      await createMultiWorkspaceAdapter();
+    await adapter.setInstallation("T00FAKE00BB", {
+      botToken: "xoxb-submitter",
+    });
+    const getInstallation = adapter.getInstallation.bind(adapter);
+    const lookups = vi
+      .spyOn(adapter, "getInstallation")
+      .mockImplementation((teamId) =>
+        teamId === "T00FAKE00AA"
+          ? Promise.reject(new Error("state read timed out"))
+          : getInstallation(teamId)
+      );
+    const ack = vi.fn().mockResolvedValue(undefined);
+
+    await routing.routeSocketEvent(
+      slackConnectViewSubmission,
+      "interactive",
+      ack
+    );
+
+    expect(lookups.mock.calls).toEqual([["T00FAKE00AA"]]);
+    expect(chatInstance).not.toHaveDispatched("processModalSubmit");
+    expect(ack).toHaveBeenCalledOnce();
+  });
+
   it("drops socket interactive payloads with no installation", async () => {
     const { chatInstance, routing, resolveSpy } =
       await createMultiWorkspaceAdapter();
@@ -16647,6 +18712,85 @@ describe("installation-scoped caches", () => {
     return { conversationsInfoMock, internals, state, usersInfoMock };
   }
 
+  it("shares concurrent profile lookups only for the same installation and user", async () => {
+    const { internals, usersInfoMock } = await createCacheAdapter();
+    usersInfoMock.mockImplementation(({ token, user }) => ({
+      user: { name: `${token === "xoxb-a" ? "A" : "B"}-${user}` },
+    }));
+    const lookup = (team: string, user: string) =>
+      internals.withBotToken(`xoxb-${team}`, () => internals.lookupUser(user), {
+        installationId: team,
+      });
+
+    const profiles = await Promise.all([
+      lookup("a", "U1"),
+      lookup("a", "U1"),
+      lookup("b", "U1"),
+      lookup("a", "U2"),
+    ]);
+
+    expect(profiles.map((profile) => profile?.displayName)).toEqual([
+      "A-U1",
+      "A-U1",
+      "B-U1",
+      "A-U2",
+    ]);
+    expect(usersInfoMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not share unscoped withBotToken lookups across callbacks", async () => {
+    const { internals, usersInfoMock } = await createCacheAdapter();
+    await Promise.all([
+      internals.withBotToken("xoxb-a", () => internals.lookupUser("U1")),
+      internals.withBotToken("xoxb-b", () => internals.lookupUser("U1")),
+    ]);
+    expect(usersInfoMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries after a shared users.info call fails", async () => {
+    const { internals, usersInfoMock } = await createCacheAdapter();
+    usersInfoMock.mockRejectedValueOnce(new Error("unavailable"));
+    await internals.withBotToken(
+      "xoxb-a",
+      async () => {
+        const lookup = () => internals.lookupUser("U1");
+        await expect(Promise.all([lookup(), lookup()])).resolves.toEqual([
+          null,
+          null,
+        ]);
+        await expect(lookup()).resolves.toMatchObject({ displayName: "Alice" });
+        expect(usersInfoMock).toHaveBeenCalledTimes(2);
+      },
+      { installationId: "T_A" }
+    );
+  });
+
+  it("drops a pending lookup on user_change without caching the old profile", async () => {
+    const { internals, usersInfoMock, state } = await createCacheAdapter();
+    const stale = Promise.withResolvers<{ user: { name: string } }>();
+    usersInfoMock.mockReturnValueOnce(stale.promise);
+    await internals.withBotToken(
+      "xoxb-a",
+      async () => {
+        const first = internals.lookupUser("U1");
+        await vi.waitFor(() => expect(usersInfoMock).toHaveBeenCalledOnce());
+        await internals.handleUserChange({
+          type: "user_change",
+          user: { id: "U1" },
+        });
+        const second = internals.lookupUser("U1");
+        stale.resolve({ user: { name: "Old" } });
+        await expect(first).resolves.toMatchObject({ displayName: "Old" });
+        await expect(second).resolves.toMatchObject({ displayName: "Alice" });
+        expect(await state.getList("slack:user-by-name:T_A:old")).toEqual([]);
+        expect(await state.get("slack:user:T_A:U1")).toMatchObject({
+          displayName: "Alice",
+        });
+      },
+      { installationId: "T_A" }
+    );
+  });
+
   it("scopes the user profile cache by installation", async () => {
     const { internals, state, usersInfoMock } = await createCacheAdapter();
 
@@ -16714,8 +18858,12 @@ describe("installation-scoped caches", () => {
       },
     });
 
-    await internals.lookupUser("U1");
-
+    const users = await Promise.all([
+      adapter.getUser("U1"),
+      adapter.getUser("U1"),
+    ]);
+    expect(users.map((user) => user?.userName)).toEqual(["Alice", "Alice"]);
+    expect(internals._client.users.info).toHaveBeenCalledOnce();
     expect(await state.get("slack:user:U1")).not.toBeNull();
   });
 

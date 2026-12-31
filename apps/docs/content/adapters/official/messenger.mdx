@@ -145,6 +145,10 @@ The route handles two kinds of request from Meta:
 - GET verification handshake: Meta sends a `hub.verify_token` challenge that must match `FACEBOOK_VERIFY_TOKEN`.
 - POST event delivery: incoming messages, reactions, and postbacks, signed with `X-Hub-Signature-256` and verified against `FACEBOOK_APP_SECRET`.
 
+## Message text
+
+When you call `thread.post({ markdown })`, the adapter sends `snake_case`, bare URLs, and email addresses without extra backslashes or angle brackets. Hard line breaks become newlines. Formatting such as `**bold**` and `[docs](https://example.com)` stays in the message as Markdown text.
+
 ## Interactive messages
 
 The adapter converts a card to one Messenger template when it can:
@@ -190,7 +194,7 @@ messenger:{recipientId}
 
 Example: `messenger:27161130920158013`.
 
-`recipientId` is the user's ID as Meta sends it in the webhook's `sender.id`. Each conversation between the Page and one user is one thread.
+`recipientId` identifies the user, not the Page. The adapter reads `sender.id` for incoming messages and `recipient.id` for echoes of messages the Page sent. Both belong to the same thread.
 
 ## Feature support
 

@@ -24,6 +24,7 @@ import { runCli } from "./run.js";
 
 const config: ProjectConfig = {
   description: "",
+  framework: "nextjs",
   name: "my-bot",
   packageManager: "npm",
   platformAdapters: [],
@@ -53,6 +54,7 @@ describe("runCli", () => {
     expect(runPrompts).toHaveBeenCalledWith({
       connect: undefined,
       description: undefined,
+      framework: undefined,
       initializeGit: true,
       install: undefined,
       name: undefined,
@@ -67,16 +69,81 @@ describe("runCli", () => {
       quiet: false,
       yes: true,
     });
-    expect(note).toHaveBeenCalled();
+    expect(note).toHaveBeenCalledWith(
+      "cd my-bot\ncp .env.example .env.local\nnpm run dev",
+      "Next steps"
+    );
     expect(outro).toHaveBeenCalledWith(expect.stringContaining("Done!"));
     expect(outro).toHaveBeenCalledWith(
       expect.stringContaining("Use the Chat SDK skill for agent guidance.")
     );
   });
 
-  it("prints Vercel Connect next steps when Connect is enabled", async () => {
+  it.each([
+    ["nextjs", "ai-sdk", false, ".env.local"],
+    ["nuxt", "tanstack", true, ".env"],
+    ["tanstack-start", "tanstack", false, ".env.local"],
+    ["astro", "tanstack", false, ".env.local"],
+    ["express", "ai-sdk", false, ".env"],
+  ] as const)("passes the AI provider and shows gateway setup for %s", async (framework, ai, useConnect, envFile) => {
+    const aiConfig = { ...config, ai, framework, useConnect };
+    vi.mocked(runPrompts).mockResolvedValueOnce(aiConfig);
+    vi.mocked(scaffold).mockResolvedValueOnce(true);
+
+    await runCli({
+      ai,
+      connect: useConnect,
+      force: false,
+      framework,
+      initializeGit: true,
+      quiet: false,
+      yes: true,
+    });
+
+    expect(runPrompts).toHaveBeenCalledWith(expect.objectContaining({ ai }));
+    expect(scaffold).toHaveBeenCalledWith(aiConfig, {
+      force: false,
+      quiet: false,
+      yes: true,
+    });
+    expect(note).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `# set AI_GATEWAY_API_KEY in ${envFile} or use Vercel OIDC\nnpm run dev`
+      ),
+      "Next steps"
+    );
+  });
+
+  it("uses the interactive Nuxt selection for the local env file", async () => {
     vi.mocked(runPrompts).mockResolvedValueOnce({
       ...config,
+      framework: "nuxt",
+    });
+    vi.mocked(scaffold).mockResolvedValueOnce(true);
+
+    await runCli({
+      force: false,
+      initializeGit: true,
+      quiet: false,
+      yes: false,
+    });
+
+    expect(note).toHaveBeenCalledWith(
+      "cd my-bot\ncp .env.example .env\nnpm run dev",
+      "Next steps"
+    );
+  });
+
+  it.each([
+    ["nextjs", ".env.local"],
+    ["nuxt", ".env"],
+    ["tanstack-start", ".env.local"],
+    ["astro", ".env.local"],
+    ["express", ".env"],
+  ] as const)("pulls Vercel Connect variables into the %s env file", async (framework, envFile) => {
+    vi.mocked(runPrompts).mockResolvedValueOnce({
+      ...config,
+      framework,
       useConnect: true,
     });
     vi.mocked(scaffold).mockResolvedValueOnce(true);
@@ -84,13 +151,17 @@ describe("runCli", () => {
     await runCli({
       connect: true,
       force: false,
+      framework,
       initializeGit: true,
       quiet: false,
       yes: true,
     });
 
+    expect(runPrompts).toHaveBeenCalledWith(
+      expect.objectContaining({ framework })
+    );
     expect(note).toHaveBeenCalledWith(
-      expect.stringContaining("vercel env pull"),
+      expect.stringContaining(`vercel link\nvercel env pull ${envFile}\n`),
       "Next steps"
     );
   });

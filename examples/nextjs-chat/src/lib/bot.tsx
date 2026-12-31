@@ -1,5 +1,5 @@
 /** @jsxImportSource chat */
-import type { SlackAdapter } from "@chat-adapter/slack";
+import type { SlackAdapter, SlackCodeViews } from "@chat-adapter/slack";
 import { createMemoryState } from "@chat-adapter/state-memory";
 import { createRedisState } from "@chat-adapter/state-redis";
 import { generateText, ToolLoopAgent } from "ai";
@@ -10,12 +10,14 @@ import {
   CardLink,
   Chart,
   Chat,
+  Checkboxes,
   Divider,
   emoji,
   Field,
   Fields,
   LinkButton,
   Modal,
+  MultiSelect,
   type PromptEntry,
   RadioSelect,
   Section,
@@ -26,7 +28,7 @@ import {
   TextInput,
   toPromptEntries,
 } from "chat";
-import { type AiMessage, createChatTools, toAiMessages } from "chat/ai";
+import { type AiMessage, createChatTools, decide, toAiMessages } from "chat/ai";
 import { OpenTelemetry } from "chat/otel";
 import { start } from "workflow/api";
 import { buttonWorkflow } from "../workflows/button";
@@ -157,6 +159,54 @@ async function maybeReplyNotionSubject(
   return true;
 }
 
+const multiSelectButton = (
+  <Button actionType="modal" id="multi_select_demo">
+    Multi-select &amp; Checkboxes
+  </Button>
+);
+
+function slackCodeViewActions() {
+  return (
+    <Actions>
+      <Button id="code-context">Set Context</Button>
+      <Button id="code-diff">Show Diff</Button>
+      <Button id="code-pr">Show PR</Button>
+      <Button id="code-list">List Views</Button>
+      <Button id="code-remove">Remove Demo Views</Button>
+    </Actions>
+  );
+}
+
+// The welcome card already has 25 controls, Slack's limit per actions block.
+async function slackCodeActions(
+  thread: MentionThread,
+  message: MentionMessage
+) {
+  if (
+    thread.adapter.name !== "slack" ||
+    !adapters.slack ||
+    thread.channelVisibility === "external"
+  ) {
+    return null;
+  }
+  if (await adapters.slack.code.from(thread)) {
+    return slackCodeViewActions();
+  }
+  return (
+    <Actions>
+      <Button
+        id="open-code-channel"
+        value={`${message.author.userId}:${message.id}`}
+      >
+        Open Code Channel
+      </Button>
+      <LinkButton url="https://chat-sdk.dev/adapters/official/slack#slack-code">
+        Slack Code Docs
+      </LinkButton>
+    </Actions>
+  );
+}
+
 // Handle new @mentions of the bot
 bot.onNewMention(async (thread, message) => {
   chatEvent("mention");
@@ -182,6 +232,9 @@ bot.onNewMention(async (thread, message) => {
       });
       await thread.post(observeStream(result.fullStream));
     } catch (err) {
+      if (thread.signal.aborted) {
+        return;
+      }
       logger.error("Error in AI response");
       await thread.post(
         `${emoji.warning} Error in AI response: ${
@@ -228,6 +281,7 @@ bot.onNewMention(async (thread, message) => {
         <Button actionType="modal" id="feedback">
           Send Feedback
         </Button>
+        {thread.adapter.name === "slack" ? multiSelectButton : null}
         <Button id="messages">Fetch Messages</Button>
         <Button id="transcripts">Show Transcripts</Button>
         <Button id="clear-transcripts" style="danger">
@@ -254,6 +308,7 @@ bot.onNewMention(async (thread, message) => {
           Goodbye
         </Button>
       </Actions>
+      {await slackCodeActions(thread, message)}
     </Card>
   );
 });
@@ -287,10 +342,12 @@ bot.onDirectMessage(async (thread, message, channel) => {
           <Button id="info">Show Info</Button>
           <Button id="who-am-i">Who Am I</Button>
           <Button id="send-image">Show Image</Button>
+          {thread.adapter.name === "slack" ? multiSelectButton : null}
           <Button id="goodbye" style="danger">
             Goodbye
           </Button>
         </Actions>
+        {await slackCodeActions(thread, message)}
       </Card>
     );
     return;
@@ -298,15 +355,16 @@ bot.onDirectMessage(async (thread, message, channel) => {
 
   await channel.startTyping("Thinking...");
 
-  // Build history from the user's transcript rather than channel history:
-  // channel history only contains user turns (bot replies are threaded —
-  // always on some platforms, and on Slack whenever agent_view is enabled),
-  // so it can't give the model both sides of the conversation. The transcript
-  // records user and assistant turns across thread IDs, which also survives
-  // agent_view's one-thread-per-message model.
   await bot.history.user.append(thread, message);
   let history: (AiMessage | PromptEntry)[] = [];
-  if (message.userKey) {
+  // Web conversations have stable thread IDs. Slack agent_view can start a
+  // new thread for every DM, so keep the user transcript for other platforms.
+  if (thread.adapter.name === "web") {
+    const { messages } = await bot.history.thread.list(thread.id, {
+      limit: 20,
+    });
+    history = await toAiMessages(messages);
+  } else if (message.userKey) {
     history = toPromptEntries(
       await bot.history.user.list({ userKey: message.userKey, limit: 20 })
     );
@@ -322,6 +380,9 @@ bot.onDirectMessage(async (thread, message, channel) => {
       abortSignal: thread.signal,
     });
     await thread.post(observeStream(result.fullStream));
+    if (thread.signal.aborted) {
+      return;
+    }
     // Persist the assistant reply so the next turn sees both sides.
     if (message.userKey) {
       await bot.history.user.append(
@@ -331,6 +392,9 @@ bot.onDirectMessage(async (thread, message, channel) => {
       );
     }
   } catch (err) {
+    if (thread.signal.aborted) {
+      return;
+    }
     logger.error("Error in DM AI response");
     await channel.post(
       `${emoji.warning} Error: ${
@@ -717,6 +781,69 @@ bot.onAction("show-charts", async (event) => {
   );
 });
 
+const demoProjects = ["Web", "API", "Docs"];
+const demoAlerts = ["Builds", "Deployments", "Errors"];
+
+bot.onAction("multi_select_demo", async (event) => {
+  chatEvent("action.multi_select_demo");
+  await event.openModal(
+    <Modal
+      callbackId="project_alerts"
+      submitLabel="Show choices"
+      title="Project alerts demo"
+    >
+      <MultiSelect
+        dispatchAction
+        id="demo_projects"
+        initialOptions={["Web"]}
+        label="Projects (choose up to two)"
+        maxSelectedItems={2}
+        placeholder="Choose projects"
+      >
+        {demoProjects.map((project) => (
+          <SelectOption key={project} label={project} value={project} />
+        ))}
+      </MultiSelect>
+      <Checkboxes
+        dispatchAction
+        id="demo_alerts"
+        initialOptions={["Errors"]}
+        label="Alert types"
+        optional
+      >
+        {demoAlerts.map((alert) => (
+          <SelectOption key={alert} label={alert} value={alert} />
+        ))}
+      </Checkboxes>
+    </Modal>
+  );
+});
+
+bot.onAction(["demo_projects", "demo_alerts"], (event) => {
+  const selected = event.multiValues?.[event.actionId];
+  chatEvent(
+    selected?.length ? "action.selection_changed" : "action.selection_cleared"
+  );
+});
+
+bot.onModalSubmit("project_alerts", async (event) => {
+  chatEvent("modal_submit.project_alerts");
+  const projects = demoProjects.filter((project) =>
+    event.multiValues?.demo_projects?.includes(project)
+  );
+  const alerts = demoAlerts.filter((alert) =>
+    event.multiValues?.demo_alerts?.includes(alert)
+  );
+  await event.relatedThread?.post(
+    <Card title="Project alerts demo">
+      <Fields>
+        <Field label="Projects" value={projects.join(", ") || "None"} />
+        <Field label="Alert types" value={alerts.join(", ") || "None"} />
+      </Fields>
+    </Card>
+  );
+});
+
 // Feedback modal component
 const FeedbackModal = (
   <Modal
@@ -803,7 +930,7 @@ bot.onAction("agent-demo", async (event) => {
 
   const tools = createChatTools({
     chat: bot,
-    preset: "messenger",
+    include: ["fetchMessages", "addReaction", "postMessage"],
     requireApproval: false,
   });
 
@@ -818,7 +945,7 @@ bot.onAction("agent-demo", async (event) => {
         "You are demoing the Chat SDK `chat/ai` tools inside a chat thread.",
         `The active thread id is "${thread.id}".`,
         "Do exactly the following, in order:",
-        "1. Add a `:eyes:` reaction to the most recent message in this thread using `addReaction`.",
+        `1. Call addReaction with messageId "${event.messageId}" and emoji "eyes" on the card that triggered this action.`,
         "2. Call `fetchMessages` to load up to the 5 most recent messages in this thread.",
         "3. Call `postMessage` with a single short markdown summary (one to three sentences) of what you saw, prefixed with `Agent demo summary:`.",
         "Stop after posting the summary. Do not ask follow-up questions.",
@@ -1324,6 +1451,236 @@ bot.onAction("channel-post", async (event) => {
   }
 });
 
+bot.onAction("open-code-channel", async (event) => {
+  chatEvent("action.open-code-channel");
+  const { thread, user } = event;
+  const slack = adapters.slack;
+  if (!(thread && slack) || event.adapter.name !== "slack") {
+    return;
+  }
+
+  // Slack invites the origin author. The card itself was posted by the bot.
+  const [author, originMessageId] = event.value?.split(":") ?? [];
+  if (!originMessageId || author !== user.userId) {
+    await thread.postEphemeral(
+      user,
+      "Mention me to open a code channel from your own message.",
+      { fallbackToDM: false }
+    );
+    return;
+  }
+
+  let channelId: string;
+  try {
+    channelId = await slack.code.openFromAction(event, {
+      originMessageId,
+      name: "Chat SDK demo",
+    });
+  } catch {
+    await thread.postEphemeral(
+      user,
+      "Couldn't open a code channel. Check that Slack Code is enabled and reinstall the app with code_channels:manage.",
+      { fallbackToDM: false }
+    );
+    return;
+  }
+
+  // Slack returns the same channel on repeated clicks. Greet it only once.
+  const key = `code-welcome:${channelId}`;
+  if (await state.setIfNotExists(key, true, 86_400_000)) {
+    try {
+      await bot.channel(`slack:${channelId}`).post(
+        <Card title="Chat SDK demo">
+          <Text>
+            Send a message here without mentioning me, or type `enable AI` to
+            try streaming responses.
+          </Text>
+          {slackCodeViewActions()}
+        </Card>
+      );
+    } catch (error) {
+      await state.delete(key);
+      throw error;
+    }
+  }
+});
+
+// The adapters.ts change from https://github.com/vercel/chat/pull/1285.
+const demoDiff = {
+  key: "chat-demo-diff",
+  name: "Enable Slack Code",
+  baseBranch: "main",
+  headBranch: "feat/slack-code-foundations",
+  diff: `diff --git a/examples/nextjs-chat/src/lib/adapters.ts b/examples/nextjs-chat/src/lib/adapters.ts
+index dd85469..27c57e0 100644
+--- a/examples/nextjs-chat/src/lib/adapters.ts
++++ b/examples/nextjs-chat/src/lib/adapters.ts
+@@ -83,2 +83,3 @@ const SLACK_AGENT_OPTIONS: Pick<
+   | "agentView"
++  | "code"
+   | "feedbackButtons"
+@@ -89,2 +90,3 @@ const SLACK_AGENT_OPTIONS: Pick<
+   agentView: process.env.SLACK_AGENT_VIEW === "true",
++  code: true,
+   // Thumbs up/down on every streamed reply; clicks dispatch to
+`,
+};
+const demoPr = {
+  key: "chat-demo-pr",
+  name: "Chat SDK #1285",
+  prUrl: "https://github.com/vercel/chat/pull/1285",
+  fallbackDiff: {
+    ...demoDiff,
+    key: "chat-demo-pr-diff",
+    name: "#1285 excerpt",
+  },
+};
+
+// Long enough to outlast a demo session. Slack keeps the tabs after it expires.
+const DEMO_VIEW_TTL_MS = 30 * 86_400_000;
+
+function slackErrorCode(error: unknown): string | undefined {
+  if (!(error && typeof error === "object" && "data" in error)) {
+    return;
+  }
+  const { data } = error;
+  return data &&
+    typeof data === "object" &&
+    "error" in data &&
+    typeof data.error === "string"
+    ? data.error
+    : undefined;
+}
+
+bot.onAction(
+  ["code-context", "code-diff", "code-pr", "code-list", "code-remove"],
+  async (event) => {
+    const { actionId, thread, user } = event;
+    const slack = adapters.slack;
+    if (!(thread && slack) || event.adapter.name !== "slack") {
+      return;
+    }
+    chatEvent(`action.${actionId}`);
+    const reply = async (text: string) => {
+      try {
+        await thread.postEphemeral(user, text, { fallbackToDM: false });
+      } catch {
+        logger.error("Slack Code demo reply failed");
+      }
+    };
+    const prefix = `code-demo:${thread.id}:`;
+    const record = (key: string, viewId: string) =>
+      state.set(prefix + key, viewId, DEMO_VIEW_TTL_MS);
+    let views: SlackCodeViews | null = null;
+    try {
+      views = await slack.code.viewsFromAction(event);
+      if (!views) {
+        await reply(
+          "This channel isn't a known code session yet. Mention me here, then try again."
+        );
+        return;
+      }
+      if (actionId === "code-context") {
+        await views.setContext([
+          {
+            key: "chat-demo-repo",
+            label: "vercel/chat",
+            icon: "folder",
+            url: "https://github.com/vercel/chat",
+          },
+          {
+            key: "chat-demo-branch",
+            label: demoDiff.headBranch,
+            icon: "branch",
+          },
+        ]);
+      } else if (actionId === "code-list") {
+        const tabs = await views.listViews();
+        await reply(
+          tabs
+            .map((tab) => `${tab.name ?? tab.key ?? tab.viewId} (${tab.type})`)
+            .join("\n") || "No views in this channel."
+        );
+      } else if (actionId === "code-remove") {
+        const tabs = await views.listViews();
+        let removed = 0;
+        // Keys alone don't prove the demo created a tab. Match the ID Slack returned.
+        for (const { key } of [demoDiff, demoPr, demoPr.fallbackDiff]) {
+          const id = await state.get<string>(prefix + key);
+          if (!id) {
+            continue;
+          }
+          const tab = tabs.find((item) => item.viewId === id);
+          if (!tab) {
+            await state.delete(prefix + key);
+            continue;
+          }
+          if (
+            (tab.key && tab.key !== key) ||
+            (tab.ownerBotUserId &&
+              slack.botUserId &&
+              tab.ownerBotUserId !== slack.botUserId)
+          ) {
+            continue;
+          }
+          await views.removeView({ viewId: tab.viewId });
+          await state.delete(prefix + key);
+          removed++;
+        }
+        await reply(`Demo views removed: ${removed}.`);
+      } else {
+        const view =
+          actionId === "code-pr"
+            ? { type: "pull_request" as const, ...demoPr }
+            : { type: "diff" as const, ...demoDiff };
+        const result = await views.setView(view);
+        await record(
+          result.fallbackReason ? demoPr.fallbackDiff.key : view.key,
+          result.viewId
+        );
+        if (result.savedPrViewId) {
+          await record(demoPr.key, result.savedPrViewId);
+        }
+        if (result.fallbackReason) {
+          await reply(
+            `Slack couldn't show PR #1285 (\`${result.fallbackReason}\`). Showing a diff excerpt instead.`
+          );
+        }
+      }
+    } catch (error) {
+      logger.error(`Slack Code demo action failed: ${actionId}`);
+      let kept = "";
+      if (views && actionId === "code-pr") {
+        // Slack may have saved the PR tab before the failure. Record it so
+        // Remove Demo Views can find it. The owner shows this app created it.
+        try {
+          const saved = (await views.listViews()).find(
+            (tab) =>
+              tab.type === "pull_request" &&
+              tab.key === demoPr.key &&
+              tab.ownerBotUserId !== undefined &&
+              tab.ownerBotUserId === slack.botUserId
+          );
+          if (saved) {
+            await record(demoPr.key, saved.viewId);
+            kept = " Slack kept the PR tab. Remove Demo Views removes it.";
+          }
+        } catch {
+          logger.error("Slack Code demo view lookup failed");
+        }
+      }
+      const code = slackErrorCode(error);
+      let reason = "Try again.";
+      if (code === "not_authorized" || code === "missing_scope") {
+        reason = `Slack returned \`${code}\`. Check the app's code channel permissions and try again.`;
+      } else if (code) {
+        reason = `Slack returned \`${code}\`.`;
+      }
+      await reply(`Couldn't complete the Slack Code action. ${reason}${kept}`);
+    }
+  }
+);
+
 // Demonstrate direct Slack WebClient access via adapter.client.
 // `conversations.info` requires the `channels:read` (or `groups:read`) scope.
 bot.onAction("channel-info", async (event) => {
@@ -1466,15 +1823,31 @@ bot.onNewMessage(/help/i, async (thread, message) => {
   );
 });
 
+const shouldRespond =
+  process.env.ENABLE_DECISION_API === "true"
+    ? decide.shouldRespond({
+        onError: () => logger.warn("Could not decide whether to reply"),
+      })
+    : undefined;
+
 // Handle messages in subscribed threads
-bot.onSubscribedMessage(async (thread, message) => {
+bot.onSubscribedMessage(async (thread, message, context) => {
   chatEvent("subscribed_message");
   // Notion demo: exact "SUBJECT" works without an @-mention once subscribed
   if (await maybeReplyNotionSubject(thread, message)) {
     return;
   }
 
-  if (!(thread.adapter.name === "telegram" || message.isMention)) {
+  const codeSession =
+    thread.adapter.name === "slack" &&
+    (await adapters.slack?.code.from(thread));
+  // Only ask the model about follow-ups the bot would otherwise ignore.
+  const respond =
+    codeSession ||
+    thread.adapter.name === "telegram" ||
+    message.isMention ||
+    (await shouldRespond?.(thread, message, context));
+  if (!respond) {
     return;
   }
 
@@ -1539,6 +1912,9 @@ bot.onSubscribedMessage(async (thread, message) => {
         abortSignal: thread.signal,
       });
       await thread.post(observeStream(result.fullStream));
+      if (thread.signal.aborted) {
+        return;
+      }
       const responseText = await result.text;
       // Persist the assistant reply alongside the user message, so the next
       // turn can read both sides of the conversation from the history.
@@ -1550,6 +1926,9 @@ bot.onSubscribedMessage(async (thread, message) => {
         );
       }
     } catch (err) {
+      if (thread.signal.aborted) {
+        return;
+      }
       logger.error("Error in AI response");
       await thread.post(
         `${emoji.warning} Error: ${
@@ -1596,6 +1975,13 @@ bot.onSubscribedMessage(async (thread, message) => {
         <Text>{`You sent ${message.attachments.length} file(s):`}</Text>
         <Text>{attachmentInfo}</Text>
       </Card>
+    );
+    return;
+  }
+
+  if (codeSession) {
+    await codeSession.post(
+      "Got it! You can keep chatting here without mentioning me."
     );
     return;
   }

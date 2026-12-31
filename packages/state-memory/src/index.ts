@@ -23,34 +23,26 @@ export class MemoryStateAdapter implements StateAdapter {
   private readonly cache = new Map<string, CachedValue>();
   private readonly queues = new Map<string, QueueEntry[]>();
   private connected = false;
-  private connectPromise: Promise<void> | null = null;
 
   async connect(): Promise<void> {
     if (this.connected) {
       return;
     }
 
-    // Reuse existing connection attempt to avoid race conditions
-    if (!this.connectPromise) {
-      this.connectPromise = Promise.resolve().then(() => {
-        if (process.env.NODE_ENV === "production") {
-          console.warn(
-            "[chat] MemoryStateAdapter is not recommended for production. " +
-              "Consider using @chat-adapter/state-redis instead."
-          );
-        }
-        this.connected = true;
-      });
+    if (process.env.NODE_ENV === "production") {
+      console.warn(
+        "[chat] MemoryStateAdapter is not recommended for production. " +
+          "Consider using @chat-adapter/state-redis instead."
+      );
     }
-
-    await this.connectPromise;
+    this.connected = true;
   }
 
   async disconnect(): Promise<void> {
     this.connected = false;
-    this.connectPromise = null;
     this.subscriptions.clear();
     this.locks.clear();
+    this.cache.clear();
     this.queues.clear();
   }
 
@@ -112,14 +104,15 @@ export class MemoryStateAdapter implements StateAdapter {
       return false;
     }
 
-    if (existingLock.expiresAt < Date.now()) {
+    const now = Date.now();
+    if (existingLock.expiresAt <= now) {
       // Lock has already expired
       this.locks.delete(lock.threadId);
       return false;
     }
 
     // Extend the lock
-    existingLock.expiresAt = Date.now() + ttlMs;
+    existingLock.expiresAt = now + ttlMs;
     return true;
   }
 
@@ -171,6 +164,28 @@ export class MemoryStateAdapter implements StateAdapter {
       expiresAt: ttlMs ? Date.now() + ttlMs : null,
     });
     return true;
+  }
+
+  async setMax(key: string, value: number, ttlMs?: number): Promise<void> {
+    this.ensureConnected();
+    if (!Number.isFinite(value)) {
+      throw new Error("setMax requires a finite number");
+    }
+
+    const existing = this.cache.get(key);
+    if (
+      existing &&
+      (existing.expiresAt === null || existing.expiresAt > Date.now()) &&
+      typeof existing.value === "number" &&
+      existing.value >= value
+    ) {
+      return;
+    }
+
+    this.cache.set(key, {
+      value,
+      expiresAt: ttlMs ? Date.now() + ttlMs : null,
+    });
   }
 
   async delete(key: string): Promise<void> {
@@ -270,7 +285,7 @@ export class MemoryStateAdapter implements StateAdapter {
     }
 
     if (Array.isArray(cached.value)) {
-      return cached.value as T[];
+      return cached.value.slice() as T[];
     }
 
     return [];

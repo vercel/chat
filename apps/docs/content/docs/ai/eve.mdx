@@ -1,0 +1,134 @@
+---
+title: Route messages to an eve agent
+navTitle: eve
+description: Connect an eve agent to multiple messaging platforms using Chat SDK adapters, event handlers, and interactive cards.
+type: guide
+related:
+  - /docs/ai
+  - /docs/handling-events
+  - /docs/concurrency
+---
+
+Connect an eve agent to multiple messaging platforms through [Chat SDK's adapters](/docs/adapters). Chat SDK provides a shared API for handling events, managing threads, and rendering interactive messages. eve manages agent sessions, streaming replies, and tool approvals.
+
+## Why use Chat SDK with eve?
+
+- Reach platforms without a built-in eve channel, such as [WhatsApp](/adapters/official/whatsapp).
+- Use vendor-official adapters such as [Resend for email](/adapters/vendor-official/resend) and [Liveblocks for comments](/adapters/vendor-official/liveblocks).
+- Write [event handlers](/docs/handling-events) once and reuse them across messaging platforms.
+- Write [interactive cards](/docs/cards) once in JSX and let Chat SDK render them in each platform's native format, such as Slack Block Kit, Teams Adaptive Cards, and Discord embeds or Components.
+- Choose where Chat SDK stores thread subscriptions, locks, and cached data with [state adapters](/docs/state-adapters) such as Redis and PostgreSQL.
+
+## Connect Slack and email
+
+Register the Slack and Resend adapters on the same [eve Chat SDK channel](https://eve.dev/docs/channels/chat-sdk) so one agent can answer Slack mentions and incoming emails. If you're starting a Slack-only agent and don't need Chat SDK handlers, you can use [eve's built-in Slack channel](https://eve.dev/docs/channels/slack) instead.
+
+In your eve project, set `REDIS_URL` for the [Redis state adapter](/adapters/official/redis). Enable [inbound email in Resend](https://resend.com/docs/dashboard/receiving/introduction) and replace `bot@example.com` with an address on a verified domain that can send and receive email.
+
+Use a dedicated test domain. The example forwards every new email that reaches the Resend webhook to the agent.
+
+Choose how to authenticate both adapters, then create `agent/lib/adapters.ts`:
+
+<CodeBlockTabs defaultValue="connect">
+  <CodeBlockTabsList aria-label="Slack and Resend authentication">
+    <CodeBlockTabsTrigger value="connect">Vercel Connect</CodeBlockTabsTrigger>
+    <CodeBlockTabsTrigger value="static">Static Credentials</CodeBlockTabsTrigger>
+  </CodeBlockTabsList>
+  <CodeBlockTab value="connect">
+[Vercel Connect](/docs/vercel-connect) supplies credentials at runtime and forwards events to your deployment. Use version 0.6.0 or later of `@resend/chat-sdk-adapter`.
+
+<PackageInstall package="chat @chat-adapter/slack @chat-adapter/shared @chat-adapter/state-redis @resend/chat-sdk-adapter @vercel/connect" />
+
+Link your project and follow the setup prompts for each connector. Replace `slack/my-agent` and `resend/my-agent` with your connector IDs in both the attach commands and the adapter configuration.
+
+```bash
+vercel link
+vercel connect create slack --name my-agent --triggers
+vercel connect attach slack/my-agent --environment production --triggers --trigger-path /eve/v1/slack
+vercel connect create resend --name my-agent --triggers
+vercel connect attach resend/my-agent --environment production --triggers --trigger-path /eve/v1/resend
+```
+
+```typescript title="agent/lib/adapters.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createResendAdapter } from "@resend/chat-sdk-adapter";
+import { connectResendAdapter, connectSlackAdapter } from "@vercel/connect/chat";
+
+export const adapters = {
+  slack: createSlackAdapter({
+    ...connectSlackAdapter("slack/my-agent"),
+  }),
+  resend: createResendAdapter({
+    ...connectResendAdapter("resend/my-agent"),
+    fromAddress: "bot@example.com",
+  }),
+};
+```
+  </CodeBlockTab>
+  <CodeBlockTab value="static">
+Configure the adapters to receive events directly from Slack and Resend.
+
+<PackageInstall package="chat @chat-adapter/slack @chat-adapter/shared @chat-adapter/state-redis @resend/chat-sdk-adapter" />
+
+Set these variables in your deployment environment. The adapters read them automatically:
+
+- [Slack](/adapters/official/slack#platform-setup): `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET`.
+- [Resend](/adapters/vendor-official/resend#resend-api-key-and-webhook-secret): `RESEND_API_KEY` and `RESEND_WEBHOOK_SECRET`.
+
+```typescript title="agent/lib/adapters.ts" lineNumbers
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createResendAdapter } from "@resend/chat-sdk-adapter";
+
+export const adapters = {
+  slack: createSlackAdapter(),
+  resend: createResendAdapter({ fromAddress: "bot@example.com" }),
+};
+```
+
+After deploying, point Slack events and interactivity to `/eve/v1/slack` and the Resend `email.received` webhook to `/eve/v1/resend` on your deployment.
+  </CodeBlockTab>
+</CodeBlockTabs>
+
+## Share handlers across Slack and email
+
+Create `agent/channels/chat.ts`. A mention in a new Slack thread or the first email in a conversation triggers `onNewMention`. After the handler subscribes to the thread, `onSubscribedMessage` receives follow-ups on either platform.
+
+```typescript title="agent/channels/chat.ts" lineNumbers
+import { createRedisState } from "@chat-adapter/state-redis";
+import { chatSdkChannel } from "eve/channels/chat-sdk";
+import { adapters } from "../lib/adapters";
+
+const { bot, channel, send } = chatSdkChannel({
+  userName: "my-agent",
+  adapters,
+  state: createRedisState(),
+  concurrency: "concurrent",
+  streaming: false,
+});
+
+bot.onNewMention(async (thread, message) => {
+  await thread.subscribe();
+  await send(message.text, { thread, idempotencyKey: message.id });
+});
+
+bot.onSubscribedMessage(async (thread, message) => {
+  await send(message.text, { thread, idempotencyKey: message.id });
+});
+
+export default channel;
+```
+
+Email doesn't support editing a sent message, so `streaming: false` sends one complete reply on both platforms. Passing `thread` to `send` keeps each reply in its original conversation. The message ID lets eve recognize retries, and `concurrency: "concurrent"` lets eve handle new messages while the agent is working.
+
+## Test both conversations
+
+The adapter keys `slack` and `resend` determine the webhook paths. Don't register eve's built-in Slack channel on the same path.
+
+Deploy with `eve deploy`, then try both paths:
+
+1. Mention the bot in a Slack channel it has joined. Reply in the thread without mentioning it again.
+2. Email your Resend address. Use **Reply** to continue the email thread.
+
+The agent should answer each follow-up in its original thread. Each thread has its own eve session.
+
+For a Slack-only walkthrough, see [Route Chat SDK messages to an eve agent](https://vercel.com/docs/chat-sdk/eve). The [Slack and Linear example](https://github.com/vercel/chat/tree/main/examples/eve-with-chat-sdk) shows how to handle direct messages and send scheduled digests.

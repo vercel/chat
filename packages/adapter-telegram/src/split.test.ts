@@ -1,12 +1,13 @@
+import { toPlainTextWithLinks } from "@chat-adapter/shared";
 import {
   convertEmojiPlaceholders,
   type Nodes,
   parseMarkdown,
   type Root,
   stringifyMarkdown,
-  toPlainText,
 } from "chat";
 import { afterAll, describe, expect, it } from "vitest";
+import { parseTelegramText } from "../test/tdlib";
 import { TelegramFormatConverter } from "./markdown";
 import { splitMarkdownAst, splitText } from "./split";
 
@@ -175,15 +176,16 @@ describe("splitMarkdownAst", () => {
     const parts = splitMarkdownAst(root, fits);
 
     expect(parts.length).toBeGreaterThan(1);
-    const rendered = parts.map((part) => converter.fromAst(part));
-    for (const text of rendered) {
-      expect(text.length).toBeLessThanOrEqual(100);
-      expect(text.startsWith("*")).toBe(true);
-      expect(text.endsWith("*")).toBe(true);
-    }
-    expect(rendered.map((text) => text.slice(1, -1)).join(" ")).toBe(
-      runWords.join(" ")
-    );
+    const wordsByPart = parts.map((part) => {
+      const rendered = converter.fromAst(part);
+      expect(rendered.length).toBeLessThanOrEqual(100);
+      const { text, entities } = parseTelegramText(rendered);
+      expect(entities).toMatchObject([
+        { offset: 0, length: text.length, type: { _: "textEntityTypeBold" } },
+      ]);
+      return text;
+    });
+    expect(wordsByPart.join(" ")).toBe(runWords.join(" "));
   });
 
   it("splits a long code block into complete code blocks at line breaks", () => {
@@ -1027,7 +1029,8 @@ function fitsRegularProduction(limit: number): (root: Root) => boolean {
   return (root) =>
     convertEmojiPlaceholders(converter.fromAst(root), "gchat").length <=
       limit &&
-    convertEmojiPlaceholders(toPlainText(root), "gchat").length <= limit;
+    convertEmojiPlaceholders(toPlainTextWithLinks(root), "gchat").length <=
+      limit;
 }
 
 function fitsRichProduction(limit: number): (root: Root) => boolean {
@@ -1623,6 +1626,13 @@ describe("splitMarkdownAst properties", { timeout: 20_000 }, () => {
       features.add(feature);
     }
     expect(splitProblems(root, fits, parts), `${name} ${budget}`).toEqual([]);
+    if (name === "regular") {
+      for (const part of parts) {
+        parseTelegramText(
+          convertEmojiPlaceholders(converter.fromAst(part), "gchat")
+        );
+      }
+    }
   });
 });
 

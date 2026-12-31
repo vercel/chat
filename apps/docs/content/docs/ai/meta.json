@@ -2,10 +2,12 @@
   "title": "AI",
   "pages": [
     "index",
-    "ai-sdk-tools",
-    "to-ai-messages",
-    "generative-ui",
+    "tools",
+    "messages",
+    "decision-filters",
+    "eve",
     "tanstack-ai",
+    "(guides)",
     "types"
   ]
 }

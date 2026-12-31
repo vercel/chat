@@ -1,0 +1,55 @@
+{
+  "value": [
+    {
+      "id": "1791000000004",
+      "replyToId": "1791000000001",
+      "createdDateTime": "2026-10-04T00:00:00Z",
+      "body": { "contentType": "html", "content": "<p>Thanks!</p>" },
+      "mentions": []
+    },
+    {
+      "id": "1791000000003",
+      "replyToId": "1791000000001",
+      "createdDateTime": "2026-10-03T00:00:00Z",
+      "body": {
+        "contentType": "html",
+        "content": "<p><at id=\"0\">Chat SDK Demo</at> can you check the preview?</p>"
+      },
+      "mentions": [
+        {
+          "id": 0,
+          "mentionText": "Chat SDK Demo",
+          "mentioned": {
+            "application": {
+              "id": "22222222-3333-4444-5555-666666666666",
+              "displayName": "Chat SDK Demo",
+              "applicationIdentityType": "bot"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "1791000000002",
+      "replyToId": "1791000000001",
+      "createdDateTime": "2026-10-02T00:00:00Z",
+      "body": {
+        "contentType": "html",
+        "content": "<p><at id=\"0\">Chat SDK Demo</at> check the deployment</p>"
+      },
+      "mentions": [
+        {
+          "id": 0,
+          "mentionText": "Chat SDK Demo",
+          "mentioned": {
+            "application": {
+              "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+              "displayName": "Chat SDK Demo",
+              "applicationIdentityType": "bot"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

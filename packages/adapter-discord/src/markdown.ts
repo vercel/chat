@@ -57,13 +57,21 @@ function getDiscordLinkStyle(source: string): DiscordLinkStyle | undefined {
   return undefined;
 }
 
+/** Start of a suffix such as `-san`, which a Discord user ID can't contain. */
+const MENTION_SUFFIX_REGEX = /[.-]/;
+
 export class DiscordFormatConverter extends BaseFormatConverter {
   /**
    * Convert bare `@mentions` to Discord format (`@name` → `<@name>`), leaving
    * emails, URLs, code spans, and existing `<@…>` tokens untouched.
    */
   private convertMentionsToDiscord(text: string): string {
-    return replaceBareMentions(text, (_mention, name) => `<@${name}>`);
+    return replaceBareMentions(text, (_mention, name) => {
+      const suffixAt = name.search(MENTION_SUFFIX_REGEX);
+      return suffixAt === -1
+        ? `<@${name}>`
+        : `<@${name.slice(0, suffixAt)}>${name.slice(suffixAt)}`;
+    });
   }
 
   /**

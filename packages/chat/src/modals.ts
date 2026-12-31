@@ -24,6 +24,8 @@ export const VALID_MODAL_CHILD_TYPES = [
   "select",
   "external_select",
   "radio_select",
+  "checkboxes",
+  "multi_select",
   "text",
   "fields",
 ] as const;
@@ -35,6 +37,8 @@ export type ModalChild =
   | SelectElement
   | ExternalSelectElement
   | RadioSelectElement
+  | CheckboxesElement
+  | MultiSelectElement
   | TextElement
   | FieldsElement;
 
@@ -110,6 +114,26 @@ export interface RadioSelectElement {
   optional?: boolean;
   options: SelectOptionElement[];
   type: "radio_select";
+}
+
+export interface CheckboxesElement extends CheckboxesOptions {
+  type: "checkboxes";
+}
+
+export interface MultiSelectElement extends MultiSelectOptions {
+  type: "multi_select";
+}
+
+export function isSelectOptionElement(
+  value: unknown
+): value is SelectOptionElement {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !("type" in value) &&
+    "label" in value &&
+    "value" in value
+  );
 }
 
 export function isModalElement(value: unknown): value is ModalElement {
@@ -301,6 +325,60 @@ export function RadioSelect(options: RadioSelectOptions): RadioSelectElement {
   };
 }
 
+export interface CheckboxesOptions {
+  dispatchAction?: boolean;
+  id: string;
+  /** Values of the options selected when the modal opens. */
+  initialOptions?: string[];
+  label: string;
+  optional?: boolean;
+  options: SelectOptionElement[];
+}
+
+export interface MultiSelectOptions extends CheckboxesOptions {
+  maxSelectedItems?: number;
+  placeholder?: string;
+}
+
+function multiValueOptions(
+  name: "Checkboxes" | "MultiSelect",
+  options: CheckboxesOptions
+): CheckboxesOptions {
+  if (!options.options?.length) {
+    throw new Error(`${name} requires at least one option`);
+  }
+  return {
+    dispatchAction: options.dispatchAction,
+    id: options.id,
+    label: options.label,
+    options: options.options,
+    initialOptions: options.initialOptions,
+    optional: options.optional,
+  };
+}
+
+export function Checkboxes(options: CheckboxesOptions): CheckboxesElement {
+  return { type: "checkboxes", ...multiValueOptions("Checkboxes", options) };
+}
+
+export function MultiSelect(options: MultiSelectOptions): MultiSelectElement {
+  const common = multiValueOptions("MultiSelect", options);
+  const { maxSelectedItems, placeholder } = options;
+  if (maxSelectedItems !== undefined) {
+    if (!Number.isInteger(maxSelectedItems) || maxSelectedItems < 1) {
+      throw new Error(
+        "MultiSelect maxSelectedItems must be a positive integer"
+      );
+    }
+    if ((options.initialOptions?.length ?? 0) > maxSelectedItems) {
+      throw new Error(
+        "MultiSelect initialOptions cannot exceed maxSelectedItems"
+      );
+    }
+  }
+  return { type: "multi_select", ...common, maxSelectedItems, placeholder };
+}
+
 // ============================================================================
 // JSX Support
 // ============================================================================
@@ -336,6 +414,8 @@ const modalComponentMap = new Map<unknown, string>([
   [Select, "Select"],
   [ExternalSelect, "ExternalSelect"],
   [RadioSelect, "RadioSelect"],
+  [Checkboxes, "Checkboxes"],
+  [MultiSelect, "MultiSelect"],
   [SelectOption, "SelectOption"],
 ]);
 
@@ -416,10 +496,7 @@ export function fromReactModalElement(
         id: props.id as string,
         label: props.label as string,
         placeholder: props.placeholder as string | undefined,
-        options: convertedChildren.filter(
-          (c): c is SelectOptionElement =>
-            c !== null && "label" in c && "value" in c && !("type" in c)
-        ),
+        options: convertedChildren.filter(isSelectOptionElement),
         initialOption: props.initialOption as string | undefined,
         optional: props.optional as boolean | undefined,
       });
@@ -439,13 +516,21 @@ export function fromReactModalElement(
         dispatchAction: props.dispatchAction as boolean | undefined,
         id: props.id as string,
         label: props.label as string,
-        options: convertedChildren.filter(
-          (c): c is SelectOptionElement =>
-            c !== null && "label" in c && "value" in c && !("type" in c)
-        ),
+        options: convertedChildren.filter(isSelectOptionElement),
         initialOption: props.initialOption as string | undefined,
         optional: props.optional as boolean | undefined,
       });
+
+    case "Checkboxes":
+    case "MultiSelect": {
+      const build = componentName === "Checkboxes" ? Checkboxes : MultiSelect;
+      return build({
+        ...props,
+        id: props.id as string,
+        label: props.label as string,
+        options: convertedChildren.filter(isSelectOptionElement),
+      });
+    }
 
     case "SelectOption":
       return SelectOption({

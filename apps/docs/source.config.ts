@@ -3,7 +3,11 @@ import {
   geistdocsFrontmatterSchema,
   geistdocsMetaSchema,
 } from "@vercel/geistdocs/source-config";
-import { defineDocs, frontmatterSchema } from "fumadocs-mdx/config";
+import {
+  defineCollections,
+  defineDocs,
+  frontmatterSchema,
+} from "fumadocs-mdx/config";
 import { z } from "zod";
 
 // You can customise Zod schemas for frontmatter and `meta.json` here
@@ -46,6 +50,27 @@ export const adapters = defineDocs({
   meta: {
     schema: geistdocsMetaSchema,
   },
+});
+
+export const changelog = defineCollections({
+  type: "doc",
+  dir: "content/changelog",
+  files: ["*.mdx"],
+  schema: z
+    .object({
+      title: z.string().trim().min(1),
+      description: z.string().trim().min(1),
+      date: z.iso.date(),
+      version: z.string().trim().min(1).optional(),
+      release: z
+        .url({ protocol: /^https$/, hostname: /^github\.com$/ })
+        .optional(),
+    })
+    .refine(({ version, release }) => Boolean(version) === Boolean(release), {
+      message:
+        "Provide both version and release, or omit both for an announcement.",
+    }),
+  postprocess: { includeProcessedMarkdown: true },
 });
 
 export default defineGeistdocsSourceConfig();
