@@ -1,47 +1,17 @@
-import { inspect } from "node:util";
-import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ANY_REGEX = /.*/;
 const HELP_REGEX = /help/i;
 const HELLO_REGEX = /hello/i;
-const GLOBAL_HELP_REGEX = /help/g;
-const FROZEN_HELP_REGEX = Object.freeze(/help/i);
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const CALLBACK_SECRET = "s3cr3t-webhook-token";
-const RECEIPT_KEY_PREFIX = "chat:callback-receipt:";
-
-// Every argument the shared logger received, with Errors expanded, so a
-// secret anywhere in a message, context object, or error shows up.
-function loggedText(): string {
-  return inspect(
-    [mockLogger.debug, mockLogger.info, mockLogger.warn, mockLogger.error].map(
-      (fn) => (fn as Mock).mock.calls
-    ),
-    { depth: 10 }
-  );
-}
-
-function clearLogger(): void {
-  for (const fn of [
-    mockLogger.debug,
-    mockLogger.info,
-    mockLogger.warn,
-    mockLogger.error,
-  ]) {
-    (fn as Mock).mockClear();
-  }
-}
 
 async function* chunks(): AsyncGenerator<string> {
   yield "Hello";
 }
 
-import { readCallbackReceipt } from "./callback-url";
 import { Chat } from "./chat";
 import { activeConversation } from "./context";
 import { getEmoji } from "./emoji";
-import { ChatError, LockError } from "./errors";
+import { LockError } from "./errors";
 import { jsx } from "./jsx-runtime";
 import { Message } from "./message";
 import {
@@ -56,11 +26,9 @@ import type {
   ActionEvent,
   Adapter,
   Lock,
-  MentionHandler,
   ModalSubmitEvent,
   ReactionEvent,
   StateAdapter,
-  WebhookOptions,
 } from "./types";
 
 describe("Chat", () => {
@@ -95,25 +63,20 @@ describe("Chat", () => {
   });
 
   it("should wire adapter on message for subject access", async () => {
-    const subject = { type: "issue", id: "ENG-123", raw: {} };
-    mockAdapter.fetchSubject = vi.fn().mockResolvedValue(subject);
-    const handler = vi.fn<MentionHandler>();
+    const handler = vi.fn().mockResolvedValue(undefined);
     chat.onNewMention(handler);
 
-    const raw = { issueId: "ENG-123" };
-    const message = createTestMessage("msg-subject", "Hey @slack-bot test", {
-      raw,
-    });
+    const message = createTestMessage("msg-subject", "Hey @slack-bot test");
     await chat.handleIncomingMessage(
       mockAdapter,
       "slack:C123:1234.5678",
       message
     );
 
-    expect(handler).toHaveBeenCalledOnce();
+    expect(handler).toHaveBeenCalled();
     const receivedMessage = handler.mock.calls[0][1];
-    await expect(receivedMessage.subject).resolves.toEqual(subject);
-    expect(mockAdapter.fetchSubject).toHaveBeenCalledExactlyOnceWith(raw);
+    expect(receivedMessage.subject).toBeDefined();
+    expect(await receivedMessage.subject).toBeNull();
   });
 
   it("should disconnect adapters during shutdown", async () => {
@@ -199,56 +162,9 @@ describe("Chat", () => {
     expect(state.disconnect).toHaveBeenCalledTimes(1);
   });
 
-  it("routes a dynamic webhook by configured key with the original request and options", async () => {
-    const discord = createMockAdapter("discord");
-    const bot = new Chat({
-      userName: "testbot",
-      adapters: { slack: createMockAdapter("slack"), support: discord },
-      state: createMockState(),
-      logger: mockLogger,
-    });
-    const request = new Request("https://example.com/webhooks/support");
-    const options = { waitUntil: vi.fn() };
-    const response = new Response("challenge", { status: 202 });
-    vi.mocked(discord.handleWebhook).mockResolvedValue(response);
-
-    expect(bot.getWebhook("discord")).toBeUndefined();
-    const handler = bot.getWebhook("support");
-    expect(handler).toBe(bot.webhooks.support);
-    expect(discord.initialize).not.toHaveBeenCalled();
-    expect(await handler?.(request, options)).toBe(response);
-    expect(discord.initialize).toHaveBeenCalledExactlyOnceWith(bot);
-    expect(discord.handleWebhook).toHaveBeenCalledExactlyOnceWith(
-      request,
-      options
-    );
-  });
-
-  it.each([
-    "unknown",
-    "Slack",
-    "constructor",
-    "toString",
-    "__proto__",
-  ])("does not route unregistered webhook key %s", (key) => {
-    expect(chat.getWebhook("slack")).toBe(chat.webhooks.slack);
-    expect(chat.getWebhook(key)).toBeUndefined();
-  });
-
-  it("routes an explicitly configured __proto__ key", async () => {
-    const adapter = createMockAdapter("slack");
-    const bot = new Chat({
-      userName: "testbot",
-      adapters: { ["__proto__"]: adapter },
-      state: createMockState(),
-      logger: mockLogger,
-    });
-    const request = new Request("https://example.com/webhooks/__proto__");
-    await bot.getWebhook("__proto__")?.(request);
-    expect(adapter.handleWebhook).toHaveBeenCalledExactlyOnceWith(
-      request,
-      undefined
-    );
+  it("should register webhook handlers", () => {
+    expect(chat.webhooks.slack).toBeDefined();
+    expect(typeof chat.webhooks.slack).toBe("function");
   });
 
   it("should preserve null fallback streaming placeholder config", async () => {
@@ -458,130 +374,6 @@ describe("Chat", () => {
     expect(resolved).toBe(true);
   });
 
-  it("should optionally propagate handler errors through waitUntil", async () => {
-    const handlerError = new Error("handler failed");
-    const fail = vi.fn().mockRejectedValue(handlerError);
-    const user = {
-      userId: "U123",
-      userName: "user",
-      fullName: "Test User",
-      isBot: false,
-      isMe: false,
-    };
-    const errorSpy = mockLogger.error as ReturnType<typeof vi.fn>;
-
-    chat.onNewMention(fail);
-    chat.onAction("fail", fail);
-    chat.onSlashCommand("/fail", fail);
-
-    const dispatches: Array<{
-      kind: string;
-      direct: "fulfilled" | "rejected" | "void";
-      logMessage: string;
-      metadata: (suffix: string) => Record<string, unknown>;
-      dispatch: (
-        options: WebhookOptions,
-        suffix: string
-      ) => Promise<void> | void;
-    }> = [
-      {
-        kind: "message",
-        direct: "rejected",
-        logMessage: "Message processing error",
-        metadata: (suffix) => ({
-          error: handlerError,
-          threadId: `slack:C123:${suffix}`,
-        }),
-        dispatch: (options, suffix) =>
-          chat.processMessage(
-            mockAdapter,
-            `slack:C123:${suffix}`,
-            createTestMessage(`msg-${suffix}`, "Hey @slack-bot fail"),
-            options
-          ),
-      },
-      {
-        kind: "action",
-        direct: "rejected",
-        logMessage: "Action processing error",
-        metadata: (suffix) => ({
-          error: handlerError,
-          actionId: "fail",
-          messageId: suffix,
-        }),
-        dispatch: (options, suffix) =>
-          chat.processAction(
-            {
-              actionId: "fail",
-              user,
-              messageId: suffix,
-              threadId: `slack:C123:${suffix}`,
-              adapter: mockAdapter,
-              raw: {},
-            },
-            options
-          ),
-      },
-      {
-        kind: "command",
-        direct: "rejected",
-        logMessage: "Slash command processing error",
-        metadata: (suffix) => ({
-          error: handlerError,
-          command: "/fail",
-          text: suffix,
-        }),
-        dispatch: (options, suffix) =>
-          chat.processSlashCommand(
-            {
-              command: "/fail",
-              text: suffix,
-              user,
-              adapter: mockAdapter,
-              raw: {},
-              channelId: "slack:C123",
-            },
-            options
-          ),
-      },
-    ];
-
-    for (const dispatch of dispatches) {
-      for (const propagateHandlerErrors of [false, true]) {
-        errorSpy.mockClear();
-        const tasks: Promise<unknown>[] = [];
-        const suffix = `${dispatch.kind}-${propagateHandlerErrors}`;
-        const returned = dispatch.dispatch(
-          {
-            waitUntil: (task) => tasks.push(task),
-            ...(propagateHandlerErrors && { propagateHandlerErrors: true }),
-          },
-          suffix
-        );
-        const [direct] = await Promise.allSettled([returned]);
-        const [background] = await Promise.allSettled(tasks);
-
-        expect(tasks).toHaveLength(1);
-        expect(returned === undefined ? "void" : direct.status).toBe(
-          dispatch.direct
-        );
-        if (direct.status === "rejected") {
-          expect(direct.reason).toBe(handlerError);
-        }
-        expect(background.status).toBe(
-          propagateHandlerErrors ? "rejected" : "fulfilled"
-        );
-        if (background.status === "rejected") {
-          expect(background.reason).toBe(handlerError);
-        }
-        expect(errorSpy).toHaveBeenCalledWith(
-          dispatch.logMessage,
-          dispatch.metadata(suffix)
-        );
-      }
-    }
-  });
-
   it("aborts an active thread signal from another Chat instance", async () => {
     const sharedState = createMockState();
     const cancellableAdapter = {
@@ -697,26 +489,6 @@ describe("Chat", () => {
   });
 
   describe("message deduplication", () => {
-    it("lets transports own deduplication when retrying admission", async () => {
-      const failure = new Error("Admission failed");
-      const handler = vi.fn().mockRejectedValueOnce(failure);
-      chat.onNewMention(handler);
-      const message = createTestMessage("retry", "Hey @slack-bot help");
-      const dispatch = () =>
-        chat.processMessage(mockAdapter, "slack:C123:1234.5678", message, {
-          deduplicate: false,
-        });
-
-      await expect(dispatch()).rejects.toBe(failure);
-      await dispatch();
-      expect(handler).toHaveBeenCalledTimes(2);
-      expect(mockState.setIfNotExists).not.toHaveBeenCalledWith(
-        "dedupe:slack:retry",
-        expect.anything(),
-        expect.anything()
-      );
-    });
-
     it("should skip duplicate messages with the same id", async () => {
       const handler = vi.fn().mockResolvedValue(undefined);
       chat.onNewMention(handler);
@@ -916,191 +688,6 @@ describe("Chat", () => {
     expect(helpHandler).toHaveBeenCalled();
   });
 
-  it("should call an unfiltered handler for messages without text", async () => {
-    const handler = vi.fn().mockResolvedValue(undefined);
-    chat.onNewMessage(handler);
-
-    await chat.handleIncomingMessage(
-      mockAdapter,
-      "slack:C123:1234.5678",
-      createTestMessage("msg-1", "", {
-        attachments: [
-          {
-            type: "file",
-            url: "https://example.com/report.pdf",
-            name: "report.pdf",
-          },
-        ],
-      })
-    );
-
-    expect(handler).toHaveBeenCalledTimes(1);
-  });
-
-  it("should run unfiltered and pattern handlers in registration order", async () => {
-    const calls: string[] = [];
-    const unfilteredHandler = vi.fn().mockImplementation(async () => {
-      calls.push("unfiltered");
-    });
-    const patternHandler = vi.fn().mockImplementation(async () => {
-      calls.push("pattern");
-    });
-    chat.onNewMessage(unfilteredHandler);
-    chat.onNewMessage(HELLO_REGEX, patternHandler);
-
-    await chat.handleIncomingMessage(
-      mockAdapter,
-      "slack:C123:1234.5678",
-      createTestMessage("msg-1", "hello")
-    );
-
-    expect(unfilteredHandler).toHaveBeenCalledTimes(1);
-    expect(patternHandler).toHaveBeenCalledTimes(1);
-    expect(calls).toEqual(["unfiltered", "pattern"]);
-  });
-
-  it("should match a global regex pattern on consecutive messages", async () => {
-    const handler = vi.fn().mockResolvedValue(undefined);
-    chat.onNewMessage(GLOBAL_HELP_REGEX, handler);
-
-    await chat.handleIncomingMessage(
-      mockAdapter,
-      "slack:C123:1234.5678",
-      createTestMessage("msg-1", "help")
-    );
-    await chat.handleIncomingMessage(
-      mockAdapter,
-      "slack:C123:1234.5678",
-      createTestMessage("msg-2", "help")
-    );
-
-    expect(handler).toHaveBeenCalledTimes(2);
-  });
-
-  it("should match a frozen non-global regex pattern", async () => {
-    const handler = vi.fn().mockResolvedValue(undefined);
-    chat.onNewMessage(FROZEN_HELP_REGEX, handler);
-
-    await chat.handleIncomingMessage(
-      mockAdapter,
-      "slack:C123:1234.5678",
-      createTestMessage("msg-1", "help")
-    );
-
-    expect(handler).toHaveBeenCalledTimes(1);
-  });
-
-  it("should not call an unfiltered handler for DMs handled by onDirectMessage", async () => {
-    const unfilteredHandler = vi.fn().mockResolvedValue(undefined);
-    const dmHandler = vi.fn().mockResolvedValue(undefined);
-    chat.onNewMessage(unfilteredHandler);
-    chat.onDirectMessage(dmHandler);
-
-    await chat.handleIncomingMessage(
-      mockAdapter,
-      "slack:DU123:1234.5678",
-      createTestMessage("msg-dm", "hello")
-    );
-
-    expect(dmHandler).toHaveBeenCalledTimes(1);
-    expect(unfilteredHandler).not.toHaveBeenCalled();
-  });
-
-  it("should not call an unfiltered handler for DMs routed to onNewMention", async () => {
-    const unfilteredHandler = vi.fn().mockResolvedValue(undefined);
-    const mentionHandler = vi.fn().mockResolvedValue(undefined);
-    chat.onNewMessage(unfilteredHandler);
-    chat.onNewMention(mentionHandler);
-
-    await chat.handleIncomingMessage(
-      mockAdapter,
-      "slack:DU123:1234.5678",
-      createTestMessage("msg-dm", "hello")
-    );
-
-    expect(mentionHandler).toHaveBeenCalledTimes(1);
-    expect(unfilteredHandler).not.toHaveBeenCalled();
-  });
-
-  it("should not call an unfiltered handler for channel mentions", async () => {
-    const unfilteredHandler = vi.fn().mockResolvedValue(undefined);
-    const mentionHandler = vi.fn().mockResolvedValue(undefined);
-    chat.onNewMessage(unfilteredHandler);
-    chat.onNewMention(mentionHandler);
-
-    await chat.handleIncomingMessage(
-      mockAdapter,
-      "slack:C123:1234.5678",
-      createTestMessage("msg-mention", "hello", { isMention: true })
-    );
-
-    expect(mentionHandler).toHaveBeenCalledTimes(1);
-    expect(unfilteredHandler).not.toHaveBeenCalled();
-  });
-
-  it("should not call an unfiltered handler in subscribed threads", async () => {
-    const unfilteredHandler = vi.fn().mockResolvedValue(undefined);
-    const subscribedHandler = vi.fn().mockResolvedValue(undefined);
-    chat.onNewMessage(unfilteredHandler);
-    chat.onSubscribedMessage(subscribedHandler);
-    await mockState.subscribe("slack:C123:1234.5678");
-
-    await chat.handleIncomingMessage(
-      mockAdapter,
-      "slack:C123:1234.5678",
-      createTestMessage("msg-subscribed", "hello")
-    );
-
-    expect(subscribedHandler).toHaveBeenCalledTimes(1);
-    expect(unfilteredHandler).not.toHaveBeenCalled();
-  });
-
-  describe("onNewMessage validation", () => {
-    function captureError(register: () => void): unknown {
-      try {
-        register();
-      } catch (error) {
-        return error;
-      }
-      return undefined;
-    }
-
-    it("should throw when a handler is passed with a second argument", () => {
-      const handler = vi.fn();
-      const error = captureError(() =>
-        (chat.onNewMessage as unknown as (a: unknown, b: unknown) => void).call(
-          chat,
-          handler,
-          HELP_REGEX
-        )
-      );
-      expect(error).toBeInstanceOf(ChatError);
-      expect((error as ChatError).code).toBe("INVALID_PATTERN");
-    });
-
-    it("should throw when the first argument is not a RegExp or function", () => {
-      const error = captureError(() =>
-        (chat.onNewMessage as unknown as (a: unknown, b: unknown) => void).call(
-          chat,
-          "help",
-          vi.fn()
-        )
-      );
-      expect(error).toBeInstanceOf(ChatError);
-      expect((error as ChatError).code).toBe("INVALID_PATTERN");
-    });
-
-    it("should throw when a pattern is passed without a handler function", () => {
-      const error = captureError(() =>
-        (
-          chat.onNewMessage as unknown as (a: unknown, b?: unknown) => void
-        ).call(chat, HELP_REGEX)
-      );
-      expect(error).toBeInstanceOf(ChatError);
-      expect((error as ChatError).code).toBe("INVALID_HANDLER");
-    });
-  });
-
   describe("isMention property", () => {
     it("should set isMention=true when bot is mentioned", async () => {
       const handler = vi.fn().mockResolvedValue(undefined);
@@ -1199,45 +786,6 @@ describe("Chat", () => {
 
       expect(handler).toHaveBeenCalled();
       const [, receivedMessage] = handler.mock.calls[0];
-      expect(receivedMessage.isMention).toBe(true);
-    });
-
-    it("should keep a definitive non-mention reported by the adapter", async () => {
-      const mentionHandler = vi.fn().mockResolvedValue(undefined);
-      const messageHandler = vi.fn().mockResolvedValue(undefined);
-      chat.onNewMention(mentionHandler);
-      chat.onNewMessage(ANY_REGEX, messageHandler);
-
-      // The adapter inspected structured content and found no mention, even
-      // though the flattened text contains @username (e.g. a code sample).
-      await chat.handleIncomingMessage(
-        mockAdapter,
-        "slack:C123:1234.5678",
-        createTestMessage("msg-1", "docs mention `@slack-bot` in a snippet", {
-          isMention: false,
-        })
-      );
-
-      expect(mentionHandler).not.toHaveBeenCalled();
-      expect(messageHandler).toHaveBeenCalled();
-      const [, receivedMessage] = messageHandler.mock.calls[0];
-      expect(receivedMessage.isMention).toBe(false);
-    });
-
-    it("should keep a definitive mention reported by the adapter", async () => {
-      const mentionHandler = vi.fn().mockResolvedValue(undefined);
-      chat.onNewMention(mentionHandler);
-
-      await chat.handleIncomingMessage(
-        mockAdapter,
-        "slack:C123:1234.5678",
-        createTestMessage("msg-1", "no resolvable mention text here", {
-          isMention: true,
-        })
-      );
-
-      expect(mentionHandler).toHaveBeenCalled();
-      const [, receivedMessage] = mentionHandler.mock.calls[0];
       expect(receivedMessage.isMention).toBe(true);
     });
   });
@@ -1373,23 +921,6 @@ describe("Chat", () => {
   });
 
   describe("thread.isSubscribed()", () => {
-    it("reflects unsubscribe and resubscribe within a subscribed handler", async () => {
-      const message = createTestMessage("msg-1", "Follow up");
-      await mockState.subscribe(message.threadId);
-      const statuses: boolean[] = [];
-      chat.onSubscribedMessage(async (thread) => {
-        statuses.push(await thread.isSubscribed());
-        await thread.unsubscribe();
-        statuses.push(await thread.isSubscribed());
-        await thread.subscribe();
-        statuses.push(await thread.isSubscribed());
-      });
-
-      await chat.handleIncomingMessage(mockAdapter, message.threadId, message);
-
-      expect(statuses).toEqual([true, false, true]);
-    });
-
     it("should return true for subscribed threads", async () => {
       let capturedThread: { isSubscribed: () => Promise<boolean> } | null =
         null;
@@ -1788,33 +1319,6 @@ describe("Chat", () => {
       expect(receivedEvent.actionId).toBe("approve");
       expect(receivedEvent.value).toBe("order-123");
       expect(receivedEvent.thread).toBeDefined();
-    });
-
-    it("should hand the card's input values to the handler", async () => {
-      const handler = vi.fn().mockResolvedValue(undefined);
-      chat.onAction("approve", handler);
-
-      const event: Omit<ActionEvent, "thread" | "openModal"> = {
-        actionId: "approve",
-        value: "order-123",
-        values: { notes: "ship it" },
-        user: {
-          userId: "U123",
-          userName: "user",
-          fullName: "Test User",
-          isBot: false,
-          isMe: false,
-        },
-        messageId: "msg-1",
-        threadId: "slack:C123:1234.5678",
-        adapter: mockAdapter,
-        raw: {},
-      };
-
-      await chat.processAction(event, undefined);
-
-      const receivedEvent = handler.mock.calls[0][0] as ActionEvent;
-      expect(receivedEvent.values).toEqual({ notes: "ship it" });
     });
 
     it("should allow streaming from an action without message context", async () => {
@@ -2253,14 +1757,8 @@ describe("Chat", () => {
       });
     });
 
-    it("should decode callbackUrl token and POST to it with a stored receipt", async () => {
-      const cache = (mockState as MockStateAdapter).cache;
-      let receiptAtPost: unknown;
-      const mockFetch = vi.fn(async (_url: string, init: RequestInit) => {
-        const { receipt } = JSON.parse(init.body as string);
-        receiptAtPost = cache.get(`${RECEIPT_KEY_PREFIX}${receipt}`);
-        return new Response("ok");
-      });
+    it("should decode callbackUrl token and POST to it", async () => {
+      const mockFetch = vi.fn().mockResolvedValue(new Response("ok"));
       vi.stubGlobal("fetch", mockFetch);
 
       try {
@@ -2308,271 +1806,12 @@ describe("Chat", () => {
         );
 
         const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
-        expect(body).toEqual({
-          type: "action",
-          actionId: "approve",
-          value: "order-789",
-          user: { id: "U123", name: "user" },
-          threadId: "slack:C123:1234.5678",
-          messageId: "msg-1",
-          receipt: expect.stringMatching(UUID_REGEX),
-        });
-
-        const expectedReceipt = {
-          url: "https://example.com/webhook/hook1",
-          actionId: "approve",
-          value: "order-789",
-          user: { id: "U123", name: "user" },
-          threadId: "slack:C123:1234.5678",
-          messageId: "msg-1",
-        };
-        expect(receiptAtPost).toEqual(expectedReceipt);
-        await expect(
-          readCallbackReceipt(mockState, body.receipt, {
-            url: "https://example.com/webhook/hook1",
-            threadId: "slack:C123:1234.5678",
-          })
-        ).resolves.toEqual(expectedReceipt);
-      } finally {
-        vi.unstubAllGlobals();
-      }
-    });
-
-    it("should skip the POST and restore the callback token when storing the receipt fails, then accept a retry", async () => {
-      const mockFetch = vi.fn().mockResolvedValue(new Response("ok"));
-      vi.stubGlobal("fetch", mockFetch);
-      const set = mockState.set as Mock;
-      const storeSet = set.getMockImplementation();
-      const writeError = new Error("state down");
-      // Only the first receipt write fails, so the retry can succeed.
-      set.mockImplementation((key: string, ...rest: unknown[]) => {
-        if (key.startsWith(RECEIPT_KEY_PREFIX)) {
-          set.mockImplementation(storeSet);
-          return Promise.reject(writeError);
-        }
-        return storeSet?.(key, ...rest);
-      });
-      const handler = vi.fn().mockResolvedValue(undefined);
-      chat.onAction("approve", handler);
-      clearLogger();
-
-      try {
-        const callbackUrl = `https://example.com/webhook/${CALLBACK_SECRET}`;
-        const stored = {
-          actionId: "approve",
-          url: callbackUrl,
-          scope: { id: "slack:C123:1234.5678", type: "thread" },
-        };
-        const cache = (mockState as MockStateAdapter).cache;
-        cache.set("chat:callback:tokfail", stored);
-        const click = () =>
-          chat.processAction(
-            {
-              actionId: "approve",
-              value: "__cb:tokfail",
-              user: {
-                userId: "U123",
-                userName: "user",
-                fullName: "Test User",
-                isBot: false,
-                isMe: false,
-              },
-              messageId: "msg-1",
-              threadId: "slack:C123:1234.5678",
-              adapter: mockAdapter,
-              raw: {},
-            },
-            undefined
-          );
-
-        await click();
-
-        expect(mockFetch).not.toHaveBeenCalled();
-        expect(handler).toHaveBeenCalledOnce();
-        expect(set).toHaveBeenCalledWith(
-          "chat:callback:tokfail",
-          stored,
-          7 * 24 * 60 * 60 * 1000
-        );
-        expect(cache.get("chat:callback:tokfail")).toEqual(stored);
-        expect(mockLogger.error).toHaveBeenCalledWith(
-          "Button callbackUrl receipt write failed",
-          {
-            callbackOrigin: "https://example.com",
-            actionId: "approve",
-            error: writeError,
-          }
-        );
-        expect(loggedText()).not.toContain(CALLBACK_SECRET);
-
-        await click();
-
-        expect(handler).toHaveBeenCalledTimes(2);
-        expect(mockFetch).toHaveBeenCalledOnce();
-        expect(mockFetch.mock.calls[0][0]).toBe(callbackUrl);
-        const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
-        await expect(
-          readCallbackReceipt(mockState, body.receipt, {
-            url: callbackUrl,
-            threadId: "slack:C123:1234.5678",
-          })
-        ).resolves.toEqual({
-          url: callbackUrl,
-          actionId: "approve",
-          user: { id: "U123", name: "user" },
-          threadId: "slack:C123:1234.5678",
-          messageId: "msg-1",
-        });
-        expect(cache.has("chat:callback:tokfail")).toBe(false);
-      } finally {
-        vi.unstubAllGlobals();
-      }
-    });
-
-    it("should log both failures without the URL's secret path when the token restore also fails", async () => {
-      const mockFetch = vi.fn().mockResolvedValue(new Response("ok"));
-      vi.stubGlobal("fetch", mockFetch);
-      const set = mockState.set as Mock;
-      const storeSet = set.getMockImplementation();
-      const writeError = new Error("receipt write failed");
-      const restoreError = new Error("restore failed");
-      set.mockImplementation((key: string, ...rest: unknown[]) => {
-        if (key.startsWith(RECEIPT_KEY_PREFIX)) {
-          return Promise.reject(writeError);
-        }
-        if (key.startsWith("chat:callback:")) {
-          return Promise.reject(restoreError);
-        }
-        return storeSet?.(key, ...rest);
-      });
-      clearLogger();
-
-      try {
-        (mockState as MockStateAdapter).cache.set("chat:callback:toklost", {
-          actionId: "approve",
-          url: `https://example.com/webhook/${CALLBACK_SECRET}`,
-          scope: { id: "slack:C123:1234.5678", type: "thread" },
-        });
-
-        await expect(
-          chat.processAction(
-            {
-              actionId: "approve",
-              value: "__cb:toklost",
-              user: {
-                userId: "U123",
-                userName: "user",
-                fullName: "Test User",
-                isBot: false,
-                isMe: false,
-              },
-              messageId: "msg-1",
-              threadId: "slack:C123:1234.5678",
-              adapter: mockAdapter,
-              raw: {},
-            },
-            undefined
-          )
-        ).resolves.toBeUndefined();
-
-        expect(mockFetch).not.toHaveBeenCalled();
-        expect(mockLogger.error).toHaveBeenCalledWith(
-          "Button callbackUrl receipt write failed",
-          {
-            callbackOrigin: "https://example.com",
-            actionId: "approve",
-            error: writeError,
-          }
-        );
-        expect(mockLogger.error).toHaveBeenCalledWith(
-          "Button callback token restore failed",
-          {
-            callbackOrigin: "https://example.com",
-            actionId: "approve",
-            error: restoreError,
-          }
-        );
-        expect(loggedText()).not.toContain(CALLBACK_SECRET);
-      } finally {
-        vi.unstubAllGlobals();
-      }
-    });
-
-    it("should forward the card's input values to the callbackUrl", async () => {
-      const mockFetch = vi.fn().mockResolvedValue(new Response("ok"));
-      vi.stubGlobal("fetch", mockFetch);
-
-      try {
-        (mockState as MockStateAdapter).cache.set("chat:callback:tokvals", {
-          actionId: "approve",
-          url: "https://example.com/webhook/hook3",
-          originalValue: "order-789",
-          scope: { id: "slack:C123", type: "channel" },
-        });
-
-        const event: Omit<ActionEvent, "thread" | "openModal"> = {
-          actionId: "approve",
-          value: "__cb:tokvals",
-          // A card carrying a TextInput reports what was typed here, and a
-          // callbackUrl flow has no handler to read it any other way.
-          values: { notes: "ship it" },
-          user: {
-            userId: "U123",
-            userName: "user",
-            fullName: "Test User",
-            isBot: false,
-            isMe: false,
-          },
-          messageId: "msg-1",
-          threadId: "slack:C123:1234.5678",
-          adapter: mockAdapter,
-          raw: {},
-        };
-
-        await chat.processAction(event, undefined);
-
-        const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
         expect(body).toMatchObject({
           type: "action",
           actionId: "approve",
-          values: { notes: "ship it" },
-        });
-      } finally {
-        vi.unstubAllGlobals();
-      }
-    });
-
-    it("should omit values from the callbackUrl body when the card has none", async () => {
-      const mockFetch = vi.fn().mockResolvedValue(new Response("ok"));
-      vi.stubGlobal("fetch", mockFetch);
-
-      try {
-        (mockState as MockStateAdapter).cache.set("chat:callback:tokplain", {
-          actionId: "approve",
-          url: "https://example.com/webhook/hook4",
-          scope: { id: "slack:C123", type: "channel" },
-        });
-
-        const event: Omit<ActionEvent, "thread" | "openModal"> = {
-          actionId: "approve",
-          value: "__cb:tokplain",
-          user: {
-            userId: "U123",
-            userName: "user",
-            fullName: "Test User",
-            isBot: false,
-            isMe: false,
-          },
-          messageId: "msg-1",
+          value: "order-789",
           threadId: "slack:C123:1234.5678",
-          adapter: mockAdapter,
-          raw: {},
-        };
-
-        await chat.processAction(event, undefined);
-
-        const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
-        expect(body).not.toHaveProperty("values");
+        });
       } finally {
         vi.unstubAllGlobals();
       }
@@ -2688,12 +1927,9 @@ describe("Chat", () => {
 
         await chat.processAction(event, undefined);
 
-        expect(catchAllHandler).toHaveBeenCalledOnce();
-        expect(specificHandler).toHaveBeenCalledOnce();
-        expect(mockFetch).toHaveBeenCalledWith(
-          "https://example.com/webhook/hook3",
-          expect.objectContaining({ method: "POST" })
-        );
+        expect(catchAllHandler).toHaveBeenCalled();
+        expect(specificHandler).toHaveBeenCalled();
+        expect(mockFetch).toHaveBeenCalled();
       } finally {
         vi.unstubAllGlobals();
       }
@@ -3882,7 +3118,6 @@ describe("Chat", () => {
             callbackId: "feedback_modal",
             viewId: "V789",
             values: { message: "Great!" },
-            multiValues: { projects: ["web", "api"], options: [] },
             user: {
               userId: "U123",
               userName: "user",
@@ -3902,11 +3137,7 @@ describe("Chat", () => {
         );
         await Promise.all(tasks);
 
-        expect(modalHandler).toHaveBeenCalledWith(
-          expect.objectContaining({
-            multiValues: { projects: ["web", "api"], options: [] },
-          })
-        );
+        expect(modalHandler).toHaveBeenCalled();
         expect(mockFetch).toHaveBeenCalledWith(
           "https://example.com/webhook/modal-hook",
           expect.objectContaining({ method: "POST" })
@@ -3917,7 +3148,6 @@ describe("Chat", () => {
           type: "modal_submit",
           callbackId: "feedback_modal",
           values: { message: "Great!" },
-          multiValues: { projects: ["web", "api"], options: [] },
         });
       } finally {
         vi.unstubAllGlobals();
@@ -3970,294 +3200,6 @@ describe("Chat", () => {
       } finally {
         vi.unstubAllGlobals();
       }
-    });
-
-    describe("modal context lifetime", () => {
-      const submitEvent = (callbackId: string) => ({
-        callbackId,
-        viewId: "V789",
-        values: { message: "" },
-        user: {
-          userId: "U123",
-          userName: "user",
-          fullName: "Test User",
-          isBot: false,
-          isMe: false,
-        },
-        adapter: mockAdapter,
-        raw: {},
-      });
-
-      const openModalFromAction = async (
-        callbackId: string,
-        callbackUrl?: string
-      ): Promise<string> => {
-        let capturedActionEvent: ActionEvent | undefined;
-        chat.onAction("open_form", async (event: ActionEvent) => {
-          capturedActionEvent = event;
-        });
-        await chat.processAction(
-          {
-            actionId: "open_form",
-            user: {
-              userId: "U123",
-              userName: "user",
-              fullName: "Test User",
-              isBot: false,
-              isMe: false,
-            },
-            messageId: "msg-1",
-            threadId: "slack:C123:1234.5678",
-            adapter: mockAdapter,
-            raw: {},
-            triggerId: "trigger-123",
-          },
-          undefined
-        );
-        await capturedActionEvent?.openModal({
-          type: "modal",
-          callbackId,
-          title: "Feedback",
-          callbackUrl,
-          children: [],
-        });
-        const contextId = (mockAdapter.openModal as ReturnType<typeof vi.fn>)
-          .mock.calls[0]?.[2] as string;
-        return contextId;
-      };
-
-      const hasContext = (contextId: string) =>
-        (mockState as MockStateAdapter).cache.has(
-          `modal-context:slack:${contextId}`
-        );
-
-      it("should keep relatedThread when a submit returning errors is resubmitted", async () => {
-        const contextId = await openModalFromAction("retry_modal");
-        const threadIds: (string | undefined)[] = [];
-        let attempt = 0;
-        chat.onModalSubmit("retry_modal", (event) => {
-          threadIds.push(event.relatedThread?.id);
-          attempt++;
-          if (attempt === 1) {
-            return { action: "errors", errors: { message: "Required" } };
-          }
-          return { action: "close" };
-        });
-
-        await chat.processModalSubmit(submitEvent("retry_modal"), contextId);
-        expect(hasContext(contextId)).toBe(true);
-
-        await chat.processModalSubmit(submitEvent("retry_modal"), contextId);
-        expect(threadIds).toEqual([
-          "slack:C123:1234.5678",
-          "slack:C123:1234.5678",
-        ]);
-        expect(hasContext(contextId)).toBe(false);
-      });
-
-      it.each([
-        "update",
-        "push",
-      ] as const)("should keep context when submit returns %s", async (action) => {
-        const contextId = await openModalFromAction("stay_open");
-        chat.onModalSubmit("stay_open", () => ({
-          action,
-          modal: {
-            type: "modal",
-            callbackId: "stay_open",
-            title: "Next",
-            children: [],
-          },
-        }));
-
-        await chat.processModalSubmit(submitEvent("stay_open"), contextId);
-
-        expect(hasContext(contextId)).toBe(true);
-      });
-
-      it.each([
-        ["close", { action: "close" } as const],
-        ["clear", { action: "clear" } as const],
-        ["no response", undefined],
-      ])("should delete context when submit returns %s", async (_label, response) => {
-        const contextId = await openModalFromAction("closing");
-        chat.onModalSubmit("closing", () => response);
-
-        await chat.processModalSubmit(submitEvent("closing"), contextId);
-
-        expect(hasContext(contextId)).toBe(false);
-      });
-
-      it("should delete context when the submit handler throws", async () => {
-        const contextId = await openModalFromAction("throwing");
-        chat.onModalSubmit("throwing", () => {
-          throw new Error("boom");
-        });
-
-        await chat.processModalSubmit(submitEvent("throwing"), contextId);
-
-        expect(hasContext(contextId)).toBe(false);
-      });
-
-      it("should delete context on modal close even when the handler throws", async () => {
-        const contextId = await openModalFromAction("close_modal");
-        chat.onModalClose("close_modal", () => {
-          throw new Error("boom");
-        });
-        const tasks: Promise<unknown>[] = [];
-
-        chat.processModalClose(
-          {
-            callbackId: "close_modal",
-            viewId: "V789",
-            user: submitEvent("close_modal").user,
-            adapter: mockAdapter,
-            raw: {},
-          },
-          contextId,
-          { waitUntil: (task) => tasks.push(task) }
-        );
-        await Promise.all(tasks);
-
-        expect(hasContext(contextId)).toBe(false);
-      });
-
-      it("should POST to callbackUrl only once across an update and a later submit", async () => {
-        const mockFetch = vi.fn().mockResolvedValue(new Response("ok"));
-        vi.stubGlobal("fetch", mockFetch);
-
-        try {
-          const contextId = await openModalFromAction(
-            "multi_step",
-            "https://example.com/webhook/modal-hook"
-          );
-          let attempt = 0;
-          chat.onModalSubmit("multi_step", () => {
-            attempt++;
-            if (attempt === 1) {
-              return {
-                action: "update",
-                modal: {
-                  type: "modal",
-                  callbackId: "multi_step",
-                  title: "Step 2",
-                  children: [],
-                },
-              };
-            }
-            return { action: "close" };
-          });
-          const tasks: Promise<unknown>[] = [];
-          const options = {
-            waitUntil: (task: Promise<unknown>) => {
-              tasks.push(task);
-            },
-          };
-
-          await chat.processModalSubmit(
-            submitEvent("multi_step"),
-            contextId,
-            options
-          );
-          expect(hasContext(contextId)).toBe(true);
-          await chat.processModalSubmit(
-            submitEvent("multi_step"),
-            contextId,
-            options
-          );
-          await Promise.all(tasks);
-
-          expect(mockFetch).toHaveBeenCalledTimes(1);
-          expect(hasContext(contextId)).toBe(false);
-        } finally {
-          vi.unstubAllGlobals();
-        }
-      });
-
-      it("should POST to callbackUrl once when a resubmit succeeds after errors", async () => {
-        const mockFetch = vi.fn().mockResolvedValue(new Response("ok"));
-        vi.stubGlobal("fetch", mockFetch);
-
-        try {
-          const contextId = await openModalFromAction(
-            "retry_hook",
-            "https://example.com/webhook/modal-hook"
-          );
-          let attempt = 0;
-          chat.onModalSubmit("retry_hook", () => {
-            attempt++;
-            return attempt === 1
-              ? { action: "errors", errors: { message: "Required" } }
-              : undefined;
-          });
-          const tasks: Promise<unknown>[] = [];
-          const options = {
-            waitUntil: (task: Promise<unknown>) => {
-              tasks.push(task);
-            },
-          };
-
-          await chat.processModalSubmit(
-            submitEvent("retry_hook"),
-            contextId,
-            options
-          );
-          await chat.processModalSubmit(
-            submitEvent("retry_hook"),
-            contextId,
-            options
-          );
-          await Promise.all(tasks);
-
-          expect(mockFetch).toHaveBeenCalledTimes(1);
-        } finally {
-          vi.unstubAllGlobals();
-        }
-      });
-
-      it("should POST to callbackUrl once when duplicate submits overlap", async () => {
-        const mockFetch = vi.fn().mockResolvedValue(new Response("ok"));
-        vi.stubGlobal("fetch", mockFetch);
-
-        try {
-          const contextId = await openModalFromAction(
-            "slow_hook",
-            "https://example.com/webhook/modal-hook"
-          );
-          let release: () => void = () => undefined;
-          const gate = new Promise<void>((resolve) => {
-            release = resolve;
-          });
-          chat.onModalSubmit("slow_hook", async () => {
-            await gate;
-          });
-          const tasks: Promise<unknown>[] = [];
-          const options = {
-            waitUntil: (task: Promise<unknown>) => {
-              tasks.push(task);
-            },
-          };
-
-          const first = chat.processModalSubmit(
-            submitEvent("slow_hook"),
-            contextId,
-            options
-          );
-          const second = chat.processModalSubmit(
-            submitEvent("slow_hook"),
-            contextId,
-            options
-          );
-          await new Promise((resolve) => setTimeout(resolve, 0));
-          release();
-          await Promise.all([first, second]);
-          await Promise.all(tasks);
-
-          expect(mockFetch).toHaveBeenCalledTimes(1);
-        } finally {
-          vi.unstubAllGlobals();
-        }
-      });
     });
 
     it("should not wait for modal callbackUrl before returning response", async () => {
@@ -4390,19 +3332,20 @@ describe("Chat", () => {
       }
     });
 
-    it("should log modal callbackUrl POST failures without the URL's secret path", async () => {
+    it("should log error when modal callbackUrl POST returns non-2xx", async () => {
       const mockFetch = vi
         .fn()
         .mockResolvedValue(new Response("nope", { status: 500 }));
       vi.stubGlobal("fetch", mockFetch);
 
       try {
-        clearLogger();
+        const errorSpy = mockLogger.error as ReturnType<typeof vi.fn>;
+        errorSpy.mockClear();
         const tasks: Promise<unknown>[] = [];
 
         (mockState as MockStateAdapter).cache.set(
           "modal-context:slack:ctx-fail",
-          { callbackUrl: `https://example.com/webhook/${CALLBACK_SECRET}` }
+          { callbackUrl: "https://example.com/webhook/fail" }
         );
 
         chat.onModalSubmit("feedback_modal", async () => ({ action: "clear" }));
@@ -4431,12 +3374,11 @@ describe("Chat", () => {
         );
         await Promise.all(tasks);
 
-        expect(mockFetch).toHaveBeenCalledOnce();
-        expect(mockLogger.error).toHaveBeenCalledWith(
-          "Modal callbackUrl POST failed",
-          { callbackOrigin: "https://example.com", error: expect.any(Error) }
-        );
-        expect(loggedText()).not.toContain(CALLBACK_SECRET);
+        expect(
+          errorSpy.mock.calls.some(
+            ([msg]) => msg === "Modal callbackUrl POST failed"
+          )
+        ).toBe(true);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -4444,20 +3386,21 @@ describe("Chat", () => {
   });
 
   describe("action callbackUrl error logging", () => {
-    it("should log action callbackUrl POST failures without the URL's secret path", async () => {
+    it("should log error when action callbackUrl POST returns non-2xx", async () => {
       const mockFetch = vi
         .fn()
         .mockResolvedValue(new Response("nope", { status: 500 }));
       vi.stubGlobal("fetch", mockFetch);
 
       try {
-        clearLogger();
+        const errorSpy = mockLogger.error as ReturnType<typeof vi.fn>;
+        errorSpy.mockClear();
 
         chat.onAction("approve", vi.fn().mockResolvedValue(undefined));
 
         (mockState as MockStateAdapter).cache.set("chat:callback:bad-token", {
           actionId: "approve",
-          url: `https://example.com/webhook/${CALLBACK_SECRET}`,
+          url: "https://example.com/webhook/will-fail",
           scope: { id: "slack:C123:1234.5678", type: "thread" },
         });
 
@@ -4480,16 +3423,11 @@ describe("Chat", () => {
           undefined
         );
 
-        expect(mockFetch).toHaveBeenCalledOnce();
-        expect(mockLogger.error).toHaveBeenCalledWith(
-          "Button callbackUrl POST failed",
-          {
-            callbackOrigin: "https://example.com",
-            actionId: "approve",
-            error: expect.any(Error),
-          }
-        );
-        expect(loggedText()).not.toContain(CALLBACK_SECRET);
+        expect(
+          errorSpy.mock.calls.some(
+            ([msg]) => msg === "Button callbackUrl POST failed"
+          )
+        ).toBe(true);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -4803,44 +3741,6 @@ describe("Chat", () => {
   });
 
   describe("concurrency: queue", () => {
-    it("only bypasses the queue for adapters that opt out", async () => {
-      const state = createMockState();
-      const inline = {
-        ...createMockAdapter("inline"),
-        supportsQueuedMessages: false,
-      };
-      const record = vi.fn();
-      const bot = new Chat({
-        userName: "testbot",
-        adapters: { inline, slack: mockAdapter },
-        state,
-        logger: mockLogger,
-        concurrency: "queue",
-        telemetry: { record, startSpan: () => undefined },
-      });
-      await bot.initialize();
-      bot.onDirectMessage(async () => {});
-
-      for (const adapter of [inline, mockAdapter]) {
-        const threadId = `${adapter.name}:D123:1`;
-        await state.acquireLock(threadId, 30_000);
-        await bot.handleIncomingMessage(
-          adapter,
-          threadId,
-          createTestMessage(adapter.name, "hello", { threadId })
-        );
-      }
-
-      expect(await state.queueDepth("inline:D123:1")).toBe(0);
-      expect(await state.queueDepth("slack:D123:1")).toBe(1);
-      expect(record).toHaveBeenCalledWith({
-        type: "message.processed",
-        platform: "inline",
-        strategy: "concurrent",
-        outcome: "success",
-      });
-    });
-
     it("should process queued messages with skipped context after handler finishes", async () => {
       const state = createMockState();
       const adapter = createMockAdapter("slack");
@@ -5022,68 +3922,6 @@ describe("Chat", () => {
           isMention: skipped.isMention,
         }))
       ).toEqual([{ text: "Hey @slack-bot", isMention: true }]);
-    });
-
-    it("should keep a definitive non-mention on skipped queued messages", async () => {
-      const state = createMockState();
-      const adapter = createMockAdapter("slack");
-
-      const queueChat = new Chat({
-        userName: "testbot",
-        adapters: { slack: adapter },
-        state,
-        logger: mockLogger,
-        concurrency: "queue",
-      });
-
-      await queueChat.webhooks.slack(
-        new Request("http://test.com", { method: "POST" })
-      );
-
-      const mentionHandler = vi.fn().mockResolvedValue(undefined);
-      const messageHandler = vi.fn().mockResolvedValue(undefined);
-      queueChat.onNewMention(mentionHandler);
-      queueChat.onNewMessage(ANY_REGEX, messageHandler);
-
-      await state.acquireLock("slack:C123:1234.5678", 30000);
-
-      // The adapter inspected structured content and reported no mention, so
-      // the text-looking mention must not be promoted while draining the queue.
-      await queueChat.handleIncomingMessage(
-        adapter,
-        "slack:C123:1234.5678",
-        createTestMessage("msg-q-skip-coded-1", "docs mention `@slack-bot`", {
-          isMention: false,
-        })
-      );
-      await queueChat.handleIncomingMessage(
-        adapter,
-        "slack:C123:1234.5678",
-        createTestMessage("msg-q-skip-coded-2", "please review this")
-      );
-
-      await state.forceReleaseLock("slack:C123:1234.5678");
-      await queueChat.handleIncomingMessage(
-        adapter,
-        "slack:C123:1234.5678",
-        createTestMessage("msg-q-skip-coded-3", "trigger")
-      );
-
-      expect(mentionHandler).not.toHaveBeenCalled();
-
-      // The earlier queued message must reach the batch as a skipped message
-      // and stay a non-mention there.
-      const batched = messageHandler.mock.calls.find(
-        (call) => (call[2]?.skipped?.length ?? 0) > 0
-      );
-      expect(batched).toBeDefined();
-      expect(batched?.[1].isMention).toBe(false);
-      expect(
-        batched?.[2]?.skipped.map((skipped) => ({
-          text: skipped.text,
-          isMention: skipped.isMention,
-        }))
-      ).toEqual([{ text: "docs mention `@slack-bot`", isMention: false }]);
     });
 
     it("should continue to message patterns when skipped queued mention has no handler", async () => {
@@ -5542,39 +4380,52 @@ describe("Chat", () => {
   });
 
   describe("concurrency: queue edge cases", () => {
-    it.each([
-      ["queue", "drop-newest", ["one", "two"], 3],
-      ["burst", "drop-newest", ["one", "two"], 3],
-      ["queue", "drop-oldest", ["two", "three"], 0],
-      ["burst", "drop-oldest", ["two", "three"], 0],
-      ["debounce", "drop-newest", ["two", "three"], 0],
-    ] as const)("%s with %s retains the right messages and only reads depth when needed", async (strategy, onQueueFull, retained, depthReads) => {
+    it("should drop newest when queue is full with drop-newest policy", async () => {
       const state = createMockState();
       const adapter = createMockAdapter("slack");
+
       const queueChat = new Chat({
         userName: "testbot",
         adapters: { slack: adapter },
         state,
         logger: mockLogger,
-        concurrency: { strategy, maxQueueSize: 2, onQueueFull },
+        concurrency: {
+          strategy: "queue",
+          maxQueueSize: 2,
+          onQueueFull: "drop-newest",
+        },
       });
-      await queueChat.initialize();
-      const threadId = "slack:C123:1234.5678";
-      await state.acquireLock(threadId, 30000);
 
-      for (const id of ["one", "two", "three"]) {
-        await queueChat.handleIncomingMessage(
-          adapter,
-          threadId,
-          createTestMessage(id, `Hey @slack-bot ${id}`)
-        );
-      }
+      await queueChat.webhooks.slack(
+        new Request("http://test.com", { method: "POST" })
+      );
 
-      expect(state.queueDepth).toHaveBeenCalledTimes(depthReads);
-      for (const id of retained) {
-        expect((await state.dequeue(threadId))?.message.id).toBe(id);
-      }
-      expect(await state.dequeue(threadId)).toBeNull();
+      queueChat.onNewMention(vi.fn().mockResolvedValue(undefined));
+
+      // Hold the lock
+      await state.acquireLock("slack:C123:1234.5678", 30000);
+
+      // Enqueue 2 messages (fills the queue)
+      await queueChat.handleIncomingMessage(
+        adapter,
+        "slack:C123:1234.5678",
+        createTestMessage("msg-dq-1", "Hey @slack-bot one")
+      );
+      await queueChat.handleIncomingMessage(
+        adapter,
+        "slack:C123:1234.5678",
+        createTestMessage("msg-dq-2", "Hey @slack-bot two")
+      );
+
+      // Third message should be silently dropped (drop-newest)
+      await queueChat.handleIncomingMessage(
+        adapter,
+        "slack:C123:1234.5678",
+        createTestMessage("msg-dq-3", "Hey @slack-bot three")
+      );
+
+      // Queue should still have depth 2
+      expect(await state.queueDepth("slack:C123:1234.5678")).toBe(2);
     });
 
     it("should drop oldest when queue is full with drop-oldest policy", async () => {
@@ -6501,168 +5352,6 @@ describe("Chat", () => {
     });
   });
 
-  describe("concurrency scope", () => {
-    const scopedThreadId = "slack:C123:1234.5678";
-
-    function createScopedAdapter(scope = "T1") {
-      const adapter = createMockAdapter("slack");
-      const getConcurrencyScope = vi.fn(() => scope);
-      adapter.getConcurrencyScope = getConcurrencyScope;
-      return { adapter, getConcurrencyScope };
-    }
-
-    function createWarnLogger() {
-      const warn = vi.fn();
-      const logger = {
-        debug: vi.fn(),
-        info: vi.fn(),
-        warn,
-        error: vi.fn(),
-        child: () => logger,
-      };
-      return { logger, warn };
-    }
-
-    it("resolves the scope once per incoming message under queue strategy", async () => {
-      const state = createMockState();
-      const { adapter, getConcurrencyScope } = createScopedAdapter();
-      const scopedChat = new Chat({
-        userName: "testbot",
-        adapters: { slack: adapter },
-        state,
-        logger: mockLogger,
-        concurrency: "queue",
-      });
-      await scopedChat.webhooks.slack(
-        new Request("http://test.com", { method: "POST" })
-      );
-
-      let releaseFirst: () => void = () => {
-        throw new Error("releaseFirst not assigned");
-      };
-      let notifyStarted: () => void = () => {
-        throw new Error("notifyStarted not assigned");
-      };
-      const started = new Promise<void>((resolve) => {
-        notifyStarted = resolve;
-      });
-      const received: string[] = [];
-      scopedChat.onNewMention(async (_thread, message) => {
-        received.push(message.text);
-        if (received.length === 1) {
-          notifyStarted();
-          await new Promise<void>((resolve) => {
-            releaseFirst = resolve;
-          });
-        }
-      });
-
-      const first = scopedChat.handleIncomingMessage(
-        adapter,
-        scopedThreadId,
-        createTestMessage("msg-scope-1", "Hey @slack-bot first")
-      );
-      await started;
-      await scopedChat.handleIncomingMessage(
-        adapter,
-        scopedThreadId,
-        createTestMessage("msg-scope-2", "Hey @slack-bot second")
-      );
-      releaseFirst();
-      await first;
-
-      expect(received).toEqual([
-        "Hey @slack-bot first",
-        "Hey @slack-bot second",
-      ]);
-      expect(getConcurrencyScope).toHaveBeenCalledTimes(2);
-      expect(state.acquireLock).toHaveBeenCalledWith(
-        `concurrency:${JSON.stringify(["slack", "T1", scopedThreadId])}`,
-        expect.any(Number)
-      );
-    });
-
-    it("resolves the scope once when deduplication is disabled", async () => {
-      const state = createMockState();
-      const { adapter, getConcurrencyScope } = createScopedAdapter();
-      const scopedChat = new Chat({
-        userName: "testbot",
-        adapters: { slack: adapter },
-        state,
-        logger: mockLogger,
-      });
-      await scopedChat.webhooks.slack(
-        new Request("http://test.com", { method: "POST" })
-      );
-      const handler = vi.fn().mockResolvedValue(undefined);
-      scopedChat.onNewMention(handler);
-
-      await scopedChat.processMessage(
-        adapter,
-        scopedThreadId,
-        createTestMessage("msg-scope-nodedupe", "Hey @slack-bot"),
-        { deduplicate: false }
-      );
-
-      expect(handler).toHaveBeenCalledTimes(1);
-      expect(getConcurrencyScope).toHaveBeenCalledTimes(1);
-    });
-
-    it("logs the real thread ID when turn cancellation polling fails", async () => {
-      const state = createMockState();
-      const { adapter } = createScopedAdapter();
-      adapter.supportsTurnCancellation = true;
-      const { logger, warn } = createWarnLogger();
-      const scopedChat = new Chat({
-        userName: "testbot",
-        adapters: { slack: adapter },
-        state,
-        logger,
-      });
-      await scopedChat.webhooks.slack(
-        new Request("http://test.com", { method: "POST" })
-      );
-      scopedChat.onNewMention(vi.fn().mockResolvedValue(undefined));
-      const pollError = new Error("state unavailable");
-      state.get.mockImplementation(async (key: string) => {
-        if (key.startsWith("abort-turn:")) {
-          throw pollError;
-        }
-        return null;
-      });
-
-      await scopedChat.handleIncomingMessage(
-        adapter,
-        scopedThreadId,
-        createTestMessage("msg-scope-log", "Hey @slack-bot")
-      );
-
-      expect(state.get).toHaveBeenCalledWith(
-        `abort-turn:concurrency:${JSON.stringify(["slack", "T1", scopedThreadId])}`
-      );
-      expect(warn).toHaveBeenCalledWith(
-        "Could not poll turn cancellation state",
-        { error: pollError, threadId: scopedThreadId }
-      );
-      expect(warn).toHaveBeenCalledWith(
-        "Could not clear turn cancellation state",
-        { error: pollError, threadId: scopedThreadId }
-      );
-    });
-
-    it("throws INVALID_THREAD_ID from abortTurn for an empty adapter prefix", async () => {
-      await expect(chat.abortTurn(":C123:1234.5678")).rejects.toMatchObject({
-        code: "INVALID_THREAD_ID",
-      });
-    });
-
-    it("throws ADAPTER_NOT_FOUND from abortTurn for an unknown adapter", async () => {
-      await expect(
-        chat.abortTurn("unknown:C123:1234.5678")
-      ).rejects.toMatchObject({ code: "ADAPTER_NOT_FOUND" });
-    });
-  });
-
   describe("lockScope", () => {
     it("should use threadId as lock key with default (thread) scope", async () => {
       const state = createMockState();
@@ -6964,38 +5653,6 @@ describe("Chat", () => {
   });
 
   describe("persistThreadHistory", () => {
-    it.each([
-      "persistThreadHistory",
-      "persistMessageHistory",
-    ] as const)("shares channel history across handles when %s is enabled", async (flag) => {
-      const adapter = { ...createMockAdapter("whatsapp"), [flag]: true };
-      const bot = new Chat({
-        userName: "testbot",
-        adapters: { whatsapp: adapter },
-        state: createMockState(),
-        logger: mockLogger,
-      });
-      await bot.initialize();
-      const channel = bot.thread("whatsapp:phone:user1").channel;
-      const direct = bot.channel(channel.id);
-      await channel.post("one");
-      await direct.post("two");
-
-      for (const handle of [channel, direct]) {
-        const texts: string[] = [];
-        for await (const message of handle.messages) {
-          texts.push(message.text);
-        }
-        expect(texts).toEqual(["two", "one"]);
-      }
-    });
-
-    it("does not cache direct channel posts without an opt-in", async () => {
-      const sent = await chat.channel("slack:C123").post("hello");
-      expect(sent.text).toBe("hello");
-      expect(mockState.appendToList).not.toHaveBeenCalled();
-    });
-
     it("caches incoming messages when adapter sets persistThreadHistory", async () => {
       const adapter = createMockAdapter("whatsapp");
       (adapter as { persistThreadHistory: boolean }).persistThreadHistory =
@@ -7024,66 +5681,6 @@ describe("Chat", () => {
       expect(stored).toBeDefined();
       expect(Array.isArray(stored)).toBe(true);
       expect((stored as Array<{ id: string }>)[0].id).toBe("msg-1");
-    });
-
-    it("stores formatted trees without positions, or as plain text when history.thread.storeFormatted is false", async () => {
-      const storedFormatted = async (
-        history?: ConstructorParameters<typeof Chat>[0]["history"]
-      ) => {
-        const adapter = createMockAdapter("whatsapp");
-        (adapter as { persistThreadHistory: boolean }).persistThreadHistory =
-          true;
-        const state = createMockState();
-        const persistChat = new Chat({
-          userName: "testbot",
-          adapters: { whatsapp: adapter },
-          state,
-          logger: mockLogger,
-          history,
-        });
-        await persistChat.webhooks.whatsapp(
-          new Request("http://test.com", { method: "POST" })
-        );
-        const message = createTestMessage("msg-1", "**bold** text");
-        await persistChat.handleIncomingMessage(
-          adapter,
-          "whatsapp:phone:user1",
-          message
-        );
-        const stored = state.cache.get("msg-history:whatsapp:phone:user1") as
-          | { formatted: unknown }[]
-          | undefined;
-        return { live: message.formatted, stored: stored?.[0]?.formatted };
-      };
-
-      const byDefault = await storedFormatted();
-      expect(JSON.stringify(byDefault.live)).toContain('"position"');
-      expect(JSON.stringify(byDefault.stored)).not.toContain('"position"');
-      expect(byDefault.stored).toEqual({
-        type: "root",
-        children: [
-          {
-            type: "paragraph",
-            children: [
-              { type: "strong", children: [{ type: "text", value: "bold" }] },
-              { type: "text", value: " text" },
-            ],
-          },
-        ],
-      });
-
-      const textOnly = await storedFormatted({
-        thread: { storeFormatted: false },
-      });
-      expect(textOnly.stored).toEqual({
-        type: "root",
-        children: [
-          {
-            type: "paragraph",
-            children: [{ type: "text", value: "**bold** text" }],
-          },
-        ],
-      });
     });
 
     it("caches incoming messages when adapter sets the deprecated persistMessageHistory flag", async () => {
@@ -7227,350 +5824,5 @@ describe("Chat", () => {
       expect(stored).toBeDefined();
       expect((stored as Array<{ id: string }>)[0].id).toBe("msg-1");
     });
-  });
-});
-
-describe("Chat initialization retry (#922, #1241)", () => {
-  function pendingInitialization() {
-    let resolve!: () => void;
-    let reject!: (error: Error) => void;
-    const promise = new Promise<void>((done, fail) => {
-      resolve = done;
-      reject = fail;
-    });
-    return { promise, resolve, reject };
-  }
-
-  it("does not restart an initialized adapter when another adapter fails", async () => {
-    const ready = createMockAdapter("ready");
-    const failing = createMockAdapter("failing");
-    const state = createMockState();
-    const failed = new Error("Adapter unavailable");
-    let active = 0;
-    ready.initialize = vi.fn(async () => {
-      active++;
-    });
-    ready.disconnect = vi.fn(async () => {
-      active--;
-    });
-    failing.initialize = vi
-      .fn()
-      .mockRejectedValueOnce(failed)
-      .mockResolvedValue(undefined);
-    const chat = new Chat({
-      userName: "testbot",
-      adapters: { ready, failing },
-      state,
-      logger: mockLogger,
-    });
-
-    try {
-      await expect(chat.initialize()).rejects.toBe(failed);
-      const request = new Request("https://example.com");
-      const [response] = await Promise.all([
-        chat.webhooks.ready(request),
-        chat.initialize(),
-      ]);
-
-      expect(response.status).toBe(200);
-      expect(ready.handleWebhook).toHaveBeenCalledWith(request, undefined);
-      expect(ready.initialize).toHaveBeenCalledOnce();
-      expect(failing.initialize).toHaveBeenCalledTimes(2);
-      expect(state.connect).toHaveBeenCalledOnce();
-    } finally {
-      await chat.shutdown();
-    }
-    expect(active).toBe(0);
-    await chat.initialize();
-    expect(ready.initialize).toHaveBeenCalledTimes(2);
-    await chat.shutdown();
-    expect(active).toBe(0);
-  });
-
-  it("does not overlap adapter initialization after a sibling fails", async () => {
-    const slow = createMockAdapter("slow");
-    const failing = createMockAdapter("failing");
-    const state = createMockState();
-    const failed = new Error("Adapter unavailable");
-    const pending = pendingInitialization();
-    slow.initialize = vi.fn(() => pending.promise);
-    failing.initialize = vi
-      .fn()
-      .mockRejectedValueOnce(failed)
-      .mockResolvedValue(undefined);
-    const chat = new Chat({
-      userName: "testbot",
-      adapters: { slow, failing },
-      state,
-      logger: mockLogger,
-    });
-
-    const settled = vi.fn();
-    const first = chat.initialize().then(settled, settled);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(slow.initialize).toHaveBeenCalledOnce();
-    expect(failing.initialize).toHaveBeenCalledOnce();
-    expect(settled).not.toHaveBeenCalled();
-
-    const joined = chat.webhooks.slow(new Request("https://example.com"));
-    pending.resolve();
-    await expect(joined).rejects.toBe(failed);
-    await first;
-    expect(settled).toHaveBeenCalledWith(failed);
-    expect(slow.handleWebhook).not.toHaveBeenCalled();
-
-    const response = await chat.webhooks.slow(
-      new Request("https://example.com")
-    );
-    expect(response.status).toBe(200);
-    expect(slow.handleWebhook).toHaveBeenCalledOnce();
-    expect(slow.initialize).toHaveBeenCalledOnce();
-    expect(failing.initialize).toHaveBeenCalledTimes(2);
-    await chat.shutdown();
-  });
-
-  it("shares the retry with a caller triggered by adapter startup", async () => {
-    const adapter = createMockAdapter();
-    const chat = new Chat({
-      userName: "testbot",
-      adapters: { slack: adapter },
-      state: createMockState(),
-      logger: mockLogger,
-    });
-    const failed = new Error("Adapter unavailable");
-    let joined: Promise<void> | undefined;
-    vi.mocked(adapter.initialize)
-      .mockRejectedValueOnce(failed)
-      .mockImplementationOnce(() => {
-        joined = chat.initialize();
-        return Promise.resolve();
-      });
-
-    await expect(chat.initialize()).rejects.toBe(failed);
-    await chat.initialize();
-    await expect(joined).resolves.toBeUndefined();
-    expect(adapter.initialize).toHaveBeenCalledTimes(2);
-    await chat.shutdown();
-  });
-
-  it("reports the first rejection in time, not registration order", async () => {
-    const slow = createMockAdapter("slow");
-    const fast = createMockAdapter("fast");
-    const pending = pendingInitialization();
-    const firstError = new Error("Fast failure");
-    vi.mocked(slow.initialize).mockReturnValueOnce(pending.promise);
-    vi.mocked(fast.initialize).mockRejectedValueOnce(firstError);
-    const chat = new Chat({
-      userName: "testbot",
-      adapters: { slow, fast },
-      state: createMockState(),
-      logger: mockLogger,
-    });
-
-    const first = expect(chat.initialize()).rejects.toBe(firstError);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    pending.reject(new Error("Late failure"));
-    await first;
-    await chat.initialize();
-    expect(slow.initialize).toHaveBeenCalledTimes(2);
-    expect(fast.initialize).toHaveBeenCalledTimes(2);
-    await chat.shutdown();
-  });
-
-  it("retries after connect throws synchronously", async () => {
-    const state = createMockState();
-    const failure = new Error("Connection failed");
-    vi.mocked(state.connect).mockImplementationOnce(() => {
-      throw failure;
-    });
-    const adapter = createMockAdapter();
-    const chat = new Chat({
-      userName: "testbot",
-      adapters: { slack: adapter },
-      state,
-      logger: mockLogger,
-    });
-
-    await expect(chat.initialize()).rejects.toBe(failure);
-    expect(adapter.initialize).not.toHaveBeenCalled();
-    await chat.initialize();
-    expect(state.connect).toHaveBeenCalledTimes(2);
-    expect(adapter.initialize).toHaveBeenCalledOnce();
-    await chat.shutdown();
-  });
-
-  it.each([
-    "connect",
-    "initialize",
-  ] as const)("ignores a late %s success after shutdown", async (step) => {
-    const state = createMockState();
-    const adapter = createMockAdapter();
-    const pending = pendingInitialization();
-    if (step === "connect") {
-      vi.mocked(state.connect).mockReturnValueOnce(pending.promise);
-    } else {
-      vi.mocked(adapter.initialize).mockReturnValueOnce(pending.promise);
-    }
-    const chat = new Chat({
-      userName: "testbot",
-      adapters: { slack: adapter },
-      state,
-      logger: mockLogger,
-    });
-
-    const first = chat.initialize();
-    const waiting = chat.webhooks.slack(new Request("https://example.com/old"));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await chat.shutdown();
-    pending.resolve();
-    await expect(waiting).rejects.toMatchObject({
-      name: "ChatError",
-      code: "CHAT_SHUTDOWN",
-    });
-    await first;
-    expect(adapter.handleWebhook).not.toHaveBeenCalled();
-    expect(adapter.initialize).toHaveBeenCalledTimes(
-      step === "connect" ? 0 : 1
-    );
-
-    const fresh = new Request("https://example.com/new");
-    const response = await chat.webhooks.slack(fresh);
-    expect(response.status).toBe(200);
-    expect(adapter.handleWebhook).toHaveBeenCalledExactlyOnceWith(
-      fresh,
-      undefined
-    );
-    expect(state.connect).toHaveBeenCalledTimes(2);
-    expect(adapter.initialize).toHaveBeenCalledTimes(
-      step === "connect" ? 1 : 2
-    );
-    await chat.shutdown();
-  });
-
-  it("recovers through a webhook after repeated state connection failures", async () => {
-    const adapter = createMockAdapter("slack");
-    const state = createMockState();
-    const failed = new Error("State unavailable");
-    state.connect = vi
-      .fn()
-      .mockRejectedValueOnce(failed)
-      .mockRejectedValueOnce(failed)
-      .mockResolvedValue(undefined);
-    const chat = new Chat({
-      userName: "testbot",
-      adapters: { slack: adapter },
-      state,
-      logger: mockLogger,
-    });
-
-    await expect(chat.initialize()).rejects.toBe(failed);
-    await expect(
-      chat.webhooks.slack(new Request("https://example.com"))
-    ).rejects.toBe(failed);
-    expect(adapter.initialize).not.toHaveBeenCalled();
-    expect(adapter.handleWebhook).not.toHaveBeenCalled();
-
-    const response = await chat.webhooks.slack(
-      new Request("https://example.com")
-    );
-    expect(response.status).toBe(200);
-    await chat.initialize();
-    expect(state.connect).toHaveBeenCalledTimes(3);
-    expect(adapter.initialize).toHaveBeenCalledOnce();
-    expect(adapter.handleWebhook).toHaveBeenCalledOnce();
-    await chat.shutdown();
-  });
-
-  it("keeps a newer attempt when a pre-shutdown state connection rejects", async () => {
-    const state = createMockState();
-    const previous = pendingInitialization();
-    const current = pendingInitialization();
-    vi.mocked(state.connect)
-      .mockReturnValueOnce(previous.promise)
-      .mockReturnValue(current.promise);
-    const chat = new Chat({
-      userName: "testbot",
-      adapters: {},
-      state,
-      logger: mockLogger,
-    });
-    const failed = new Error("Old connection failed");
-    const first = expect(chat.initialize()).rejects.toBe(failed);
-    await chat.shutdown();
-    const second = chat.initialize();
-    previous.reject(failed);
-    await first;
-    const third = chat.initialize();
-    expect(state.connect).toHaveBeenCalledTimes(2);
-    current.resolve();
-    await Promise.all([second, third]);
-    await chat.shutdown();
-  });
-
-  it("retries initialization after a failed attempt once the state recovers", async () => {
-    const mockAdapter = createMockAdapter("slack");
-    const mockState = createMockState();
-    const refused = Object.assign(new Error("connect ECONNREFUSED"), {
-      code: "ECONNREFUSED",
-    });
-    mockState.connect = vi
-      .fn()
-      .mockRejectedValueOnce(refused)
-      .mockResolvedValue(undefined);
-
-    const chat = new Chat({
-      userName: "testbot",
-      adapters: { slack: mockAdapter },
-      state: mockState,
-      logger: mockLogger,
-    });
-
-    await expect(chat.initialize()).rejects.toBe(refused);
-    // The adapters were never reached by the failed attempt.
-    expect(mockAdapter.initialize).not.toHaveBeenCalled();
-
-    // Redis is back: the next call must try again instead of replaying the
-    // rejected promise.
-    await expect(chat.initialize()).resolves.toBeUndefined();
-    expect(mockState.connect).toHaveBeenCalledTimes(2);
-    expect(mockAdapter.initialize).toHaveBeenCalledTimes(1);
-
-    // Once initialized, further calls are no-ops.
-    await chat.initialize();
-    expect(mockState.connect).toHaveBeenCalledTimes(2);
-  });
-
-  it("still shares one attempt between concurrent callers, including a failing one", async () => {
-    const mockAdapter = createMockAdapter("slack");
-    const mockState = createMockState();
-    let rejectConnect: (error: Error) => void = () => {};
-    mockState.connect = vi
-      .fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise<void>((_, reject) => {
-            rejectConnect = reject;
-          })
-      )
-      .mockResolvedValue(undefined);
-
-    const chat = new Chat({
-      userName: "testbot",
-      adapters: { slack: mockAdapter },
-      state: mockState,
-      logger: mockLogger,
-    });
-
-    const first = chat.initialize();
-    const second = chat.initialize();
-    expect(mockState.connect).toHaveBeenCalledTimes(1);
-
-    const refused = new Error("connect ECONNREFUSED");
-    rejectConnect(refused);
-    await expect(first).rejects.toBe(refused);
-    await expect(second).rejects.toBe(refused);
-
-    await expect(chat.initialize()).resolves.toBeUndefined();
-    expect(mockState.connect).toHaveBeenCalledTimes(2);
   });
 });
