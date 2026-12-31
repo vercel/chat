@@ -132,7 +132,7 @@ The Express and Hono templates generate `src/index.ts` instead of a framework co
 
 `express.raw()` preserves the request body for signature verification. `src/webhook.ts` converts the Express request to a Web `Request` and streams the response back to the client. It uses `PUBLIC_URL`, then `VERCEL_PROJECT_PRODUCTION_URL` (production only), then `VERCEL_URL`, then `http://localhost:${PORT}` for the request origin.
 
-Hono passes `c.req.raw` to the adapter and returns the adapter response directly. The app checks the original method because Hono routes `HEAD` requests to `GET` handlers. `src/server.ts` uses `@hono/node-server` for local development and standalone deployments.
+Hono passes `c.req.raw` to the adapter unless `PUBLIC_URL` specifies a different origin. In that case, the route constructs a request with the configured origin and the original path, query string, and body stream. The app checks the original method because Hono routes `HEAD` requests to `GET` handlers. `src/server.ts` uses `@hono/node-server` for local development and standalone deployments.
 
 The TanStack Start template uses `@tanstack/react-start` with Vite and Nitro. It includes the required router (`src/router.ts`) and root route (`src/routes/__root.ts`) without a client UI. `src/routes/api/webhooks/$platform.ts` registers the same handler for `GET` and `POST`. The `typecheck` script generates the route tree before running TypeScript, so it works before the first build. The bot calls `shutdown()` when Nitro closes to release persistent state connections.
 

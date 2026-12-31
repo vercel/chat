@@ -136,9 +136,9 @@ In Express and Hono projects, `src/index.ts` exports the app by default. During 
 
 The Express app uses `express.raw()` to preserve the original bytes for signature verification. Register JSON and form parsers after the webhook routes.
 
-Some adapters, such as Twilio, verify the full webhook URL. If you use Express with a tunnel, reverse proxy, or custom domain, set `PUBLIC_URL` to the public origin without the webhook path, for example `https://bot.example.com`. Without `PUBLIC_URL`, production deployments prefer `VERCEL_PROJECT_PRODUCTION_URL`. The fallback is `VERCEL_URL` (also used for previews), then `http://localhost:${PORT}` for local development.
+Some adapters, such as Twilio, verify the full webhook URL. If you use Express or Hono with a tunnel, reverse proxy, or custom domain, set `PUBLIC_URL` to the public origin without the webhook path, for example `https://bot.example.com`. Without `PUBLIC_URL`, Express production deployments prefer `VERCEL_PROJECT_PRODUCTION_URL`. The fallback is `VERCEL_URL` (also used for previews), then `http://localhost:${PORT}` for local development.
 
-The Hono app passes `c.req.raw` directly to the adapter. Leave the request body unread so the adapter can verify the signature.
+Hono passes `c.req.raw` directly to the adapter unless `PUBLIC_URL` changes the origin. In that case, Hono preserves the path, query string, headers, and body. Leave the request body unread so the adapter can verify the signature.
 
 `.env.example` lists the environment variables for your adapters. The generated `package.json` includes dependencies and scripts for `dev`, `typecheck`, `build`, and `start`. The CLI tracks optional files in `.chat-sdk.json` for `--force` reruns. With Discord, the CLI also generates a `vercel.json` cron job for `/api/discord/gateway`. Express sets `maxDuration` to 800 seconds in `vercel.json`. Hono sets the same limit in `src/index.ts`.
 

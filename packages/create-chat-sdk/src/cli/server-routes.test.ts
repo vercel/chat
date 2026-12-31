@@ -112,7 +112,9 @@ function loadRoutes(
         AbortController,
         exports,
         process: { env },
+        Request,
         Response,
+        URL,
         require: (id: string) =>
           modules.get(
             id.startsWith(".") ? path.resolve(path.dirname(filename), id) : id
@@ -250,6 +252,34 @@ describe.each(frameworks)("generated %s routes", (framework) => {
     loadRoutes(tmpDir, framework, env);
 
   if (framework === "hono") {
+    it.each([
+      "GET",
+      "POST",
+    ])("uses PUBLIC_URL for proxied %s webhooks without consuming the body", async (method) => {
+      const { bot, webhook, waitUntil } = routes({
+        PUBLIC_URL: "https://bot.example.com:8443/",
+      });
+      const path = "/api/webhooks/discord?challenge=hello%20world&v=%2B&v=2";
+      const request = new Request(`http://localhost:3000${path}`, {
+        method,
+        headers: {
+          "x-forwarded-host": "other.example.com",
+          "x-signature": "test",
+        },
+        body: method === "POST" ? payload : undefined,
+      });
+      await webhook(request);
+      expect(bot.webhooks.discord).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Request),
+        { waitUntil }
+      );
+      const forwarded: Request = bot.webhooks.discord.mock.calls[0][0];
+      expect(forwarded.url).toBe(`https://bot.example.com:8443${path}`);
+      expect(forwarded.method).toBe(method);
+      expect(forwarded.headers.get("x-signature")).toBe("test");
+      expect(await forwarded.text()).toBe(method === "POST" ? payload : "");
+    });
+
     it("allows the shared Hono function to outlive the Discord listener", () => {
       expect(routes()).toMatchObject({ config: { maxDuration: 800 } });
     });

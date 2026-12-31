@@ -229,7 +229,9 @@ src/
 
 `src/index.ts` exports the Hono app. For local development, `src/server.ts` uses `@hono/node-server` to listen on port `3000` unless you set `PORT`. Put local credentials in `.env`.
 
-The webhook route passes `c.req.raw` to the adapter. Don't read the request body in middleware before the adapter verifies the signature.
+The webhook route passes `c.req.raw` to the adapter by default. Don't read the request body in middleware before the adapter verifies the signature.
+
+If a tunnel or reverse proxy changes the origin, set `PUBLIC_URL` to the public origin, such as `https://bot.example.com`. The route keeps the original path and query string so adapters such as Twilio can verify the full callback URL.
 
 With Discord, `src/index.ts` exports a `config` object that sets an 800-second `maxDuration` for the function that serves all routes.
 

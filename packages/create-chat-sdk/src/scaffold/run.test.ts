@@ -359,9 +359,8 @@ describe("scaffold", () => {
       start: expect.stringContaining("dist/server.js"),
     });
     expect(read(".gitignore")).toContain(".env");
-    if (framework === "express") {
-      expect(read(".env.example")).toContain("PUBLIC_URL=");
-    } else {
+    expect(read(".env.example")).toContain("PUBLIC_URL=");
+    if (framework === "hono") {
       expect(
         JSON.parse(read("package.json")).dependencies["@hono/node-server"]
       ).toBeDefined();

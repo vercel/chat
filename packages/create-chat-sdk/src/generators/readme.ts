@@ -138,7 +138,7 @@ export function generateReadme(config: ProjectConfig): string {
       "src/server.ts    Standalone HTTP server"
     );
     runtime =
-      "This Hono app requires Node.js 22.18.0 or later. The server listens on port `3000` by default. Set `PORT` to change it.\n\n";
+      "This Hono app requires Node.js 22.18.0 or later. The server listens on port `3000` by default. Set `PORT` to change it.\n\nIf your adapter verifies the full webhook URL behind a tunnel or reverse proxy, set `PUBLIC_URL` to the public origin, for example `https://bot.example.com`. Otherwise, Hono uses the incoming request URL.\n\n";
   }
   if (config.framework === "express") {
     structure.unshift(
