@@ -1,4 +1,4 @@
-import { mockLogger } from "@chat-adapter/tests";
+import { createMockLogger } from "@chat-adapter/tests";
 import { describe, expect, it, vi } from "vitest";
 import { SlackAdapter } from "./index";
 
@@ -10,10 +10,15 @@ class TestAdapter extends SlackAdapter {
 }
 
 function setup(replyThread?: string) {
+  const botToken = vi.fn(async () => "xoxb-test-token");
+  const logger = createMockLogger();
   const adapter = new TestAdapter({
-    botToken: "xoxb-test-token",
+    botToken,
     signingSecret: "test-signing-secret",
-    logger: mockLogger,
+    logger,
+  });
+  Object.defineProperty(adapter, "streamRepairClient", {
+    value: { chat: adapter.slackChat },
   });
   const controller = new AbortController();
   const userStop = stopReason();
@@ -43,6 +48,8 @@ function setup(replyThread?: string) {
   return {
     adapter,
     append,
+    botToken,
+    logger,
     controller,
     start,
     stop,
@@ -175,13 +182,19 @@ describe("Slack Code streaming", () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it("skips repair when the turn stops during rotation", async () => {
-    const { adapter, controller, stop } = setup();
+  it.each([
+    "channel",
+    "signal",
+  ])("skips token resolution and cleanup when %s stops an expiring rotation", async (source) => {
+    const { adapter, botToken, controller, logger, stop } = setup();
+    const external = new AbortController();
+    const reason = stopReason({ type: "turn" });
     const update = vi
       .spyOn(adapter.slackChat, "update")
       .mockResolvedValue({ ok: true });
     stop.mockImplementationOnce(async () => {
-      controller.abort();
+      const target = source === "channel" ? controller : external;
+      target.abort(reason);
       throw expiredStreamError();
     });
     const now = Date.now();
@@ -193,23 +206,35 @@ describe("Slack Code streaming", () => {
     }
     try {
       await expect(
-        adapter.stream(session, longReply(), recipient)
-      ).rejects.toMatchObject({ name: "AbortError" });
-      expect(stop).toHaveBeenCalledWith(
+        adapter.stream(session, longReply(), {
+          ...recipient,
+          signal: external.signal,
+        })
+      ).rejects.toBe(reason);
+      expect(botToken).toHaveBeenCalledOnce();
+      expect(stop).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ session_status: "processing" })
       );
       expect(update).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
     } finally {
       clock.mockRestore();
     }
   });
 
-  it("honors a turn abort while repairing the last segment", async () => {
-    const { adapter, stop, endTyping } = setup();
+  it.each([
+    true,
+    false,
+  ])("does not stop an expired segment again on turn abort during repair (success: %s)", async (success) => {
+    const { adapter, stop, endTyping, logger } = setup();
     const controller = new AbortController();
+    const reason = stopReason({ type: "turn" });
     stop.mockRejectedValueOnce(expiredStreamError());
     vi.spyOn(adapter.slackChat, "update").mockImplementationOnce(async () => {
-      controller.abort();
+      controller.abort(reason);
+      if (!success) {
+        throw new Error("repair failed");
+      }
       return { ok: true };
     });
     await expect(
@@ -217,8 +242,10 @@ describe("Slack Code streaming", () => {
         ...recipient,
         signal: controller.signal,
       })
-    ).rejects.toMatchObject({ name: "AbortError" });
+    ).rejects.toBe(reason);
+    expect(stop).toHaveBeenCalledOnce();
     expect(endTyping).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   async function interrupt(reason: DOMException) {

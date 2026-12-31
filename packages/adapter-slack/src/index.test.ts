@@ -15199,7 +15199,9 @@ describe("native stream rotation", () => {
       .mockImplementation(() => segments[chatStream.mock.calls.length - 1]);
     mockClientMethod(adapter, "chatStream", chatStream);
     const update = vi.fn().mockResolvedValue({ ok: true });
-    mockClientMethod(adapter, "chat.update", update);
+    Object.defineProperty(adapter, "streamRepairClient", {
+      value: { chat: { update } },
+    });
     return { adapter, segments, chatStream, update };
   }
 
