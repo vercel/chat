@@ -265,7 +265,8 @@ export class ChannelImpl<TState = Record<string, unknown>>
             yield thread;
           }
 
-          if (!hasNextPage(cursor, result.nextCursor, result.threads)) {
+          // A history page can contain messages but no thread parents.
+          if (!result.nextCursor || result.nextCursor === cursor) {
             break;
           }
 

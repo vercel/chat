@@ -58,6 +58,37 @@ describe("Slack emulator: fetchMessages round-trip", () => {
     );
   });
 
+  it("returns every parent exactly once across dense history pages", async () => {
+    const channelId = `slack:${emulator.channelId}`;
+    for (const text of ["first", "second", "third", "fourth", "fifth"]) {
+      const { ts } = await postAsHuman(emulator, { text });
+      await postAsHuman(emulator, { text: "reply", threadTs: ts });
+    }
+
+    const history = harness.chat.history.channel;
+    const first = await history.listThreads(channelId, { limit: 2 });
+    expect(first.threads.map((t) => t.rootMessage.text)).toEqual([
+      "fifth",
+      "fourth",
+    ]);
+    expect(first.nextCursor).toBeTruthy();
+    const second = await history.listThreads(channelId, {
+      cursor: first.nextCursor,
+      limit: 2,
+    });
+    expect(second.threads.map((t) => t.rootMessage.text)).toEqual([
+      "third",
+      "second",
+    ]);
+    expect(second.nextCursor).toBeTruthy();
+    const last = await history.listThreads(channelId, {
+      cursor: second.nextCursor,
+      limit: 2,
+    });
+    expect(last.threads.map((t) => t.rootMessage.text)).toEqual(["first"]);
+    expect(last.nextCursor).toBeUndefined();
+  });
+
   it("returns threaded replies via conversations.replies", async () => {
     harness.chat.onNewMention(async (thread) => {
       await thread.post("bot reply one");

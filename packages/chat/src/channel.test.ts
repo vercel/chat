@@ -316,6 +316,25 @@ describe("ChannelImpl", () => {
       expect(collected).toHaveLength(0);
     });
 
+    it("continues past history pages with no thread parents", async () => {
+      mockAdapter.listThreads = vi
+        .fn<NonNullable<Adapter["listThreads"]>>()
+        .mockResolvedValueOnce({ threads: [], nextCursor: "c2" })
+        .mockResolvedValueOnce({
+          threads: [{ id: "t1", rootMessage: createTestMessage("1", "older") }],
+          nextCursor: "c3",
+        })
+        .mockResolvedValueOnce({ threads: [], nextCursor: "c3" })
+        .mockRejectedValue(new Error("Requested a repeated cursor"));
+
+      const ids: string[] = [];
+      for await (const thread of channel.threads()) {
+        ids.push(thread.id);
+      }
+      expect(ids).toEqual(["t1"]);
+      expect(mockAdapter.listThreads).toHaveBeenCalledTimes(3);
+    });
+
     it("stops after yielding threads from a page with a repeated cursor", async () => {
       const rootMessage = createTestMessage("1", "first");
       mockAdapter.listThreads = vi

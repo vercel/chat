@@ -7770,6 +7770,26 @@ describe("deleteMessage", () => {
 // Reaction Tests
 // ============================================================================
 
+describe("reaction failures", () => {
+  it.each([
+    ["addReaction", "reactions.add", "no_reaction"],
+    ["removeReaction", "reactions.remove", "already_reacted"],
+    ["addReaction", "reactions.add", "missing_scope"],
+    ["removeReaction", "reactions.remove", "message_not_found"],
+  ] as const)("%s propagates %s error %s", async (operation, method, error) => {
+    const adapter = createSlackAdapter({
+      botToken: "xoxb-test-token",
+      signingSecret: "test-signing-secret",
+      logger: mockLogger,
+    });
+    const failure = { code: "slack_webapi_platform_error", data: { error } };
+    mockClientMethod(adapter, method, vi.fn().mockRejectedValue(failure));
+    await expect(
+      adapter[operation]("slack:C123:1234.000", "1234.000", "eyes")
+    ).rejects.toBe(failure);
+  });
+});
+
 describe("addReaction", () => {
   const secret = "test-signing-secret";
 
