@@ -32,10 +32,10 @@ Register handlers on the returned `bot`, pass `thread` and `idempotencyKey: mess
 
 Use the Vercel CLI with `npx` to search for the task or platform you're working on:
 
-- Run `npx vercel kb search "Chat SDK Slack"` to find Slack bot guides in the [Vercel Knowledge Base](https://vercel.com/kb/chat-sdk).
-- Run `npx vercel docs search "Chat SDK"` to find documentation on using Chat SDK on Vercel.
+- Run `npx vercel@latest kb search "Chat SDK Slack"` to find Slack bot guides in the [Vercel Knowledge Base](https://vercel.com/kb/chat-sdk).
+- Run `npx vercel@latest docs search "Chat SDK"` to find documentation on using Chat SDK on Vercel.
 
-To read a result as Markdown, pass its URL to `npx vercel kb inspect <url>` for a guide or `npx vercel docs inspect <url>` for a docs page.
+To read a result as Markdown, pass its URL to `npx vercel@latest kb inspect <url>` for a guide or `npx vercel@latest docs inspect <url>` for a docs page.
 
 <!-- RESOURCES:START -->
 

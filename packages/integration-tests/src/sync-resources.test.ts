@@ -90,8 +90,10 @@ describe("skill file copies", () => {
   }
 
   it("points to CLI searches instead of listing bundled guides", () => {
-    expect(source).toContain("npx vercel kb search");
-    expect(source).toContain("npx vercel docs search");
+    for (const command of ["kb", "docs"]) {
+      expect(source).toContain(`npx vercel@latest ${command} search`);
+      expect(source).toContain(`npx vercel@latest ${command} inspect`);
+    }
     expect(source).not.toContain("node_modules/chat/resources/guides/");
   });
 

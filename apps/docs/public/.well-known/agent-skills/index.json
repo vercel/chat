@@ -5,7 +5,7 @@
       "type": "skill-md",
       "description": "Build multi-platform chat bots with Chat SDK (`chat` npm package). Use when developers want to build a Slack, Teams, Google Chat, Discord, Telegram, GitHub, Linear, or WhatsApp bot with a single TypeScript codebase.",
       "url": "/.well-known/agent-skills/chat-sdk/SKILL.md",
-      "digest": "sha256:df4e8b526742980f91a6f70f3e0939a9035aa67bf93068ebdad1907170a5e42e"
+      "digest": "sha256:53446ffef9b1b79ddf95ce6ade6f95ac40779ee32d33097c2066d92cdd656eae"
     }
   ]
 }
