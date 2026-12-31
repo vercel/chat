@@ -89,10 +89,15 @@ describe("skill file copies", () => {
     });
   }
 
-  it("lists every configured guide and template", () => {
-    for (const guide of guides) {
-      expect(source).toContain(`${slugFromHref(guide.href)}.md`);
+  it("points to CLI searches instead of listing bundled guides", () => {
+    for (const command of ["kb", "docs"]) {
+      expect(source).toContain(`npx vercel@latest ${command} search`);
+      expect(source).toContain(`npx vercel@latest ${command} inspect`);
     }
+    expect(source).not.toContain("node_modules/chat/resources/guides/");
+  });
+
+  it("lists every configured template", () => {
     for (const template of templates) {
       expect(source).toContain(template.title);
     }
