@@ -23,6 +23,8 @@ describe("GoogleChatFormatConverter", () => {
     [`![](${image})`, image],
     [`[![chart](${image})](https://x.test)`, "<https://x.test|chart>"],
     [`![a > b](${image})`, `a > b (${image})`],
+    [`[![a > b](${image})](https://x.test)`, "a > b (https://x.test)"],
+    [`[**![a | b](${image})**](https://x.test)`, "*a | b* (https://x.test)"],
   ])("renders the image in %s", (markdown, expected) => {
     expect(converter.renderPostable({ markdown })).toBe(expected);
   });

@@ -99,6 +99,13 @@ function findInlineCodeEnd(text: string, index: number): number {
   return text[cursor] === "`" ? cursor + 1 : -1;
 }
 
+function formatLabeledLink(url: string, label: string): string {
+  if (label.includes(">") || label.includes("|")) {
+    return `${label} (${url})`;
+  }
+  return `<${url}|${label}>`;
+}
+
 export class GoogleChatFormatConverter extends BaseFormatConverter {
   /**
    * Render an AST to Google Chat format.
@@ -190,10 +197,7 @@ export class GoogleChatFormatConverter extends BaseFormatConverter {
       if (!alt || alt === node.url) {
         return node.url;
       }
-      if (alt.includes(">") || alt.includes("|")) {
-        return `${alt} (${node.url})`;
-      }
-      return `<${node.url}|${alt}>`;
+      return formatLabeledLink(node.url, alt);
     }
 
     if (isLinkNode(node)) {
@@ -214,7 +218,7 @@ export class GoogleChatFormatConverter extends BaseFormatConverter {
           return bareValue;
         }
       }
-      return `<${node.url}|${linkText}>`;
+      return formatLabeledLink(node.url, linkText);
     }
 
     if (isBlockquoteNode(node)) {
