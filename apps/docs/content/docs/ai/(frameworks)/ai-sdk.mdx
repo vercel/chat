@@ -1,0 +1,72 @@
+---
+title: AI SDK
+description: Stream replies from an AI SDK ToolLoopAgent and let it read earlier messages in the current thread.
+type: guide
+prerequisites:
+  - /docs/usage
+related:
+  - /docs/ai/messages
+  - /docs/ai/tools
+  - /docs/streaming
+  - /docs/approvals
+---
+
+Use [AI SDK's `ToolLoopAgent`](https://ai-sdk.dev/docs/reference/ai-sdk-core/tool-loop-agent) to answer direct messages and replies in subscribed threads. Chat SDK supplies recent messages and a tool the agent can use to look up older ones.
+
+## Install
+
+In a [bot project](/docs/usage) running Node.js 22 or later, install AI SDK and Zod. Configure [AI Gateway credentials](/docs/ai#setup) on the server before sending a message.
+
+<PackageInstall package="ai zod" />
+
+## Stream a reply
+
+Add these imports to `lib/bot.ts` and put `respond` after you create `bot`. Replace any existing direct message and subscribed message handlers so the bot doesn't reply twice. Keep the [mention handler](/docs/usage#basic-setup) that subscribes to new threads.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { ToolLoopAgent } from "ai";
+import type { Message, Thread } from "chat";
+import { fetchMessages, toAiMessages } from "chat/ai";
+
+async function respond(thread: Thread, message: Message) {
+  const { messages } = await bot.history.thread.list(thread.id, { limit: 20 });
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  byId.set(message.id, message);
+  const history = await toAiMessages([...byId.values()]);
+  if (!history.length || thread.signal.aborted) return;
+
+  const agent = new ToolLoopAgent({
+    model: "openai/gpt-4o-mini",
+    instructions: `Answer questions about this conversation. To read older
+      messages, call fetchMessages with threadId ${thread.id} and limit 100.`,
+    tools: {
+      fetchMessages: fetchMessages(bot, { scope: thread, strictScope: true }),
+    },
+  });
+
+  const result = await agent.stream({
+    prompt: history,
+    abortSignal: thread.signal,
+  });
+  await thread.post(result.fullStream);
+}
+
+bot.onDirectMessage(respond);
+bot.onSubscribedMessage(respond);
+```
+
+Mention the bot in a channel it has joined, then reply in the same thread with a question about your first message. The bot should answer in that thread without another mention.
+
+## Conversation history
+
+Only share history with the model when everyone who can see the reply can also read those messages.
+
+The [history API](/docs/history#thread-history) may already include the incoming message. The map replaces any cached copy with the live message so the model sees it once and [`toAiMessages`](/docs/ai/messages) can download its attachments.
+
+Passing [`thread.signal`](/docs/api/thread#signal) to the agent stops generation when the user cancels the turn. Posting [`fullStream`](/docs/streaming#ai-sdk-integration) preserves paragraph breaks between steps when the agent calls a tool.
+
+## Tools and approvals
+
+The agent can call only [`fetchMessages`](/docs/ai/tools#standalone-ai-sdk-factories). By default, a thread scope also allows reads from sibling threads in the same channel. [Strict scope](/docs/ai/tools#tightening-to-a-single-thread) restricts those reads to the current thread.
+
+The handler posts the reply, so the agent doesn't need a write tool. If you use [`createChatTools`](/docs/ai/tools) to add write tools or `getUser`, they require approval by default. [Collect the decision and resume the run](/docs/approvals#approving-ai-tool-calls) before the tool executes. Posting the stream alone doesn't collect approvals.
