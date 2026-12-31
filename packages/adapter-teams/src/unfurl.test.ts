@@ -136,6 +136,17 @@ describe("Teams link unfurling helpers", () => {
     expect(attachments?.[0]).not.toHaveProperty("preview");
   });
 
+  it.each([
+    {},
+    { type: "TextBlock", version: "1.5" },
+    { type: "AdaptiveCard" },
+    { type: "AdaptiveCard", version: " " },
+    { type: "AdaptiveCard", version: "1.5", body: {} },
+    { type: "AdaptiveCard", version: "1.5", actions: "invalid" },
+  ])("skips a malformed raw Adaptive Card: %j", (adaptiveCard) => {
+    expect(linkUnfurlResultToAttachments({ adaptiveCard })).toBeNull();
+  });
+
   it("returns null for non-card JSX or invalid result shapes", () => {
     const invalidJsx = jsx(CardText, { children: "Not a card" });
     expect(linkUnfurlResultToAttachments(invalidJsx)).toBeNull();

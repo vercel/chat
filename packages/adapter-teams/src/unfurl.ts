@@ -10,6 +10,7 @@ import type { TeamsLinkUnfurlPreview, TeamsLinkUnfurlResult } from "./types";
 
 const convertEmoji = createEmojiConverter("teams");
 
+const CARD_VERSION = /^\d+\.\d+$/;
 const ADAPTIVE_CARD_CONTENT_TYPE = "application/vnd.microsoft.card.adaptive";
 const THUMBNAIL_CARD_CONTENT_TYPE = "application/vnd.microsoft.card.thumbnail";
 
@@ -96,6 +97,19 @@ function isPlainObject(value: unknown): value is object {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isRawAdaptiveCard(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    "type" in value &&
+    value.type === "AdaptiveCard" &&
+    "version" in value &&
+    typeof value.version === "string" &&
+    CARD_VERSION.test(value.version) &&
+    (!("body" in value) || Array.isArray(value.body)) &&
+    (!("actions" in value) || Array.isArray(value.actions))
+  );
+}
+
 function resolveUnfurlContent(
   result: TeamsLinkUnfurlResult
 ): { adaptiveCard: object; preview?: TeamsLinkUnfurlPreview } | null {
@@ -109,7 +123,7 @@ function resolveUnfurlContent(
   }
 
   if ("adaptiveCard" in result) {
-    if ("card" in result || !isPlainObject(result.adaptiveCard)) {
+    if ("card" in result || !isRawAdaptiveCard(result.adaptiveCard)) {
       return null;
     }
     return {

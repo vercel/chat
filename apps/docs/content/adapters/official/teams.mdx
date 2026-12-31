@@ -644,6 +644,8 @@ Treat pasted URLs as untrusted input, even when Teams sends a verified webhook. 
 
 Return a Chat SDK `Card` (or JSX `<Card>`), `{ card, preview }` when you want Teams' compact thumbnail preview card alongside the Adaptive Card, `{ adaptiveCard, preview }` for a raw Adaptive Card object, or `null` / `undefined` to skip unfurling.
 
+For raw cards, set `type` to `"AdaptiveCard"` and `version` to a string such as `"1.5"`. If you include `body` or `actions`, use arrays. The adapter checks these fields but doesn't validate individual card elements.
+
 In this example, implement `lookupFeatureForPreview` in your app to return `undefined` if either permission check fails:
 
 ```typescript title="lib/bot.ts"
