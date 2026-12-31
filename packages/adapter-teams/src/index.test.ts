@@ -33,6 +33,7 @@ import {
   type MockInstance,
   vi,
 } from "vitest";
+import channelMention from "../fixtures/channel-mention.json";
 import {
   createTeamsAttachment,
   type TeamsActivityAttachment,
@@ -1210,6 +1211,34 @@ describe("TeamsAdapter", () => {
               url: "https://example.com/a?b=1&c=2",
               children: [{ type: "text", value: "the docs" }],
             },
+          ],
+        },
+      ]);
+    });
+
+    it("keeps the link in a long channel mention with nested formatting", () => {
+      const adapter = new TestTeamsAdapter({
+        appId,
+        appPassword: "test",
+        logger,
+      });
+      const padding = "x".repeat(DEFAULT_MAX_INCOMING_PARSE_LENGTH);
+      const message = adapter.parseMessage({
+        ...channelMention,
+        text: `${channelMention.text} <a href="https://example.com/a>b"><span>docs</span></a> ${padding}`,
+      });
+      expect(message.text).toBe(`@Chat SDK Demo test docs ${padding}`);
+      expect(message.formatted.children).toMatchObject([
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: "@Chat SDK Demo test " },
+            {
+              type: "link",
+              url: "https://example.com/a>b",
+              children: [{ type: "text", value: "docs" }],
+            },
+            { type: "text", value: ` ${padding}` },
           ],
         },
       ]);

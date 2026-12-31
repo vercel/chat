@@ -559,6 +559,66 @@ describe("TeamsFormatConverter", () => {
       });
     });
 
+    it("keeps the destination across nested formatting and line breaks", () => {
+      const result = skipping.parseIncoming(
+        '<a href="https://example.com"><span><b><i>read</i></b></span><br>more</a>'
+      );
+      expect(result.text).toBe("read\nmore");
+      expect(result.formatted.children).toEqual([
+        {
+          type: "paragraph",
+          children: [
+            {
+              type: "link",
+              url: "https://example.com",
+              children: [{ type: "text", value: "read\nmore" }],
+            },
+          ],
+        },
+      ]);
+    });
+
+    it("keeps text and a valid anchor after an unclosed destination", () => {
+      const result = skipping.parseIncoming(
+        '<a href="x > keep <a href="https://example.com">docs</a>'
+      );
+      expect(result.text).toBe(" keep docs");
+      expect(result.formatted.children).toMatchObject([
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: " keep " },
+            {
+              type: "link",
+              url: "https://example.com",
+              children: [{ type: "text", value: "docs" }],
+            },
+          ],
+        },
+      ]);
+    });
+
+    it("collapses a newline run spanning multiple links and plain text", () => {
+      const blank = '<a href="https://example.com">\n</a>';
+      const result = skipping.parseIncoming(
+        `first\n${blank.repeat(2048)}\nlast`
+      );
+      expect(result.text).toBe("first\n\nlast");
+      expect(toPlainText(result.formatted)).toBe(result.text);
+    });
+
+    it.each([
+      '<a data-href="https://example.com">label</a>',
+      "<a title='see href=\"https://example.com\"'>label</a>",
+      '<a href="https://?">label</a>',
+      '<a href="https://example.com/a&nbsp;b">label</a>',
+      '<a href="data:text/plain,hi">label</a>',
+    ])("keeps invalid or missing destinations as text: %s", (html) => {
+      expect(skipping.parseIncoming(html).formatted.children).toEqual([
+        { type: "paragraph", children: [{ type: "text", value: "label" }] },
+      ]);
+    });
+
     it("handles newlines inside and across link boundaries", () => {
       const bounded = skipping.parseIncoming(
         '<p><a href="https://example.com">\nfoo\n</a></p>'

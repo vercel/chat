@@ -50,6 +50,10 @@ const BLOCK_TAG_PATTERN =
   /^<(?:br\b|\/(?:p|div|li|tr|h[1-6]|blockquote|pre|table|ul|ol)\b)/i;
 const EXTRA_NEWLINES_PATTERN = /\n{3,}/g;
 const SAFE_FALLBACK_LINK_PATTERN = /^(?:https?:\/\/|mailto:|tel:)\S+$/i;
+const ANCHOR_START_PATTERN = /^<a\s/i;
+const ANCHOR_END_PATTERN = /^<\/a>$/i;
+// Skip quoted attribute values so a title containing `href="..."` isn't a link.
+const ANCHOR_ATTRIBUTE_PATTERN = /\shref="([^"]*)(?:"|$)|"[^"]*"|'[^']*'/gi;
 const HREF_PREFIX_LENGTH = 'href="'.length;
 const LINK_END_LENGTH = "</a>".length;
 
@@ -134,7 +138,10 @@ interface HtmlLinkMatch {
  * The URL may contain `>`, and the attribute list may contain `<` or other
  * `href=` attributes.
  */
-function findHtmlLinks(html: string): HtmlLinkMatch[] {
+function findHtmlLinks(
+  html: string,
+  mode: "markdown" | "fallback"
+): HtmlLinkMatch[] {
   const hrefs = closedHrefs(html);
   if (hrefs.length === 0) {
     return [];
@@ -162,12 +169,18 @@ function findHtmlLinks(html: string): HtmlLinkMatch[] {
     if (!href || href.start < start + 3) {
       continue;
     }
+    const url = html.slice(href.start + HREF_PREFIX_LENGTH, href.quote);
+    // An unclosed href can borrow the next anchor's opening quote. In the
+    // fallback, preserve the intervening text and scan the next anchor.
+    if (mode === "fallback" && url.includes("<")) {
+      continue;
+    }
     const end = href.textEnd + LINK_END_LENGTH;
     matches.push({
       start,
       end,
       text: html.slice(href.tagEnd + 1, href.textEnd),
-      url: html.slice(href.start + HREF_PREFIX_LENGTH, href.quote),
+      url,
     });
     lastEnd = end;
   }
@@ -178,7 +191,7 @@ function findHtmlLinks(html: string): HtmlLinkMatch[] {
  * Convert `<a … href="url" …>text</a>` to `[text](url)` in linear time.
  */
 function replaceLinks(html: string): string {
-  const links = findHtmlLinks(html);
+  const links = findHtmlLinks(html, "markdown");
   if (links.length === 0) {
     return html;
   }
@@ -217,18 +230,6 @@ function replaceTags(html: string, replace: (tag: string) => string): string {
   return result + html.slice(copied);
 }
 
-function trimNewlines(value: string): string {
-  let start = 0;
-  let end = value.length;
-  while (start < end && value[start] === "\n") {
-    start++;
-  }
-  while (end > start && value[end - 1] === "\n") {
-    end--;
-  }
-  return value.slice(start, end);
-}
-
 /**
  * Convert Teams HTML to the markdown `toAst` parses. Runs in linear time.
  */
@@ -245,195 +246,108 @@ function teamsHtmlToMarkdown(teamsText: string): string {
   return markdown.replace(ENTITY_PATTERN, (match) => ENTITIES[match] ?? match);
 }
 
-function expandInlineTags(html: string): string {
-  return html
-    .replace(MENTION_PATTERN, "@$1")
-    .replace(BOLD_PATTERN, "$2")
-    .replace(ITALIC_PATTERN, "$2")
-    .replace(STRIKE_PATTERN, "$2");
+/** Strip formatting inside link labels before the shared link scan. */
+function fallbackTag(tag: string): string {
+  if (ANCHOR_END_PATTERN.test(tag)) {
+    return tag;
+  }
+  if (ANCHOR_START_PATTERN.test(tag) && !tag.includes("<", 1)) {
+    for (const match of tag.matchAll(ANCHOR_ATTRIBUTE_PATTERN)) {
+      if (match[1] !== undefined) {
+        // A literal `>` in the URL ends this tag slice before the closing
+        // quote. Leave the rest for the shared scanner to finish reading.
+        return match[1].endsWith(">") ? tag : `<a href="${match[1]}">`;
+      }
+    }
+  }
+  return BLOCK_TAG_PATTERN.test(tag) ? "\n" : "";
 }
 
-function teamsHtmlPlainSegment(segment: string): string {
-  const stripped = replaceTags(segment, (tag) =>
-    BLOCK_TAG_PATTERN.test(tag) ? "\n" : ""
-  );
-  return stripped.replace(
+function decodePlainText(value: string): string {
+  return value.replace(
     PLAIN_TEXT_ENTITY_PATTERN,
     (match) => ENTITIES[match] ?? match
   );
 }
 
-type FallbackPart =
-  | { type: "text"; value: string }
-  | { type: "link"; url: string; value: string };
-
-function countTrailingNewlines(value: string): number {
-  let count = 0;
-  while (count < value.length && value.at(-1 - count) === "\n") {
-    count++;
-  }
-  return count;
-}
-
-function countLeadingNewlines(value: string): number {
-  let count = 0;
-  while (count < value.length && value[count] === "\n") {
-    count++;
-  }
-  return count;
-}
-
-function trimEdgeNewlines(parts: FallbackPart[]): void {
-  while (parts.length > 0) {
-    const first = parts[0];
-    const lead = countLeadingNewlines(first.value);
-    if (lead > 0) {
-      first.value = first.value.slice(lead);
-    }
-    if (first.value.length > 0) {
-      break;
-    }
-    parts.shift();
-  }
-  while (parts.length > 0) {
-    const last = parts.at(-1);
-    if (!last) {
-      break;
-    }
-    const trail = countTrailingNewlines(last.value);
-    if (trail > 0) {
-      last.value = last.value.slice(0, last.value.length - trail);
-    }
-    if (last.value.length > 0) {
-      break;
-    }
-    parts.pop();
-  }
-}
-
 /**
- * Render Teams HTML as plain text and explicit link nodes without parsing
- * markdown. Preserves safe `<a href="...">label</a>` destinations (`http://`,
- * `https://`, `mailto:`, `tel:`) in `formatted` while keeping `text` plain.
- * Runs in linear time.
+ * Keep explicit destinations without parsing markdown. Carry the newline
+ * count across node boundaries, including labels made entirely of newlines.
+ * Never rescan accumulated text or remove nodes from the front of the array.
  */
 function teamsHtmlFallback(teamsText: string): {
   formatted: Root;
   text: string;
 } {
-  const expanded = expandInlineTags(teamsText);
-  const links = findHtmlLinks(expanded);
-  if (links.length === 0) {
-    const plain = trimNewlines(
-      teamsHtmlPlainSegment(expanded).replace(EXTRA_NEWLINES_PATTERN, "\n\n")
+  const html = replaceTags(
+    teamsText.replace(MENTION_PATTERN, "@$1"),
+    fallbackTag
+  );
+  const parts: { value: string; url?: string }[] = [];
+  let trailing = 2; // Drop leading newlines.
+  function append(segment: string, url?: string): void {
+    const decoded = decodePlainText(replaceTags(segment, () => ""));
+    const prefix = "\n".repeat(trailing);
+    const normalized = (prefix + decoded).replace(
+      EXTRA_NEWLINES_PATTERN,
+      "\n\n"
     );
-    return {
-      text: plain,
-      formatted: {
-        type: "root",
-        children: [
-          { type: "paragraph", children: [{ type: "text", value: plain }] },
-        ],
-      },
-    };
-  }
-
-  const parts: FallbackPart[] = [];
-  const pushText = (value: string): void => {
+    const value = normalized.slice(trailing);
     if (!value) {
       return;
     }
-    const prev = parts.at(-1);
-    if (prev?.type === "text") {
-      prev.value += value;
-    } else {
-      parts.push({ type: "text", value });
-    }
-  };
+    trailing = normalized.endsWith("\n\n")
+      ? 2
+      : Number(normalized.endsWith("\n"));
+    parts.push({ value, url });
+  }
 
   let copied = 0;
-  for (const link of links) {
+  for (const link of findHtmlLinks(html, "fallback")) {
     if (link.start > copied) {
-      pushText(teamsHtmlPlainSegment(expanded.slice(copied, link.start)));
+      append(html.slice(copied, link.start));
     }
-    const label = teamsHtmlPlainSegment(link.text);
-    const url = link.url
-      .replace(ENTITY_PATTERN, (match) => ENTITIES[match] ?? match)
-      .trim();
-    if (SAFE_FALLBACK_LINK_PATTERN.test(url)) {
-      if (label) {
-        parts.push({ type: "link", url, value: label });
-      }
-    } else {
-      pushText(label);
-    }
+    const url = decodePlainText(link.url).trim();
+    append(
+      link.text,
+      SAFE_FALLBACK_LINK_PATTERN.test(url) && URL.canParse(url)
+        ? url
+        : undefined
+    );
     copied = link.end;
   }
-  if (copied < expanded.length) {
-    pushText(teamsHtmlPlainSegment(expanded.slice(copied)));
-  }
+  append(html.slice(copied));
 
-  for (const part of parts) {
-    part.value = part.value.replace(EXTRA_NEWLINES_PATTERN, "\n\n");
-  }
-
-  trimEdgeNewlines(parts);
-
-  for (let i = 1; i < parts.length; i++) {
-    const prev = parts[i - 1];
-    const curr = parts[i];
-    if (prev.type === "text" && curr.type === "text") {
-      prev.value = (prev.value + curr.value).replace(
-        EXTRA_NEWLINES_PATTERN,
-        "\n\n"
-      );
-      parts.splice(i, 1);
-      i--;
-      continue;
+  // At most two trailing newlines remain, possibly on separate nodes.
+  while (trailing > 0) {
+    const last = parts.at(-1);
+    if (!last) {
+      break;
     }
-    const trailing = countTrailingNewlines(prev.value);
-    const leading = countLeadingNewlines(curr.value);
-    const excess = trailing + leading - 2;
-    if (excess > 0) {
-      const cutLeading = Math.min(leading, excess);
-      curr.value = curr.value.slice(cutLeading);
-      const cutTrailing = excess - cutLeading;
-      if (cutTrailing > 0) {
-        prev.value = prev.value.slice(0, prev.value.length - cutTrailing);
-      }
-      if (curr.value.length === 0) {
-        parts.splice(i, 1);
-        i--;
-      }
+    const cut = Math.min(trailing, last.value.length);
+    last.value = last.value.slice(0, -cut);
+    trailing -= cut;
+    if (!last.value) {
+      parts.pop();
     }
   }
-
-  trimEdgeNewlines(parts);
 
   const children: (Text | Link)[] = [];
   let text = "";
-  for (const part of parts) {
-    if (part.type === "link") {
-      children.push({
-        type: "link",
-        url: part.url,
-        children: [{ type: "text", value: part.value }],
-      });
+  for (const { value, url } of parts) {
+    text += value;
+    const prev = children.at(-1);
+    if (url) {
+      children.push({ type: "link", url, children: [{ type: "text", value }] });
+    } else if (prev?.type === "text") {
+      prev.value += value;
     } else {
-      const prev = children.at(-1);
-      if (prev?.type === "text") {
-        prev.value += part.value;
-      } else {
-        children.push({ type: "text", value: part.value });
-      }
+      children.push({ type: "text", value });
     }
-    text += part.value;
   }
-
   if (children.length === 0) {
     children.push({ type: "text", value: "" });
   }
-
   return {
     text,
     formatted: { type: "root", children: [{ type: "paragraph", children }] },
@@ -512,16 +426,7 @@ export class TeamsFormatConverter extends BaseFormatConverter {
     ) {
       return teamsHtmlFallback(teamsText);
     }
-    const text = this.incomingFallbackText(teamsText);
-    return {
-      text,
-      formatted: {
-        type: "root",
-        children: [
-          { type: "paragraph", children: [{ type: "text", value: text }] },
-        ],
-      },
-    };
+    return super.unparsedIncoming(teamsText);
   }
 
   private nodeToTeams(node: Content): string {
