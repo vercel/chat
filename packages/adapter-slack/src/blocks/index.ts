@@ -279,6 +279,7 @@ function buttonToElement(
 ): Record<string, unknown> {
   return compact({
     action_id: truncateText(button.id, LIMITS.actionId),
+    disabled: button.disabled || undefined,
     style: mapButtonStyle(button.style),
     text: plainText(button.label, convertEmoji, LIMITS.buttonText),
     type: "button",
