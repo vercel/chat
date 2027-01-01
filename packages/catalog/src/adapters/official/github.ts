@@ -44,7 +44,7 @@ export const github = {
     scheduledMessages: "no",
     cardFormat: { status: "yes", label: "GFM Markdown" },
     buttons: "no",
-    linkButtons: "no",
+    linkButtons: { status: "partial", label: "Markdown links" },
     selectMenus: "no",
     tables: { status: "yes", label: "GFM" },
     fields: "yes",
