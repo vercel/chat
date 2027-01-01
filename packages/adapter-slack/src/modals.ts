@@ -18,6 +18,7 @@ import type {
   TextInputElement,
 } from "chat";
 import { modalLabel, staticSelectOptions } from "./blocks/controls";
+import { LIMITS } from "./blocks/limits";
 import {
   convertFieldsToBlocks,
   convertTextToBlock,
@@ -289,6 +290,13 @@ function numberInputToBlock(input: NumberInputElement): SlackBlock {
 }
 
 function selectToBlock(select: SelectElement): SlackBlock {
+  if (select.options.length > LIMITS.options) {
+    throw new ValidationError(
+      "slack",
+      `Slack supports at most ${LIMITS.options} options in select "${select.id}" (got ${select.options.length})`
+    );
+  }
+
   const options = select.options.map(selectOptionToSlackOption);
 
   const element: Record<string, unknown> = {
@@ -298,7 +306,10 @@ function selectToBlock(select: SelectElement): SlackBlock {
   };
 
   if (select.placeholder) {
-    element.placeholder = { type: "plain_text", text: select.placeholder };
+    element.placeholder = {
+      type: "plain_text",
+      text: truncateSlackText(select.placeholder, LIMITS.placeholder),
+    };
   }
 
   if (select.initialOption) {
