@@ -324,7 +324,7 @@ GITHUB_API_URL=https://github.example.com/api/v3
 |---------|-----------|
 | Card format | GFM Markdown |
 | Buttons | No |
-| Link buttons | No |
+| Link buttons | Partial (Markdown links) |
 | Select menus | No |
 | Tables | GFM |
 | Fields | Yes |
