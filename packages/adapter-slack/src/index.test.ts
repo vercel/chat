@@ -3587,6 +3587,54 @@ describe("parseMessage", () => {
       );
     });
 
+    it("extracts links inside list items alongside links outside the list", () => {
+      const message = adapter.parseMessage({
+        ...issueEvent,
+        text: "<https://example.com>\n• <https://vercel.com>",
+        blocks: [
+          {
+            type: "rich_text",
+            elements: [
+              section({ type: "link", url: "https://example.com" }),
+              list([section({ type: "link", url: "https://vercel.com" })]),
+            ],
+          },
+        ],
+      });
+
+      expect(message.links.map((link) => link.url)).toEqual([
+        "https://example.com",
+        "https://vercel.com",
+      ]);
+    });
+
+    it("keeps message mentions from text when only list items have links", () => {
+      const mention =
+        "https://example.slack.com/archives/C123ABC456/p1720710212123456";
+      const message = adapter.parseMessage({
+        ...issueEvent,
+        text: `<${mention}|referenced message>\n• <https://vercel.com>`,
+        blocks: [
+          {
+            type: "rich_text",
+            elements: [
+              section({
+                type: "message_mention",
+                channel_id: "C123ABC456",
+                message_ts: "1720710212.123456",
+              }),
+              list([section({ type: "link", url: "https://vercel.com" })]),
+            ],
+          },
+        ],
+      });
+
+      expect(message.links.map((link) => link.url)).toEqual([
+        mention,
+        "https://vercel.com",
+      ]);
+    });
+
     it("keeps a table next to a list", () => {
       const message = adapter.parseMessage({
         type: "message",
@@ -9239,18 +9287,19 @@ describe("fetchChannelInfo", () => {
     mockClientMethod(
       adapter,
       "conversations.info",
-      vi.fn().mockResolvedValue({
+      // Slack returns num_members only when the request asks for it.
+      vi.fn(async ({ include_num_members }) => ({
         ok: true,
         channel: {
           id: "C123",
           name: "general",
           is_im: false,
           is_mpim: false,
-          num_members: 42,
+          ...(include_num_members && { num_members: 42 }),
           purpose: { value: "General discussion" },
           topic: { value: "Anything goes" },
         },
-      })
+      }))
     );
 
     const info = await adapter.fetchChannelInfo("slack:C123");
