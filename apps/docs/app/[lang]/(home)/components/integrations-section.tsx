@@ -27,7 +27,7 @@ const integrations: Integration[] = [
     title: "Vercel Sandbox",
     description:
       "Build knowledge agents with persistent filesystems to search, index, and read files.",
-    pkg: "npm i @vercel/sandbox",
+    pkg: "npm i sandbox",
     href: "https://vercel.com/sandbox",
   },
   {
