@@ -60,19 +60,23 @@ function loadBot(
   source: string,
   platform: CatalogAdapter,
   state: CatalogAdapter,
-  overrides: Record<string, unknown> = {}
+  overrides: Record<string, unknown> = {},
+  env: Record<string, string> = {}
 ) {
   const shutdown = vi.fn().mockResolvedValue(undefined);
   const hooks = new Map<string, () => Promise<void>>();
   class Chat {
-    readonly config: unknown;
+    readonly config: { adapters: Record<string, unknown> };
+    getAdapter(name: string) {
+      return this.config.adapters[name];
+    }
     readonly history = { thread: { list: vi.fn() } };
     shutdown = shutdown;
     onNewMention = vi.fn();
     onSubscribedMessage = vi.fn();
     onDirectMessage = vi.fn();
 
-    constructor(config: unknown) {
+    constructor(config: Chat["config"]) {
       this.config = config;
     }
   }
@@ -104,7 +108,7 @@ function loadBot(
     AbortController,
     Date,
     exports,
-    process: { env: {} },
+    process: { env },
     require: (id: string) => modules.get(id),
   });
   return { bot: exports.bot, config: exports.bot.config, hooks, shutdown };
@@ -324,7 +328,12 @@ describe("CLI agent mode", () => {
 
 // Pass messages through the generated handlers and consume their output. Only
 // the platform and model boundaries are simulated, not the generated logic.
-function loadAgent(source: string) {
+function loadAgent(
+  source: string,
+  overrides: Record<string, unknown> = {},
+  env: Record<string, string> = {}
+) {
+  const exposedTools = vi.fn();
   interface Clock {
     execute: () => Promise<string> | string;
   }
@@ -339,7 +348,7 @@ function loadAgent(source: string) {
   const createWebAdapter = vi.fn((config: { protocol?: string }) => config);
   const convert = (messages: { text: string }[]) =>
     messages.map(({ text }) => text).filter(Boolean);
-  const { bot } = loadBot(source, getAdapter("web"), getAdapter("memory"), {
+  const modules = {
     "@chat-adapter/web": { createWebAdapter },
     "@chat-adapter/twilio": { createTwilioAdapter: vi.fn() },
     "chat/ai": { toAiMessages: convert },
@@ -351,6 +360,7 @@ function loadAgent(source: string) {
       ToolLoopAgent: class {
         readonly clock: Clock;
         constructor({ tools }: { tools: { getCurrentTime: Clock } }) {
+          exposedTools(Object.keys(tools));
           this.clock = tools.getCurrentTime;
         }
         stream({
@@ -381,6 +391,7 @@ function loadAgent(source: string) {
         abortController: AbortController;
         tools: (Clock & { name: string })[];
       }) => {
+        exposedTools(tools.map((item) => item.name));
         const clock = tools.find((item) => item.name === "getCurrentTime");
         if (!clock) {
           throw new Error("Missing getCurrentTime tool");
@@ -388,9 +399,186 @@ function loadAgent(source: string) {
         return generate("ag-ui", messages, abortController.signal, clock);
       },
     },
-  });
-  return { bot, list: bot.history.thread.list, generate, createWebAdapter };
+    ...overrides,
+  };
+  const { bot } = loadBot(
+    source,
+    getAdapter("web"),
+    getAdapter("memory"),
+    modules,
+    env
+  );
+  return {
+    bot,
+    list: bot.history.thread.list,
+    generate,
+    createWebAdapter,
+    exposedTools,
+  };
 }
+
+describe("GitHub Tools", () => {
+  it.each([
+    "ai-sdk",
+    "tanstack",
+  ])("limits %s tools to the current GitHub repository", async (ai) => {
+    const adapters = ["github", "web", "memory"];
+    await runCli("bot", adapters, ["--ai", ai, "--github-tools"]);
+    const manifest = () =>
+      JSON.parse(readProjectFile("bot", "package.json")).dependencies;
+    expect(manifest()).toMatchObject({
+      "@github-tools/sdk": "~1.25.0",
+      ai: "^7.0.0",
+    });
+    if (ai === "tanstack") {
+      expect(manifest()).toMatchObject({
+        "@tanstack/ai": "~0.64.0",
+        "@tanstack/ai-vercel-gateway": "0.3.2",
+      });
+    }
+    expect(readProjectFile("bot", "README.md")).toContain(
+      "Which files changed?"
+    );
+    const auth = vi.fn().mockResolvedValue({ token: "test" });
+    const defaults = { baseUrl: "https://api.github.com/" };
+    const github = {
+      name: "github",
+      octokit: { auth, request: { endpoint: { DEFAULTS: defaults } } },
+      decodeThreadId: vi.fn().mockReturnValue({
+        owner: "org",
+        repo: "demo",
+        type: "pr",
+        prNumber: 23,
+      }),
+    };
+    const names = [
+      "getIssue",
+      "getPullRequest",
+      "listPullRequestFiles",
+      "listPullRequests",
+    ];
+    const tools = [...names, "searchCode", "listGists", "createIssue"].map(
+      (name) => ({ name })
+    );
+    const createGithubTools = vi
+      .fn()
+      .mockReturnValue(
+        ai === "tanstack"
+          ? tools
+          : Object.fromEntries(tools.map((tool) => [tool.name, tool]))
+      );
+    const { bot, exposedTools } = loadAgent(
+      readProjectFile("bot", "src/lib/bot.ts"),
+      {
+        "@chat-adapter/github": { createGitHubAdapter: () => github },
+        [ai === "tanstack"
+          ? "@github-tools/sdk/tanstack"
+          : "@github-tools/sdk"]: { createGithubTools },
+      }
+    );
+    const send = (adapter: { name: string }) =>
+      bot.onSubscribedMessage.mock.calls[0][0](
+        {
+          adapter,
+          id: "github:org/demo:23:rc:99",
+          signal: new AbortController().signal,
+          post: vi.fn(),
+        },
+        { id: "1", text: "Summarize this PR" }
+      );
+    await send(github);
+    expect(exposedTools.mock.calls[0][0].sort()).toEqual(
+      [...names, "getCurrentTime"].sort()
+    );
+    expect(github.decodeThreadId).toHaveBeenCalledWith(
+      "github:org/demo:23:rc:99"
+    );
+    const { context, token } = createGithubTools.mock.calls[0][0];
+    expect(context).toEqual({ owner: "org", repo: "demo", pullNumber: 23 });
+    await expect(token({ owner: "org", repo: "other" })).rejects.toThrow(
+      "current GitHub repository"
+    );
+    await expect(token(undefined)).rejects.toThrow("current GitHub repository");
+    expect(auth).not.toHaveBeenCalled();
+    await expect(token(context)).resolves.toBe("test");
+    expect(auth).toHaveBeenCalledWith({ type: "installation" });
+    await expect(token({ owner: "ORG", repo: "Demo" })).resolves.toBe("test");
+    auth.mockResolvedValueOnce({ token: "" });
+    await expect(token(context)).rejects.toThrow("Missing GitHub credentials");
+    await send({ name: "web" });
+    defaults.baseUrl = "https://github.example.com/api/v3";
+    await send(github);
+    expect(exposedTools.mock.calls.slice(1)).toEqual([
+      [["getCurrentTime"]],
+      [["getCurrentTime"]],
+    ]);
+    expect(createGithubTools).toHaveBeenCalledOnce();
+    await runCli("bot", adapters, ["--ai", ai, "--force"]);
+    expect(manifest()["@github-tools/sdk"]).toBeUndefined();
+    expect(manifest().ai).toBe(ai === "tanstack" ? undefined : "latest");
+    expect(readProjectFile("bot", "src/lib/bot.ts")).not.toContain(
+      "@github-tools/sdk"
+    );
+  });
+
+  it.each([
+    "ai-sdk",
+    "tanstack",
+  ])("reuses the Connect token resolver on each %s issue read", async (ai) => {
+    await runCli(
+      "bot",
+      ["github"],
+      ["--ai", ai, "--github-tools", "--connect"]
+    );
+    const installationToken = vi
+      .fn()
+      .mockResolvedValueOnce("first")
+      .mockResolvedValueOnce("second");
+    const createGithubTools = vi
+      .fn()
+      .mockReturnValue(ai === "tanstack" ? [] : {});
+    const createGitHubAdapter = vi.fn().mockReturnValue({
+      octokit: {
+        request: {
+          endpoint: { DEFAULTS: { baseUrl: "https://api.github.com" } },
+        },
+      },
+      decodeThreadId: () => ({
+        owner: "org",
+        repo: "demo",
+        type: "issue",
+        prNumber: 1,
+      }),
+    });
+    const { bot } = loadAgent(
+      readProjectFile("bot", "src/lib/bot.ts"),
+      {
+        "@vercel/connect/chat": {
+          connectGitHubAdapter: () => ({ installationToken }),
+        },
+        "@chat-adapter/github": { createGitHubAdapter },
+        [ai === "tanstack"
+          ? "@github-tools/sdk/tanstack"
+          : "@github-tools/sdk"]: { createGithubTools },
+      },
+      { GITHUB_CONNECTOR: "github/demo" }
+    );
+    await bot.onSubscribedMessage.mock.calls[0][0](
+      {
+        adapter: { name: "github" },
+        id: "github:org/demo:issue:1",
+        signal: new AbortController().signal,
+        post: vi.fn(),
+      },
+      { id: "1", text: "Issue status?" }
+    );
+    expect(createGitHubAdapter).toHaveBeenCalledWith({ installationToken });
+    const { context, token } = createGithubTools.mock.calls[0][0];
+    expect(context).toEqual({ owner: "org", repo: "demo", issueNumber: 1 });
+    await expect(token(context)).resolves.toBe("first");
+    await expect(token(context)).resolves.toBe("second");
+  });
+});
 
 describe("AI starters", () => {
   it.each([

@@ -2,10 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { log, spinner } from "@clack/prompts";
 import { execa } from "execa";
+import { parseDocument } from "yaml";
 import { frameworks } from "../frameworks.js";
 import { generateBotTs } from "../generators/bot.js";
 import { generateEnvExample } from "../generators/env-example.js";
-import { generatePackageJson } from "../generators/package-json.js";
+import {
+  generatePackageJson,
+  OPENAI_BASE_VERSION,
+} from "../generators/package-json.js";
 import { generateReadme } from "../generators/readme.js";
 import {
   generateAuthStub,
@@ -24,6 +28,65 @@ import {
 } from "./fs.js";
 import { readState, type State, writeState } from "./state.js";
 import { templateDir } from "./template.js";
+
+// Only replace unmodified CLI settings on --force. Never merge or discard user YAML.
+const nuxtBuilds = "allowBuilds:\n  esbuild: false\n";
+const githubOverride = `# GitHub Tools requires TanStack AI 0.64.\noverrides:\n  "@tanstack/openai-base": "${OPENAI_BASE_VERSION}"\n`;
+
+const workspaceFile = "pnpm-workspace.yaml";
+
+function syncPnpmSettings(
+  projectDir: string,
+  config: ProjectConfig,
+  previous: State,
+  files: State["files"]
+) {
+  const pnpm = config.packageManager === "pnpm";
+  const needsOverride = pnpm && config.ai === "tanstack" && config.githubTools;
+  const pathToFile = path.join(projectDir, workspaceFile);
+  const stat = fs.lstatSync(pathToFile, { throwIfNoEntry: false });
+  if (stat) {
+    const existing = stat.isFile()
+      ? fs.readFileSync(pathToFile, "utf8")
+      : undefined;
+    const owned =
+      previous.files.includes(workspaceFile) &&
+      existing !== undefined &&
+      [nuxtBuilds, githubOverride, nuxtBuilds + githubOverride].includes(
+        existing
+      );
+    if (!owned) {
+      if (needsOverride) {
+        if (existing === undefined) {
+          throw new Error(
+            `GitHub Tools with TanStack AI requires a regular ${workspaceFile} file. Choose a new directory or replace the link or directory before retrying.`
+          );
+        }
+        const doc = parseDocument(existing);
+        if (
+          doc.errors.length ||
+          doc.getIn(["overrides", "@tanstack/openai-base"]) !==
+            OPENAI_BASE_VERSION
+        ) {
+          throw new Error(
+            `GitHub Tools with TanStack AI requires this setting in ${workspaceFile}. Add it to your existing overrides and retry, or choose a new directory:\n${githubOverride}`
+          );
+        }
+      }
+      return;
+    }
+  }
+  // pnpm 11+ requires explicit build settings for Nuxt's esbuild.
+  const settings =
+    (pnpm && config.framework === "nuxt" ? nuxtBuilds : "") +
+    (needsOverride ? githubOverride : "");
+  if (settings) {
+    writeProjectFile(projectDir, workspaceFile, settings);
+    files.push(workspaceFile);
+  } else if (stat) {
+    removeProjectFile(projectDir, workspaceFile);
+  }
+}
 
 /**
  * Create a project on disk from the resolved config.
@@ -80,22 +143,10 @@ export async function scaffold(
     }
 
     const files: State["files"] = [];
+    syncPnpmSettings(projectDir, config, previousState, files);
     const shared = templateDir();
     copyDir(shared, projectDir);
     copyDir(path.join(shared, "..", "_frameworks", framework), projectDir);
-    // pnpm 11+ fails installs for undeclared build scripts. Nuxt's esbuild
-    // uses its platform package without running an install script.
-    if (
-      framework === "nuxt" &&
-      config.packageManager === "pnpm" &&
-      !fs.existsSync(path.join(projectDir, "pnpm-workspace.yaml"))
-    ) {
-      writeProjectFile(
-        projectDir,
-        "pnpm-workspace.yaml",
-        "allowBuilds:\n  esbuild: false\n"
-      );
-    }
     writeProjectFile(projectDir, ".env.example", generateEnvExample(config));
     writeProjectFile(projectDir, spec.config, spec.generateConfig(config));
     writeProjectFile(projectDir, "README.md", generateReadme(config));
@@ -116,7 +167,8 @@ export async function scaffold(
     }
     // Remove only optional files owned by a previous scaffold.
     for (const file of previousState.files) {
-      if (!files.includes(file)) {
+      // Workspace settings also require a content check in syncPnpmSettings.
+      if (file !== workspaceFile && !files.includes(file)) {
         removeProjectFile(projectDir, file);
       }
     }

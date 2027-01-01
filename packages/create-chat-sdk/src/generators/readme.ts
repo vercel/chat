@@ -170,6 +170,12 @@ export function generateReadme(config: ProjectConfig): string {
         `This bot streams replies with ${aiStarters[config.ai].name} through [Vercel AI Gateway](https://vercel.com/docs/ai-gateway). Set \`AI_GATEWAY_API_KEY\` in \`${spec.env}\` or use Vercel OIDC.`,
         "",
         `Ask "What time is it in UTC?" to try the \`getCurrentTime\` tool. Edit the model, instructions, and tools in \`${spec.bot}\`.`,
+        ...(config.githubTools
+          ? [
+              "",
+              'Mention the bot on a GitHub pull request and ask "Which files changed?" [GitHub Tools](https://ai-sdk.dev/resources/tools/github-tools) uses the adapter credentials to read issues, pull requests, and changed files in that repository. Grant read access to issues and pull requests. The tools are unavailable on other platforms and custom GitHub API hosts.',
+            ]
+          : []),
         ...(hasAdapter(config, "web")
           ? [
               "",

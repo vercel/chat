@@ -11,6 +11,7 @@ const paths = [
     web,
   ]),
   "vercel.json",
+  "pnpm-workspace.yaml",
 ] as const;
 
 type File = (typeof paths)[number];

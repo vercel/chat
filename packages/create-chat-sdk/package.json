@@ -37,7 +37,8 @@
     "@clack/prompts": "^1.5.1",
     "commander": "^14.0.3",
     "execa": "^9.5.2",
-    "picocolors": "^1.1.1"
+    "picocolors": "^1.1.1",
+    "yaml": "2.9.0"
   },
   "devDependencies": {
     "@chat-adapter/catalog": "workspace:*",

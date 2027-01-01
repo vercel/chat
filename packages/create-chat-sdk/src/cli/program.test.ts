@@ -51,6 +51,7 @@ describe("createProgram", () => {
     expect(output).toContain("Available adapters:");
     expect(output).toContain("Examples:");
     expect(output).toContain("--ai [provider]");
+    expect(output).toContain("--github-tools");
     expect(output).toContain("--framework <name>");
     expect(output).toContain("default: nextjs");
     const connect = program.options.find(

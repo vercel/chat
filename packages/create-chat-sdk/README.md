@@ -59,6 +59,14 @@ npm create chat-sdk@latest -- web-agent --ai tanstack --adapter web memory -y
 
 Set `AI_GATEWAY_API_KEY` in your local environment file or use [Vercel OIDC](https://vercel.com/docs/ai-gateway/authentication-and-byok). Ask "What time is it in UTC?" to try the generated `getCurrentTime` tool. To change the model, instructions, or tools, edit `src/lib/bot.ts` (`server/lib/bot.ts` on Nuxt).
 
+When you select GitHub with either AI library, the CLI asks whether to add [GitHub Tools](https://ai-sdk.dev/resources/tools/github-tools). To opt in without prompts, run:
+
+```bash
+npm create chat-sdk@latest -- review-bot --adapter github --ai --github-tools -y
+```
+
+The tools reuse the GitHub adapter credentials and can only read issues, pull requests, and changed files in the GitHub thread's repository. They don't run on other platforms or custom GitHub API hosts.
+
 ## Vercel Connect
 
 Pass `--connect` or choose **Vercel Connect** at the interactive prompt to use managed credentials for [supported adapters](https://chat-sdk.dev/docs/vercel-connect#adapter-support). If you also select adapters that don't support Connect, the CLI keeps their native setup. Notion and Telegram still require native webhook verification.
@@ -99,6 +107,8 @@ Options:
                             prompt
   --ai [provider]           stream replies with ai-sdk (alias: aisdk) or
                             tanstack (alias: tanstack-ai) (preset: "ai-sdk")
+  --github-tools            add read-only GitHub tools (requires --ai and the
+                            GitHub adapter)
   --connect                 authenticate supported adapters with Vercel Connect
   --pm <manager>            package manager to use (npm, yarn, pnpm, bun)
   -y, --yes                 skip prompts and accept defaults

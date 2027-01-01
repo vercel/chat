@@ -135,6 +135,97 @@ describe("runPrompts", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  it.each([
+    true,
+    false,
+    CANCEL,
+  ])("handles the GitHub Tools choice %s before install", async (choice) => {
+    vi.mocked(multiselect).mockResolvedValueOnce(["github", "slack"]);
+    vi.mocked(select)
+      .mockResolvedValueOnce("memory")
+      .mockResolvedValueOnce("secrets");
+    vi.mocked(confirm).mockResolvedValueOnce(choice);
+    const config = await runPrompts({
+      ai: "ai-sdk",
+      name: "bot",
+      description: "",
+      framework: "hono",
+      quiet: false,
+      yes: false,
+      install: false,
+    });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        initialValue: false,
+        message: expect.stringContaining("GitHub Tools"),
+      })
+    );
+    if (choice === CANCEL) {
+      expect(config).toBeNull();
+    } else {
+      expect(Boolean(config?.githubTools)).toBe(choice);
+      expect(config?.shouldInstall).toBe(false);
+    }
+  });
+
+  it.each([
+    true,
+    false,
+  ])("keeps --adapter github opt-in with yes=%s", async (yes) => {
+    const config = await runPrompts({
+      ai: "tanstack",
+      name: "bot",
+      description: "",
+      selectedAdapters: ["github"],
+      quiet: true,
+      yes,
+      install: false,
+    });
+    expect(config?.githubTools).toBeUndefined();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { selectedAdapters: ["github"] },
+    { ai: "ai-sdk", selectedAdapters: ["slack"] },
+  ] as const)("rejects incompatible --github-tools options %j", async (options) => {
+    await expect(
+      runPrompts({ ...options, githubTools: true, quiet: true, yes: true })
+    ).rejects.toThrow("--github-tools requires --ai and the GitHub adapter");
+  });
+
+  it.each([
+    {},
+    { ai: "ai-sdk", vendor: true },
+  ] as const)("rejects --github-tools before prompting for %j", async (options) => {
+    await expect(
+      runPrompts({ ...options, githubTools: true, quiet: false, yes: false })
+    ).rejects.toThrow("--github-tools requires");
+    expect(text).not.toHaveBeenCalled();
+  });
+
+  it("checks the interactive adapter selection for an explicit --github-tools", async () => {
+    const inputs = {
+      ai: "ai-sdk",
+      githubTools: true,
+      description: "",
+      framework: "hono",
+      name: "demo",
+      install: false,
+      quiet: false,
+      yes: false,
+    } as const;
+    vi.mocked(multiselect)
+      .mockResolvedValueOnce(["slack"])
+      .mockResolvedValueOnce(["github"]);
+    await expect(runPrompts(inputs)).rejects.toThrow("Select GitHub");
+    vi.mocked(select)
+      .mockResolvedValueOnce("memory")
+      .mockResolvedValueOnce("secrets");
+    expect((await runPrompts(inputs))?.githubTools).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
   it("honors --ai and --framework nuxt in yes mode", async () => {
     const result = await runPrompts({
       ai: "ai-sdk",

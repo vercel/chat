@@ -2,6 +2,8 @@ import { CONNECT_PACKAGE, getCliScaffoldSpec } from "../catalog/index.js";
 import type { ProjectConfig } from "../types.js";
 import { aiStarters } from "./ai.js";
 
+export const OPENAI_BASE_VERSION = "0.12.2";
+
 /**
  * Mutable subset of the template `package.json` used by the generator.
  *
@@ -83,6 +85,24 @@ export function generatePackageJson(
         continue;
       }
       dependencies[extra] = "latest";
+    }
+  }
+
+  // Apply peer constraints last: the Web adapter also adds ai.
+  if (config.ai && config.githubTools) {
+    // GitHub Tools needs ai even for its native TanStack entry point.
+    dependencies.ai = "^7.0.0";
+    dependencies["@github-tools/sdk"] = "~1.25.0";
+    if (config.ai === "tanstack") {
+      dependencies["@tanstack/ai"] = "~0.64.0";
+      dependencies["@tanstack/ai-vercel-gateway"] = "0.3.2";
+      // Newer gateway transitive dependencies require TanStack AI 0.66.
+      // pnpm reads overrides from pnpm-workspace.yaml instead.
+      if (config.packageManager !== "pnpm") {
+        const key =
+          config.packageManager === "yarn" ? "resolutions" : "overrides";
+        pkg[key] = { "@tanstack/openai-base": OPENAI_BASE_VERSION };
+      }
     }
   }
 
