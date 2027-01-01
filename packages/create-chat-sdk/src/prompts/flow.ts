@@ -34,6 +34,7 @@ interface PromptInputs {
   connect?: boolean;
   description?: string;
   framework?: Framework;
+  githubTools?: boolean;
   initializeGit?: boolean;
   install?: boolean;
   name?: string;
@@ -58,6 +59,17 @@ const selectedPlatformLabel = (config: ProjectConfig): string =>
 export async function runPrompts(
   inputs: PromptInputs
 ): Promise<ProjectConfig | null> {
+  if (
+    inputs.githubTools &&
+    (!inputs.ai ||
+      inputs.vendor ||
+      (inputs.selectedAdapters?.length &&
+        !inputs.selectedAdapters.includes("github")))
+  ) {
+    throw new Error(
+      "--github-tools requires --ai and the GitHub adapter (--adapter github)."
+    );
+  }
   const rawName =
     inputs.name ??
     (inputs.yes
@@ -129,6 +141,9 @@ export async function runPrompts(
     if (isCancel(selected)) {
       return null;
     }
+    if (inputs.githubTools && !selected.includes("github")) {
+      throw new Error("Select GitHub to use --github-tools.");
+    }
     platformValues = selected;
   }
 
@@ -192,6 +207,19 @@ export async function runPrompts(
     useConnect = authMode === "connect";
   }
 
+  const githubTools =
+    inputs.githubTools ??
+    (inputs.ai && platformValues.includes("github") && !skipsAdapterPrompt
+      ? await confirm({
+          initialValue: false,
+          message:
+            "Add GitHub Tools to read issues and pull requests in the current repository?",
+        })
+      : false);
+  if (isCancel(githubTools)) {
+    return null;
+  }
+
   const shouldInstall =
     inputs.install ??
     (inputs.yes
@@ -206,6 +234,7 @@ export async function runPrompts(
 
   const config: ProjectConfig = {
     ...(inputs.ai && { ai: inputs.ai }),
+    ...(githubTools && { githubTools }),
     description: String(rawDescription || ""),
     framework,
     name,

@@ -18,6 +18,7 @@ interface RunCliOptions {
   detectedAgent?: string;
   force: boolean;
   framework?: Framework;
+  githubTools?: boolean;
   initializeGit: boolean;
   install?: boolean;
   name?: string;
@@ -47,6 +48,7 @@ export async function runCli(options: RunCliOptions): Promise<void> {
   try {
     const config = await runPrompts({
       ai: options.ai,
+      githubTools: options.githubTools,
       connect: options.connect,
       description: options.description,
       framework: options.framework,

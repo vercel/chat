@@ -51,6 +51,8 @@ export interface ProjectConfig extends AdapterSelection {
    * Framework for the generated app. Defaults to `nextjs`.
    */
   framework: Framework;
+  /** Include read-only GitHub tools in GitHub threads. */
+  githubTools?: boolean;
   /**
    * Project package name and output directory name.
    */

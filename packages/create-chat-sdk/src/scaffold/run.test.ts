@@ -52,6 +52,58 @@ afterEach(() => {
 });
 
 describe("scaffold", () => {
+  it.each([
+    "npm",
+    "bun",
+    "yarn",
+    "pnpm",
+  ] as const)("keeps the TanStack gateway compatible with GitHub Tools on %s", async (packageManager) => {
+    const config = makeConfig({
+      ai: "tanstack",
+      githubTools: true,
+      packageManager,
+      platformAdapters: [getAdapter("github")],
+    });
+    const options = { force: true, quiet: true, yes: true };
+    const dir = path.join(tmpDir, config.name);
+    const manifest = () =>
+      JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    const workspace = path.join(dir, "pnpm-workspace.yaml");
+    await scaffold(config, options);
+    if (packageManager === "pnpm") {
+      expect(fs.readFileSync(workspace, "utf8")).toContain(
+        '"@tanstack/openai-base": "0.12.2"'
+      );
+    } else {
+      expect(
+        manifest()[packageManager === "yarn" ? "resolutions" : "overrides"]
+      ).toEqual({ "@tanstack/openai-base": "0.12.2" });
+    }
+    await scaffold({ ...config, githubTools: false }, options);
+    expect(fs.existsSync(workspace)).toBe(false);
+    expect(manifest().overrides).toBeUndefined();
+    expect(manifest().resolutions).toBeUndefined();
+    expect(manifest().dependencies["@tanstack/ai"]).toBe("latest");
+  });
+
+  it("leaves linked workspace settings untouched when adding GitHub Tools", async () => {
+    const config = makeConfig({
+      ai: "tanstack",
+      githubTools: true,
+      packageManager: "pnpm",
+      platformAdapters: [getAdapter("github")],
+    });
+    const dir = path.join(tmpDir, config.name);
+    fs.mkdirSync(dir);
+    const settings = path.join(tmpDir, "settings.yaml");
+    fs.writeFileSync(settings, "allowBuilds:\n  esbuild: false\n");
+    fs.symlinkSync(settings, path.join(dir, "pnpm-workspace.yaml"));
+    await scaffold(config, { force: true, quiet: true, yes: true });
+    expect(fs.readFileSync(settings, "utf8")).toBe(
+      "allowBuilds:\n  esbuild: false\n"
+    );
+  });
+
   it("writes generated project files", async () => {
     await expect(
       scaffold(makeConfig(), { force: false, quiet: true, yes: true })

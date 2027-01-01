@@ -5,7 +5,10 @@ import { execa } from "execa";
 import { frameworks } from "../frameworks.js";
 import { generateBotTs } from "../generators/bot.js";
 import { generateEnvExample } from "../generators/env-example.js";
-import { generatePackageJson } from "../generators/package-json.js";
+import {
+  generatePackageJson,
+  OPENAI_BASE_VERSION,
+} from "../generators/package-json.js";
 import { generateReadme } from "../generators/readme.js";
 import {
   generateAuthStub,
@@ -24,6 +27,43 @@ import {
 } from "./fs.js";
 import { readState, type State, writeState } from "./state.js";
 import { templateDir } from "./template.js";
+
+// Only replace unmodified CLI settings on --force. Never merge or discard user YAML.
+const nuxtBuilds = "allowBuilds:\n  esbuild: false\n";
+const githubOverride = `# GitHub Tools requires TanStack AI 0.64.\noverrides:\n  "@tanstack/openai-base": "${OPENAI_BASE_VERSION}"\n`;
+
+function syncPnpmSettings(projectDir: string, config: ProjectConfig) {
+  const file = "pnpm-workspace.yaml";
+  const pathToFile = path.join(projectDir, file);
+  const stat = fs.lstatSync(pathToFile, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) {
+    return;
+  }
+  const existing = stat ? fs.readFileSync(pathToFile, "utf8") : undefined;
+  if (
+    existing !== undefined &&
+    ![nuxtBuilds, githubOverride, nuxtBuilds + githubOverride].includes(
+      existing
+    )
+  ) {
+    return;
+  }
+  let settings = "";
+  if (config.packageManager === "pnpm") {
+    // pnpm 11+ requires explicit build settings for Nuxt's esbuild.
+    if (config.framework === "nuxt") {
+      settings += nuxtBuilds;
+    }
+    if (config.ai === "tanstack" && config.githubTools) {
+      settings += githubOverride;
+    }
+  }
+  if (settings) {
+    writeProjectFile(projectDir, file, settings);
+  } else if (existing?.includes(githubOverride)) {
+    removeProjectFile(projectDir, file);
+  }
+}
 
 /**
  * Create a project on disk from the resolved config.
@@ -83,19 +123,7 @@ export async function scaffold(
     const shared = templateDir();
     copyDir(shared, projectDir);
     copyDir(path.join(shared, "..", "_frameworks", framework), projectDir);
-    // pnpm 11+ fails installs for undeclared build scripts. Nuxt's esbuild
-    // uses its platform package without running an install script.
-    if (
-      framework === "nuxt" &&
-      config.packageManager === "pnpm" &&
-      !fs.existsSync(path.join(projectDir, "pnpm-workspace.yaml"))
-    ) {
-      writeProjectFile(
-        projectDir,
-        "pnpm-workspace.yaml",
-        "allowBuilds:\n  esbuild: false\n"
-      );
-    }
+    syncPnpmSettings(projectDir, config);
     writeProjectFile(projectDir, ".env.example", generateEnvExample(config));
     writeProjectFile(projectDir, spec.config, spec.generateConfig(config));
     writeProjectFile(projectDir, "README.md", generateReadme(config));

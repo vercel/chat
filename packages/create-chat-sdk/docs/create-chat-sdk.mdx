@@ -265,6 +265,18 @@ Choose the AI library independently of `--framework`:
 
 Set `AI_GATEWAY_API_KEY` in your local environment file or use [Vercel OIDC](https://vercel.com/docs/ai-gateway/authentication-and-byok). Ask the bot "What time is it in UTC?" to try the generated `getCurrentTime` tool. Edit the model, instructions, or tools in [the bot module](#customize-your-bot).
 
+### Add GitHub Tools
+
+Run the CLI with `--ai` or `--ai tanstack` and select **GitHub** to get the [GitHub Tools](https://ai-sdk.dev/resources/tools/github-tools) prompt. The default is **No**. If you pass `--adapter` or `-y`, add `--github-tools` to opt in:
+
+```bash
+npm create chat-sdk@latest -- review-bot --adapter github --ai --github-tools -y
+```
+
+The CLI adds `@github-tools/sdk` and configures the agent to read issues, list and inspect pull requests, and list changed files. The tools reuse the [GitHub adapter](/adapters/official/github) credentials, including Vercel Connect. Grant read access to issues and pull requests in addition to the permissions the bot needs to reply.
+
+Mention the bot on a pull request and ask "Which files changed?" The tools only run in GitHub threads and can only read the thread's repository. They don't run when `GITHUB_API_URL` points to a custom host.
+
 ## Vercel Connect
 
 Choose **Vercel Connect** at the prompt or pass `--connect` to use managed credentials for [supported adapters](/docs/vercel-connect#adapter-support):
@@ -287,6 +299,7 @@ Test forwarded webhooks on a Vercel deployment, not localhost. Adapters without 
 | `--adapter <values...>` | Platform or state adapters to include. |
 | `--vendor` | List only vendor-official adapters in the interactive prompt. |
 | `--ai [provider]` | Generate an [AI agent](#build-an-ai-agent). Defaults to `ai-sdk` when you pass `--ai` without a value. |
+| `--github-tools` | Add [read-only GitHub tools](#add-github-tools). Requires `--ai` and the GitHub adapter. |
 | `--connect` | Authenticate [supported adapters](/docs/vercel-connect#adapter-support) with Vercel Connect. |
 | `--pm <manager>` | Package manager to use: `npm`, `yarn`, `pnpm`, or `bun`. |
 | `-y, --yes` | Skip prompts and accept defaults. |

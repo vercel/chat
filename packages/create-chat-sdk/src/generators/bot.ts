@@ -113,12 +113,18 @@ function echoHandlers(usesWeb: boolean): string[] {
 export function generateBotTs(config: ProjectConfig): string {
   const useConnect = config.useConnect === true;
   const connectHelpers = new Set<string>();
+  let githubConnection = "";
 
   const adapterEntries = config.platformAdapters
     .map((adapter) => {
       const spec = getCliScaffoldSpec(adapter.slug);
       if (useConnect && adapter.vercelConnect) {
         connectHelpers.add(adapter.vercelConnect.helper);
+        if (config.githubTools && adapter.slug === "github") {
+          const { helper, connectorEnvVar } = adapter.vercelConnect;
+          githubConnection = `const githubConnection = ${helper}(requireEnv(${quote(connectorEnvVar)}));\n\n`;
+          return `${INDENT.repeat(2)}github: ${adapter.factoryExport}(githubConnection),`;
+        }
         return `${INDENT.repeat(2)}${adapter.slug}: ${renderConnectCall(adapter, adapter.vercelConnect, spec.connectProperties)},`;
       }
       const call = renderFactoryCall(adapter, spec.invocation, config.ai);
@@ -135,10 +141,17 @@ export function generateBotTs(config: ProjectConfig): string {
   }
   const starter = config.ai && aiStarters[config.ai];
   const buffered = bufferedAdapters(config.platformAdapters);
+  if (starter && config.githubTools) {
+    const entry =
+      config.ai === "tanstack"
+        ? "@github-tools/sdk/tanstack"
+        : "@github-tools/sdk";
+    imports.push(`import { createGithubTools } from "${entry}";`);
+  }
   if (starter) {
     imports.push(
       `import { Chat, ${buffered.length ? "fromFullStream, " : ""}type Message, type StreamEvent, type Thread } from "chat";`,
-      ...starter.imports,
+      ...starter.imports(Boolean(config.githubTools)),
       'import { z } from "zod";'
     );
   } else {
@@ -171,7 +184,7 @@ export function generateBotTs(config: ProjectConfig): string {
     : "{}";
   const preamble = connectHelpers.size > 0 ? `${REQUIRE_ENV_HELPER}\n\n` : "";
   const handlers = starter
-    ? [generateAiHandlers(starter.respond, buffered)]
+    ? [generateAiHandlers(starter.respond, buffered, config)]
     : echoHandlers(usesWeb);
 
   if (config.framework === "tanstack-start") {
@@ -180,5 +193,5 @@ export function generateBotTs(config: ProjectConfig): string {
     handlers.push("", 'useNitroHooks().hook("close", () => bot.shutdown());');
   }
 
-  return `${imports.join("\n")}\n\n${preamble}export const bot = new Chat({\n${INDENT}userName: process.env.BOT_USERNAME ?? ${quote(config.name)},\n${concurrency}${INDENT}adapters: ${adaptersBlock},\n${INDENT}state: ${stateCall},\n});\n\n${handlers.join("\n")}\n`;
+  return `${imports.join("\n")}\n\n${preamble}${githubConnection}export const bot = new Chat({\n${INDENT}userName: process.env.BOT_USERNAME ?? ${quote(config.name)},\n${concurrency}${INDENT}adapters: ${adaptersBlock},\n${INDENT}state: ${stateCall},\n});\n\n${handlers.join("\n")}\n`;
 }

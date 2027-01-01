@@ -105,6 +105,10 @@ export function createProgram(): Command {
         .argParser(parseAiProvider)
     )
     .option(
+      "--github-tools",
+      "add read-only GitHub tools (requires --ai and the GitHub adapter)"
+    )
+    .option(
       "--connect",
       `authenticate ${connectAdapterNames} with Vercel Connect`
     )
@@ -132,6 +136,7 @@ export function createProgram(): Command {
         "Examples:",
         "  $ create-chat-sdk my-bot",
         "  $ create-chat-sdk my-bot --ai --adapter slack -y",
+        "  $ create-chat-sdk github-bot --adapter github --ai --github-tools -y",
         "  $ create-chat-sdk web-bot --ai tanstack --adapter web -y",
         "  $ create-chat-sdk my-bot -d 'My awesome bot' --adapter slack teams redis",
         "  $ create-chat-sdk --adapter discord telegram postgres",
@@ -149,6 +154,7 @@ export function createProgram(): Command {
           force?: boolean;
           framework?: Framework;
           git?: boolean;
+          githubTools?: boolean;
           interactive?: boolean;
           pm?: PackageManager;
           quiet?: boolean;
@@ -167,6 +173,7 @@ export function createProgram(): Command {
           : undefined;
         await runCli({
           ai: opts.ai,
+          githubTools: opts.githubTools,
           connect: opts.connect === true,
           description: opts.description,
           detectedAgent,
