@@ -116,6 +116,10 @@ Button({ id: "delete", label: "Delete", style: "danger", value: "item-123" })
       description: 'URL to POST action data to when this button is clicked.',
       type: 'string',
     },
+    accessibilityLabel: {
+      description: 'Optional text that screen readers announce instead of the visible button text on Slack. The Slack adapter truncates it to 75 characters.',
+      type: 'string',
+    },
     tooltip: {
       description: 'Hover text for the button. Rendered by Teams only; other adapters ignore it.',
       type: 'string',
@@ -172,6 +176,10 @@ LinkButton({ id: "view_docs", url: "https://example.com", label: "View Docs" })
     style: {
       description: 'Visual style.',
       type: '"primary" | "danger" | "default"',
+    },
+    accessibilityLabel: {
+      description: 'Optional text that screen readers announce instead of the visible button text on Slack. The Slack adapter truncates it to 75 characters.',
+      type: 'string',
     },
     tooltip: {
       description: 'Hover text for the button. Rendered by Teams only; other adapters ignore it.',

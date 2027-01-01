@@ -208,6 +208,31 @@ describe("fromReactElement - React JSX mode", () => {
       }
     });
 
+    it("preserves accessibilityLabel alongside button children", () => {
+      const approve = "A".repeat(76);
+      const open = "O".repeat(76);
+      const actions = createReactElement(Actions, {
+        children: [
+          createReactElement(Button, {
+            id: "approve",
+            children: "Approve",
+            accessibilityLabel: approve,
+          }),
+          createReactElement(LinkButton, {
+            url: "https://example.com",
+            children: "Open",
+            accessibilityLabel: open,
+          }),
+        ],
+      });
+      expect(fromReactElement(actions)).toMatchObject({
+        children: [
+          { label: "Approve", accessibilityLabel: approve },
+          { label: "Open", accessibilityLabel: open },
+        ],
+      });
+    });
+
     it("converts Button with value", () => {
       const reactCard = createReactElement(Card, {
         children: createReactElement(Actions, {

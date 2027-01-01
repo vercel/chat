@@ -33,7 +33,10 @@ import {
   chartElementToFallbackText,
   tableElementToAscii,
 } from "chat";
-import { staticSelectOptions } from "./blocks/controls";
+import {
+  buttonAccessibilityLabel,
+  staticSelectOptions,
+} from "./blocks/controls";
 import {
   flattenOverBudgetLayouts,
   sectionToNativeLayout,
@@ -54,6 +57,7 @@ interface SlackTextObject {
 }
 
 interface SlackButtonElement {
+  accessibility_label?: string;
   action_id: string;
   disabled?: boolean;
   style?: "primary" | "danger";
@@ -64,6 +68,7 @@ interface SlackButtonElement {
 }
 
 interface SlackLinkButtonElement {
+  accessibility_label?: string;
   action_id: string;
   style?: "primary" | "danger";
   text: SlackTextObject;
@@ -334,6 +339,7 @@ function convertButtonToElement(button: ButtonElement): SlackButtonElement {
       ),
       emoji: true,
     },
+    ...buttonAccessibilityLabel(button.accessibilityLabel),
     action_id: button.id,
   };
 
@@ -371,6 +377,7 @@ function convertLinkButtonToElement(
       ),
       emoji: true,
     },
+    ...buttonAccessibilityLabel(button.accessibilityLabel),
     action_id: button.id ?? `link-${button.url.slice(0, 200)}`,
     url: button.url,
   };

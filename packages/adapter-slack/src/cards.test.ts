@@ -18,6 +18,7 @@ import {
   TextInput,
 } from "chat";
 import { describe, expect, it } from "vitest";
+import { cardToSlackBlocks } from "./blocks";
 import { cardToBlockKit, cardToFallbackText } from "./cards";
 
 describe("cardToBlockKit", () => {
@@ -226,6 +227,76 @@ describe("cardToBlockKit", () => {
 
     const elements = blocks[0].elements as Array<{ action_id: string }>;
     expect(elements[0].action_id).toBe("agent_slack_auth_signin");
+  });
+
+  describe.each([
+    ["cardToBlockKit", cardToBlockKit],
+    ["cardToSlackBlocks", cardToSlackBlocks],
+  ] as const)("%s button labels", (_name, render) => {
+    function renderButtons(approve?: string, open?: string) {
+      const buttons = [
+        Button({
+          id: "approve",
+          label: "Approve",
+          value: "42",
+          accessibilityLabel: approve,
+          tooltip: "Confirm",
+        }),
+        LinkButton({
+          url: "https://example.com/42",
+          label: "Open",
+          accessibilityLabel: open,
+          tooltip: "Details",
+        }),
+      ];
+      const [block] = render({
+        type: "card",
+        children: [{ type: "actions", children: buttons }],
+      });
+      return block.elements as unknown[];
+    }
+
+    it("keeps visible text, actions, and links intact", () => {
+      expect(
+        renderButtons("Approve deployment 42", "Open deployment 42")
+      ).toMatchObject([
+        {
+          accessibility_label: "Approve deployment 42",
+          text: { text: "Approve" },
+          action_id: "approve",
+          value: "42",
+        },
+        {
+          accessibility_label: "Open deployment 42",
+          text: { text: "Open" },
+          action_id: "link-https://example.com/42",
+          url: "https://example.com/42",
+        },
+      ]);
+    });
+
+    it.each([
+      undefined,
+      "",
+      " \t\n",
+    ])("omits blank or missing labels (%j)", (label) => {
+      const buttons = renderButtons(label, label);
+      expect(buttons).toHaveLength(2);
+      for (const button of buttons) {
+        expect(button).not.toHaveProperty("accessibility_label");
+      }
+    });
+
+    it.each([
+      ["a".repeat(75), "a".repeat(75)],
+      ["a".repeat(76), `${"a".repeat(74)}…`],
+      [`${"a".repeat(73)}🚀b`, `${"a".repeat(73)}…`],
+    ])("limits labels to 75 characters (%s)", (label, expected) => {
+      expect(renderButtons(label, label)).toMatchObject([
+        { accessibility_label: expected },
+        { accessibility_label: expected },
+      ]);
+    });
   });
 
   it("preserves button visibility and sets disabled only when true", () => {

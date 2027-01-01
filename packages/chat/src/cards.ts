@@ -72,6 +72,8 @@ export type CardWidth = "default" | "full";
 
 /** Button element for interactive actions */
 export interface ButtonElement {
+  /** Text screen readers announce instead of the visible button label on Slack. */
+  accessibilityLabel?: string;
   /** Whether this button triggers a regular action or opens a modal dialog. Default: "action" */
   actionType?: "action" | "modal";
   /** URL to POST action data to when this button is clicked */
@@ -95,6 +97,8 @@ export interface ButtonElement {
 
 /** Link button element that opens a URL */
 export interface LinkButtonElement {
+  /** Text screen readers announce instead of the visible button label on Slack. */
+  accessibilityLabel?: string;
   /** Optional action identifier emitted by platforms that report link clicks */
   id?: string;
   /** Button label text */
@@ -472,6 +476,8 @@ export function Actions(
 
 /** Options for Button */
 export interface ButtonOptions {
+  /** Text screen readers announce instead of the visible button label on Slack. */
+  accessibilityLabel?: string;
   /** Whether this button triggers a regular action or opens a modal dialog. Default: "action" */
   actionType?: "action" | "modal";
   /** URL to POST action data to when this button is clicked */
@@ -511,6 +517,7 @@ export function Button(options: ButtonOptions): ButtonElement {
     disabled: options.disabled,
     actionType: options.actionType,
     callbackUrl: options.callbackUrl,
+    accessibilityLabel: options.accessibilityLabel,
     tooltip: options.tooltip,
     visibleTo: options.visibleTo,
   };
@@ -518,6 +525,8 @@ export function Button(options: ButtonOptions): ButtonElement {
 
 /** Options for LinkButton */
 export interface LinkButtonOptions {
+  /** Text screen readers announce instead of the visible button label on Slack. */
+  accessibilityLabel?: string;
   /** Optional action identifier emitted by platforms that report link clicks */
   id?: string;
   /** Button label text */
@@ -548,6 +557,7 @@ export function LinkButton(options: LinkButtonOptions): LinkButtonElement {
     url: options.url,
     label: options.label,
     style: options.style,
+    accessibilityLabel: options.accessibilityLabel,
     tooltip: options.tooltip,
     visibleTo: options.visibleTo,
   };
@@ -894,6 +904,7 @@ export function fromReactElement(element: unknown): AnyCardElement | null {
         value: props.value as string | undefined,
         actionType: props.actionType as "action" | "modal" | undefined,
         disabled: props.disabled as boolean | undefined,
+        accessibilityLabel: props.accessibilityLabel as string | undefined,
         tooltip: props.tooltip as string | undefined,
         visibleTo: props.visibleTo as string[] | undefined,
       });
@@ -906,6 +917,7 @@ export function fromReactElement(element: unknown): AnyCardElement | null {
         url: props.url as string,
         label: (props.label as string | undefined) ?? label,
         style: props.style as ButtonStyle | undefined,
+        accessibilityLabel: props.accessibilityLabel as string | undefined,
         tooltip: props.tooltip as string | undefined,
         visibleTo: props.visibleTo as string[] | undefined,
       });

@@ -1,5 +1,5 @@
 import { markdownBoldToSlackMrkdwn } from "../format";
-import { staticSelectOptions } from "./controls";
+import { buttonAccessibilityLabel, staticSelectOptions } from "./controls";
 import { SlackBlockError } from "./errors";
 import { flattenOverBudgetLayouts, sectionToNativeLayout } from "./layouts";
 import { LIMITS } from "./limits";
@@ -278,6 +278,7 @@ function buttonToElement(
   convertEmoji: (text: string) => string
 ): Record<string, unknown> {
   return compact({
+    ...buttonAccessibilityLabel(button.accessibilityLabel),
     action_id: truncateText(button.id, LIMITS.actionId),
     disabled: button.disabled || undefined,
     style: mapButtonStyle(button.style),
@@ -296,6 +297,7 @@ function linkButtonToElement(
   convertEmoji: (text: string) => string
 ): Record<string, unknown> {
   return compact({
+    ...buttonAccessibilityLabel(button.accessibilityLabel),
     action_id: truncateText(button.id ?? `link-${button.url}`, LIMITS.actionId),
     style: mapButtonStyle(button.style),
     text: plainText(button.label, convertEmoji, LIMITS.buttonText),
