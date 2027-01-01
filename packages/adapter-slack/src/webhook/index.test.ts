@@ -427,6 +427,7 @@ describe("parseSlackWebhookBody", () => {
               type: "static_select",
             },
           },
+          b2: { due: { type: "datepicker", selected_date: "2027-01-02" } },
         },
       },
       type: "block_actions",
@@ -450,8 +451,27 @@ describe("parseSlackWebhookBody", () => {
           selectedOptionValue: "iad1",
           type: "static_select",
         },
+        { actionId: "due", value: "2027-01-02" },
       ],
     });
+  });
+
+  it.each([
+    "2027-01-02",
+    null,
+  ])("parses date picker action %s without state", (date) => {
+    const raw = {
+      type: "block_actions",
+      actions: [{ action_id: "due", type: "datepicker", selected_date: date }],
+    };
+    const payload = parseSlackWebhookBody(
+      new URLSearchParams({ payload: JSON.stringify(raw) }).toString()
+    );
+    expect(payload).toMatchObject({
+      kind: "block_actions",
+      actions: [{ actionId: "due", value: date ?? undefined }],
+    });
+    expect(payload).not.toHaveProperty("values");
   });
 
   it("parses multi-value actions and cleared view inputs", () => {
@@ -534,6 +554,10 @@ describe("parseSlackWebhookBody", () => {
                 value: "looks good",
               },
             },
+            start: {
+              startDate: { type: "datepicker", selected_date: "2027-01-02" },
+            },
+            end: { endDate: { type: "datepicker", selected_date: null } },
           },
         },
       },
@@ -564,6 +588,12 @@ describe("parseSlackWebhookBody", () => {
           type: "plain_text_input",
           value: "looks good",
         },
+        {
+          actionId: "startDate",
+          value: "2027-01-02",
+          raw: raw.view.state.values.start.startDate,
+        },
+        { actionId: "endDate", value: undefined },
       ],
       view: { callback_id: "feedback", id: "V123" },
     });

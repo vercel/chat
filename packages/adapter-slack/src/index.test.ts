@@ -1224,6 +1224,26 @@ describe("handleWebhook - interactive payloads", () => {
     });
   });
 
+  it.each([
+    "2027-01-02",
+    null,
+  ])("dispatches date picker action %s without state", async (date) => {
+    const payload = {
+      type: "block_actions",
+      user: { id: "U123" },
+      container: { type: "view", view_id: "V123" },
+      actions: [{ action_id: "due", type: "datepicker", selected_date: date }],
+    };
+    const { chat } = await dispatchWebhook(
+      new URLSearchParams({ payload: JSON.stringify(payload) }).toString(),
+      secret,
+      "application/x-www-form-urlencoded"
+    );
+    const [event] = vi.mocked(chat.processAction).mock.calls[0];
+    expect(event).toMatchObject({ actionId: "due", value: date ?? undefined });
+    expect(event).not.toHaveProperty("values");
+  });
+
   it("preserves multi-value state and a cleared action even without its state entry", async () => {
     const payload = {
       type: "block_actions",

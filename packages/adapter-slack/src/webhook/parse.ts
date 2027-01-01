@@ -285,7 +285,7 @@ function parseAction(action: unknown, user?: SlackUser): SlackAction {
     selectedOptionValues: selectedOptionValues(raw.selected_options),
     type: stringValue(raw.type),
     user,
-    value: optionalString(raw.value),
+    value: optionalString(raw.value) ?? optionalString(raw.selected_date),
   };
 }
 
@@ -445,7 +445,7 @@ function parseStateValues(input: unknown): SlackViewStateValue[] {
         selectedOptionValue: optionalString(selectedOption?.value),
         selectedOptionValues: selectedOptionValues(raw.selected_options),
         type: optionalString(raw.type),
-        value: optionalString(raw.value),
+        value: optionalString(raw.value) ?? optionalString(raw.selected_date),
       });
     }
   }

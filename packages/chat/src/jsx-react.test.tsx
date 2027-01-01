@@ -281,9 +281,10 @@ describe("fromReactElement - React JSX mode", () => {
   });
 
   describe("LinkButton conversion", () => {
-    it("converts LinkButton with tooltip", () => {
+    it.each(["open-order", undefined])("preserves LinkButton id %s", (id) => {
       const result = fromReactElement(
         createReactElement(LinkButton, {
+          id,
           url: "https://example.com",
           tooltip: "Opens example.com",
           children: "Open",
@@ -292,6 +293,7 @@ describe("fromReactElement - React JSX mode", () => {
 
       expect(result).toMatchObject({
         type: "link-button",
+        id,
         url: "https://example.com",
         label: "Open",
         tooltip: "Opens example.com",

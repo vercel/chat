@@ -113,7 +113,7 @@ import {
 } from "./modals";
 import { richTextBody } from "./rich-text";
 import { verifySlackRequest } from "./webhook/index";
-import { selectedOptionValues } from "./webhook/utils";
+import { optionalString, selectedOptionValues } from "./webhook/utils";
 
 // Enterprise Grid users can have W-prefixed IDs anywhere a U-prefixed ID appears
 const SLACK_USER_ID_EXACT_PATTERN = /^[UW][A-Z0-9]+$/;
@@ -1290,6 +1290,7 @@ interface SlackBlockActionsPayload {
     block_id?: string;
     value?: string;
     action_ts?: string;
+    selected_date?: string | null;
     selected_option?: { value: string };
     selected_options?: { value: string }[];
   }>;
@@ -3252,7 +3253,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     const dispatch = (threadId: string, options?: WebhookOptions) => {
       // Process each action (usually just one, but can be multiple)
       for (const action of payload.actions) {
-        const actionValue = action.selected_option?.value ?? action.value;
+        const actionValue =
+          action.selected_option?.value ??
+          action.value ??
+          optionalString(action.selected_date);
         const multiValues = { ...state.multiValues };
         // Some payloads only carry the changed selection on the action itself.
         const selected = selectedOptionValues(action.selected_options);
