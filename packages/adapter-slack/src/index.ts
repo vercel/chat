@@ -16,6 +16,7 @@ import { SocketModeClient, type SocketModeOptions } from "@slack/socket-mode";
 import {
   type ChatAppendStreamArguments,
   type ChatStopStreamArguments,
+  type ContextBlock,
   WebClient,
 } from "@slack/web-api";
 import type {
@@ -74,7 +75,8 @@ import {
   type SlackAppContext,
   type SlackAppContextChangedEvent,
 } from "./agent-context";
-import { cardToBlockKit, cardToFallbackText } from "./cards";
+import { LIMITS } from "./blocks/limits";
+import { cardToBlockKit, cardToFallbackText, truncateSlackText } from "./cards";
 import { abortSource, SlackCodeChannels } from "./code";
 import type { EncryptedTokenData } from "./crypto";
 import {
@@ -92,6 +94,7 @@ import {
   SLACK_USER_ID_PATTERN,
   type SlackAttachmentContent,
   type SlackAttachmentPart,
+  type SlackBlock,
   type SlackEvent,
   type SlackMessageBlock,
   type SlackTableData,
@@ -101,8 +104,13 @@ import {
 } from "./event";
 import type { SlackFetch } from "./fetch";
 import { isSlackAuthUrl, isSlackHostedFile } from "./file";
+import { resolveFooter } from "./footer";
 import { escapeSlackText, unescapeSlackText } from "./format";
-import { linkBareMentionNames, SlackFormatConverter } from "./markdown";
+import {
+  linkBareMentionNames,
+  SlackFormatConverter,
+  type SlackTextPayload,
+} from "./markdown";
 import { classifySelfMention, referencesAnyUser } from "./mention";
 import {
   decodeModalMetadata,
@@ -611,8 +619,38 @@ function segmentToBlocks(markdown: string, inserts: StreamedBlocks[]) {
   return output;
 }
 
+type ReplyPayload = SlackTextPayload | { text: string; blocks: SlackBlock[] };
+
+// Slack renders blocks instead of the top-level text. Keep the latter for notifications.
+function replyBlocks(
+  payload: ReplyPayload
+): { text: string; blocks: SlackBlock[] } | undefined {
+  if ("blocks" in payload) {
+    return payload;
+  }
+  if ("markdown_text" in payload) {
+    const text = payload.markdown_text;
+    // chat.update caps notification text at 4,000 characters, not the block's 12,000.
+    return text.trim() && text.length <= SLACK_STREAM_MAX_CHARS
+      ? {
+          text: truncateSlackText(text, 4000),
+          blocks: [{ type: "markdown", text }],
+        }
+      : undefined;
+  }
+  const { text } = payload;
+  if (text.trim() && text.length <= LIMITS.sectionText) {
+    return {
+      text,
+      blocks: [{ type: "section", text: { type: "mrkdwn", text } }],
+    };
+  }
+}
+
 export type { AttachmentTransport } from "@chat-adapter/shared";
+export { aiUsage } from "./footer";
 export type {
+  AiUsageOptions,
   SlackAdapterConfig,
   SlackAdapterMode,
   SlackBotToken,
@@ -628,6 +666,8 @@ export type {
   SlackCodeViewResult,
   SlackCodeViews,
   SlackFeedbackButtonsOptions,
+  SlackFooter,
+  SlackFooterContext,
   SlackInstallation,
   SlackInstallationContext,
   SlackSessionTitle,
@@ -1420,6 +1460,7 @@ interface SlackSubteamEvent {
 export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   readonly name = "slack";
   readonly userName: string;
+  readonly supportsStreamMetadata: boolean;
   readonly supportsTurnCancellation: boolean;
   declare readonly runMessageTurn?: NonNullable<Adapter["runMessageTurn"]>;
   private readonly codeChannels?: SlackCodeChannels;
@@ -1485,6 +1526,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
   protected readonly loadingMessages?: string[];
   /** Normalized feedbackButtons config (`true` becomes `{}`). */
   protected readonly feedbackButtons?: SlackFeedbackButtonsOptions;
+  private readonly footer: SlackAdapterConfig["footer"];
   protected readonly nativeStreaming: boolean;
   protected readonly streamSegmentMaxAgeMs: number;
   /**
@@ -1767,6 +1809,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       segmentMaxAge !== undefined && segmentMaxAge > 0
         ? segmentMaxAge
         : DEFAULT_STREAM_SEGMENT_MAX_AGE_MS;
+    this.footer = config.footer;
+    this.supportsStreamMetadata = Boolean(config.footer);
     if (config.feedbackButtons) {
       this.feedbackButtons =
         config.feedbackButtons === true ? {} : config.feedbackButtons;
@@ -6008,9 +6052,75 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     return message;
   }
 
-  async postMessage(
+  private async sendReply<T>(
     threadId: string,
-    _message: AdapterPostableMessage
+    message: AdapterPostableMessage,
+    send: (body: ReplyPayload, unchanged?: boolean) => Promise<T>,
+    resolved?: ContextBlock | null
+  ): Promise<T> {
+    const card = extractCard(message);
+    const payload = card
+      ? {
+          blocks: cardToBlockKit(card),
+          text: resolveCardFallbackText(message, card),
+        }
+      : this.formatConverter.toSlackPayload(message);
+    const stream =
+      typeof message === "object" && "streamMetadata" in message
+        ? message.streamMetadata
+        : undefined;
+    const body =
+      this.footer && stream !== "pending" && resolved !== null
+        ? replyBlocks(payload)
+        : undefined;
+    if (
+      this.footer &&
+      body &&
+      body.blocks.length < LIMITS.blocks &&
+      stream !== "pending"
+    ) {
+      const footer =
+        resolved ??
+        (await resolveFooter(this.footer, { ...stream?.usage, threadId }));
+      if (footer) {
+        try {
+          return await send({
+            text: body.text,
+            blocks: [...body.blocks, { ...footer }],
+          });
+        } catch (error) {
+          // Retry only an explicit block rejection, never an ambiguous network failure.
+          if (
+            !BLOCKS_REJECTED_ERRORS.has(slackPlatformErrorCode(error) ?? "")
+          ) {
+            throw error;
+          }
+        }
+      }
+    }
+    try {
+      return await send(
+        payload,
+        typeof stream === "object" && stream.unchanged
+      );
+    } catch (error) {
+      throw "blocks" in payload
+        ? enrichInvalidBlocksError(error, payload.blocks, this.logger)
+        : error;
+    }
+  }
+
+  postMessage(
+    threadId: string,
+    message: AdapterPostableMessage
+  ): Promise<RawMessage<unknown>> {
+    return this.postReply(threadId, message);
+  }
+
+  private async postReply(
+    threadId: string,
+    _message: AdapterPostableMessage,
+    resolved?: ContextBlock | null
   ): Promise<RawMessage<unknown>> {
     const message = await this.resolveMessageMentions(_message, threadId);
     const { channel, threadTs: rawThreadTs } = this.decodeThreadId(threadId);
@@ -6047,67 +6157,22 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         }
       }
 
-      // Check if message contains a card
-      const card = extractCard(message);
-
-      if (card) {
-        // Render card as Block Kit
-        const blocks = cardToBlockKit(card);
-        const fallbackText = resolveCardFallbackText(message, card);
-
-        this.logger.debug("Slack API: chat.postMessage (blocks)", {
-          channel,
-          threadTs,
-          blockCount: blocks.length,
-        });
-
-        let result: Awaited<ReturnType<typeof this._client.chat.postMessage>>;
-        try {
-          result = await this._client.chat.postMessage(
+      const result = await this.sendReply(
+        threadId,
+        message,
+        async (body) => {
+          this.assertCodeTurnRunning(channel);
+          return this._client.chat.postMessage(
             await this.withWriteToken({
               channel,
               thread_ts: threadTs,
-              text: fallbackText, // Fallback for notifications
-              blocks,
+              ...body,
               unfurl_links: false,
               unfurl_media: false,
             })
           );
-        } catch (error) {
-          throw enrichInvalidBlocksError(error, blocks, this.logger);
-        }
-
-        this.logger.debug("Slack API: chat.postMessage response", {
-          messageId: result.ts,
-          ok: result.ok,
-        });
-
-        return {
-          id: result.ts as string,
-          threadId,
-          raw:
-            uploadedFileIds === undefined
-              ? result
-              : { ...result, uploadedFileIds },
-        };
-      }
-
-      const payload = this.formatConverter.toSlackPayload(message);
-
-      this.logger.debug("Slack API: chat.postMessage", {
-        channel,
-        threadTs,
-        payloadKey: "markdown_text" in payload ? "markdown_text" : "text",
-      });
-
-      const result = await this._client.chat.postMessage(
-        await this.withWriteToken({
-          channel,
-          thread_ts: threadTs,
-          ...payload,
-          unfurl_links: false,
-          unfurl_media: false,
-        })
+        },
+        resolved
       );
 
       this.logger.debug("Slack API: chat.postMessage response", {
@@ -6485,57 +6550,24 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     const { channel } = this.decodeThreadId(threadId);
 
     try {
-      // Check if message contains a card
-      const card = extractCard(message);
-
-      if (card) {
-        // Render card as Block Kit
-        const blocks = cardToBlockKit(card);
-        const fallbackText = resolveCardFallbackText(message, card);
-
-        this.logger.debug("Slack API: chat.update (blocks)", {
-          channel,
-          messageId,
-          blockCount: blocks.length,
-        });
-
-        const result = await this._client.chat.update(
-          await this.withWriteToken({
-            channel,
-            ts: messageId,
-            text: fallbackText,
-            blocks,
-          })
-        );
-
-        this.logger.debug("Slack API: chat.update response", {
-          messageId: result.ts,
-          ok: result.ok,
-        });
-
-        return {
-          id: result.ts as string,
-          threadId,
-          raw: result,
-        };
-      }
-
-      const payload = this.formatConverter.toSlackPayload(message);
-
-      this.logger.debug("Slack API: chat.update", {
-        channel,
-        messageId,
-        payloadKey: "markdown_text" in payload ? "markdown_text" : "text",
-      });
-
-      const result = await this._client.chat.update(
-        await this.withWriteToken({
-          channel,
-          ts: messageId,
-          ...payload,
-        })
+      const result = await this.sendReply(
+        threadId,
+        message,
+        async (body, unchanged) => {
+          this.assertCodeTurnRunning(channel);
+          if (unchanged) {
+            return;
+          }
+          return this._client.chat.update(
+            await this.withWriteToken({ channel, ts: messageId, ...body })
+          );
+        }
       );
 
+      // A metadata-only edit didn't produce a footer. Keep the delivered text.
+      if (!result) {
+        return { id: messageId, threadId, raw: null };
+      }
       this.logger.debug("Slack API: chat.update response", {
         messageId: result.ts,
         ok: result.ok,
@@ -6970,6 +7002,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     options: StreamOptions | undefined,
     open: StreamCleanup
   ): Promise<SlackStreamResult | null> {
+    const started = Date.now();
+    const metadata =
+      options?.getStreamMetadata ??
+      (() => ({ durationMs: Date.now() - started }));
     const decoded = this.decodeThreadId(threadId);
     const { channel, threadTs: rawThreadTs } = decoded;
     const threadTs =
@@ -7224,10 +7260,15 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     let fallbackSent = "";
     let lastFallbackEditAt = 0;
 
-    const flushFallback = async (force: boolean): Promise<void> => {
+    const flushFallback = async (
+      force: boolean,
+      resolved?: ContextBlock | null
+    ): Promise<void> => {
       checkCodeAbort();
       const committable = renderer.getCommittableText();
-      if (committable.length === 0 || committable === fallbackSent) {
+      const unchanged = committable === fallbackSent;
+      const final = force && !options?.signal?.aborted;
+      if (committable.length === 0 || (unchanged && !(final && this.footer))) {
         return;
       }
       const now = Date.now();
@@ -7238,14 +7279,30 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       // already yields append-safe markdown, and a bare string resolves to Slack's `text`,
       // which only renders legacy mrkdwn (and caps at 4,000 chars instead of 12,000) — so
       // every intermediate edit showed raw `**`/`#` syntax to the user.
+      const message = {
+        markdown: committable,
+        ...(this.footer
+          ? {
+              streamMetadata: final
+                ? { usage: metadata(), unchanged }
+                : ("pending" as const),
+            }
+          : {}),
+      };
       if (fallback.message) {
-        await this.editMessage(threadId, fallback.message.id, {
-          markdown: committable,
-        });
+        try {
+          await this.editMessage(threadId, fallback.message.id, message);
+        } catch (error) {
+          if (!unchanged) {
+            throw error;
+          }
+          this.logger.warn("Slack: footer-only edit failed", { channel });
+        }
+      } else if (resolved !== undefined) {
+        // A short stream may first reach Slack at stop(). Reuse its formatter result.
+        fallback.message = await this.postReply(threadId, message, resolved);
       } else {
-        fallback.message = await this.postMessage(threadId, {
-          markdown: committable,
-        });
+        fallback.message = await this.postMessage(threadId, message);
       }
       fallbackSent = committable;
       lastFallbackEditAt = now;
@@ -8011,14 +8068,22 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       return toStreamResult(fallback.message);
     }
 
-    // Caller blocks (StreamingPlan endWith) first, then the configured
-    // feedback buttons so they render at the very end of the reply.
-    const stopBlocks = [
-      ...(options?.stopBlocks ?? []),
-      ...(this.feedbackButtons
-        ? [buildFeedbackButtonsBlock(this.feedbackButtons)]
-        : []),
-    ];
+    // Caller blocks first, then the footer, then feedback buttons. Never displace a block.
+    const stopBlocks = [...(options?.stopBlocks ?? [])];
+    const resolved =
+      this.footer &&
+      !options?.signal?.aborted &&
+      stopBlocks.length < LIMITS.blocks - (this.feedbackButtons ? 1 : 0)
+        ? ((await resolveFooter(this.footer, { ...metadata(), threadId })) ??
+          null)
+        : undefined;
+    const footer = options?.signal?.aborted ? undefined : resolved;
+    if (footer) {
+      stopBlocks.push(footer);
+    }
+    if (this.feedbackButtons) {
+      stopBlocks.push(buildFeedbackButtonsBlock(this.feedbackButtons));
+    }
     const stopArgs = {
       token,
       ...(managesSession
@@ -8030,7 +8095,8 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     } as ChatStopStreamArguments & {
       session_status?: AgentSessionStatus;
     };
-    const finishStream = async (text?: string) => {
+    const finishStream = async (remaining?: string) => {
+      let text = remaining;
       checkCodeAbort();
       // On short streams the SDK's stop() calls startStream and stopStream
       // back to back. Start explicitly so a stop event between them wins.
@@ -8043,11 +8109,32 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         markSegmentStarted();
         lastFlushed = lastAppended;
         checkCodeAbort();
-        return stopSegment(stopArgs);
+        text = undefined;
       }
-      return stopSegment(
-        text ? { ...stopArgs, markdown_text: text } : stopArgs
-      );
+      try {
+        return await stopSegment(
+          text ? { ...stopArgs, markdown_text: text } : stopArgs
+        );
+      } catch (error) {
+        if (
+          !(
+            footer &&
+            segment.streamer.ts &&
+            BLOCKS_REJECTED_ERRORS.has(slackPlatformErrorCode(error) ?? "")
+          )
+        ) {
+          throw error;
+        }
+        checkCodeAbort();
+        // ChatStreamer retains its buffer on rejection. Don't append the text twice.
+        const baseBlocks = stopBlocks.filter((block) => block !== footer);
+        return stopSegment({
+          ...stopArgs,
+          blocks: baseBlocks.length
+            ? (baseBlocks as ChatStopStreamArguments["blocks"])
+            : undefined,
+        });
+      }
     };
     const lastFinalizedId = finalizedMessageIds.at(-1);
     if (
@@ -8080,7 +8167,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         // the failure lands, so the post-and-edit fallback must engage here
         // too. Stream-end blocks are skipped, as in any fallback.
         switchToFallback(error);
-        await flushFallback(true);
+        await flushFallback(true, footer);
         checkCodeAbort();
         this.logger.debug("Slack: fallback stream complete", {
           messageId: fallback.message?.id,
@@ -9498,6 +9585,7 @@ export function createSlackAdapter(config?: SlackAdapterConfig): SlackAdapter {
     encryptionKey: config?.encryptionKey ?? process.env.SLACK_ENCRYPTION_KEY,
     installationKeyPrefix: config?.installationKeyPrefix,
     feedbackButtons: config?.feedbackButtons,
+    footer: config?.footer,
     fetch: config?.fetch,
     fileTransport: config?.fileTransport,
     installationProvider: config?.installationProvider,

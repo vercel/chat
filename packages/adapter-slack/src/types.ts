@@ -11,6 +11,7 @@ import type {
   Logger,
   Message,
   RawMessage,
+  StreamMetadata,
   Thread,
 } from "chat";
 import type { SlackFetch } from "./fetch";
@@ -42,6 +43,31 @@ export interface SlackInstallationContext {
   readonly botToken: string;
   /** Workspace ID, or enterprise ID for an org-wide installation. */
   readonly installationId: string;
+}
+
+/** Thread and usage details available when the stream finishes. */
+export interface SlackFooterContext extends StreamMetadata {
+  /** Encoded Chat SDK thread ID. */
+  threadId: string;
+}
+
+/** Slack mrkdwn or a formatter that returns mrkdwn. Return null to skip the footer. */
+export type SlackFooter =
+  | string
+  | ((context: SlackFooterContext) => string | null | Promise<string | null>);
+
+/** Fields to show in the `aiUsage()` footer. Missing values are always omitted. */
+export interface AiUsageOptions {
+  /** Show the cost in US dollars. Defaults to true. */
+  cost?: boolean;
+  /** Show the elapsed streaming time. Defaults to false. */
+  duration?: boolean;
+  /** Show the input token count. Defaults to false. */
+  inputTokens?: boolean;
+  /** Show the model name. Defaults to true. */
+  model?: boolean;
+  /** Show the output token count. Defaults to false. */
+  outputTokens?: boolean;
 }
 
 /** Options for the feedback buttons appended to streamed replies. */
@@ -327,6 +353,12 @@ export interface SlackAdapterConfig {
    * overrides take precedence.
    */
   fileTransport?: AttachmentTransport;
+  /**
+   * Append a context block to replies and the last message of a stream. Pass Slack
+   * mrkdwn, a formatter, or `aiUsage()` to show the model and cost. The
+   * adapter skips the footer if the formatter fails or takes over 1 second.
+   */
+  footer?: SlackFooter;
   /**
    * Prefix for the state key used to store workspace installations.
    * Defaults to `slack:installation`. The full key will be `{prefix}:{teamId}`.

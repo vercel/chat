@@ -8,7 +8,11 @@
  * inbound-then-outbound round-trip without any hand-crafted webhook payloads.
  */
 
-import { createSlackAdapter, type SlackAdapter } from "@chat-adapter/slack";
+import {
+  aiUsage,
+  createSlackAdapter,
+  type SlackAdapter,
+} from "@chat-adapter/slack";
 import { createMemoryState } from "@chat-adapter/state-memory";
 import { Chat, type Message, type Thread } from "chat";
 import {
@@ -58,6 +62,8 @@ describe("Slack emulator: inbound event_callback flow", () => {
     adapter = createSlackAdapter({
       apiUrl: emulator.apiUrl,
       botToken: EMULATOR_BOT_TOKEN,
+      footer: aiUsage(),
+      nativeStreaming: false,
       signingSecret: emulator.signingSecret,
       userName: EMULATOR_BOT_NAME,
       logger: silentLogger,
@@ -112,6 +118,46 @@ describe("Slack emulator: inbound event_callback flow", () => {
           m.channel_id === emulator.channelId && m.user === EMULATOR_BOT_USER_ID
       );
     expect(replies.map((r) => r.text)).toEqual(["Hi there!"]);
+    expect(replies[0].blocks).toBeUndefined();
+  });
+
+  it("adds only the model and cost to the footer of a streamed reply", async () => {
+    async function* fullStream() {
+      yield { type: "text-delta", text: "Deployment ready." };
+      yield {
+        type: "finish-step",
+        response: { modelId: "openai/gpt-5" },
+        providerMetadata: { gateway: { cost: "0.25" } },
+        usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+      };
+    }
+    chat.onNewMention(async (thread) => {
+      await thread.post(fullStream());
+    });
+
+    const { ts } = await postAsHuman(emulator, {
+      text: `<@${EMULATOR_BOT_USER_ID}> check deployment`,
+    });
+    await waitForDelivery(emulator, (d) => d.event === "message" && d.success);
+    await tracker.waitForAll();
+
+    const replies = emulator.slackStore.messages
+      .all()
+      .filter((m) => m.user === EMULATOR_BOT_USER_ID);
+    expect(replies).toMatchObject([
+      {
+        channel_id: emulator.channelId,
+        thread_ts: ts,
+        text: "Deployment ready.",
+        blocks: [
+          { type: "markdown", text: "Deployment ready." },
+          {
+            type: "context",
+            elements: [{ type: "mrkdwn", text: "openai/gpt-5 · $0.25" }],
+          },
+        ],
+      },
+    ]);
   });
 
   it("delivers a non-mention message to onNewMessage matchers", async () => {

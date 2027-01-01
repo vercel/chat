@@ -426,6 +426,11 @@ Because the adapter acknowledges the event with a 200 before handlers finish, Sl
       description:
         "Finalize and continue native streams in a new message after this many milliseconds to stay inside the 10 minutes Slack keeps a stream open. Rotation waits up to 30 seconds for a paragraph break. Set Infinity to disable.",
     },
+    footer: {
+      type: "SlackFooter",
+      description:
+        "Append a context block to replies. Pass Slack mrkdwn, a formatter, or aiUsage() for the model and reported cost.",
+    },
     feedbackButtons: {
       type: "boolean | SlackFeedbackButtonsOptions",
       description:
@@ -924,6 +929,28 @@ Slack also limits each stream to 12,000 characters of text. Before a reply excee
 Across the boundary an open code fence is closed and reopened, a table that continues gets its header repeated, the plan title and any task cards still in progress are replayed so later updates land on them, and with `agentView` the session stays in `processing`. Because the work continues in the new message, task cards still open at the boundary are marked complete in the finalized message, and later updates to them appear only in the new message. A list split across the boundary restarts its numbering. The `SentMessage` returned by `thread.post()` refers to the last message of the reply. To reach every message, call `adapter.stream()` directly: its result has `messageIds`, which lists the messages of the reply in order. Outside DMs, pass `recipientUserId` and `recipientTeamId` in its options, or it returns `null` without streaming.
 
 If Slack reports that a segment expired when the adapter calls `chat.stopStream`, the adapter tries to replace Slack's "Something went wrong" message with the text and streamed blocks Slack confirmed for that segment. It calls `chat.update` only when there is nonblank text or a block to restore, and closes an open code fence if the closing marker fits. The update doesn't restore task cards or plans. The adapter makes one attempt without waiting for rate limits to reset. Its HTTP timeout is 2 seconds, or less if you set a shorter positive `webClientOptions.timeout`. Even if the update fails, the adapter sends any unconfirmed text in a new message.
+
+### Reply footers
+
+Set `footer` to show a [context block](https://docs.slack.dev/reference/block-kit/blocks/context-block) below a reply. For a stream, the footer appears once on the last message, after any `endWith` blocks and before feedback buttons. It also works with post-and-edit streaming. If a raw message exceeds Slack's 3,000-character section limit or a card already uses all 50 blocks, the adapter preserves the original message without a footer.
+
+```typescript
+import { aiUsage, createSlackAdapter } from "@chat-adapter/slack";
+
+const slack = createSlackAdapter({ footer: aiUsage() });
+```
+
+`aiUsage()` shows the model and cost in US dollars by default. Pass the AI SDK's `result.fullStream` or TanStack AI's `chat()` stream to `thread.post()`. A text-only stream doesn't carry usage. Chat SDK adds up the values reported across model calls and omits a total if a call didn't report it. For AI Gateway, cost comes from [the response's `gateway.cost` field](https://vercel.com/docs/ai-gateway/observability-and-spend/response-metadata).
+
+Set `inputTokens`, `outputTokens`, or `duration` to `true` to include those fields. Set `model` or `cost` to `false` to hide it. For example, `aiUsage({ inputTokens: true, outputTokens: true })` adds both token counts.
+
+For your own footer, pass a Slack mrkdwn string or a function. The function receives `threadId` and any available `model`, `cost`, `inputTokens`, `outputTokens`, and `durationMs`. It can return a promise. Return `null` to skip the footer. If the function throws or takes longer than one second, the adapter sends the reply without it.
+
+```typescript
+const slack = createSlackAdapter({
+  footer: ({ threadId }) => `<https://example.com/logs/${encodeURIComponent(threadId)}|View logs>`,
+});
+```
 
 ### Feedback buttons
 
