@@ -88,13 +88,6 @@ function stepLimit(withGithub: boolean) {
   return withGithub ? 'thread.adapter.name === "github" ? 6 : 3' : "3";
 }
 
-const githubToolNames = [
-  "getIssue",
-  "getPullRequest",
-  "listPullRequestFiles",
-  "listPullRequests",
-];
-
 function githubTools(config: ProjectConfig) {
   const tanstack = config.ai === "tanstack";
   const empty = tanstack ? "[]" : "{}";
@@ -106,8 +99,9 @@ function githubTools(config: ProjectConfig) {
       }
       return auth.token;`;
   const selection = tanstack
-    ? `return tools.filter(({ name }) => ${JSON.stringify(githubToolNames)}.includes(name));`
-    : `const { ${githubToolNames.join(", ")} } = tools;\n  return { ${githubToolNames.join(", ")} };`;
+    ? 'return tools.filter(({ name }) => ["getIssue", "getPullRequest", "listPullRequestFiles", "listPullRequests"].includes(name));'
+    : `const { getIssue, getPullRequest, listPullRequestFiles, listPullRequests } = tools;
+  return { getIssue, getPullRequest, listPullRequestFiles, listPullRequests };`;
   return `function githubTools(thread: Thread)${tanstack ? "" : ": ToolSet"} {
   if (thread.adapter.name !== "github") return ${empty};
   const github = bot.getAdapter("github");
