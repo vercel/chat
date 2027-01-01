@@ -4,7 +4,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { resolve } from "node:path";
@@ -100,7 +99,7 @@ async function publishedTimes(name: string): Promise<Record<string, string>> {
   return (await response.json()).time;
 }
 
-// Previews and CI may have only the tip of the release branch. Never require npm to build offline.
+// Previews and CI may have only the tip of the release branch. Only dev may serve an incomplete archive if npm is offline.
 if (git("rev-parse", "--is-shallow-repository").trim() !== "false") {
   try {
     const [sdk, cli] = await Promise.all([
@@ -128,28 +127,17 @@ if (git("rev-parse", "--is-shallow-repository").trim() !== "false") {
       }
     }
   } catch (error) {
+    // A successful production build would let Turbo cache a partial archive.
+    if (!process.argv.includes("--allow-partial")) {
+      throw error;
+    }
     console.warn("Using only locally dated changelog entries.", error);
   }
 }
 
-const target = resolve(docs, "public/api/release-notes");
-mkdirSync(target, { recursive: true });
-for (const file of readdirSync(target)) {
-  if (/^(?:cli-)?\d+\.\d+\.\d+\.json$/.test(file)) {
-    unlinkSync(resolve(target, file));
-  }
-}
+// The server page imports this at build time. No per-version API or client fetch.
 mkdirSync(resolve(docs, ".generated"), { recursive: true });
-const index = buildReleases(changelogs, calendar, commits).map(
-  ({ notes, ...release }) => {
-    writeFileSync(
-      resolve(target, `${release.version}.json`),
-      JSON.stringify(notes)
-    );
-    return { ...release, changes: notes.length };
-  }
-);
 writeFileSync(
   resolve(docs, ".generated/release-index.json"),
-  JSON.stringify(index)
+  JSON.stringify(buildReleases(changelogs, calendar, commits))
 );

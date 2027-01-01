@@ -8,8 +8,8 @@ export interface Commit {
 }
 export interface Change extends Commit {
   body: string;
-  hash: string;
-  packages: Record<string, string>;
+  hash?: string;
+  packages: Record<string, { level: string; version: string }>;
 }
 interface Release extends Publication {
   changes: Map<string, Change>;
@@ -20,6 +20,10 @@ const sentenceEnd = /\. |\n/;
 const levelHeading = /^### /m;
 const bullet = /^- /m;
 const notePrefix = /^([0-9a-f]{7,40}):\s*([\s\S]+)/;
+const dependencyUpdate =
+  /^Updated dependencies(?: \[[a-f0-9]{7,40}\])?(?:\n|$)/;
+const dependencyVersion =
+  /^(?:@[\w.-]+\/)?[\w.-]+@\d+\.\d+\.\d+(?:[-+][\w.+-]+)?(?:\n|$)/;
 const versionHeading = /^## (?=\d)/m;
 const stableVersion = /^\d+\.\d+\.\d+$/;
 
@@ -39,19 +43,26 @@ function summary(body: string) {
 function addNotes(
   section: string,
   pkg: string,
+  version: string,
   release: Release,
   commits: Map<string, Commit>
 ) {
   for (const part of section.split(levelHeading).slice(1)) {
     const level = part.split(" ")[0];
     for (const note of part.split(bullet).slice(1)) {
-      const match = note.trim().match(notePrefix);
-      if (!match) {
+      const text = note.trim();
+      if (
+        !text ||
+        dependencyUpdate.test(text) ||
+        dependencyVersion.test(text)
+      ) {
         continue;
       }
-      const [, hash, body] = match;
-      const key = `${hash}:${body}`;
-      const meta = commits.get(hash.slice(0, 7));
+      const match = text.match(notePrefix);
+      const hash = match?.[1];
+      const body = match?.[2] ?? text;
+      const key = `${hash ?? ""}:${body}`;
+      const meta = hash ? commits.get(hash.slice(0, 7)) : undefined;
       const change: Change = release.changes.get(key) ?? {
         hash,
         body,
@@ -59,7 +70,7 @@ function addNotes(
         pr: meta?.pr,
         packages: {},
       };
-      change.packages[pkg] = level;
+      change.packages[pkg] = { level, version };
       release.changes.set(key, change);
     }
   }
@@ -126,8 +137,10 @@ export function buildReleases(
       };
       release.packages.push(name);
       releases.set(publication.version, release);
-      addNotes(section, name, release, commits);
+      addNotes(section, name, version, release, commits);
     }
   }
   return [...releases.values()].filter((r) => r.changes.size).map(serialize);
 }
+
+export type ReleaseIndex = ReturnType<typeof buildReleases>;

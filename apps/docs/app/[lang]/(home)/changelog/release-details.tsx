@@ -1,17 +1,7 @@
-"use client";
-
-import { ChevronDown, ChevronRight, Search } from "lucide-react";
-import { type ReactNode, useState } from "react";
-
-import type { Change } from "@/scripts/release-history.mts";
-
-type VersionedChange = Change & { version: string };
-
-function releaseLabel(version: string) {
-  return version.startsWith("cli-")
-    ? `create-chat-sdk@${version.slice(4)}`
-    : `v${version}`;
-}
+import { ChevronRight } from "lucide-react";
+import type { ReactNode } from "react";
+import { releaseLabel, type VersionedChange } from "@/lib/group-notes.mts";
+import { ReleaseFilters } from "./release-filters";
 
 function Notes({
   notes,
@@ -20,71 +10,31 @@ function Notes({
   notes: VersionedChange[];
   multiple: boolean;
 }) {
-  const [query, setQuery] = useState("");
-  const [pkg, setPkg] = useState("");
   const names = [
     ...new Set(notes.flatMap((note) => Object.keys(note.packages))),
-  ];
-  const search = query.trim().toLowerCase();
-  const filtered = notes.filter(
-    (note) =>
-      (!pkg || pkg in note.packages) &&
-      `${releaseLabel(note.version)} ${note.title} ${note.body} ${Object.keys(note.packages).join(" ")} #${note.pr}`
-        .toLowerCase()
-        .includes(search)
-  );
-  const groups = Map.groupBy(filtered, (note) =>
-    multiple ? note.version : pkg || Object.keys(note.packages)[0]
+  ].sort();
+  const groups = Map.groupBy(notes, (note) =>
+    multiple ? note.version : Object.keys(note.packages)[0]
   );
   return (
-    <div className="border-gray-300 border-t">
-      <div className="flex flex-wrap gap-2 p-4">
-        <label className="flex h-9 min-w-36 flex-1 items-center gap-2 rounded-lg border border-gray-400 bg-background-100 px-3 focus-within:ring-2 focus-within:ring-blue-700">
-          <Search aria-hidden className="size-4 shrink-0 text-gray-900" />
-          <input
-            aria-label="Search changes"
-            className="w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-gray-900"
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search changes…"
-            type="search"
-            value={query}
-          />
-        </label>
-        <div className="relative h-9 max-w-full">
-          <select
-            aria-label="Filter by package"
-            className="h-full max-w-full cursor-pointer appearance-none rounded-lg border border-gray-400 bg-background-100 pr-9 pl-3 text-sm"
-            onChange={(e) => setPkg(e.target.value)}
-            value={pkg}
-          >
-            <option value="">All packages</option>
-            {names.sort().map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-          <ChevronDown
-            aria-hidden
-            className="pointer-events-none absolute top-2.5 right-3 size-4 text-gray-900"
-          />
-        </div>
-      </div>
-      {filtered.length === 0 && (
-        <output className="block px-4 pb-6 text-center text-gray-900 text-sm">
-          No matching changes
-        </output>
-      )}
+    <ReleaseFilters names={names}>
       {Array.from(groups, ([name, items]) => (
         <section key={name}>
           <h3 className="flex items-center gap-2 border-gray-200 border-y bg-gray-100 px-4 py-2 font-medium font-mono text-[13px]">
             {multiple ? releaseLabel(name) : name}
             {multiple ? (
-              <span className="ml-auto font-normal font-sans text-gray-900 text-xs">
+              <span
+                className="ml-auto font-normal font-sans text-gray-900 text-xs"
+                data-count=""
+                data-version-count=""
+              >
                 {items.length} {items.length === 1 ? "change" : "changes"}
               </span>
             ) : (
-              <span className="rounded-full bg-gray-300 px-1.5 font-sans text-gray-900 text-xs">
+              <span
+                className="rounded-full bg-gray-300 px-1.5 font-sans text-gray-900 text-xs"
+                data-count=""
+              >
                 {items.length}
               </span>
             )}
@@ -93,7 +43,9 @@ function Notes({
             {items.map((note) => (
               <li
                 className="relative text-sm"
-                key={`${note.version}-${note.hash}-${note.body}`}
+                data-packages={Object.keys(note.packages).join(" ")}
+                data-version={releaseLabel(note.version)}
+                key={`${note.version}-${note.hash ?? ""}-${note.title}`}
               >
                 <details className="group/item">
                   <summary className="flex cursor-pointer list-none items-start gap-2 py-3 pr-16 text-gray-1000 hover:text-gray-900 [&::-webkit-details-marker]:hidden">
@@ -105,7 +57,7 @@ function Notes({
                       {note.title}
                       {multiple && (
                         <span className="mt-0.5 block font-mono text-gray-900 text-xs">
-                          {pkg || Object.keys(note.packages)[0]}
+                          {Object.keys(note.packages).join(" · ")}
                         </span>
                       )}
                     </span>
@@ -137,69 +89,50 @@ function Notes({
                     </p>
                     <p className="font-mono text-xs">
                       {Object.entries(note.packages)
-                        .map(([p, level]) => `${p} (${level.toLowerCase()})`)
+                        .map(
+                          ([p, { level, version }]) =>
+                            `${p}@${version} (${level.toLowerCase()})`
+                        )
                         .join(" · ")}
                     </p>
                   </div>
                 </details>
-                <a
-                  aria-label={
-                    note.pr ? `Pull request ${note.pr}` : `Commit ${note.hash}`
-                  }
-                  className="absolute top-3 right-0 font-mono text-[13px] text-gray-900 hover:text-blue-900 hover:underline"
-                  href={`https://github.com/vercel/chat/${note.pr ? `pull/${note.pr}` : `commit/${note.hash}`}`}
-                >
-                  {note.pr ? `#${note.pr}` : note.hash}
-                </a>
+                {(note.pr || note.hash) && (
+                  <a
+                    aria-label={
+                      note.pr
+                        ? `Pull request ${note.pr}`
+                        : `Commit ${note.hash}`
+                    }
+                    className="absolute top-3 right-0 font-mono text-[13px] text-gray-900 hover:text-blue-900 hover:underline"
+                    href={`https://github.com/vercel/chat/${note.pr ? `pull/${note.pr}` : `commit/${note.hash}`}`}
+                  >
+                    {note.pr ? `#${note.pr}` : note.hash}
+                  </a>
+                )}
               </li>
             ))}
           </ul>
         </section>
       ))}
-    </div>
+    </ReleaseFilters>
   );
 }
 
 export function ReleaseDetails({
-  versions,
-  changes,
+  notes,
+  multiple,
   packageCount,
   children,
 }: {
-  versions: string[];
-  changes: number;
+  notes: VersionedChange[];
+  multiple: boolean;
   packageCount: number;
   children: ReactNode;
 }) {
-  const [notes, setNotes] = useState<VersionedChange[]>();
-  const [error, setError] = useState(false);
-  async function load() {
-    setError(false);
-    try {
-      const batches = await Promise.all(
-        versions.map(async (version) => {
-          const response = await fetch(`/api/release-notes/${version}.json`);
-          if (!response.ok) {
-            throw new Error("Unable to load notes");
-          }
-          const entries: Change[] = await response.json();
-          return entries.map((entry) => ({ ...entry, version }));
-        })
-      );
-      setNotes(batches.flat());
-    } catch {
-      setError(true);
-    }
-  }
+  const changes = notes.length;
   return (
-    <details
-      className="group/release overflow-hidden rounded-xl border border-gray-300 bg-background-100"
-      onToggle={(e) => {
-        if (e.currentTarget.open && !notes) {
-          load();
-        }
-      }}
-    >
+    <details className="group/release overflow-hidden rounded-xl border border-gray-300 bg-background-100">
       <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3.5 text-sm transition-colors hover:bg-gray-100 focus-visible:outline-offset-[-3px] [&::-webkit-details-marker]:hidden">
         <ChevronRight
           aria-hidden
@@ -220,17 +153,7 @@ export function ReleaseDetails({
         </span>
         {children}
       </summary>
-      {notes && <Notes multiple={versions.length > 1} notes={notes} />}
-      {error && (
-        <button className="p-4 text-sm underline" onClick={load} type="button">
-          Try loading changes again
-        </button>
-      )}
-      {!(notes || error) && (
-        <output className="block p-4 text-gray-900 text-sm">
-          Loading changes…
-        </output>
-      )}
+      <Notes multiple={multiple} notes={notes} />
     </details>
   );
 }

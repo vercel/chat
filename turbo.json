@@ -70,7 +70,6 @@
       "outputs": [
         ".next/**",
         "!.next/cache/**",
-        "public/api/release-notes/**",
         ".generated/release-index.json"
       ]
     },

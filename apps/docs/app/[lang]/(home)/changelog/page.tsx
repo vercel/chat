@@ -1,7 +1,7 @@
 import { IconArrowUpRightSmall } from "@vercel/geistdocs/assets/icons/icon-arrow-up-right-small";
 import type { Metadata } from "next";
 import Link from "next/link";
-import releases from "@/.generated/release-index.json";
+import releaseData from "@/.generated/release-index.json";
 import { ListingContainer } from "@/components/listing-container";
 import { ListingHeader } from "@/components/listing-header";
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,7 @@ import {
   whatsapp,
   x,
 } from "@/lib/logos";
+import type { ReleaseIndex } from "@/scripts/release-history.mts";
 import { ReleaseDetails } from "./release-details";
 import { ListingDate } from "./story";
 
@@ -60,6 +61,7 @@ export const metadata: Metadata = {
 };
 
 const updatesByDate = Map.groupBy(stories, (story) => story.date);
+const releases = releaseData as ReleaseIndex;
 const byDate = Map.groupBy(releases, (release) => release.date);
 const dates = [...new Set([...updatesByDate.keys(), ...byDate.keys()])]
   .sort()
@@ -100,7 +102,9 @@ export default function ChangelogPage() {
         const adapters = [
           ...new Set(versions.flatMap((r) => r.adapters)),
         ].slice(0, 4);
-        const changes = versions.reduce((total, r) => total + r.changes, 0);
+        const notes = versions.flatMap(({ version, notes: entries }) =>
+          entries.map((entry) => ({ ...entry, version }))
+        );
         return (
           <section
             className="grid gap-5 pb-12 last:pb-0 md:grid-cols-[minmax(140px,1fr)_3fr] md:gap-6 md:pb-16"
@@ -134,9 +138,9 @@ export default function ChangelogPage() {
               ))}
               {versions.length > 0 && (
                 <ReleaseDetails
-                  changes={changes}
+                  multiple={versions.length > 1}
+                  notes={notes}
                   packageCount={packageCount}
-                  versions={versions.map((r) => r.version)}
                 >
                   <span
                     aria-hidden

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { matchesNote } from "../lib/group-notes.mts";
 import { buildReleases } from "./release-history.mts";
 
 const sdk = { version: "5.0.0", date: "2026-06-15" };
@@ -32,7 +33,10 @@ test("counts a shared change once and retains each package bump and nested text"
       title: "Allow attachments",
       pr: "42",
       body: "Send files.\n  - Keep the filename.",
-      packages: { chat: "Minor", "@chat-adapter/slack": "Patch" },
+      packages: {
+        chat: { level: "Minor", version: "5.0.0" },
+        "@chat-adapter/slack": { level: "Patch", version: "5.0.0" },
+      },
     },
   ]);
 });
@@ -51,6 +55,8 @@ test("keeps distinct notes on one commit and groups a separately versioned CLI w
     ["Forward files", "Scaffold bots"]
   );
   assert.equal(release.version, sdk.version);
+  assert.equal(release.notes[1].packages["create-chat-sdk"].version, "1.0.0");
+  assert.equal(release.notes[0].packages.chat.version, "5.0.0");
 });
 
 test("preserves separate same-day versions and uses the note when commit history is missing", () => {
@@ -68,4 +74,50 @@ test("preserves separate same-day versions and uses the note when commit history
   assert.equal(releases[0].date, releases[1].date);
   assert.equal(releases[0].notes[0].title, "Fix replies.");
   assert.equal(releases[0].notes[0].pr, undefined);
+});
+
+test("keeps launch notes without hashes and skips only dependency bullets", () => {
+  const [release] = buildReleases(
+    [
+      `# @chat-adapter/telegram
+
+## 5.0.0
+
+### Minor Changes
+
+- Initial Telegram adapter release.
+
+### Patch Changes
+
+- chat@5.0.0
+- @chat-adapter/shared@5.0.0
+- Updated dependencies [abcdef0]
+  - chat@5.0.0
+- Updated dependencies
+  - @chat-adapter/shared@5.0.0`,
+    ],
+    calendar,
+    commits
+  );
+  assert.equal(release?.notes.length, 1);
+  assert.equal(release.notes[0].title, "Initial Telegram adapter release.");
+  assert.equal(release.notes[0].hash, undefined);
+  assert.equal(release.notes[0].pr, undefined);
+});
+
+test("filters by exact package, version and visible metadata", () => {
+  const packages = "chat create-chat-sdk";
+  const content = "Scaffold bots. create-chat-sdk@1.0.0 (patch) #42";
+  assert.ok(
+    matchesNote(packages, "v5.0.0", content, "create-chat-sdk", "1.0.0")
+  );
+  assert.ok(matchesNote(packages, "v5.0.0", content, "chat", "v5.0.0"));
+  assert.ok(matchesNote(packages, "v5.0.0", content, "", "#42"));
+  assert.ok(!matchesNote(packages, "v5.0.0", content, "create", ""));
+  assert.ok(
+    !matchesNote(packages, "v5.0.0", "Send a message", "", "undefined")
+  );
+  assert.ok(
+    matchesNote(packages, "v5.0.0", "Return undefined", "", "undefined")
+  );
 });
