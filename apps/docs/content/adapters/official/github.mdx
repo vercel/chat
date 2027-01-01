@@ -291,6 +291,28 @@ The result depends on the auth mode:
 
 In multi-tenant mode, call `github.getUser(userId)` inside a webhook handler. It uses the installation ID from that delivery. Outside the handler, `github.fetchSubject(message.raw)` uses the repository's saved installation ID. On a new worker, call `await bot.initialize()` first and use the same persistent state store.
 
+## Pull request artifacts
+
+Use `publishArtifact` to put a report in the pull request's **Artifacts** tab without posting a comment. [Pull request artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts) are in public preview on GitHub.com. Your bot needs write access to publish or delete reports.
+
+In a GitHub handler, pass the thread ID of a pull request conversation or an inline review. Both target the same pull request. Issue threads aren't supported.
+
+```typescript
+const github = bot.getAdapter("github");
+const report = await github.publishArtifact(thread.id, {
+  name: "Test results",
+  markdown: "## Tests\n\n42 passed.",
+});
+
+const latest = await github.getArtifact(thread.id, report.number);
+```
+
+Pass `html` instead of `markdown` for a rendered HTML report. Set `commitSha` to the full SHA of the commit you tested to associate the report with that commit. Publishing under the same name as the same bot updates the report. You can't change its format.
+
+- `listArtifacts(thread.id)` returns all pages for the current head. Pass `{ commitSha: sha }` to select a commit or `{ commitSha: "all" }` to list the latest version of each report across commits. [GitHub can return an unassociated version](https://docs.github.com/en/rest/pulls/artifacts) when no version matches the selected commit. Check `commit_oid` if you need an exact match.
+- `getArtifact(thread.id, number)` reads a report by its `number`, not its `id` or name.
+- `deleteArtifact(thread.id, "Test results")` deletes your bot's report by name. Passing a number can also delete another author's report if the bot has permission.
+
 ## Direct API client
 
 Access the underlying [Octokit](https://github.com/octokit/octokit.js) instance through `.octokit`:

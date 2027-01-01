@@ -7,7 +7,7 @@ import {
   ValidationError,
 } from "@chat-adapter/shared";
 import { createAppAuth } from "@octokit/auth-app";
-import { Octokit } from "@octokit/rest";
+import { Octokit, type RestEndpointMethodTypes } from "@octokit/rest";
 import type {
   Adapter,
   AdapterPostableMessage,
@@ -36,6 +36,8 @@ import { GitHubFormatConverter } from "./markdown";
 import type {
   GitHubAdapterAutoConfig,
   GitHubAdapterConfig,
+  GitHubArtifact,
+  GitHubArtifactInput,
   GitHubIssue,
   GitHubIssueComment,
   GitHubRawMessage,
@@ -56,6 +58,39 @@ const REVIEW_COMMENT_THREAD_PATTERN = /^([^/]+)\/([^:]+):(\d+):rc:(\d+)$/;
 const ISSUE_THREAD_PATTERN = /^([^/]+)\/([^:]+):issue:(\d+)$/;
 const PR_THREAD_PATTERN = /^([^/]+)\/([^:]+):(\d+)$/;
 
+const ARTIFACTS_URL = "/repos/{owner}/{repo}/pulls/{pull_number}/artifacts";
+const ARTIFACT_URL = `${ARTIFACTS_URL}/{identifier}`;
+const ARTIFACT_NAME =
+  /^[\p{L}\p{N}](?:[\p{L}\p{N}\p{M} ._-]{0,229}[\p{L}\p{N}\p{M}])?$/u;
+const DIGITS = /^\d+$/;
+
+// Octokit doesn't yet generate types for the preview artifact endpoints.
+type PullRequestParams = Pick<
+  RestEndpointMethodTypes["pulls"]["get"]["parameters"],
+  "owner" | "repo" | "pull_number"
+>;
+
+function artifactName(name: string): string {
+  if (
+    typeof name !== "string" ||
+    !ARTIFACT_NAME.test(name) ||
+    DIGITS.test(name)
+  ) {
+    throw new ValidationError("github", "Invalid GitHub artifact name");
+  }
+  return name;
+}
+
+function artifactNumber(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new ValidationError(
+      "github",
+      "Expected a positive GitHub artifact number"
+    );
+  }
+  return value;
+}
+
 // Re-export types
 export type {
   GitHubAdapterAppConfig,
@@ -63,6 +98,8 @@ export type {
   GitHubAdapterConnectConfig,
   GitHubAdapterMultiTenantAppConfig,
   GitHubAdapterPATConfig,
+  GitHubArtifact,
+  GitHubArtifactInput,
   GitHubRawMessage,
   GitHubThreadId,
   GitHubWebhookVerifier,
@@ -1073,6 +1110,102 @@ export class GitHubAdapter
   ): Promise<Octokit> {
     const installationId = await this.getStoredInstallationId(owner, repo);
     return this.getOctokit(installationId);
+  }
+
+  private async artifactContext(threadId: string) {
+    const { owner, repo, prNumber, type } = this.decodeThreadId(threadId);
+    if (type !== "pr" || !Number.isSafeInteger(prNumber) || prNumber < 1) {
+      throw new ValidationError(
+        "github",
+        "Artifacts require a pull request thread"
+      );
+    }
+    const pull = {
+      owner,
+      repo,
+      pull_number: prNumber,
+    } satisfies PullRequestParams;
+    return {
+      octokit: await this.getOctokitForThread(owner, repo),
+      params: { ...pull, headers: { "x-github-api-version": "2026-03-10" } },
+    };
+  }
+
+  /** Create or replace the caller's named report on the parent pull request. */
+  async publishArtifact(
+    threadId: string,
+    input: GitHubArtifactInput
+  ): Promise<GitHubArtifact> {
+    const { markdown, html, name, commitSha } = input;
+    const body = markdown ?? html;
+    if (
+      typeof body !== "string" ||
+      (markdown !== undefined && html !== undefined)
+    ) {
+      throw new ValidationError(
+        "github",
+        "Provide exactly one of markdown or html"
+      );
+    }
+    const identifier = artifactName(name);
+    const { octokit, params } = await this.artifactContext(threadId);
+    const { data } = await octokit.request<GitHubArtifact>({
+      ...params,
+      method: "PUT",
+      url: ARTIFACT_URL,
+      identifier,
+      body,
+      type: html === undefined ? "generic" : "embedded_html",
+      commit_oid: commitSha,
+    });
+    return data;
+  }
+
+  /** List all pages for the current head, a specific commit, or "all". */
+  async listArtifacts(
+    threadId: string,
+    options: { commitSha?: string } = {}
+  ): Promise<GitHubArtifact[]> {
+    const { octokit, params } = await this.artifactContext(threadId);
+    return await octokit.paginate<GitHubArtifact>({
+      ...params,
+      method: "GET",
+      url: ARTIFACTS_URL,
+      commit_oid: options.commitSha,
+      per_page: 100,
+    });
+  }
+
+  /** Read an artifact by its PR-local number, not its global ID. */
+  async getArtifact(threadId: string, number: number): Promise<GitHubArtifact> {
+    const identifier = artifactNumber(number);
+    const { octokit, params } = await this.artifactContext(threadId);
+    const { data } = await octokit.request<{ artifact: GitHubArtifact }>({
+      ...params,
+      method: "GET",
+      url: ARTIFACT_URL,
+      identifier,
+      per_page: 1,
+    });
+    return data.artifact;
+  }
+
+  /** Delete the caller's artifact by name or any writable artifact by number. */
+  async deleteArtifact(
+    threadId: string,
+    nameOrNumber: string | number
+  ): Promise<void> {
+    const identifier =
+      typeof nameOrNumber === "number"
+        ? artifactNumber(nameOrNumber)
+        : artifactName(nameOrNumber);
+    const { octokit, params } = await this.artifactContext(threadId);
+    await octokit.request<void>({
+      ...params,
+      method: "DELETE",
+      url: ARTIFACT_URL,
+      identifier,
+    });
   }
 
   /**

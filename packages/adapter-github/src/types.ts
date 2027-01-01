@@ -197,6 +197,27 @@ export interface GitHubThreadId {
   type?: "pr" | "issue";
 }
 
+/** Publish a Markdown or HTML report, optionally tied to a commit. */
+export type GitHubArtifactInput = {
+  name: string;
+  commitSha?: string;
+} & ({ markdown: string; html?: never } | { html: string; markdown?: never });
+
+/** A pull request artifact as returned by GitHub's preview REST API. */
+export interface GitHubArtifact {
+  body: string;
+  commit_oid: string | null;
+  created_at: string | null;
+  creator: Pick<GitHubUser, "id" | "login">;
+  id: number;
+  name: string;
+  /** PR-local number used to read or delete the artifact. */
+  number: number;
+  type: string;
+  updated_at: string | null;
+  updated_by_actor: Pick<GitHubUser, "id" | "login"> | null;
+}
+
 // =============================================================================
 // Webhook Payloads
 // =============================================================================
