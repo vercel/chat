@@ -2606,16 +2606,6 @@ export class LinearAdapter
     return messages;
   }
 
-  /** Fetch top-level issue comments without their replies. */
-  async fetchChannelMessages(
-    channelId: string,
-    options?: FetchOptions
-  ): Promise<FetchResult<LinearRawMessage>> {
-    await this.ensureValidToken();
-    const { issueId } = this.decodeThreadId(channelId);
-    return await this.fetchIssueComments(issueId, options);
-  }
-
   /** Linear uses the issue as the channel for all its comment threads. */
   async fetchChannelInfo(channelId: string): Promise<ChannelInfo> {
     // fetchThread exposes the bare issue ID, while Channel.id is prefixed.

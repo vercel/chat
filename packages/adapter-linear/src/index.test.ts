@@ -3332,65 +3332,6 @@ describe("startTyping", () => {
   });
 });
 
-describe("fetchChannelMessages", () => {
-  it.each([
-    "linear:ENG-123",
-    "linear:ENG-123:c:B",
-    "linear:ENG-123:c:B:s:session-1",
-  ])("pages through top-level issue comments for %s", async (channelId) => {
-    const adapter = createWebhookAdapter();
-    setDefaultOrganizationId(adapter, "org-123");
-    const [a, b, c] = ["A", "B", "C"].map((id, index) => ({
-      id,
-      body: id,
-      createdAt: new Date(index),
-      updatedAt: new Date(index),
-      botActor: { id: "bot-user-id", name: "Bot" },
-    }));
-    const comments = vi
-      .fn()
-      .mockResolvedValueOnce({
-        nodes: [c, b],
-        pageInfo: { hasNextPage: true, endCursor: "older" },
-      })
-      .mockResolvedValueOnce({ nodes: [a], pageInfo: { hasNextPage: false } })
-      .mockResolvedValueOnce({
-        nodes: [a, b],
-        pageInfo: { hasPreviousPage: true, endCursor: "newer" },
-      });
-    const issue = vi.fn().mockResolvedValue({ comments });
-    setDefaultClient(adapter, { issue });
-
-    const filter = { parent: { null: true } };
-    const first = await adapter.fetchChannelMessages(channelId, { limit: 2 });
-    expect(issue).toHaveBeenCalledExactlyOnceWith("ENG-123");
-    expect(comments).toHaveBeenCalledExactlyOnceWith({ first: 2, filter });
-    expect(first.messages.map((message) => message.id)).toEqual(["B", "C"]);
-    expect(first.messages[0].threadId).toBe("linear:ENG-123:c:B");
-    expect(first.nextCursor).toBe("older");
-
-    const second = await adapter.fetchChannelMessages(channelId, {
-      cursor: first.nextCursor,
-      limit: 2,
-    });
-    expect(comments).toHaveBeenLastCalledWith({
-      first: 2,
-      after: "older",
-      filter,
-    });
-    expect(second.messages.map((message) => message.id)).toEqual(["A"]);
-    expect(second.nextCursor).toBeUndefined();
-
-    const forward = await adapter.fetchChannelMessages(channelId, {
-      direction: "forward",
-      limit: 2,
-    });
-    expect(comments).toHaveBeenLastCalledWith({ last: 2, filter });
-    expect(forward.messages.map((message) => message.id)).toEqual(["A", "B"]);
-    expect(forward.nextCursor).toBe("newer");
-  });
-});
-
 // =============================================================================
 // fetchMessages
 // =============================================================================
