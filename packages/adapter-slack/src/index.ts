@@ -5391,6 +5391,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
    */
   protected extractLinks(event: SlackEvent): LinkPreview[] {
     const urls = new Set<string>();
+    let hasSectionLink = false;
 
     // Try blocks first - they contain structured link elements
     if (event.blocks) {
@@ -5401,6 +5402,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
               for (const element of section.elements) {
                 if (element.type === "link" && element.url) {
                   urls.add(element.url);
+                  hasSectionLink = true;
+                } else if (section.type === "rich_text_list") {
+                  for (const child of element.elements ?? []) {
+                    if (child.type === "link" && child.url) {
+                      urls.add(child.url);
+                    }
+                  }
                 }
               }
             }
@@ -5410,8 +5418,10 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
     }
 
     // Fallback: parse <url> and <url|label> from the mrkdwn the body renders,
-    // which is the layout block text when it replaces `text`
-    if (urls.size === 0) {
+    // which is the layout block text when it replaces `text`. List links
+    // alone keep this fallback, which also finds `message_mention` links.
+    if (!hasSectionLink) {
+      urls.clear();
       const body = layoutBlockBody(event);
       const sources = body
         ? body.flatMap((item) => ("mrkdwn" in item ? [item.mrkdwn] : []))
@@ -9077,7 +9087,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       this.logger.debug("Slack API: conversations.info (channel)", { channel });
 
       const result = await this._client.conversations.info(
-        await this.withToken({ channel })
+        await this.withToken({ channel, include_num_members: true })
       );
 
       const info = result.channel as {
