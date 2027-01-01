@@ -3360,10 +3360,22 @@ describe("startTyping", () => {
 
 describe("fetchChannelMessages", () => {
   it.each([
-    "linear:ENG-123",
     "linear:ENG-123:c:B",
+    "linear:ENG-123:s:session-1",
     "linear:ENG-123:c:B:s:session-1",
-  ])("pages through top-level issue comments for %s", async (channelId) => {
+  ])("rejects thread ID %s before fetching the issue", async (threadId) => {
+    const adapter = createWebhookAdapter();
+    const issue = vi.fn();
+    setDefaultClient(adapter, { issue });
+
+    await expect(adapter.fetchChannelMessages(threadId)).rejects.toThrow(
+      ValidationError
+    );
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it("pages through top-level issue comments", async () => {
+    const channelId = "linear:ENG-123";
     const adapter = createWebhookAdapter();
     setDefaultOrganizationId(adapter, "org-123");
     const [a, b, c] = ["A", "B", "C"].map((id, index) => ({

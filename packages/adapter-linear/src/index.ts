@@ -2611,8 +2611,12 @@ export class LinearAdapter
     channelId: string,
     options?: FetchOptions
   ): Promise<FetchResult<LinearRawMessage>> {
+    const { issueId, commentId, agentSessionId } =
+      this.decodeThreadId(channelId);
+    if (commentId || agentSessionId) {
+      throw new ValidationError("linear", "Expected a Linear issue channel ID");
+    }
     await this.ensureValidToken();
-    const { issueId } = this.decodeThreadId(channelId);
     return await this.fetchIssueComments(issueId, options);
   }
 
