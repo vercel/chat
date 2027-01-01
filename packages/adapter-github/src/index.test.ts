@@ -91,9 +91,16 @@ vi.mock("@octokit/rest", () => {
     paginate = {
       async *iterator(
         list: typeof mockReactionsListForIssueComment,
-        params: unknown
+        params: object
       ) {
-        yield await list(params);
+        let page = 1;
+        let response = await list(params);
+        yield response;
+        while (response.headers?.link?.includes('rel="next"')) {
+          page += 1;
+          response = await list({ ...params, page });
+          yield response;
+        }
       },
     };
     users = {
@@ -2879,89 +2886,131 @@ describe("GitHubAdapter", () => {
       expect(result.messages[1].id).toBe("201");
     });
 
-    it("should respect limit option", async () => {
-      const manyComments = Array.from({ length: 10 }, (_, i) => ({
-        id: 100 + i,
-        body: `Comment ${i}`,
-        user: { id: 1, login: "user1", type: "User" },
-        created_at: `2024-01-${String(i + 1).padStart(2, "0")}T00:00:00Z`,
-        updated_at: `2024-01-${String(i + 1).padStart(2, "0")}T00:00:00Z`,
-        html_url: `https://github.com/acme/app/pull/42#issuecomment-${100 + i}`,
+    function comments(
+      count: number,
+      template = makeIssueCommentPayload().comment
+    ) {
+      return Array.from({ length: count }, (_, i) => ({
+        ...template,
+        id: i + 1,
+        created_at: new Date(i * 1000).toISOString(),
       }));
+    }
 
-      mockIssuesListComments.mockResolvedValueOnce({ data: manyComments });
+    function pages(items: unknown[]) {
+      return ({ page = 1, per_page }: { page?: number; per_page: number }) => {
+        const end = page * per_page;
+        return {
+          data: items.slice(end - per_page, end),
+          headers:
+            end < items.length
+              ? {
+                  link: `<https://api.github.com/example?page=${page + 1}>; rel="next"`,
+                }
+              : {},
+        };
+      };
+    }
 
-      const result = await adapter.fetchMessages("github:acme/app:42", {
+    it.each([
+      "github:acme/app:42",
+      "github:acme/app:issue:42",
+    ])("reads the latest or earliest comments from %s", async (threadId) => {
+      mockIssuesListComments.mockImplementation(pages(comments(10)));
+      const latest = await adapter.fetchMessages(threadId, { limit: 3 });
+      expect(latest.messages.map((m) => m.id)).toEqual(["8", "9", "10"]);
+      expect(mockIssuesListComments).toHaveBeenCalledTimes(1);
+
+      const first = await adapter.fetchMessages(threadId, {
+        direction: "forward",
         limit: 3,
       });
-
-      // backward direction: takes last 3
-      expect(result.messages).toHaveLength(3);
-      expect(result.messages[0].id).toBe("107");
-      expect(result.messages[2].id).toBe("109");
+      expect(first.messages.map((m) => m.id)).toEqual(["1", "2", "3"]);
+      expect(mockIssuesListComments).toHaveBeenCalledTimes(2);
+      expect(mockIssuesListComments).toHaveBeenLastCalledWith(
+        expect.objectContaining({ per_page: 3 })
+      );
     });
 
-    it("takes the latest comments when a bounded read fits in one native page", async () => {
-      const comments = [1, 2, 3].map((id) => ({
-        id,
-        body: `Comment ${id}`,
-        user: { id: 1, login: "user1", type: "User" },
-        created_at: `2024-01-0${id}T00:00:00Z`,
-        updated_at: `2024-01-0${id}T00:00:00Z`,
-        html_url: `https://github.com/acme/app/pull/42#issuecomment-${id}`,
-      }));
-      mockIssuesListComments.mockResolvedValueOnce({
-        data: comments,
-        headers: {},
+    it.each([3, undefined])("spans pages with limit %s", async (limit) => {
+      const items = comments(101);
+      mockIssuesListComments.mockImplementation(pages(items));
+      const result = await adapter.fetchMessages("github:acme/app:42", {
+        limit,
       });
+      expect(result.messages.map((m) => m.id)).toEqual(
+        items.slice(-(limit ?? 100)).map((item) => String(item.id))
+      );
+      expect(mockIssuesListComments).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps reading past a page with no matching review comments", async () => {
+      const items = comments(201, makeReviewCommentPayload().comment);
+      mockPullsListReviewComments.mockImplementation(
+        pages([...items.slice(0, 200), { ...items[200], in_reply_to_id: 1 }])
+      );
+      const result = await adapter.fetchMessages("github:acme/app:42:rc:1", {
+        limit: 2,
+      });
+      expect(result.messages.map((m) => m.id)).toEqual(["1", "201"]);
+      expect(mockPullsListReviewComments).toHaveBeenCalledTimes(3);
+    });
+
+    it("selects by creation time and preserves API order for ties", async () => {
+      const items = comments(101);
+      items[0].created_at = items[99].created_at;
+      items[100].created_at = items[1].created_at;
+      mockIssuesListComments.mockImplementation(pages(items));
       const result = await adapter.fetchMessages("github:acme/app:42", {
         limit: 2,
-        singleNativePage: true,
       });
-      expect(mockIssuesListComments).toHaveBeenCalledWith(
+      expect(result.messages.map((m) => m.id)).toEqual(["1", "100"]);
+      expect(mockIssuesListComments).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ["github:acme/app:42", mockIssuesListComments],
+      ["github:acme/app:42:rc:1", mockPullsListReviewComments],
+    ] as const)("only returns complete pages for bounded reads of %s", async (id, list) => {
+      const options = { limit: 2, singleNativePage: true };
+      const items = id.endsWith(":rc:1")
+        ? comments(3, makeReviewCommentPayload().comment).map((item) =>
+            item.id === 1 ? item : { ...item, in_reply_to_id: 1 }
+          )
+        : comments(3);
+      list.mockImplementation(pages(items));
+      const complete = await adapter.fetchMessages(id, options);
+      expect(complete.messages.map((m) => m.id)).toEqual(["2", "3"]);
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(list).toHaveBeenCalledWith(
         expect.objectContaining({ per_page: 100 })
       );
-      expect(result.messages.map((message) => message.id)).toEqual(["2", "3"]);
+
+      list.mockImplementation(pages(comments(101)));
+      const incomplete = await adapter.fetchMessages(id, options);
+      expect(incomplete.messages).toEqual([]);
+      expect(list).toHaveBeenCalledTimes(2);
     });
 
-    it("omits incomplete oldest-first pages for bounded reads", async () => {
-      const page = {
-        data: [{ id: 200 }],
-        headers: {
-          link: '<https://api.github.com/example?page=2>; rel="next"',
-        },
-      };
-      mockIssuesListComments.mockResolvedValueOnce(page);
-      mockPullsListReviewComments.mockResolvedValueOnce(page);
-      for (const id of ["github:acme/app:42", "github:acme/app:42:rc:200"]) {
-        const result = await adapter.fetchMessages(id, {
-          singleNativePage: true,
-        });
-        expect(result.messages).toEqual([]);
-      }
+    it("skips zero-limit requests and handles empty threads", async () => {
+      mockIssuesListComments.mockImplementation(pages([]));
+      const id = "github:acme/app:42";
+      expect((await adapter.fetchMessages(id, { limit: 0 })).messages).toEqual(
+        []
+      );
+      expect(mockIssuesListComments).not.toHaveBeenCalled();
+      expect((await adapter.fetchMessages(id)).messages).toEqual([]);
+      expect(mockIssuesListComments).toHaveBeenCalledTimes(1);
     });
 
-    it("should respect forward direction with limit", async () => {
-      const manyComments = Array.from({ length: 10 }, (_, i) => ({
-        id: 100 + i,
-        body: `Comment ${i}`,
-        user: { id: 1, login: "user1", type: "User" },
-        created_at: `2024-01-${String(i + 1).padStart(2, "0")}T00:00:00Z`,
-        updated_at: `2024-01-${String(i + 1).padStart(2, "0")}T00:00:00Z`,
-        html_url: `https://github.com/acme/app/pull/42#issuecomment-${100 + i}`,
-      }));
-
-      mockIssuesListComments.mockResolvedValueOnce({ data: manyComments });
-
-      const result = await adapter.fetchMessages("github:acme/app:42", {
-        limit: 3,
-        direction: "forward",
-      });
-
-      // forward direction: takes first 3
-      expect(result.messages).toHaveLength(3);
-      expect(result.messages[0].id).toBe("100");
-      expect(result.messages[2].id).toBe("102");
+    it("rejects instead of returning stale history if a later page fails", async () => {
+      mockIssuesListComments
+        .mockImplementationOnce(pages(comments(101)))
+        .mockRejectedValueOnce(new Error("page failed"));
+      await expect(adapter.fetchMessages("github:acme/app:42")).rejects.toThrow(
+        "page failed"
+      );
+      expect(mockIssuesListComments).toHaveBeenCalledTimes(2);
     });
   });
 
