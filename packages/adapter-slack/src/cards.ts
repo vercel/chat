@@ -55,6 +55,7 @@ interface SlackTextObject {
 
 interface SlackButtonElement {
   action_id: string;
+  disabled?: boolean;
   style?: "primary" | "danger";
   text: SlackTextObject;
   type: "button";
@@ -335,6 +336,10 @@ function convertButtonToElement(button: ButtonElement): SlackButtonElement {
     },
     action_id: button.id,
   };
+
+  if (button.disabled) {
+    element.disabled = true;
+  }
 
   if (button.value) {
     element.value = button.value;

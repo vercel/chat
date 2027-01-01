@@ -109,7 +109,7 @@ describe("Slack Block Kit primitives", () => {
     ]);
   });
 
-  it("sets visible_to_user_ids from visibleTo on buttons and link buttons", () => {
+  it("preserves button visibility and sets disabled only when true", () => {
     const approvers = ["U123"];
     const blocks = cardToSlackBlocks(
       card([
@@ -119,6 +119,9 @@ describe("Slack Block Kit primitives", () => {
               id: "approve",
               label: "Approve",
               type: "button",
+              disabled: true,
+              style: "primary",
+              value: "42",
               visibleTo: approvers,
             },
             {
@@ -128,6 +131,7 @@ describe("Slack Block Kit primitives", () => {
               visibleTo: ["U123", "U456"],
             },
             {
+              disabled: false,
               id: "everyone",
               label: "Everyone",
               type: "button",
@@ -149,7 +153,15 @@ describe("Slack Block Kit primitives", () => {
     const elements = (
       blocks[0] as { elements: Array<{ visible_to_user_ids?: string[] }> }
     ).elements;
-    expect(elements[0].visible_to_user_ids).toEqual(["U123"]);
+    expect(elements[0]).toMatchObject({
+      action_id: "approve",
+      disabled: true,
+      style: "primary",
+      value: "42",
+      visible_to_user_ids: ["U123"],
+    });
+    expect(elements[2]).not.toHaveProperty("disabled");
+    expect(elements[3]).not.toHaveProperty("disabled");
     expect(elements[1].visible_to_user_ids).toEqual(["U123", "U456"]);
     expect(elements[2]).not.toHaveProperty("visible_to_user_ids");
     expect(elements[3]).not.toHaveProperty("visible_to_user_ids");

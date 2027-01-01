@@ -98,6 +98,7 @@ describe("portable Slack layouts", () => {
           children: [
             {
               type: "button",
+              disabled: true,
               id: "approve",
               label: "Approve",
               value: "project-1",
@@ -107,14 +108,14 @@ describe("portable Slack layouts", () => {
       ]),
       section([text("Other")]),
     ];
-    expect(
-      cardToSlackBlocks(
-        card([{ type: "section", layout: "columns", children }])
-      )
-    ).toEqual(cardToSlackBlocks(card(children)));
-    expect(JSON.stringify(cardToSlackBlocks(card(children)))).toContain(
-      '"action_id":"approve"'
+    const blocks = cardToSlackBlocks(
+      card([{ type: "section", layout: "columns", children }])
     );
+    expect(blocks).toEqual(cardToSlackBlocks(card(children)));
+    expect(blocks[1]).toMatchObject({
+      type: "actions",
+      elements: [{ action_id: "approve", disabled: true }],
+    });
   });
 
   it("renders eligible carousel cards and preserves action routing", () => {
@@ -132,6 +133,7 @@ describe("portable Slack layouts", () => {
                 children: [
                   {
                     type: "button",
+                    disabled: true,
                     id: "deploy",
                     label: "Deploy",
                     value: "project-1",
@@ -152,7 +154,12 @@ describe("portable Slack layouts", () => {
             title: { text: "*Project*", type: "mrkdwn" },
             body: { text: "Ready to deploy", type: "mrkdwn" },
             actions: [
-              { action_id: "deploy", value: "project-1", type: "button" },
+              {
+                action_id: "deploy",
+                disabled: true,
+                value: "project-1",
+                type: "button",
+              },
             ],
           },
         ],

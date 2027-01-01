@@ -228,17 +228,24 @@ describe("cardToBlockKit", () => {
     expect(elements[0].action_id).toBe("agent_slack_auth_signin");
   });
 
-  it("sets visible_to_user_ids from visibleTo", () => {
+  it("preserves button visibility and sets disabled only when true", () => {
     const card = Card({
       children: [
         Actions([
-          Button({ id: "approve", label: "Approve", visibleTo: ["U123"] }),
+          Button({
+            id: "approve",
+            label: "Approve",
+            disabled: true,
+            style: "primary",
+            value: "42",
+            visibleTo: ["U123"],
+          }),
           LinkButton({
             url: "https://example.com",
             label: "Open",
             visibleTo: ["U123", "U456"],
           }),
-          Button({ id: "everyone", label: "Everyone" }),
+          Button({ id: "everyone", label: "Everyone", disabled: false }),
           Button({ id: "empty", label: "Empty", visibleTo: [] }),
         ]),
       ],
@@ -248,7 +255,15 @@ describe("cardToBlockKit", () => {
     const elements = blocks[0].elements as Array<{
       visible_to_user_ids?: string[];
     }>;
-    expect(elements[0].visible_to_user_ids).toEqual(["U123"]);
+    expect(elements[0]).toMatchObject({
+      action_id: "approve",
+      disabled: true,
+      style: "primary",
+      value: "42",
+      visible_to_user_ids: ["U123"],
+    });
+    expect(elements[2]).not.toHaveProperty("disabled");
+    expect(elements[3]).not.toHaveProperty("disabled");
     expect(elements[1].visible_to_user_ids).toEqual(["U123", "U456"]);
     expect(elements[2]).not.toHaveProperty("visible_to_user_ids");
     expect(elements[3]).not.toHaveProperty("visible_to_user_ids");
@@ -1618,11 +1633,24 @@ describe("portable Section layouts", () => {
     ).toEqual(cardToBlockKit(Card({ children: columns })));
   });
 
+  it("keeps disabled buttons when columns fall back to stacked sections", () => {
+    const item = Section([
+      Actions([Button({ id: "approve", label: "Approve", disabled: true })]),
+    ]);
+    const blocks = cardToBlockKit(
+      Card({ children: [Section([item], { layout: "columns" })] })
+    );
+    expect(blocks).toMatchObject([
+      { type: "actions", elements: [{ action_id: "approve", disabled: true }] },
+    ]);
+  });
+
   it("retains carousel buttons and falls back for radio controls", () => {
     const item = Section([
       CardText("Item", { style: "bold" }),
       Actions([
         Button({
+          disabled: true,
           id: "approve",
           label: "Approve",
           value: "item-1",
@@ -1642,6 +1670,7 @@ describe("portable Section layouts", () => {
             actions: [
               {
                 action_id: "approve",
+                disabled: true,
                 value: "item-1",
                 visible_to_user_ids: ["U123"],
               },
