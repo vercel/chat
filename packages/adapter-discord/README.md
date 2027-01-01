@@ -234,8 +234,7 @@ createDiscordAdapter({
 });
 ```
 
-Later calls to `event.channel.post()` will share the same ephemeral message.
-Calls to `event.channel.postEphemeral()` will fallback to a private DM.
+The first `event.channel.post()` replaces the loading message. If you set the ephemeral flag, follow-up posts stay ephemeral too. `event.channel.postEphemeral()` sends a DM if you set `fallbackToDM: true` and returns `null` otherwise.
 
 ## Components v2 cards
 
@@ -313,7 +312,7 @@ CRON_SECRET=your-random-secret                   # For Gateway cron
 | Remove reactions | Yes |
 | Typing indicator | Yes |
 | DMs | Yes |
-| Ephemeral messages | No (DM fallback) |
+| Ephemeral messages | [Slash command responses](#interaction-flags) via `interactionFlags`. `postEphemeral()` supports DM fallback |
 
 ### Message history
 

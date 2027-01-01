@@ -185,7 +185,7 @@ Subscribe to `chat.conversation_join` as well if you want the bot to post a welc
     apiBaseUrl: {
       type: "string",
       default: '"https://api.x.com"',
-      description: "Base URL for media REST calls.",
+      description: "Base URL for XDK client requests, including identity lookup (`GET /2/users/me`) and media uploads.",
     },
   }}
 />
@@ -224,7 +224,9 @@ Every XChat conversation is encrypted, and the adapter handles the whole crypto 
 
 ## Formatting
 
-XChat clients do not render markdown, so outgoing markdown appears literally as plain text. The adapter detects URLs and @mentions in outgoing text and renders them as tappable links and mention pills. Tables render as ASCII code blocks. Cards degrade to text with URL and mention entities plus a URL preview attachment: the first `x.com/.../status/...` URL in outgoing text auto-attaches as a post card.
+XChat clients do not render markdown, so outgoing markdown appears literally as plain text. The adapter detects URLs and @mentions in outgoing text and renders them as tappable links and mention pills. Tables render as ASCII code blocks.
+
+Cards render as text with tappable links. The adapter omits callback buttons and uses the first inline link or link button for a URL preview. The preview can include a banner from the card's `imageUrl` or its first `Image` child. Uploaded media takes precedence over the preview. If neither is present, the adapter attaches the first `x.com/.../status/...` URL in the text as a post card.
 
 ## Read receipts and typing
 

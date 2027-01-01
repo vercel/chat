@@ -280,7 +280,7 @@ Set `TELEGRAM_ALLOW_UNVERIFIED_WEBHOOKS=true` only for local development or when
 
 | Feature | Supported |
 |---------|-----------|
-| Slash commands | No |
+| Slash commands | Yes (`onSlashCommand`) |
 | Mentions | Yes |
 | Add reactions | Yes |
 | Remove reactions | Yes |

@@ -77,6 +77,7 @@ export const x = {
     messageDeletedEvents: "no",
     directMessages: "yes",
     ephemeralMessages: "no",
+    userLookup: "yes",
     customApiEndpoint: "yes",
     fetchMessages: { status: "partial", label: "DMs via API, posts cached" },
     fetchSingleMessage: {

@@ -46,7 +46,7 @@ export const discord = {
     messageUpdatedEvents: "no",
     messageDeletedEvents: "no",
     directMessages: "yes",
-    ephemeralMessages: "no",
+    ephemeralMessages: { status: "partial", label: "Command responses only" },
     userLookup: "yes",
     customApiEndpoint: "yes",
     fetchMessages: "yes",

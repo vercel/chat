@@ -13,6 +13,8 @@ export const ioredis = {
     subscriptions: "yes",
     distributedLocking: "yes",
     keyValueCache: "yes",
+    lists: "yes",
+    queues: "yes",
     automaticReconnect: "yes",
     cluster: "no",
     sentinel: "yes",

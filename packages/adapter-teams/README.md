@@ -211,7 +211,7 @@ Incoming Teams mentions are supported. Outgoing `@name` text, including multi-wo
 | Card format | Adaptive Cards |
 | Buttons | Yes |
 | Link buttons | Yes |
-| Select menus | No |
+| Select menus | Yes (Adaptive Card `Input.ChoiceSet`) |
 | Tables | Adaptive Card Table |
 | Fields | Yes |
 | Images in cards | Yes |

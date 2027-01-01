@@ -754,7 +754,7 @@ const slack = bot.getAdapter("slack");
 
 #### Direct client access
 
-Each adapter exposes its platform's typed native API client through a getter named after the SDK: `.webClient` on Slack, `.linearClient` on Linear, and `.octokit` on GitHub.
+Use `.webClient` on Slack, `.linearClient` on Linear, and `.octokit` on GitHub to access the platform's typed native API client.
 
 ```typescript
 // Slack - full WebClient from @slack/web-api
@@ -775,16 +775,18 @@ const { data: pulls } = await github.rest.pulls.list({
 });
 ```
 
-The client uses the credentials from your adapter config. For multi-tenant or multi-workspace adapters (Slack, Linear, GitHub), it returns the client bound to the credentials for the current webhook request context.
+The client uses the credentials from your adapter config. In a multi-tenant webhook handler, the getter uses the installation for the current request.
 
 <Callout type="info">
   The previous `.client` getter still works on all three adapters as a deprecated alias for `.webClient`, `.linearClient`, and `.octokit`.
 </Callout>
 
 <Callout type="warn">
-  Multi-tenant adapters (GitHub App without a fixed installation ID, Linear with per-org OAuth, Slack in multi-workspace mode) require a webhook handler context to resolve credentials when the native client getter is accessed. Calling it outside a handler throws.
+  Outside a webhook handler, multi-tenant client getters throw unless you bind credentials explicitly:
 
-  For Slack, you can also bind a token explicitly outside a webhook with `adapter.withBotToken(token, () => adapter.webClient.…)`, for example in cron jobs or workflows. The same pattern is required when `botToken` is configured as an async resolver function, since `.webClient` resolves the token synchronously.
+  - **Linear:** With [multi-tenant OAuth](/adapters/official/linear#multi-tenant-oauth-installs) or an `accessToken` resolver such as Vercel Connect, call `await bot.initialize()` and read `adapter.linearClient` in the callback you pass to `adapter.withInstallation(organizationId, callback)`.
+  - **Slack:** In multi-workspace mode, access `adapter.webClient` inside `adapter.withBotToken(token, fn)`. If `botToken` is an async resolver, await it first and bind the resulting token because `.webClient` resolves credentials synchronously.
+  - **GitHub:** A GitHub App without a fixed installation ID requires a webhook handler to access `.octokit`.
 
   Single-tenant adapters (PAT, API key, static `botToken` string, or a synchronous `botToken` resolver) work anywhere.
 </Callout>

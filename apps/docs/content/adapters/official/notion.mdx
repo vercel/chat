@@ -172,14 +172,14 @@ Set `NOTION_TOKEN` to the access token you copied in [Platform setup](#platform-
   }}
 />
 
-`token` and `verificationToken` are required at runtime, from the environment or config.
+Provide `token` as an access token or resolver when you create the adapter, or set `NOTION_TOKEN`. You can make outbound API calls and complete the initial webhook handshake without `verificationToken`. Until you set it, the adapter rejects signed webhook events with HTTP 401.
 
 ### Environment variables
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `NOTION_TOKEN` | Yes, unless using Vercel Connect | Connection access token (Bearer token). |
-| `NOTION_VERIFICATION_TOKEN` | Yes | HMAC key from the webhook verification handshake. |
+| `NOTION_TOKEN` | Unless you pass `token` in config | Connection access token (Bearer token). |
+| `NOTION_VERIFICATION_TOKEN` | For signed webhook events | HMAC key from the webhook verification handshake. |
 | `NOTION_BOT_USERNAME` | No | Bot display name override (default `notion-bot`). |
 | `NOTION_MENTION_MODE` | No | `mention` \| `all-comments` \| `keyword` (default `mention`). |
 | `NOTION_KEYWORDS` | No | Comma-separated keywords when `NOTION_MENTION_MODE=keyword`. |

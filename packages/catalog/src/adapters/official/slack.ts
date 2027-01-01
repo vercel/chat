@@ -68,6 +68,7 @@ export const slack = {
     directMessages: "yes",
     ephemeralMessages: { status: "yes", label: "Native" },
     userLookup: "yes",
+    nativeClient: "yes",
     customApiEndpoint: "yes",
     fetchMessages: "yes",
     fetchSingleMessage: "yes",

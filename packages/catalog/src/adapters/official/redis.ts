@@ -24,6 +24,8 @@ export const redis = {
     subscriptions: "yes",
     distributedLocking: "yes",
     keyValueCache: { status: "yes", label: "TTL" },
+    lists: "yes",
+    queues: "yes",
     automaticReconnect: "yes",
     keyPrefix: "yes",
   },

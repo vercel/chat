@@ -283,7 +283,7 @@ Radio button group for mutually exclusive choices.
 
 ### TextInput
 
-A text box on the card itself, so a user can type a reply without opening a [modal](/docs/modals). Only Teams renders it. Slack, Google Chat, Discord, GitHub, and Linear show the label as text. WhatsApp, Messenger, Twilio, and X omit the input, so don't make it the only content on the card.
+A text box on the card itself, so a user can type a reply without opening a [modal](/docs/modals). Teams renders the input directly. On [Web](/adapters/official/web#rendering-cards-and-sending-actions), render the input in your client and pass its value in `values` when you call `sendAction`. Slack, Google Chat, Discord, GitHub, and Linear show the label as text. WhatsApp, Messenger, Twilio, and X omit the input, so don't make it the only content on the card.
 
 ```tsx title="lib/bot.tsx" lineNumbers
 <Card title="Deploy to production?">
@@ -299,7 +299,7 @@ What the user typed arrives on the action as [`event.values`](/docs/actions), ke
 
 ### Table
 
-Structured data display with column headers and rows. Renders as a native table on platforms that support it (Slack, Teams, GitHub, Linear), as GFM markdown in Discord card payloads, and as padded ASCII text elsewhere.
+Display structured data with column headers and rows. Slack and Teams render native tables. GitHub, GitLab, and Linear render Markdown tables, and Discord card payloads preserve GFM tables. Google Chat and Telegram cards use padded ASCII text. On Web, your client renders the table from the card data.
 
 ```tsx title="lib/bot.tsx" lineNumbers
 <Table
@@ -351,7 +351,7 @@ On Slack, tables render as paginated, sortable [data tables](https://docs.slack.
 
 ### Chart
 
-Data visualization with pie, bar, area, and line charts. Renders as a native [data visualization](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block) on Slack, streams raw chart data inside `data-card` on Web, and falls back to a text table on other platforms.
+Display pie, bar, area, and line charts. Slack renders a native [data visualization](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block). With the default AI SDK protocol, the [Web adapter](/adapters/official/web#cards-and-interactive-actions) streams the chart definition in a `data-card` part for your client to render. The text fallback shows the data as a table.
 
 ```tsx title="lib/bot.tsx" lineNumbers
 <Chart
