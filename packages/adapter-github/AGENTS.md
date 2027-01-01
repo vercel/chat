@@ -11,29 +11,33 @@ file documents the adapter-specific surface, conventions, and pitfalls.
 pull-request comment threads on GitHub. It covers:
 
 - HTTP webhook endpoint at `/api/webhooks/github` for `issues`,
-  `issue_comment`, `pull_request`, `pull_request_review_comment`,
-  and `pull_request_review` events, validated with HMAC-SHA256
-  against the App secret.
-- Comment posting, editing, and deletion via the REST API (Issues,
-  Pull Requests, and Reviews share comment endpoints).
-- Reactions on comments + issues + pull requests.
-- GitHub App authentication with installation-scoped tokens that
-  auto-refresh.
-- DM-style routing — there's no native GitHub DM, so DMs map to a
-  user-mentions-only thread on a designated repo (configurable).
+  `issue_comment`, and `pull_request_review_comment` events,
+  validated with HMAC-SHA256 against the webhook secret or with a
+  custom `webhookVerifier`.
+- Comment posting, editing, and deletion via the REST API. Issues
+  and pull request conversations share the issue comment endpoints.
+- Reactions on comments and on the opening message of an issue.
+- Authentication with a personal access token, a GitHub App with
+  installation-scoped tokens that auto-refresh, or a Vercel Connect
+  installation token.
+- Pull request artifacts, published through GitHub's preview REST API.
+
+The adapter doesn't support DMs, file uploads, typing indicators, or
+incoming reaction events. `startTyping` is a no-op.
 
 ## Directory layout
 
 ```
 packages/adapter-github/
+├── fixtures/                # Sanitized webhook payloads for tests
 ├── src/
 │   ├── index.ts             # GitHubAdapter + createGitHubAdapter
-│   ├── index.test.ts
+│   ├── index.test.ts        # Main suite, alongside focused test files
 │   ├── cards.ts             # PostableMessage / Card → markdown comment body
 │   ├── cards.test.ts
 │   ├── markdown.ts          # GitHubFormatConverter (mdast ↔ GFM)
 │   ├── markdown.test.ts
-│   └── types.ts             # GitHub webhook event typings
+│   └── types.ts             # Config, thread ID, and webhook event types
 ├── package.json
 ├── tsconfig.json
 ├── tsup.config.ts
@@ -61,20 +65,25 @@ pnpm --filter @chat-adapter/github test
 Main exports from `src/index.ts`:
 
 - `createGitHubAdapter(config?)` — primary factory. Auto-detects
-  `GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY` (PEM, may be base64-encoded),
+  `GITHUB_TOKEN` or `GITHUB_APP_ID` and `GITHUB_PRIVATE_KEY` (PEM),
   `GITHUB_WEBHOOK_SECRET`, and the optional `GITHUB_INSTALLATION_ID`
-  for single-installation deployments.
+  for single-installation deployments. It also reads
+  `GITHUB_BOT_USERNAME`, `GITHUB_BOT_USER_ID`, and `GITHUB_API_URL`.
 - `GitHubAdapter` class — implements `Adapter<GitHubThreadId,
-  unknown>`. Public methods: `handleWebhook`, `postMessage`,
-  `editMessage`, `deleteMessage`, `addReaction`, `removeReaction`,
-  `fetchThread`, `listThreads`, `fetchMessages`, `fetchSingleMessage`,
-  `fetchChannelInfo`, `postChannelMessage`, `openDM`,
-  `getInstallation`, `setInstallation`.
-- Configuration: `GitHubAdapterConfig`, `GitHubThreadId`,
-  `GitHubInstallation`.
-- Helpers: `cardToMarkdown`, `cardToFallbackText`,
-  `GitHubFormatConverter`, `decodeThreadId`, `encodeThreadId`,
-  `isDM`.
+  GitHubRawMessage>`. Public methods: `handleWebhook`, `postMessage`,
+  `editMessage`, `deleteMessage`, `stream`, `addReaction`,
+  `removeReaction`, `fetchThread`, `listThreads`, `fetchMessages`,
+  `fetchMessage`, `fetchChannelInfo`, `fetchSubject`, `getUser`,
+  `getInstallationId`, `encodeThreadId`, `decodeThreadId`,
+  `publishArtifact`, `listArtifacts`, `getArtifact`, and
+  `deleteArtifact`. The `octokit` getter exposes the underlying
+  Octokit client.
+- Types: `GitHubAdapterConfig` and its per-mode variants,
+  `GitHubThreadId`, `GitHubRawMessage`, `GitHubWebhookVerifier`,
+  `GitHubArtifact`, and `GitHubArtifactInput`.
+
+`renderGitHubComment` and `GitHubFormatConverter` are internal to the
+package.
 
 ## Thread ID format
 
@@ -82,15 +91,26 @@ GitHub URLs use `{owner}/{repo}/issues/{number}` and
 `{owner}/{repo}/pull/{number}`. The adapter encodes the same shape:
 
 ```
-github:{owner}:{repo}:{type}:{number}
+github:{owner}/{repo}:{prNumber}                    # PR conversation
+github:{owner}/{repo}:{prNumber}:rc:{commentId}     # Review comment thread
+github:{owner}/{repo}:issue:{issueNumber}           # Issue and its comments
 ```
 
-`type` is `issue`, `pr`, or `review` (review threads on a PR).
+`GitHubThreadId.prNumber` holds the number for both issues and pull
+requests. `type` is `"pr"` by default or `"issue"`. In a review
+thread, `reviewCommentId` is the ID of the root comment.
 `encodeThreadId` / `decodeThreadId` are the only sanctioned
 constructors.
 
-`isDM(threadId)` returns `true` when the underlying issue is in the
-configured DM repo (per `dmRepo` option).
+The channel ID is `github:{owner}/{repo}`. `listThreads` lists only
+open pull requests in that repository.
+
+The opening message of an issue uses the thread ID as its message ID
+because issue IDs and comment IDs can overlap. Its `raw` keeps the
+`"issue_comment"` type for compatibility and carries the original
+issue in `raw.issue`. `fetchMessage` and reactions accept that ID,
+but `editMessage` and `deleteMessage` reject it. `fetchMessages`
+returns only comments.
 
 ## Webhook flow
 
@@ -98,26 +118,33 @@ configured DM repo (per `dmRepo` option).
 
 1. **Signature verification** — every delivery includes
    `X-Hub-Signature-256` (HMAC-SHA256 over the raw body). The adapter
-   verifies it against `webhookSecret` with a timing-safe compare.
-2. **Event routing**
-   - `issues` (`opened`, `edited`, `closed`, `reopened`) → optional
-     hooks; for `opened`, also dispatches `chat.handleIncomingMessage`
-     when the issue body @mentions the bot.
-   - `issue_comment` → `chat.handleIncomingMessage`. Mentions resolve
-     by matching `@app-name` against the bot's app login.
-   - `pull_request` (`opened`, `synchronize`, etc.) → optional hooks.
-   - `pull_request_review_comment` → `chat.handleIncomingMessage`
-     scoped to the review thread.
-   - `pull_request_review` (`submitted`) → review-level events.
-   - `reaction` → `chat.handleReaction` (added / removed).
-   - `installation` / `installation_repositories` → installation
-     lifecycle hooks; the adapter calls
-     `setInstallation` / `deleteInstallation` automatically when
-     `state` is configured.
-3. **Token resolution** — every outbound API call goes through
-   `withInstallationToken(installationId, …)`, which reads the
-   installation token from cache or mints a fresh one via the App
-   private key.
+   verifies it against `webhookSecret` with a timing-safe compare. A
+   configured `webhookVerifier` replaces this check.
+2. **Installation handling.** With a fixed installation ID, the
+   adapter rejects handled events from other installations with 404.
+   Deliveries without an `installation` object still pass. In
+   multi-tenant mode, it saves `installation.id` for the repository.
+3. **Event routing**
+   - `ping` → `pong`.
+   - `issues` (`opened`) → `chat.processMessage`. The message text
+     combines the issue title and body.
+   - `issue_comment` → `chat.processMessage` for `created`,
+     `chat.processMessageUpdated` for `edited`, and
+     `chat.processMessageDeleted` for `deleted`. `issue.pull_request`
+     marks a pull request conversation.
+   - `pull_request_review_comment` → the same three calls, scoped to
+     the review thread.
+   - Other events and actions get a 200 response and are ignored.
+4. **Token resolution** — outbound API calls for a repository go
+   through `getOctokitForThread(owner, repo)`, which reads the saved
+   installation ID in multi-tenant mode. `getOctokit` caches one
+   Octokit client per installation, and `@octokit/auth-app` mints and
+   refreshes its token.
+
+The adapter drops events whose `sender.id` matches the bot user ID.
+It sets `isMention` with `markdownMentionsUser` from
+`@chat-adapter/shared`, which matches `@{userName}` or `@{botUserId}`
+outside code, block quotes, and raw HTML.
 
 ## Authentication (GitHub App)
 
@@ -126,20 +153,23 @@ webhook secret. For multi-installation apps, the adapter:
 
 - Reads the installation ID from the webhook payload
   (`installation.id`).
-- Mints an installation access token via `POST
-  /app/installations/{id}/access_tokens`, signing the JWT with the
-  App private key (RS256).
-- Caches the token in the configured state adapter under
-  `{installationKeyPrefix}:{installationId}` until ~5 min before
-  expiry.
+- Stores it in the state adapter under
+  `github:install:{owner}/{repo}`. Installation tokens stay in
+  Octokit's in-memory cache.
+- Exposes the current delivery's client through `octokit` inside
+  webhook handlers. Outside a handler, that getter throws.
 
 For single-installation deployments, set `GITHUB_INSTALLATION_ID`
-explicitly and skip the lookup. Out-of-webhook code uses
-`withInstallationToken(installationId, async () => { … })`.
+explicitly and skip the lookup.
+
+When no auth fields are passed in config, `GITHUB_TOKEN` takes
+precedence over the App environment variables. Vercel Connect mode
+takes an `installationToken` and a `webhookVerifier` instead.
 
 ## Format conversion
 
-`GitHubFormatConverter` (in `markdown.ts`) maps:
+`GitHubFormatConverter` (in `markdown.ts`) delegates to
+`parseMarkdown` and `stringifyMarkdown` from `chat`:
 
 - mdast → GitHub Flavored Markdown — straightforward; GFM is a
   superset of mdast. Tables, fenced code with language hints,
@@ -148,64 +178,56 @@ explicitly and skip the lookup. Out-of-webhook code uses
   (`https://…` becomes a link automatically), and
   `@mentions` / `#issues` / `commit-sha` references which the
   converter preserves as text by default.
-- Mentions of `@app-name[bot]` are detected via a leading-token check
-  against the bot login.
 
-`renderPostable` returns the body of an issue/PR/comment. Cards are
-rendered as a markdown body — GitHub has no card primitive.
+`renderGitHubComment` returns the body of a comment. Strings and
+`{ raw }` pass through unchanged, `{ markdown }` and `{ ast }` go
+through the converter, and emoji placeholders become Unicode. Cards
+are rendered as a markdown body — GitHub has no card primitive.
 
 ## Cards (markdown comments)
 
-`cardToMarkdown` walks a Chat SDK `Card` JSX tree and emits a markdown
-comment body:
+`renderGitHubComment` calls `cardToMarkdown` from
+`@chat-adapter/shared` with an escape function for link and image
+URLs:
 
-- Header / Section → markdown headings + body paragraphs.
-- Field → bullet list with `**label:** value` entries.
-- Image → markdown image (`![alt](url)`); for binary uploads, the
-  adapter posts to the user-content CDN first via the
-  `attachments.upload` flow.
-- LinkButton / Button → markdown links. GitHub doesn't support
-  interactive buttons inside comments, so callbacks fall back to a
-  link to a deep-link URL the bot can host.
+- Title → bold text, followed by the subtitle.
+- Section → its children in source order.
+- Field → `**label:** value` on its own line.
+- Image → markdown image (`![alt](url)`).
+- Link / LinkButton → markdown links. GitHub doesn't support
+  interactive buttons inside comments, so other actions render as
+  `**[label]**`.
 - Divider → `---`.
 - Table → GFM table.
 
-`cardToFallbackText` is identical to `cardToMarkdown` for this adapter
-because GitHub renders markdown directly.
-
-## File uploads
-
-GitHub comments can include image attachments that resolve to user-
-content URLs. `postMessage` handles binary uploads transparently:
-
-- Binary files get pre-uploaded to the user-content CDN via the
-  authenticated `attachments.upload` endpoint.
-- The returned URL is inlined into the markdown body as
-  `![alt](https://user-images.githubusercontent.com/…)`.
-- Larger-than-25 MB files are rejected with `ValidationError`.
-
 ## GitHub quirks worth remembering
 
-- **Bot accounts append `[bot]`** to their login in mention syntax —
-  always strip / re-add it consistently or mention detection breaks.
+- **Bot accounts append `[bot]`** to their login. `detectBotUserId`
+  looks up `{slug}[bot]` to find the bot user ID for a GitHub App.
 - **Reaction set is fixed** (`+1`, `-1`, `laugh`, `hooray`, `confused`,
-  `heart`, `rocket`, `eyes`). Custom reactions throw 422.
+  `heart`, `rocket`, `eyes`). `emojiToGitHubReaction` maps unknown
+  emoji to `+1`.
 - **Review comments vs issue comments** are different endpoints. The
-  adapter chooses based on the `type` in the encoded thread id; never
-  mix them.
-- **Edit history.** GitHub keeps an edit log on every comment;
-  rapid-fire edits can hit the abuse-detection limit (~30 per minute
-  per author). Streaming aborts gracefully when this triggers.
-- **Webhook redeliveries** — GitHub retries on non-2xx and may deliver
-  the same event twice. Handlers must be idempotent.
-- **`X-GitHub-Delivery`** is the dedupe key. Persist it for replay
-  protection if the bot performs side effects.
+  adapter chooses based on `reviewCommentId` in the decoded thread
+  id; never mix them.
+- **Streaming is buffered.** `stream` collects the text and posts one
+  comment, because GitHub rejects an empty placeholder and rapid
+  edits risk secondary rate limits.
+- **Webhook redeliveries.** GitHub doesn't retry failed deliveries
+  automatically, but they can be redelivered. `Chat` deduplicates new
+  messages by message ID for a limited time, so keep handlers
+  idempotent.
+- **`X-GitHub-Delivery`** identifies a delivery. The adapter doesn't
+  read it. Persist it for replay protection if the bot performs side
+  effects.
 
 ## Testing approach
 
-- **Unit tests** colocated with each module (`*.test.ts`). The card →
-  markdown round-trip suite is the most comprehensive because GitHub
-  is forgiving and easy to fool with malformed markdown.
+- **Unit tests** colocated with each module (`*.test.ts`). Most mock
+  Octokit. `cards.test.ts` parses rendered cards back into mdast
+  because malformed markdown can still look plausible.
+- **Emulator tests** live in
+  `packages/integration-tests/src/emulator/github/`.
 - Use a test key for JWT signing. Never commit a GitHub App private key.
 
 When you add a new event type, use a sanitized fixture in a regression test.
@@ -215,10 +237,13 @@ When you add a new event type, use a sanitized fixture in a regression test.
 - Use named exports throughout. No default exports.
 - Webhook event types live in `types.ts` — extend rather than
   importing from `@octokit/webhooks-types` to keep the bundle small.
-- Errors map to `@chat-adapter/shared` (`AuthenticationError`,
-  `AdapterRateLimitError`, `NetworkError`, `ValidationError`).
-- Top-level regex literals (`MENTION_REGEX`, `ISSUE_NUMBER_REGEX`,
-  etc.).
+- The adapter throws `ValidationError` and `AuthenticationError` from
+  `@chat-adapter/shared`. Octokit errors aren't mapped to shared
+  error types.
+- `subclass.test-d.ts` checks that selected protected members stay
+  accessible to subclasses.
+- Top-level regex literals (`COMMENT_ID_PATTERN`,
+  `PR_THREAD_PATTERN`, etc.).
 - The App private key is sensitive — never log it, never round-trip
   it through structured logging or error messages.
 
