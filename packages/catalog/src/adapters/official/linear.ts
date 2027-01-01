@@ -84,7 +84,7 @@ export const linear = {
     fetchMessages: "yes",
     fetchSingleMessage: { status: "partial", label: "Issue comments" },
     fetchThreadInfo: "yes",
-    fetchChannelMessages: "no",
+    fetchChannelMessages: "yes",
     listThreads: "no",
     fetchChannelInfo: "yes",
     postChannelMessage: "no",

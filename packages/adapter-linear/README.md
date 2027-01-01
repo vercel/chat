@@ -395,7 +395,7 @@ For agent-session threads, `fetchMessages()` throws a `ValidationError` if the s
 | Fetch messages | Yes |
 | Fetch single message | Issue comments |
 | Fetch thread info | Yes |
-| Fetch channel messages | No |
+| Fetch channel messages | Yes (top-level issue comments) |
 | List threads | No |
 | Fetch channel info | Yes |
 | Post channel message | No |
