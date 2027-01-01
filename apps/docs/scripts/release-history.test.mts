@@ -148,16 +148,15 @@ diff --git a/packages/chat/CHANGELOG.md b/packages/chat/CHANGELOG.md
   );
 });
 
-test("refuses to cache a partial archive when a version has no release commit", () => {
-  assert.throws(
-    () =>
-      buildReleases(
-        ["# chat\n\n## 6.0.0\n\n### Minor Changes\n\n- abcdef0: New release"],
-        calendar,
-        commits
-      ),
-    { message: "Missing release commit for chat@6.0.0" }
+test("keeps new versions visible when Git metadata is unavailable", () => {
+  const [release] = buildReleases(
+    ["# chat\n\n## 6.0.0\n\n### Minor Changes\n\n- abcdef0: New release"],
+    calendar,
+    commits
   );
+  assert.equal(release.date, "");
+  assert.equal(release.version, "6.0.0");
+  assert.equal(release.notes[0].body, "New release");
 });
 
 test("shared notes and tied adapter icons do not depend on directory order", () => {
@@ -171,4 +170,19 @@ test("shared notes and tied adapter icons do not depend on directory order", () 
     release,
     buildReleases(files.reverse(), calendar, commits)[0]
   );
+});
+
+test("uses a shared changeset to avoid duplicate undated CLI notes without Git", () => {
+  const body = "\n\n### Minor Changes\n\n- abcdef0: Forward files.";
+  const result = buildReleases(
+    [
+      `# chat\n\n## 6.0.0${body}`,
+      `# create-chat-sdk\n\n## 1.2.0${body}\n- 1234567: CLI-only change.`,
+    ],
+    new Map(),
+    commits
+  );
+  assert.equal(result.length, 1);
+  assert.equal(result[0].notes.length, 2);
+  assert.equal(result[0].notes[0].packages["create-chat-sdk"].version, "1.2.0");
 });

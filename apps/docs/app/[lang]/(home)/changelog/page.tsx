@@ -6,6 +6,7 @@ import { ListingContainer } from "@/components/listing-container";
 import { ListingHeader } from "@/components/listing-header";
 import { Button } from "@/components/ui/button";
 import { stories } from "@/lib/changelog";
+import { releaseLabel } from "@/lib/group-notes.mts";
 import {
   discord,
   gchat,
@@ -62,10 +63,13 @@ export const metadata: Metadata = {
 
 const updatesByDate = Map.groupBy(stories, (story) => story.date);
 const releases = releaseData as ReleaseIndex;
-const byDate = Map.groupBy(releases, (release) => release.date);
-const dates = [...new Set([...updatesByDate.keys(), ...byDate.keys()])]
-  .sort()
-  .reverse();
+const byDate = Map.groupBy(
+  releases,
+  (release) => release.date || releaseLabel(release.version)
+);
+const dates = [...new Set([...updatesByDate.keys(), ...byDate.keys()])].sort(
+  (a, b) => b.localeCompare(a, "en", { numeric: true })
+);
 
 export default function ChangelogPage() {
   return (
@@ -123,7 +127,11 @@ export default function ChangelogPage() {
             className="grid gap-5 pb-12 last:pb-0 md:grid-cols-[minmax(140px,1fr)_3fr] md:gap-6 md:pb-16"
             key={date}
           >
-            <ListingDate date={date} />
+            {versions[0]?.date === "" ? (
+              <span className="text-gray-900 text-sm md:pt-1">{date}</span>
+            ) : (
+              <ListingDate date={date} />
+            )}
             <div className="min-w-0 max-w-[610px] space-y-7 md:space-y-9">
               {updates.map((story) => (
                 <article className="scroll-mt-24" id={story.id} key={story.id}>

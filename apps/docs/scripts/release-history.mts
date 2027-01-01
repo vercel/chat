@@ -161,11 +161,13 @@ export function buildReleases(
       if (!stableVersion.test(version)) {
         continue;
       }
-      const publication = calendar.get(`${family}@${version}`);
-      if (!publication) {
-        throw new Error(`Missing release commit for ${family}@${version}`);
-      }
-      if (publication.date < "2026-02-23") {
+      // An undated version still has useful notes. Keep it separate rather
+      // than dropping it or substituting the build date.
+      const publication = calendar.get(`${family}@${version}`) ?? {
+        date: "",
+        version: family === "chat" ? version : `cli-${version}`,
+      };
+      if (publication.date && publication.date < "2026-02-23") {
         continue;
       }
       const release: Release = releases.get(publication.version) ?? {
@@ -177,6 +179,34 @@ export function buildReleases(
       releases.set(publication.version, release);
       addNotes(section, name, version, release, commits);
     }
+  }
+  // Without Git, a changeset shared by the CLI and SDK identifies their common batch.
+  for (const cli of releases.values()) {
+    if (cli.date || !cli.version.startsWith("cli-")) {
+      continue;
+    }
+    const shared = [...cli.changes.keys()].filter(
+      (key) => !key.startsWith(":")
+    );
+    const matches = [...releases.values()].filter(
+      (r) =>
+        !r.version.startsWith("cli-") &&
+        shared.some((key) => r.changes.has(key))
+    );
+    if (matches.length !== 1) {
+      continue;
+    }
+    const [sdk] = matches;
+    sdk.packages.push(...cli.packages);
+    for (const [key, note] of cli.changes) {
+      const existing = sdk.changes.get(key);
+      if (existing) {
+        Object.assign(existing.packages, note.packages);
+      } else {
+        sdk.changes.set(key, note);
+      }
+    }
+    releases.delete(cli.version);
   }
   return [...releases.values()].filter((r) => r.changes.size).map(serialize);
 }
