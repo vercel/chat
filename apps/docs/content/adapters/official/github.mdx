@@ -350,6 +350,8 @@ The opening message keeps the `"issue_comment"` raw type for compatibility. Chec
 
 Use `fetchMessage(thread.id, thread.id)` to read the opening message. `fetchMessages` returns only comments. You can add and remove reactions to the issue, but you can't edit or delete it through the adapter.
 
+By default, `fetchMessages(threadId, { limit })` returns the latest matching comments in chronological order. Even with a small `limit`, the adapter makes one request per page of up to 100 comments. For inline reviews, it checks all review comments on the pull request. Set `singleNativePage: true` to make at most one request. If GitHub reports another page, the adapter returns no comments.
+
 To read a single comment with `fetchMessage(threadId, messageId)`, pass the GitHub comment ID as a string. For a review reply, use the root comment ID in the thread ID and the reply ID as `messageId`. The method returns `null` if GitHub returns 404, the ID is invalid, or the comment belongs to another thread.
 
 ## Card links and images

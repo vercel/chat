@@ -1625,80 +1625,69 @@ export class GitHubAdapter
     const { owner, repo, prNumber, type, reviewCommentId } =
       this.decodeThreadId(threadId);
     const limit = options?.limit ?? 100;
-    const direction = options?.direction ?? "backward";
-    const bounded = options?.singleNativePage && direction === "backward";
+    if (limit === 0) {
+      return { messages: [] };
+    }
 
+    const forward = options?.direction === "forward";
     const octokit = await this.getOctokitForThread(owner, repo);
-
-    let messages: Message<GitHubRawMessage>[];
-
-    if (reviewCommentId) {
-      // Fetch review comments for the PR and filter by thread
-      const { data: allComments, headers } =
-        await octokit.pulls.listReviewComments({
+    const pages = reviewCommentId
+      ? octokit.paginate.iterator(octokit.pulls.listReviewComments, {
           owner,
           repo,
           pull_number: prNumber,
-          per_page: 100, // Fetch more to filter
+          per_page: 100,
+        })
+      : octokit.paginate.iterator(octokit.issues.listComments, {
+          owner,
+          repo,
+          issue_number: prNumber,
+          per_page: forward ? limit : 100,
         });
-      if (bounded && headers.link?.includes('rel="next"')) {
+
+    // GitHub lists oldest first. Keep only the requested window between pages
+    // and defer parsing Markdown until we know which comments to return.
+    let comments: (GitHubIssueComment | GitHubReviewComment)[] = [];
+    for await (const { data, headers } of pages) {
+      if (
+        !forward &&
+        options?.singleNativePage &&
+        headers.link?.includes('rel="next"')
+      ) {
         return { messages: [] };
       }
 
-      // Filter to comments in this thread (same in_reply_to_id or the root itself)
-      const threadComments = allComments.filter(
-        (c) => c.id === reviewCommentId || c.in_reply_to_id === reviewCommentId
+      const matches = reviewCommentId
+        ? (data as GitHubReviewComment[]).filter(
+            (c) =>
+              c.id === reviewCommentId || c.in_reply_to_id === reviewCommentId
+          )
+        : (data as GitHubIssueComment[]);
+      comments.push(...matches);
+      comments.sort(
+        (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)
       );
-
-      messages = threadComments.map((comment) =>
-        this.parseReviewComment(
-          comment as GitHubReviewComment,
-          {
-            owner: { id: 0, login: owner, type: "User", avatar_url: "" },
-            name: repo,
-          },
-          prNumber,
-          threadId
-        )
-      );
-    } else {
-      // GitHub lists the oldest comments first. For a bounded history
-      // window, slice the end of one complete page, not the first `limit`.
-      const { data: comments, headers } = await octokit.issues.listComments({
-        owner,
-        repo,
-        issue_number: prNumber,
-        per_page: bounded ? 100 : limit,
-      });
-      if (bounded && headers.link?.includes('rel="next"')) {
-        return { messages: [] };
+      if (forward) {
+        comments = comments.slice(0, limit);
+        break;
       }
-
-      messages = comments.map((comment) =>
-        this.parseIssueComment(
-          comment as GitHubIssueComment,
-          {
-            owner: { id: 0, login: owner, type: "User", avatar_url: "" },
-            name: repo,
-          },
-          prNumber,
-          threadId,
-          type ?? "pr"
-        )
-      );
+      comments = comments.slice(-limit);
     }
 
-    // Sort chronologically (oldest first)
-    messages.sort(
-      (a, b) => a.metadata.dateSent.getTime() - b.metadata.dateSent.getTime()
+    const repository = {
+      owner: { id: 0, login: owner, type: "User", avatar_url: "" },
+      name: repo,
+    } as const;
+    const messages = comments.map((comment) =>
+      reviewCommentId
+        ? this.parseReviewComment(
+            comment as GitHubReviewComment,
+            repository,
+            prNumber,
+            threadId
+          )
+        : this.parseIssueComment(comment, repository, prNumber, threadId, type)
     );
-
-    // For backward direction, take the last N messages
-    if (direction === "backward" && messages.length > limit) {
-      messages = messages.slice(-limit);
-    } else if (direction === "forward" && messages.length > limit) {
-      messages = messages.slice(0, limit);
-    }
 
     return {
       messages,
