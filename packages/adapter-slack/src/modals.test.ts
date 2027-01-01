@@ -244,7 +244,47 @@ describe("modalToSlackView", () => {
     });
   });
 
-  it("converts select with placeholder", () => {
+  it("keeps all 100 select options in order and rejects longer lists", () => {
+    const render = (length: number) =>
+      modalToSlackView(
+        Modal({
+          callbackId: "test",
+          title: "Test",
+          children: [
+            Select({
+              id: "category",
+              label: "Category",
+              initialOption: String(length),
+              options: Array.from({ length }, (_, i) =>
+                SelectOption({ label: `Item ${i + 1}`, value: String(i + 1) })
+              ),
+            }),
+          ],
+        })
+      );
+
+    const options = Array.from({ length: 100 }, (_, i) => ({
+      text: { type: "plain_text", text: `Item ${i + 1}` },
+      value: String(i + 1),
+    }));
+    expect(render(100).blocks[0].element).toMatchObject({
+      options,
+      initial_option: options[99],
+    });
+    expect(() => render(101)).toThrow(ValidationError);
+    expect(() => render(101)).toThrow(
+      'Slack supports at most 100 options in select "category" (got 101)'
+    );
+  });
+
+  it.each([
+    ["Select a category", "Select a category"],
+    ["p".repeat(150), "p".repeat(150)],
+    ["p".repeat(151), `${"p".repeat(149)}…`],
+    [`${"p".repeat(148)}😀x`, `${"p".repeat(148)}…`],
+    ["", undefined],
+    [undefined, undefined],
+  ])("converts select placeholder %#", (placeholder, expected) => {
     const modal = Modal({
       callbackId: "test",
       title: "Test",
@@ -252,19 +292,21 @@ describe("modalToSlackView", () => {
         Select({
           id: "category",
           label: "Category",
-          placeholder: "Select a category",
+          placeholder,
           options: [SelectOption({ label: "General", value: "general" })],
         }),
       ],
     });
 
-    const view = modalToSlackView(modal);
-
-    expect(view.blocks[0]).toMatchObject({
-      element: {
-        placeholder: { type: "plain_text", text: "Select a category" },
-      },
-    });
+    const { element } = modalToSlackView(modal).blocks[0];
+    if (expected === undefined) {
+      expect(element).not.toHaveProperty("placeholder");
+    } else {
+      expect(element).toHaveProperty("placeholder", {
+        type: "plain_text",
+        text: expected,
+      });
+    }
   });
 
   describe.each([
