@@ -2762,6 +2762,7 @@ export class LinearAdapter
         userId: raw.comment.user.id,
         userName: raw.comment.user.displayName,
         fullName: raw.comment.user.fullName,
+        email: raw.comment.user.email ?? undefined,
         isBot: raw.comment.user.type === "bot",
         isMe: raw.comment.user.id === this.botUserId,
       },

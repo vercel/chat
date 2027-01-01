@@ -1442,12 +1442,16 @@ describe("comment lifecycle", () => {
   it("routes a signed reply edit with the original author and pre-edit text", async () => {
     const { updated, deleted, send, created } = await setup();
     expect(await send(commentUpdate)).toEqual({ status: 200, tasks: 1 });
+    const author = expect.objectContaining({
+      userId: "author",
+      email: "author@example.com",
+    });
     expect(updated).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: "linear:issue-123:c:root" }),
       expect.objectContaining({
         id: "reply",
         text: "The **new** text",
-        author: expect.objectContaining({ userId: "author" }),
+        author,
         metadata: expect.objectContaining({
           editedAt: new Date(commentUpdate.data.editedAt),
         }),
@@ -1455,11 +1459,29 @@ describe("comment lifecycle", () => {
       expect.objectContaining({
         id: "reply",
         text: "Original text",
+        author,
         metadata: expect.objectContaining({ edited: false }),
       })
     );
     expect(created).not.toHaveBeenCalled();
     expect(deleted).not.toHaveBeenCalled();
+  });
+
+  it("does not use the editor's email when the author's email is missing", async () => {
+    const { updated, send } = await setup();
+    await send({
+      ...commentUpdate,
+      data: {
+        ...commentUpdate.data,
+        user: { ...commentUpdate.data.user, email: undefined },
+      },
+    });
+    expect(updated).toHaveBeenCalledTimes(1);
+    const [, current, previous] = updated.mock.calls[0];
+    for (const message of [current, previous]) {
+      expect(message.author.userId).toBe("author");
+      expect(message.author.email).toBeUndefined();
+    }
   });
 
   it.each([
@@ -2783,7 +2805,11 @@ describe("fetchMessage", () => {
       id: "reply",
       threadId: `linear:${ISSUE_UUID}:c:root`,
       text: commentUpdate.data.body,
-      author: { userId: "author", userName: "author" },
+      author: {
+        userId: "author",
+        userName: "author",
+        email: "author@example.com",
+      },
       metadata: { editedAt: new Date(commentUpdate.data.editedAt) },
       raw: { kind: "comment", organizationId: "org-123" },
     });
