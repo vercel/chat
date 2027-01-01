@@ -1722,6 +1722,11 @@ export class GitHubAdapter
           issueNumber: prNumber,
           issueTitle: issue.title,
           issueState: issue.state,
+          issueUrl: issue.html_url,
+          issueLabels: issue.labels.flatMap((label) =>
+            typeof label === "string" ? label : (label.name ?? [])
+          ),
+          issueAssignees: (issue.assignees ?? []).map((user) => user.login),
           type: "issue",
         },
       };
