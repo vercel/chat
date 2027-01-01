@@ -1,9 +1,17 @@
+import { LIMITS } from "./limits";
+
 // Keep search on lists longer than Slack's 10-option radio groups. Shorter
 // lists follow the workspace default, which changes in January 2027.
 export function staticSelectOptions<T>(options: T[]) {
   return options.length > 10
     ? { options, show_search_input: true }
     : { options };
+}
+
+export function buttonAccessibilityLabel(label?: string) {
+  return label?.trim()
+    ? { accessibility_label: truncateLabel(label, LIMITS.buttonText, "…") }
+    : {};
 }
 
 const MODAL_LABEL_LIMIT = 24;

@@ -48,6 +48,7 @@ export interface SlackActionsElement {
 }
 
 export interface SlackButtonElement {
+  accessibilityLabel?: string;
   callbackUrl?: string;
   disabled?: boolean;
   id: string;
@@ -59,6 +60,7 @@ export interface SlackButtonElement {
 }
 
 export interface SlackLinkButtonElement {
+  accessibilityLabel?: string;
   id?: string;
   label: string;
   style?: SlackButtonStyle;

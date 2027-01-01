@@ -33,7 +33,10 @@ import {
   chartElementToFallbackText,
   tableElementToAscii,
 } from "chat";
-import { staticSelectOptions } from "./blocks/controls";
+import {
+  buttonAccessibilityLabel,
+  staticSelectOptions,
+} from "./blocks/controls";
 import {
   flattenOverBudgetLayouts,
   sectionToNativeLayout,
@@ -323,12 +326,6 @@ function resolveVisibleToUserIds(
     );
   }
   return unique;
-}
-
-function buttonAccessibilityLabel(label?: string) {
-  return label?.trim()
-    ? { accessibility_label: truncateSlackText(label, BUTTON_TEXT_MAX_CHARS) }
-    : {};
 }
 
 function convertButtonToElement(button: ButtonElement): SlackButtonElement {

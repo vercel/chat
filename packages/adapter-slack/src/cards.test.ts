@@ -18,6 +18,7 @@ import {
   TextInput,
 } from "chat";
 import { describe, expect, it } from "vitest";
+import { cardToSlackBlocks } from "./blocks";
 import { cardToBlockKit, cardToFallbackText } from "./cards";
 
 describe("cardToBlockKit", () => {
@@ -228,9 +229,12 @@ describe("cardToBlockKit", () => {
     expect(elements[0].action_id).toBe("agent_slack_auth_signin");
   });
 
-  describe("button accessibility labels", () => {
+  describe.each([
+    ["cardToBlockKit", cardToBlockKit],
+    ["cardToSlackBlocks", cardToSlackBlocks],
+  ] as const)("%s button labels", (_name, render) => {
     function renderButtons(approve?: string, open?: string) {
-      const actions = Actions([
+      const buttons = [
         Button({
           id: "approve",
           label: "Approve",
@@ -244,9 +248,12 @@ describe("cardToBlockKit", () => {
           accessibilityLabel: open,
           tooltip: "Details",
         }),
-      ]);
-      return cardToBlockKit(Card({ children: [actions] }))[0]
-        .elements as unknown[];
+      ];
+      const [block] = render({
+        type: "card",
+        children: [{ type: "actions", children: buttons }],
+      });
+      return block.elements as unknown[];
     }
 
     it("keeps visible text, actions, and links intact", () => {
@@ -283,6 +290,7 @@ describe("cardToBlockKit", () => {
     it.each([
       ["a".repeat(75), "a".repeat(75)],
       ["a".repeat(76), `${"a".repeat(74)}…`],
+      [`${"a".repeat(73)}🚀b`, `${"a".repeat(73)}…`],
     ])("limits labels to 75 characters (%s)", (label, expected) => {
       expect(renderButtons(label, label)).toMatchObject([
         { accessibility_label: expected },
