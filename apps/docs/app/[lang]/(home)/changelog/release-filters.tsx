@@ -22,6 +22,9 @@ export function ReleaseFilters({
     }
     const query = search.current?.value.trim().toLowerCase() ?? "";
     const pkg = select.current?.value ?? "";
+    // A shared note appears only once in the HTML, under its first package.
+    // When filtering by package, give all matching rows one heading and count.
+    let selectedBadge: HTMLElement | undefined;
     let total = 0;
     for (const group of list.current.querySelectorAll("section")) {
       let count = 0;
@@ -39,13 +42,23 @@ export function ReleaseFilters({
         }
       }
       group.hidden = count === 0;
-      const badge = group.querySelector("[data-count]");
-      if (badge) {
-        badge.textContent = badge.hasAttribute("data-version-count")
-          ? `${count} ${count === 1 ? "change" : "changes"}`
-          : String(count);
+      const heading = group.querySelector("h3");
+      const badge = heading?.querySelector<HTMLElement>("[data-count]");
+      const label = heading?.querySelector<HTMLElement>("[data-package-name]");
+      if (heading && badge && label) {
+        heading.hidden = Boolean(pkg && selectedBadge);
+        label.textContent = pkg || label.dataset.packageName || "";
+        badge.textContent = String(count);
+        if (pkg && count) {
+          selectedBadge ??= badge;
+        }
+      } else if (badge) {
+        badge.textContent = `${count} ${count === 1 ? "change" : "changes"}`;
       }
       total += count;
+    }
+    if (selectedBadge) {
+      selectedBadge.textContent = String(total);
     }
     setEmpty(total === 0);
   }

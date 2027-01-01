@@ -21,12 +21,15 @@ function Notes({
       {Array.from(groups, ([name, items]) => (
         <section key={name}>
           <h3 className="flex items-center gap-2 border-gray-200 border-y bg-gray-100 px-4 py-2 font-medium font-mono text-[13px]">
-            {multiple ? releaseLabel(name) : name}
+            {multiple ? (
+              releaseLabel(name)
+            ) : (
+              <span data-package-name={name}>{name}</span>
+            )}
             {multiple ? (
               <span
                 className="ml-auto font-normal font-sans text-gray-900 text-xs"
                 data-count=""
-                data-version-count=""
               >
                 {items.length} {items.length === 1 ? "change" : "changes"}
               </span>
