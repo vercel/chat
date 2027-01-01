@@ -1,4 +1,4 @@
-import { modalLabel, staticSelectOptions } from "./controls";
+import { modalLabel, staticSelectOptions, truncateLabel } from "./controls";
 import { SlackBlockError } from "./errors";
 import { LIMITS } from "./limits";
 import type { SlackBlock, SlackButtonStyle } from "./types";
@@ -216,7 +216,7 @@ function buttonElement(
         ? option.style
         : undefined,
     text: {
-      text: truncate(option.label, LIMITS.buttonText),
+      text: truncateLabel(option.label, LIMITS.buttonText),
       type: "plain_text",
     },
     type: "button",
@@ -228,12 +228,12 @@ function inputOption(option: SlackInputOption) {
   return compact({
     description: option.description
       ? {
-          text: truncate(option.description, LIMITS.optionDescription),
+          text: truncateLabel(option.description, LIMITS.optionDescription),
           type: "plain_text",
         }
       : undefined,
     text: {
-      text: truncate(option.label, LIMITS.optionText),
+      text: truncateLabel(option.label, LIMITS.optionText),
       type: "plain_text",
     },
     value: truncate(option.id, LIMITS.optionValue),

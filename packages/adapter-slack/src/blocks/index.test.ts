@@ -778,6 +778,26 @@ describe("Slack Block Kit primitives", () => {
     ]);
   });
 
+  it("keeps whole characters within the 75-unit input button limit", () => {
+    const exact = `${"a".repeat(73)}🚀`;
+    const prefix = "a".repeat(74);
+    const [, actions] = inputRequestToSlackBlocks({
+      options: [
+        { id: "fits", label: exact },
+        { id: "over", label: `${prefix}🚀` },
+        { id: "oversized", label: `a${"\u0301".repeat(75)}` },
+      ],
+      prompt: "Pick",
+      requestId: "req-1",
+    });
+
+    expect(actions.elements).toMatchObject([
+      { text: { text: exact }, value: "fits" },
+      { text: { text: prefix }, value: "over" },
+      { text: { text: "…" }, value: "oversized" },
+    ]);
+  });
+
   it("renders input requests as selects", () => {
     expect(
       inputRequestToSlackBlocks({
@@ -856,6 +876,28 @@ describe("Slack Block Kit primitives", () => {
     expect(options[1]).toMatchObject({ description });
     expect(options[2]).not.toHaveProperty("description");
     expect(options[3]).not.toHaveProperty("description");
+  });
+
+  it.each([
+    "select",
+    "radio",
+  ] as const)("keeps emoji whole in %s labels and descriptions", (display) => {
+    const label = "a".repeat(73);
+    const description = "b".repeat(73);
+    const [, actions] = inputRequestToSlackBlocks({
+      display,
+      options: [
+        { description: `${description}👩‍💻`, id: "one", label: `${label}🇦🇺` },
+      ],
+      prompt: "Pick",
+      requestId: "req-1",
+    });
+
+    expect(actions).toHaveProperty("elements.0.options.0", {
+      description: { text: description, type: "plain_text" },
+      text: { text: label, type: "plain_text" },
+      value: "one",
+    });
   });
 
   it("keeps descriptions when 11 radio options become a searchable select", () => {

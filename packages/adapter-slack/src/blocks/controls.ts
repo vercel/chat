@@ -10,13 +10,20 @@ const MODAL_LABEL_LIMIT = 24;
 let graphemes: Intl.Segmenter | undefined;
 
 export function modalLabel(text: string): string {
-  if (text.length <= MODAL_LABEL_LIMIT) {
+  return truncateLabel(text, MODAL_LABEL_LIMIT, "…");
+}
+
+export function truncateLabel(
+  text: string,
+  limit: number,
+  suffix = ""
+): string {
+  if (text.length <= limit) {
     return text;
   }
 
-  // Reserve one UTF-16 unit for the ellipsis. If the cut falls inside a
-  // grapheme (for example, a flag or a joined emoji), drop the whole cluster.
+  // If the cut falls inside a grapheme, drop the whole cluster.
   graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
-  const cut = graphemes.segment(text).containing(MODAL_LABEL_LIMIT - 1);
-  return `${text.slice(0, cut?.index ?? 0)}…`;
+  const cut = graphemes.segment(text).containing(limit - suffix.length);
+  return cut?.index ? text.slice(0, cut.index) + suffix : "…";
 }
