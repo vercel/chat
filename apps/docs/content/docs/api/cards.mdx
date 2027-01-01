@@ -312,7 +312,7 @@ Table({
   }}
 />
 
-On platforms with native table support (Slack, Teams, GitHub, Linear), tables render as formatted tables. On Slack, tables render as paginated, sortable data table blocks. On Teams, tables render as the Adaptive Card `Table` element with grid lines and weighted column widths. Discord card payloads preserve GFM markdown tables. On other platforms (Google Chat, Telegram), tables render as padded ASCII text.
+Slack renders paginated, sortable data table blocks. Teams uses the Adaptive Card `Table` element with grid lines and weighted column widths. GitHub, GitLab, and Linear render Markdown tables. Discord card payloads preserve GFM tables. Google Chat and Telegram cards use padded ASCII text. The Web adapter sends the table data to your client for rendering.
 
 ## Chart
 
@@ -346,7 +346,7 @@ Chart({
 
 Pie charts take `segments` (label + value, rendered as percentages of the total). Bar, area, and line charts take `series` (named lists of data points) plotted against shared `categories`, with optional `xLabel`/`yLabel` axis titles.
 
-On Slack, charts render as native data visualization blocks. On other platforms, charts fall back to the underlying data rendered as a text table.
+Slack renders charts as native data visualization blocks. The [Web adapter](/adapters/official/web#cards-and-interactive-actions) streams the chart definition for your client to render. The text fallback shows the data as a table.
 
 ## Divider
 
@@ -373,4 +373,4 @@ The `children` array in `Card` and `Section` accepts these element types:
 | `ChartElement` | `Chart()` |
 | `TextInputElement` | `TextInput()` |
 
-`TextInput` is the same element [modals](/docs/api/modals) use. On a card, only Teams renders it. Slack, Google Chat, Discord, GitHub, and Linear show its label as text. WhatsApp, Messenger, Twilio, and X omit it.
+`TextInput` is the same element [modals](/docs/api/modals) use. Teams renders it directly on the card. On [Web](/adapters/official/web#rendering-cards-and-sending-actions), render the input in your client and pass its value in `values` when you call `sendAction`. Slack, Google Chat, Discord, GitHub, and Linear show its label as text. WhatsApp, Messenger, Twilio, and X omit it.

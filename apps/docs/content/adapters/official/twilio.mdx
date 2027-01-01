@@ -23,7 +23,7 @@ The generated app uses the [Memory state adapter](/adapters/official/memory) for
 ## Quick start
 
 <Callout type="info">
-The adapter auto-detects `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, and `TWILIO_MESSAGING_SERVICE_SID` from the environment.
+The adapter auto-detects `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`, `TWILIO_MESSAGING_SERVICE_SID`, and `TWILIO_RCS_SENDER_ID` from the environment.
 </Callout>
 
 ```typescript title="lib/bot.ts" lineNumbers
@@ -64,7 +64,7 @@ export async function POST(request: Request): Promise<Response> {
 1. Create or open a Twilio account.
 2. Copy the **Account SID** to `TWILIO_ACCOUNT_SID`.
 3. Copy the **Auth Token** to `TWILIO_AUTH_TOKEN`.
-4. Copy a sender phone number to `TWILIO_PHONE_NUMBER`, or copy a Messaging Service SID to `TWILIO_MESSAGING_SERVICE_SID`.
+4. For `openDM`, set `TWILIO_PHONE_NUMBER`, `TWILIO_MESSAGING_SERVICE_SID`, or `TWILIO_RCS_SENDER_ID`.
 
 ### 2. Configure the Messaging webhook
 
@@ -76,14 +76,14 @@ https://your-domain.com/api/webhooks/twilio
 
 ### 3. Set up RCS (optional)
 
-RCS uses the same webhook URL and adapter as SMS and MMS, so it needs no separate endpoint. To enable RCS rich messaging:
+RCS uses the same webhook URL and adapter as SMS and MMS, so it needs no separate endpoint. To enable RCS with SMS fallback:
 
 1. Register an RCS Sender in the Twilio Console under **Messaging** then **RCS Senders**. Carrier approval typically takes 4 to 6 weeks.
 2. Add the RCS Sender and an SMS phone number to a Messaging Service so Twilio can fall back to SMS when RCS is unavailable.
 3. Set `TWILIO_MESSAGING_SERVICE_SID` to the Messaging Service SID, which starts with `MG`.
 4. Point the Messaging Service webhook to the same URL as your SMS webhook. The adapter handles both channels.
 
-See [RCS](#rcs) for how the adapter behaves once RCS is enabled.
+To use a direct RCS sender for `openDM` instead, set `TWILIO_RCS_SENDER_ID` and leave `TWILIO_PHONE_NUMBER` and `TWILIO_MESSAGING_SERVICE_SID` unset. See [RCS](#rcs) for how the adapter handles replies.
 
 ## Configuration
 
@@ -148,13 +148,15 @@ See [RCS](#rcs) for how the adapter behaves once RCS is enabled.
 
 ### Environment variables
 
+For `openDM`, configure at least one sender. The adapter uses the first available sender in this order: phone number, Messaging Service SID, then direct RCS sender ID.
+
 | Variable | Required | Description |
 | --- | --- | --- |
 | `TWILIO_ACCOUNT_SID` | Yes | Twilio Account SID |
 | `TWILIO_AUTH_TOKEN` | Yes | Auth Token for API calls and webhook signature verification |
-| `TWILIO_PHONE_NUMBER` | For `openDM` | Default sender phone number. `openDM` uses the first of this, `TWILIO_MESSAGING_SERVICE_SID`, or `TWILIO_RCS_SENDER_ID` that is set |
-| `TWILIO_MESSAGING_SERVICE_SID` | For `openDM` or RCS | Default Messaging Service SID. Required for RCS |
-| `TWILIO_RCS_SENDER_ID` | No | Direct RCS sender address for `openDM`, such as `rcs:MyBrand` |
+| `TWILIO_PHONE_NUMBER` | One of three for `openDM` | Default sender phone number |
+| `TWILIO_MESSAGING_SERVICE_SID` | One of three for `openDM` | Messaging Service SID |
+| `TWILIO_RCS_SENDER_ID` | One of three for `openDM` | Direct RCS sender address, such as `rcs:MyBrand` |
 
 ## Webhooks
 

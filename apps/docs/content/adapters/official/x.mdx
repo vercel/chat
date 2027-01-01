@@ -212,7 +212,7 @@ Media upload requires the `media.write` scope on the OAuth 2.0 token, alongside 
 
 ## Reactions
 
-Likes are the only reaction X exposes. `addReaction` accepts `emoji.heart` or `"like"` and maps to `POST /2/users/:id/likes`; anything else throws a `ValidationError`.
+The adapter supports likes on public posts only. `addReaction` and `removeReaction` accept `emoji.heart`, the names `"like"`, `"heart"`, and `"red_heart"` (case-insensitive), and the Unicode hearts `"❤️"`, `"♥️"`, and `"❤"`. `addReaction` calls `POST /2/users/:id/likes`. Other reactions and attempts to react to DMs throw a `ValidationError`.
 
 ## Streaming
 

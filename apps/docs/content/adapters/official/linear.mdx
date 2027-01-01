@@ -123,14 +123,21 @@ Use top-level `clientId` / `clientSecret` for Slack-style multi-tenant installs.
 2. Create the OAuth2 application.
 3. Note the **Client ID** and **Client Secret**.
 
+In the [quick start](#quick-start), pass the OAuth credentials to `createLinearAdapter` when you register the adapter:
+
 ```typescript
-const adapter = createLinearAdapter({
+createLinearAdapter({
   clientId: process.env.LINEAR_CLIENT_ID!,
   clientSecret: process.env.LINEAR_CLIENT_SECRET!,
   mode: "agent-sessions",
 });
+```
 
+In your OAuth callback, use the adapter registered with `bot` to save the installation:
+
+```typescript
 await bot.initialize();
+const adapter = bot.getAdapter("linear");
 const { organizationId } = await adapter.handleOAuthCallback(request, {
   redirectUri: process.env.LINEAR_REDIRECT_URI!,
 });
@@ -269,7 +276,7 @@ https://linear.app/oauth/authorize?
 Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter treats `AgentSessionEvent` as the entrypoint:
 
 - `onNewMention` fires from session-created events.
-- `thread.startTyping()` sends an ephemeral Linear `thought`.
+- `thread.startTyping(status)` sends an ephemeral Linear `thought` with your status text or `Thinking...` if you omit it. Comment threads ignore `startTyping()`.
 - `thread.post(stream)` uses agent activities and session plan updates.
 - For both text and streamed replies, `sent.id` is the source comment ID if Linear links the response to a comment. Otherwise, it's the response activity ID.
 - Session threads are append-only; `sent.edit()` / `sent.delete()` are not supported there.
@@ -309,7 +316,7 @@ const linear = bot.getAdapter("linear").linearClient;
 const issue = await linear.issue("ENG-123");
 ```
 
-API key, access token, and single-tenant client-credentials modes return the same client anywhere. Multi-tenant OAuth requires webhook handler context.
+With an API key, a static access token, or single-tenant client credentials, you can access `.linearClient` anywhere after initialization. With multi-tenant OAuth or an `accessToken` resolver such as Vercel Connect, read `.linearClient` inside a webhook handler or the callback you pass to [`withInstallation(organizationId, callback)`](#multi-tenant-oauth-installs). Outside either context, the getter throws an `AuthenticationError`.
 
 The previous `.client` getter still works as a deprecated alias for `.linearClient`.
 

@@ -162,7 +162,7 @@ Media upload requires the `media.write` scope on your OAuth 2.0 token, in additi
 |---------|-----------|
 | Mentions | Yes (`post.mention.create`) |
 | DMs | Yes (`dm.received` / `dm.sent`) |
-| Reactions | Likes only (`emoji.heart` or `"like"`) |
+| Reactions | Likes on posts only (`emoji.heart`, `"like"`, `"heart"`, `"red_heart"`, `"❤️"`, `"♥️"`, or `"❤"`) |
 | User lookup | Yes |
 
 ### Message history
@@ -332,7 +332,7 @@ All options are auto-detected from environment variables when not provided.
 | `welcomeMessage` | No | Message posted when the bot joins a group. `false` disables; omitted uses a default that explains @mention-to-reply |
 | `verifySignatures` | No | Require verifiable signatures on incoming messages (default `true`). `X_VERIFY_SIGNATURES=false` opts out |
 | `signingKeyVersion` | No | Signing key version override. Normally fetched during `initialize()`. Auto-detected from `X_SIGNING_KEY_VERSION` |
-| `apiBaseUrl` | No | Base URL for media REST calls (defaults to `https://api.x.com`) |
+| `apiBaseUrl` | No | Base URL for the XDK client, including identity lookups and media requests (defaults to `https://api.x.com`) |
 | `apiHeaders` | No | Extra headers on every X API request. Unless it includes a `User-Agent`, the adapter prepends `chat-sdk-xchat/<version>` to the client's default so Chat SDK traffic is identifiable |
 | `logger` | No | Logger instance (defaults to `ConsoleLogger("info")`) |
 
@@ -368,10 +368,11 @@ X_VERIFY_SIGNATURES=true           # Optional; set false to accept unverifiable 
 |---------|-----------|
 | Markdown | No client-side rendering — outgoing markdown appears literally as plain text (tables are the exception, see below) |
 | URL / @mention entities | Yes (detected in outgoing text, rendered as tappable links and mention pills) |
-| Post cards | Yes (first `x.com/.../status/...` URL in outgoing text auto-attaches) |
+| Post cards | First `x.com/.../status/...` URL in the text unless the message includes uploaded media or a card preview |
 | Media out | Yes (files encrypt-streamed and uploaded via the 3-step media upload flow) |
 | Media in | Yes (attachments exposed with lazy download + decrypt via `fetchData()`) |
-| Cards / buttons / modals | No (XChat has no interactive message surface) |
+| Cards | Text with tappable links. The first inline link or link button gets a preview with an optional image banner. Uploaded media takes precedence. |
+| Interactive buttons and modals | No |
 | Tables | ASCII code blocks |
 
 ### Conversations
@@ -441,7 +442,7 @@ REST paths use the other participant's user ID for 1:1 conversations and the `g.
 
 ### Messages decrypt but the bot never replies in groups
 
-- Group replies require a mention — check that the sender actually @mentioned the bot's handle (the one from `/2/users/me`), or use `{ allGroupMessages: true }`
+- If you only registered `onNewMention`, check [how the bot detects mentions](#mention-behavior-in-groups). To handle other group messages, register `chat.onNewMessage(handler)` without a pattern.
 
 ### "No conversation key" when posting
 

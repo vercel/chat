@@ -58,7 +58,7 @@ export const gitlab = {
     scheduledMessages: "no",
     cardFormat: { status: "yes", label: "GLFM Markdown" },
     buttons: "no",
-    linkButtons: "no",
+    linkButtons: { status: "partial", label: "Markdown links" },
     selectMenus: "no",
     tables: { status: "yes", label: "GLFM" },
     fields: "yes",

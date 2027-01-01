@@ -364,7 +364,7 @@ GITHUB_API_URL=https://github.example.com/api/v3
 ## Limitations
 
 - **No typing indicators** — GitHub doesn't support typing indicators
-- **No streaming** — Messages posted in full (editing supported for updates)
+- **Buffered streaming**: The adapter collects the stream and posts one comment when it ends. You can edit the comment afterward.
 - **No DMs** — GitHub doesn't have direct messages
 - **No modals** — GitHub doesn't support interactive modals
 - **Action buttons** — Rendered as text; use link buttons for clickable actions

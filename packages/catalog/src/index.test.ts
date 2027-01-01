@@ -655,6 +655,32 @@ describe("listAdapters", () => {
     );
   });
 
+  test("finds all built-in state adapters for list and queue workloads", () => {
+    const state = { type: "state", group: "official" } as const;
+    expect(listAdapters({ ...state, features: ["lists", "queues"] })).toEqual(
+      listAdapters(state)
+    );
+  });
+
+  test.each([
+    ["slack", "nativeClient"],
+    ["gchat", "fetchSingleMessage"],
+    ["x", "userLookup"],
+    ["telegram", "slashCommands"],
+  ] as const)("includes %s when filtering for %s", (slug, feature) => {
+    expect(listAdapters({ features: [feature] })).toContain(ADAPTERS[slug]);
+  });
+
+  test("includes Markdown link buttons only with partial support enabled", () => {
+    const options = { features: ["linkButtons"], group: "official" } as const;
+    const full = listAdapters(options);
+    const partial = listAdapters({ ...options, includePartial: true });
+    for (const adapter of [ADAPTERS.github, ADAPTERS.gitlab, ADAPTERS.linear]) {
+      expect(full).not.toContain(adapter);
+      expect(partial).toContain(adapter);
+    }
+  });
+
   test("requires every feature, accepting partial support only on request", () => {
     const options = {
       type: "platform",

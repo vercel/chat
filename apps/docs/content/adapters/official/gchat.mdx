@@ -119,7 +119,7 @@ If your organization has the `iam.disableServiceAccountKeyCreation` constraint e
     endpointUrl: {
       type: "string",
       description:
-        "Public URL of the webhook endpoint. Required for routing button click actions to your app, and used as an accepted JWT audience for direct webhooks when the Chat app's authentication audience is set to 'HTTP endpoint URL'.",
+        "Public webhook URL for button clicks. If you omit it, the adapter uses the first direct webhook URL it accepts for routing only. Set `endpointUrl` explicitly to verify JWTs that use the HTTP endpoint URL as their audience.",
     },
     workspaceAddOnServiceAccountEmail: {
       type: "string",
@@ -129,7 +129,7 @@ If your organization has the `iam.disableServiceAccountKeyCreation` constraint e
     impersonateUser: {
       type: "string",
       description:
-        "User email for domain-wide delegation. Required for fetching message history and DMs. Auto-detected from `GOOGLE_CHAT_IMPERSONATE_USER`.",
+        "User email for domain-wide delegation. Required for listing messages with `fetchMessages` and creating new DM spaces. Auto-detected from `GOOGLE_CHAT_IMPERSONATE_USER`.",
     },
     disableSignatureVerification: {
       type: "boolean",
@@ -166,7 +166,7 @@ Apps upgrading from an earlier release that rely on mention handlers must config
 | `GOOGLE_CHAT_PUBSUB_SERVICE_ACCOUNT_EMAIL` | With Pub/Sub | Service account your push subscription authenticates as. |
 | `GOOGLE_CHAT_WORKSPACE_ADDON_SERVICE_ACCOUNT_EMAIL` | With Workspace Add-on apps | Your project's `service-{projectNumber}@gcp-sa-gsuiteaddons.iam.gserviceaccount.com` identity. |
 | `GOOGLE_CHAT_PUBSUB_TOPIC` | With Pub/Sub | Full name of the Pub/Sub topic for Workspace Events. |
-| `GOOGLE_CHAT_IMPERSONATE_USER` | For Pub/Sub, DMs, and history | Admin email for domain-wide delegation. |
+| `GOOGLE_CHAT_IMPERSONATE_USER` | For Workspace Events subscriptions, new DM spaces, and history | Admin email for domain-wide delegation. |
 | `GOOGLE_CHAT_DISABLE_SIGNATURE_VERIFICATION` | No | Set to `true` to accept unverified webhooks. Not for production. |
 
 `endpointUrl` has no environment variable; pass it in config.
@@ -222,7 +222,7 @@ createGoogleChatAdapter({
 
 ### Domain-wide delegation
 
-Domain-wide delegation is required for Workspace Events subscriptions and for initiating DMs.
+Domain-wide delegation is required for Workspace Events subscriptions and for creating new DM spaces. `openDM(userId)` first looks for an existing DM space using the bot's own credentials. If it finds one, it returns the thread ID without impersonating a user.
 
 1. In **IAM & Admin** then **Service Accounts**, edit your service account and check **Enable Google Workspace Domain-wide Delegation**. Copy the numeric **Client ID**.
 2. In the [Google Admin Console](https://admin.google.com), go to **Security** then **Access and data control** then **API controls**, then **Manage Domain Wide Delegation**.

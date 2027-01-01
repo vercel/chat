@@ -56,7 +56,7 @@ bot.onNewMention(async (thread, message) => {
 | `token` | Notion access token or async resolver. Auto-detected from `NOTION_TOKEN`. |
 | `verificationToken` | Native webhook verification token. Auto-detected from `NOTION_VERIFICATION_TOKEN`. |
 
-Both are required. See the [full configuration reference](https://chat-sdk.dev/adapters/official/notion#configuration) for mention detection and other options.
+The adapter requires `token`. You only need `verificationToken` for signed webhook events. Without it, the adapter accepts the initial verification handshake and can make outbound API calls, but returns HTTP 401 for signed events. See the [full configuration reference](https://chat-sdk.dev/adapters/official/notion#configuration) for mention detection and other options.
 
 ## Vercel Connect
 

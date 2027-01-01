@@ -78,7 +78,7 @@ bot.onAction("report", async (event) => {
 
 ## Read inputs on the card
 
-On Teams and Slack, a card can carry inline inputs (`TextInput` on Teams; `Select` and `RadioSelect` on both Slack and Teams). The current input values arrive on button actions as `event.values`, keyed by input ID:
+Teams renders `TextInput`, `Select`, and `RadioSelect` on cards. Slack renders `Select` and `RadioSelect`. On [Web](/adapters/official/web#rendering-cards-and-sending-actions), render the inputs in your client and pass `values` to `sendAction`. Your button handler receives `event.values` keyed by input ID:
 
 ```tsx title="lib/bot.tsx" lineNumbers
 <Card title="Deploy to production?">

@@ -144,7 +144,7 @@ createGoogleChatAdapter({
 
 ### 4. Enable domain-wide delegation
 
-Domain-wide delegation is required for creating Workspace Events subscriptions and initiating DMs.
+Domain-wide delegation is required for creating Workspace Events subscriptions and new DM spaces. `openDM()` uses the bot's credentials to find an existing DM first.
 
 **Step 1 — Enable delegation on the service account:**
 
@@ -172,7 +172,7 @@ Set `GOOGLE_CHAT_IMPERSONATE_USER` to an admin user email in your domain (e.g., 
 ## Configuration
 
 Most options are auto-detected from environment variables when not provided.
-`endpointUrl` must be passed in config.
+If you omit `endpointUrl`, the adapter can infer the URL for card button clicks from the first accepted direct webhook. It never uses the inferred URL for JWT verification.
 
 | Option | Required | Description |
 |--------|----------|-------------|
@@ -183,7 +183,7 @@ Most options are auto-detected from environment variables when not provided.
 | `pubsubAudience` | No† | Expected JWT audience for Pub/Sub webhook verification. Auto-detected from `GOOGLE_CHAT_PUBSUB_AUDIENCE` |
 | `pubsubServiceAccountEmail` | No§ | Service account your Pub/Sub push subscription authenticates as. Required to accept Pub/Sub pushes. Auto-detected from `GOOGLE_CHAT_PUBSUB_SERVICE_ACCOUNT_EMAIL` |
 | `googleChatProjectNumber` | No† | GCP project number for direct webhook JWT verification when the Chat app's authentication audience is "Project number". Auto-detected from `GOOGLE_CHAT_PROJECT_NUMBER` |
-| `endpointUrl` | No† | Public webhook URL for button click routing and direct webhook JWT verification when the Chat app's authentication audience is "HTTP endpoint URL". Must be passed in config |
+| `endpointUrl` | No† | Public webhook URL for card button clicks. Set it in config to verify direct webhooks when the authentication audience is "HTTP endpoint URL" |
 | `workspaceAddOnServiceAccountEmail` | No‡ | Your own `service-{projectNumber}@gcp-sa-gsuiteaddons.iam.gserviceaccount.com` identity. Required to accept Workspace Add-on Chat app webhooks. Auto-detected from `GOOGLE_CHAT_WORKSPACE_ADDON_SERVICE_ACCOUNT_EMAIL` |
 | `disableSignatureVerification` | No† | Disable JWT verification entirely (development only). Auto-detected from `GOOGLE_CHAT_DISABLE_SIGNATURE_VERIFICATION=true` |
 | `impersonateUser` | No | User email for domain-wide delegation. Auto-detected from `GOOGLE_CHAT_IMPERSONATE_USER` |
@@ -236,7 +236,7 @@ The adapter supports JWT verification for both webhook types. When configured, t
 Verification is required. The constructor throws `ValidationError` unless one of the following is set:
 
 - `googleChatProjectNumber` (or `GOOGLE_CHAT_PROJECT_NUMBER`) — direct webhooks when the Chat app's authentication audience is "Project number"
-- `endpointUrl` — direct webhooks when the Chat app's authentication audience is "HTTP endpoint URL"; also required for routing card button clicks in HTTP endpoint apps. Workspace Add-on Chat apps additionally need `workspaceAddOnServiceAccountEmail`, since their tokens are signed by an add-on identity instead of `chat@system.gserviceaccount.com`
+- `endpointUrl` for direct webhooks when the Chat app's authentication audience is "HTTP endpoint URL". Workspace Add-on Chat apps additionally need `workspaceAddOnServiceAccountEmail`, since their tokens are signed by an add-on identity instead of `chat@system.gserviceaccount.com`
 - `pubsubAudience` (or `GOOGLE_CHAT_PUBSUB_AUDIENCE`) — Pub/Sub push deliveries. Also set `pubsubServiceAccountEmail` (or `GOOGLE_CHAT_PUBSUB_SERVICE_ACCOUNT_EMAIL`) to the identity in your subscription's push auth settings, or pushes are rejected
 - `disableSignatureVerification: true` (or `GOOGLE_CHAT_DISABLE_SIGNATURE_VERIFICATION=true`) — explicit opt-out, intended for local development only
 
@@ -317,7 +317,7 @@ To enable authenticated push on your Pub/Sub subscription:
 | Add reactions | Yes (via Workspace Events) |
 | Remove reactions | Yes (via Workspace Events) |
 | Typing indicator | No |
-| DMs | Yes (requires delegation) |
+| DMs | Yes (delegation required only for new DM spaces) |
 | Ephemeral messages | Yes (native) |
 
 ### Message history
@@ -325,7 +325,7 @@ To enable authenticated push on your Pub/Sub subscription:
 | Feature | Supported |
 |---------|-----------|
 | Fetch messages | Yes |
-| Fetch single message | No |
+| Fetch single message | Yes |
 | Fetch thread info | Yes |
 | Fetch channel messages | Yes |
 | List threads | Yes |
@@ -371,7 +371,7 @@ Fetching message history requires domain-wide delegation with the `impersonateUs
 
 ### "Insufficient Permission" for DMs
 
-- DMs require domain-wide delegation with `chat.spaces` and `chat.spaces.create` scopes
+- To create a new DM space, configure `impersonateUser` and grant domain-wide delegation with the `chat.spaces` and `chat.spaces.create` scopes
 - Scope changes can take up to 24 hours to propagate
 
 ### Button clicks not received

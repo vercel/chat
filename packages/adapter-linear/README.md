@@ -235,7 +235,7 @@ createLinearAdapter({
 Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter treats `AgentSessionEvent` as the entrypoint for mentions:
 
 - `onNewMention` fires from the session-created event
-- `thread.startTyping()` sends an ephemeral Linear `thought`
+- `thread.startTyping(status)` sends an ephemeral Linear `thought` with your status text. If you omit `status`, it uses `Thinking...`
 - `thread.post(stream)` uses agent activities and session plan updates
 - For both text and streamed replies, `sent.id` is the source comment ID if Linear links the response to a comment. Otherwise, it's the response activity ID
 - Session threads are append-only, so `sent.edit()` / `sent.delete()` are not supported there
@@ -253,7 +253,7 @@ const issue = await linear.issue("ENG-123");
 const project = await issue.project;
 ```
 
-API key, access token, and single-tenant client-credentials modes return the same client anywhere. Multi-tenant OAuth mode requires webhook handler context to resolve the per-org token — calling `.linearClient` outside a handler throws.
+With an API key, a static access token, or single-tenant client credentials, you can access `.linearClient` anywhere after initialization. With multi-tenant OAuth or an access token resolver, use `.linearClient` inside a webhook handler or a `withInstallation()` callback. Access outside either context throws an `AuthenticationError`.
 
 > The previous `.client` getter still works as a deprecated alias for `.linearClient`.
 
@@ -355,11 +355,11 @@ LINEAR_API_URL=...
 |---------|-----------|
 | Card format | Markdown |
 | Buttons | No |
-| Link buttons | No |
+| Link buttons | Partial (Markdown links) |
 | Select menus | No |
 | Tables | GFM |
 | Fields | Yes |
-| Images in cards | No |
+| Images in cards | Yes (Markdown images from URLs, no file uploads) |
 | Modals | No |
 
 ### Conversations

@@ -691,7 +691,7 @@ The `SlackAdapter` exposes these methods:
 | `setAssistantStatus(channelId, threadTs, status)` | Compatibility wrapper for session/assistant status |
 | `setAssistantTitle(channelId, threadTs, title)` | Rename the session/thread |
 | `publishHomeView(userId, view)` | Publish a Home tab view for a user |
-| `startTyping(threadId, status)` | Set `processing`; custom text is legacy-only |
+| `startTyping(threadId, status?)` | Set the agent session to `processing` or show custom text through `assistant.threads.setStatus`, even with `agentView` enabled. Code channels ignore custom text. |
 
 ### Required scopes and events
 

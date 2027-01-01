@@ -47,7 +47,7 @@ export const whatsapp = {
     fetchMessages: { status: "partial", label: "Persisted history" },
     fetchSingleMessage: "no",
     fetchThreadInfo: "yes",
-    fetchChannelMessages: "no",
+    fetchChannelMessages: { status: "partial", label: "Persisted history" },
     listThreads: "no",
     fetchChannelInfo: "no",
     postChannelMessage: "yes",

@@ -286,7 +286,9 @@ const value = getNodeValue(node);       // string | undefined
 
 ### tableToAscii
 
-Render an mdast `Table` node as a padded ASCII table string. Used by adapters that lack native table support (Google Chat, Discord, Telegram).
+Render an mdast `Table` node as a padded ASCII table string. The Google Chat and Discord adapters use this fallback, as does Telegram's MarkdownV2 converter.
+
+On [Telegram Bot API 10.1 and newer](/adapters/official/telegram#markdown-formatting), post `{ markdown }` or `{ ast }` without files or attachments to use native tables in rich messages. Cards and media captions still use text tables.
 
 ```typescript
 import { parseMarkdown, tableToAscii, isTableNode } from "chat";

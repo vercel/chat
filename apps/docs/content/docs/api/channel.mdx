@@ -180,13 +180,10 @@ await channel.postEphemeral(userId, "Only you can see this", {
 
 ## startTyping
 
-Show a typing indicator. No-op on platforms that don't support it. On Slack, you can pass an optional `status` string to show a custom loading message. This requires the `assistant:write` scope.
+Show a typing indicator on platforms that support it. To display a custom status in a Slack thread or a Linear agent session, use [`thread.startTyping(status)`](/docs/api/thread#starttyping) instead.
 
 ```typescript
 await channel.startTyping();
-
-// With custom status (Slack only)
-await channel.startTyping("Searching documents...");
 ```
 
 ## mentionUser

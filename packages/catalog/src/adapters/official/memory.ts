@@ -14,6 +14,8 @@ export const memory = {
     subscriptions: { status: "yes", label: "In-memory" },
     distributedLocking: { status: "partial", label: "Single process" },
     keyValueCache: { status: "yes", label: "In-memory" },
+    lists: "yes",
+    queues: "yes",
     keyPrefix: "no",
   },
   group: "official",
