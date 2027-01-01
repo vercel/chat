@@ -75,32 +75,16 @@ const log = git(
 for (const [name, release] of releaseCalendar(log)) {
   calendar.set(name, release);
 }
-// A depth-one release build can still identify its own version commit, even
-// when the parent needed for a diff is unavailable. Never redate the archive.
-if (shallow) {
-  const tip = git("log", "-1", "--format=%ct %s", "HEAD").match(
+// Without the parent diff, a release subject gives us a date, not a list of packages.
+const tip =
+  shallow &&
+  !git("log", "-1", "--format=%P", "HEAD") &&
+  git("log", "-1", "--format=%ct %s", "HEAD").match(
     /^(\d+) chore\(release\): version packages(?: \(#\d+\))?$/i
   );
-  if (tip) {
-    const date = new Date(Number(tip[1]) * 1000).toISOString().slice(0, 10);
-    let sdk: string | undefined;
-    for (const name of ["chat", "create-chat-sdk"]) {
-      const version = changelogs
-        .find((file) => file.startsWith(`# ${name}\n`))
-        ?.match(/^## (\d+\.\d+\.\d+)$/m)?.[1];
-      if (!version || calendar.has(`${name}@${version}`)) {
-        continue;
-      }
-      if (name === "chat") {
-        sdk = version;
-      }
-      calendar.set(`${name}@${version}`, {
-        date,
-        version: sdk ?? `cli-${version}`,
-      });
-    }
-  }
-}
+const tipDate = tip
+  ? new Date(Number(tip[1]) * 1000).toISOString().slice(0, 10)
+  : undefined;
 for (const line of git(
   "log",
   "--format=%H %s",
@@ -122,7 +106,7 @@ for (const [hash, subject] of subjects) {
     title: title.charAt(0).toUpperCase() + title.slice(1),
   });
 }
-const releases = buildReleases(changelogs, calendar, commits);
+const releases = buildReleases(changelogs, calendar, commits, tipDate);
 // Optional maintenance only, never part of a build. Store metadata, not note bodies.
 if (refresh) {
   if (!(log && subjects.size) || releases.some((r) => !r.date)) {

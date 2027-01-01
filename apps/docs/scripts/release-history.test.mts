@@ -186,3 +186,53 @@ test("uses a shared changeset to avoid duplicate undated CLI notes without Git",
   assert.equal(result[0].notes.length, 2);
   assert.equal(result[0].notes[0].packages["create-chat-sdk"].version, "1.2.0");
 });
+
+test("a shallow SDK-only tip leaves the CLI with its earlier shared release", () => {
+  const shared = "\n\n### Minor Changes\n\n- abcdef0: Shared feature.";
+  const cli = `# create-chat-sdk\n\n## 0.9.0${shared}\n- 1234567: CLI change.`;
+  const previous = `## 4.50.0${shared}`;
+  const tip = "2027-01-01";
+  const releases = buildReleases(
+    [
+      `# chat\n\n## 4.51.0\n\n### Minor Changes\n\n- 0123456: SDK only.\n\n${previous}`,
+      cli,
+    ],
+    new Map(),
+    commits,
+    tip
+  );
+  assert.deepEqual(
+    releases.map((r) => [r.version, r.date, r.packages, r.notes.length]),
+    [
+      ["4.51.0", tip, ["chat"], 1],
+      ["4.50.0", "", ["chat", "create-chat-sdk"], 2],
+    ]
+  );
+  const joint = buildReleases(
+    [`# chat\n\n${previous}`, cli],
+    new Map(),
+    commits,
+    tip
+  );
+  assert.equal(joint.length, 1);
+  assert.equal(joint[0].date, tip);
+});
+
+test("a shallow release subject alone cannot join unrelated undated versions", () => {
+  const releases = buildReleases(
+    [
+      "# chat\n\n## 4.51.0\n\n### Minor Changes\n\n- 0123456: SDK only.",
+      "# create-chat-sdk\n\n## 0.9.0\n\n### Minor Changes\n\n- abcdef0: CLI only.",
+    ],
+    new Map(),
+    commits,
+    "2027-01-01"
+  );
+  assert.deepEqual(
+    releases.map((r) => [r.version, r.date]),
+    [
+      ["4.51.0", ""],
+      ["cli-0.9.0", ""],
+    ]
+  );
+});

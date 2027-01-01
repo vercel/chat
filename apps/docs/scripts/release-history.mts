@@ -141,12 +141,13 @@ function serialize({ changes, packages, ...info }: Release) {
   return { ...info, packages, notes, adapters };
 }
 
-export function buildReleases(
+function collectReleases(
   changelogs: string[],
   calendar: Map<string, Publication>,
   commits: Map<string, Commit>
 ) {
   const releases = new Map<string, Release>();
+  const latest = new Map<string, string>();
   const sources = changelogs.map((markdown) => {
     const [heading, ...sections] = markdown.split(versionHeading);
     return { name: heading.split("\n")[0].slice(2).trim(), sections };
@@ -160,6 +161,9 @@ export function buildReleases(
       const version = section.split("\n")[0].trim();
       if (!stableVersion.test(version)) {
         continue;
+      }
+      if (name === family && !latest.has(family)) {
+        latest.set(family, family === "chat" ? version : `cli-${version}`);
       }
       // An undated version still has useful notes. Keep it separate rather
       // than dropping it or substituting the build date.
@@ -180,6 +184,17 @@ export function buildReleases(
       addNotes(section, name, version, release, commits);
     }
   }
+  return { releases, latest };
+}
+
+export function buildReleases(
+  changelogs: string[],
+  calendar: Map<string, Publication>,
+  commits: Map<string, Commit>,
+  tipDate?: string
+) {
+  const { releases, latest } = collectReleases(changelogs, calendar, commits);
+  const inferred = new Map<string, Publication>();
   // Without Git, a changeset shared by the CLI and SDK identifies their common batch.
   for (const cli of releases.values()) {
     if (cli.date || !cli.version.startsWith("cli-")) {
@@ -197,18 +212,32 @@ export function buildReleases(
       continue;
     }
     const [sdk] = matches;
-    sdk.packages.push(...cli.packages);
-    for (const [key, note] of cli.changes) {
-      const existing = sdk.changes.get(key);
-      if (existing) {
-        Object.assign(existing.packages, note.packages);
-      } else {
-        sdk.changes.set(key, note);
-      }
+    inferred.set(`create-chat-sdk@${cli.version.slice(4)}`, {
+      date: sdk.date,
+      version: sdk.version,
+    });
+    if (latest.get("create-chat-sdk") === cli.version) {
+      // A CLI matched to an older SDK cannot be part of the newest SDK batch.
+      latest.delete("create-chat-sdk");
     }
-    releases.delete(cli.version);
   }
-  return [...releases.values()].filter((r) => r.changes.size).map(serialize);
+  // When both tips are unknown and unrelated, we cannot tell which changed.
+  // Leave their dates blank instead of treating them as a joint release.
+  const candidates = [...latest.values()].filter(
+    (version) => releases.get(version)?.date === ""
+  );
+  // Assemble shared changes in the same order as a full checkout.
+  const batches = inferred.size
+    ? collectReleases(changelogs, new Map([...calendar, ...inferred]), commits)
+        .releases
+    : releases;
+  if (tipDate && candidates.length === 1) {
+    const batch = batches.get(candidates[0]);
+    if (batch) {
+      batch.date = tipDate;
+    }
+  }
+  return [...batches.values()].filter((r) => r.changes.size).map(serialize);
 }
 
 export type ReleaseIndex = ReturnType<typeof buildReleases>;
