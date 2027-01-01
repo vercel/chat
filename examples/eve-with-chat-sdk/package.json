@@ -18,7 +18,7 @@
     "@vercel/connect": "^2.9.8",
     "ai": "^7.1.4",
     "chat": "workspace:*",
-    "eve": "^1.10.0",
+    "eve": "^1.32.0",
     "zod": "4.6.5"
   },
   "devDependencies": {
