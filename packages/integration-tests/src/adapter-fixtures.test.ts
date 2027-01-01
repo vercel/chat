@@ -11,7 +11,10 @@ import { BOT_USER_ID, deliverSlack } from "./fixtures/slack";
 import { deliverWhatsApp } from "./fixtures/whatsapp";
 
 function parse(adapter: string, { body, contentType }: Fixture["input"]) {
-  if (adapter === "adapter-slack" && typeof body !== "string") {
+  if (adapter === "adapter-slack" && typeof body === "string") {
+    return parseSlackWebhookBody(body, { contentType });
+  }
+  if (adapter === "adapter-slack") {
     const payload = parseSlackWebhookBody(JSON.stringify(body), {
       contentType,
     });

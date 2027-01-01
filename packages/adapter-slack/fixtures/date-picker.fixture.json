@@ -1,0 +1,47 @@
+{
+  "$schema": "../../integration-tests/src/fixtures/fixture.schema.json",
+  "cases": [
+    {
+      "name": "date-picker-actions",
+      "description": "A view sends selected and cleared dates on the actions without a state map.",
+      "source": "synthetic",
+      "input": {
+        "contentType": "application/x-www-form-urlencoded",
+        "body": "payload=%7B%22type%22%3A%22block_actions%22%2C%22user%22%3A%7B%22id%22%3A%22U123%22%7D%2C%22container%22%3A%7B%22type%22%3A%22view%22%2C%22view_id%22%3A%22V123%22%7D%2C%22actions%22%3A%5B%7B%22action_id%22%3A%22due%22%2C%22type%22%3A%22datepicker%22%2C%22selected_date%22%3A%222027-01-02%22%7D%2C%7B%22action_id%22%3A%22end%22%2C%22type%22%3A%22datepicker%22%2C%22selected_date%22%3Anull%7D%5D%7D"
+      },
+      "expected": {
+        "parser": {
+          "kind": "block_actions",
+          "actions": [
+            {
+              "actionId": "due",
+              "value": "2027-01-02"
+            },
+            {
+              "actionId": "end"
+            }
+          ]
+        },
+        "sdk": [
+          {
+            "name": "without-state",
+            "response": {
+              "status": 200
+            },
+            "handlers": [
+              {
+                "name": "onAction",
+                "actionId": "due",
+                "value": "2027-01-02"
+              },
+              {
+                "name": "onAction",
+                "actionId": "end"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

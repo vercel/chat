@@ -914,6 +914,7 @@ export function fromReactElement(element: unknown): AnyCardElement | null {
       // JSX: <LinkButton url="https://..." style="primary">Label</LinkButton>
       const label = extractTextContent(props.children);
       return LinkButton({
+        id: props.id as string | undefined,
         url: props.url as string,
         label: (props.label as string | undefined) ?? label,
         style: props.style as ButtonStyle | undefined,

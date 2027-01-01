@@ -80,6 +80,7 @@
                 ],
                 "oneOf": [
                   { "$ref": "#/definitions/mention" },
+                  { "$ref": "#/definitions/blockActions" },
                   { "$ref": "#/definitions/text" },
                   { "$ref": "#/definitions/action" },
                   { "$ref": "#/definitions/status" },
@@ -294,10 +295,42 @@
           "items": {
             "oneOf": [
               { "$ref": "#/definitions/messageHandler" },
+              { "$ref": "#/definitions/actionHandler" },
               { "$ref": "#/definitions/statusHandler" }
             ]
           }
         }
+      }
+    },
+    "blockActions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "actions"],
+      "properties": {
+        "kind": { "const": "block_actions" },
+        "actions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["actionId"],
+            "properties": {
+              "actionId": { "$ref": "#/definitions/name" },
+              "value": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "actionHandler": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "actionId"],
+      "properties": {
+        "name": { "const": "onAction" },
+        "actionId": { "$ref": "#/definitions/name" },
+        "value": { "type": "string" }
       }
     },
     "messageHandler": {

@@ -98,8 +98,55 @@ describe("Slack api primitives", () => {
     ).rejects.toMatchObject({
       method: "chat.postMessage",
       name: "SlackApiError",
+      response: { error: "ratelimited" },
       status: 429,
     });
+  });
+
+  it.each([
+    [502, "Bad Gateway"],
+    [503, ""],
+    [500, "null"],
+    [504, "[]"],
+  ] as const)("preserves HTTP %i without a JSON object", async (status, body) => {
+    await expect(
+      postSlackMessage({
+        channel: "C123",
+        fetch: async () => new Response(body, { status }),
+        text: "hello",
+        token: "xoxb",
+      })
+    ).rejects.toMatchObject({
+      message: `Slack chat.postMessage returned HTTP ${status}`,
+      method: "chat.postMessage",
+      name: "SlackApiError",
+      response: undefined,
+      status,
+    });
+  });
+
+  it("propagates errors reading a failed response", async () => {
+    const error = new TypeError("connection reset");
+    const body = new ReadableStream({
+      start: (controller) => controller.error(error),
+    });
+    const fetch = async () => new Response(body, { status: 502 });
+    await expect(
+      callSlackApi("chat.postMessage", {}, { fetch, token: "xoxb" })
+    ).rejects.toBe(error);
+  });
+
+  it("rejects invalid JSON on HTTP 200", async () => {
+    await expect(
+      callSlackApi(
+        "chat.postMessage",
+        {},
+        {
+          fetch: async () => new Response("not JSON"),
+          token: "xoxb",
+        }
+      )
+    ).rejects.toThrow(SyntaxError);
   });
 
   it("posts messages and returns the Slack timestamp", async () => {

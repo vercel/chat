@@ -47,6 +47,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import datePicker from "../fixtures/date-picker.fixture.json";
 import listLinks from "../fixtures/list-links.json";
 import multiValueSubmission from "../fixtures/multi-value-submission.json";
 import slackConnectViewSubmission from "../fixtures/slack-connect-view-submission.json";
@@ -1222,6 +1223,21 @@ describe("handleWebhook - interactive payloads", () => {
       value: "modal-data",
       triggerId: "trigger456",
     });
+  });
+
+  it("dispatches selected and cleared dates without adding state", async () => {
+    const { body, contentType } = datePicker.cases[0].input;
+    const { chat } = await dispatchWebhook(body, secret, contentType);
+    const events = vi
+      .mocked(chat.processAction)
+      .mock.calls.map(([event]) => event);
+    expect(events).toMatchObject([
+      { actionId: "due", value: "2027-01-02" },
+      { actionId: "end", value: undefined },
+    ]);
+    for (const event of events) {
+      expect(event).not.toHaveProperty("values");
+    }
   });
 
   it("preserves multi-value state and a cleared action even without its state entry", async () => {

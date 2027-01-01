@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import datePicker from "../../fixtures/date-picker.fixture.json";
 import {
   parseSlackWebhookBody,
   readSlackWebhook,
@@ -427,6 +428,7 @@ describe("parseSlackWebhookBody", () => {
               type: "static_select",
             },
           },
+          b2: { due: { type: "datepicker", selected_date: "2027-01-02" } },
         },
       },
       type: "block_actions",
@@ -450,8 +452,22 @@ describe("parseSlackWebhookBody", () => {
           selectedOptionValue: "iad1",
           type: "static_select",
         },
+        { actionId: "due", value: "2027-01-02" },
       ],
     });
+  });
+
+  it("parses selected and cleared dates without adding state", () => {
+    const { body, contentType } = datePicker.cases[0].input;
+    const payload = parseSlackWebhookBody(body, { contentType });
+    expect(payload).toMatchObject({
+      kind: "block_actions",
+      actions: [
+        { actionId: "due", value: "2027-01-02" },
+        { actionId: "end", value: undefined },
+      ],
+    });
+    expect(payload).not.toHaveProperty("values");
   });
 
   it("parses multi-value actions and cleared view inputs", () => {
@@ -534,6 +550,10 @@ describe("parseSlackWebhookBody", () => {
                 value: "looks good",
               },
             },
+            start: {
+              startDate: { type: "datepicker", selected_date: "2027-01-02" },
+            },
+            end: { endDate: { type: "datepicker", selected_date: null } },
           },
         },
       },
@@ -564,6 +584,12 @@ describe("parseSlackWebhookBody", () => {
           type: "plain_text_input",
           value: "looks good",
         },
+        {
+          actionId: "startDate",
+          value: "2027-01-02",
+          raw: raw.view.state.values.start.startDate,
+        },
+        { actionId: "endDate", value: undefined },
       ],
       view: { callback_id: "feedback", id: "V123" },
     });

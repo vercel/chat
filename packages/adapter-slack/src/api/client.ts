@@ -148,8 +148,17 @@ export async function callSlackApi<
       method: "POST",
     }
   );
-  const payload = (await response.json()) as TResponse;
   if (!response.ok) {
+    const text = await response.text();
+    let payload: SlackApiResponse | undefined;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        payload = parsed as SlackApiResponse;
+      }
+    } catch {
+      // Proxies can return an empty body or HTML instead of Slack JSON.
+    }
     throw new SlackApiError(
       `Slack ${method} returned HTTP ${response.status}`,
       {
@@ -159,7 +168,7 @@ export async function callSlackApi<
       }
     );
   }
-  return payload;
+  return (await response.json()) as TResponse;
 }
 
 export async function postSlackMessage(
