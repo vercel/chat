@@ -47,6 +47,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import listLinks from "../fixtures/list-links.json";
 import multiValueSubmission from "../fixtures/multi-value-submission.json";
 import slackConnectViewSubmission from "../fixtures/slack-connect-view-submission.json";
 import { cardToBlockKit, cardToFallbackText } from "./cards";
@@ -3587,54 +3588,6 @@ describe("parseMessage", () => {
       );
     });
 
-    it("extracts links inside list items alongside links outside the list", () => {
-      const message = adapter.parseMessage({
-        ...issueEvent,
-        text: "<https://example.com>\n• <https://vercel.com>",
-        blocks: [
-          {
-            type: "rich_text",
-            elements: [
-              section({ type: "link", url: "https://example.com" }),
-              list([section({ type: "link", url: "https://vercel.com" })]),
-            ],
-          },
-        ],
-      });
-
-      expect(message.links.map((link) => link.url)).toEqual([
-        "https://example.com",
-        "https://vercel.com",
-      ]);
-    });
-
-    it("keeps message mentions from text when only list items have links", () => {
-      const mention =
-        "https://example.slack.com/archives/C123ABC456/p1720710212123456";
-      const message = adapter.parseMessage({
-        ...issueEvent,
-        text: `<${mention}|referenced message>\n• <https://vercel.com>`,
-        blocks: [
-          {
-            type: "rich_text",
-            elements: [
-              section({
-                type: "message_mention",
-                channel_id: "C123ABC456",
-                message_ts: "1720710212.123456",
-              }),
-              list([section({ type: "link", url: "https://vercel.com" })]),
-            ],
-          },
-        ],
-      });
-
-      expect(message.links.map((link) => link.url)).toEqual([
-        mention,
-        "https://vercel.com",
-      ]);
-    });
-
     it("keeps a table next to a list", () => {
       const message = adapter.parseMessage({
         type: "message",
@@ -3721,6 +3674,29 @@ describe("link extraction", () => {
 
     expect(message.links).toHaveLength(1);
     expect(message.links[0]?.url).toBe("https://example.com");
+  });
+
+  // Slack sends a list's `style` as a string.
+  it("extracts links inside list items alongside links outside the list", () => {
+    const message = adapter.parseMessage(
+      listLinks.linkBeforeList as unknown as SlackEvent
+    );
+
+    expect(message.links.map((link) => link.url)).toEqual([
+      "https://example.com",
+      "https://vercel.com",
+    ]);
+  });
+
+  it("keeps message mentions from text when only list items have links", () => {
+    const message = adapter.parseMessage(
+      listLinks.messageMentionBeforeList as unknown as SlackEvent
+    );
+
+    expect(message.links.map((link) => link.url)).toEqual([
+      "https://example.slack.com/archives/C123ABC456/p1720710212123456",
+      "https://vercel.com",
+    ]);
   });
 
   it("extracts links from text when no blocks are present", () => {

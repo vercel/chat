@@ -1,0 +1,95 @@
+{
+  "linkBeforeList": {
+    "type": "message",
+    "channel": "C0123456789",
+    "channel_type": "channel",
+    "user": "U0123456789",
+    "ts": "1726600000.000100",
+    "text": "<https://example.com>\n• <https://vercel.com>",
+    "blocks": [
+      {
+        "type": "rich_text",
+        "block_id": "a1B2c",
+        "elements": [
+          {
+            "type": "rich_text_section",
+            "elements": [
+              {
+                "type": "link",
+                "url": "https://example.com"
+              },
+              {
+                "type": "text",
+                "text": "\n"
+              }
+            ]
+          },
+          {
+            "type": "rich_text_list",
+            "style": "bullet",
+            "indent": 0,
+            "border": 0,
+            "elements": [
+              {
+                "type": "rich_text_section",
+                "elements": [
+                  {
+                    "type": "link",
+                    "url": "https://vercel.com"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "messageMentionBeforeList": {
+    "type": "message",
+    "channel": "C0123456789",
+    "channel_type": "channel",
+    "user": "U0123456789",
+    "ts": "1726600000.000100",
+    "text": "<https://example.slack.com/archives/C123ABC456/p1720710212123456|referenced message>\n• <https://vercel.com>",
+    "blocks": [
+      {
+        "type": "rich_text",
+        "block_id": "a1B2c",
+        "elements": [
+          {
+            "type": "rich_text_section",
+            "elements": [
+              {
+                "type": "message_mention",
+                "channel_id": "C123ABC456",
+                "message_ts": "1720710212.123456"
+              },
+              {
+                "type": "text",
+                "text": "\n"
+              }
+            ]
+          },
+          {
+            "type": "rich_text_list",
+            "style": "bullet",
+            "indent": 0,
+            "border": 0,
+            "elements": [
+              {
+                "type": "rich_text_section",
+                "elements": [
+                  {
+                    "type": "link",
+                    "url": "https://vercel.com"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
