@@ -3084,17 +3084,21 @@ describe("GitHubAdapter", () => {
       });
     });
 
-    it("should fetch issue metadata for issue thread", async () => {
+    it("returns the issue URL, label names, and assignee logins", async () => {
       mockIssuesGet.mockResolvedValueOnce({
         data: {
           title: "Bug report",
           state: "open",
           number: 10,
+          html_url: "https://github.example.com/acme/app/issues/10",
+          labels: [{ name: "bug" }, "ui", {}],
+          assignees: [{ login: "alex" }, { login: "sam" }],
         },
       });
 
       const result = await adapter.fetchThread("github:acme/app:issue:10");
 
+      expect(mockIssuesGet).toHaveBeenCalledTimes(1);
       expect(mockIssuesGet).toHaveBeenCalledWith({
         owner: "acme",
         repo: "app",
@@ -3111,7 +3115,31 @@ describe("GitHubAdapter", () => {
         issueNumber: 10,
         issueTitle: "Bug report",
         issueState: "open",
+        issueUrl: "https://github.example.com/acme/app/issues/10",
+        issueLabels: ["bug", "ui"],
+        issueAssignees: ["alex", "sam"],
         type: "issue",
+      });
+    });
+
+    it("returns empty arrays for an issue without labels or assignees", async () => {
+      mockIssuesGet.mockResolvedValueOnce({
+        data: {
+          title: "Bug report",
+          state: "open",
+          number: 10,
+          html_url: "https://github.com/acme/app/issues/10",
+          labels: [],
+          assignees: null,
+        },
+      });
+
+      const result = await adapter.fetchThread("github:acme/app:issue:10");
+
+      expect(result.metadata).toMatchObject({
+        issueUrl: "https://github.com/acme/app/issues/10",
+        issueLabels: [],
+        issueAssignees: [],
       });
     });
   });
