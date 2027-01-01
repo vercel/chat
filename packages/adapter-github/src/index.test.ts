@@ -20,6 +20,7 @@ import {
 } from "chat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import issueOpened from "../fixtures/issue-opened.json";
+import reviewReply from "../fixtures/review-reply-deleted.json";
 import { createGitHubAdapter, GitHubAdapter } from "./index";
 import { GitHubFormatConverter } from "./markdown";
 import type {
@@ -596,6 +597,7 @@ describe("GitHubAdapter", () => {
           privateKey: "test-private-key",
           installationId: 111,
           botUserId: 777,
+          userName: "test-bot",
           webhookSecret: WEBHOOK_SECRET,
           webhookVerifier: verification === "custom" ? () => true : undefined,
           logger: mockLogger,
@@ -682,6 +684,121 @@ describe("GitHubAdapter", () => {
         });
       });
 
+      describe.each([
+        [
+          "github:acme/app:issue:42",
+          "100",
+          makeIssueCommentPayload({ issue: { number: 42, title: "Bug" } }),
+        ],
+        ["github:acme/app:42", "100", makeIssueCommentPayload()],
+        ["github:acme/app:42:rc:200", "200", makeReviewCommentPayload()],
+        ["github:acme/app:42:rc:200", "201", reviewReply],
+      ] as const)("%s comment %s", (threadId, id, payload) => {
+        const event =
+          "issue" in payload ? "issue_comment" : "pull_request_review_comment";
+        const options = { waitUntil: vi.fn() };
+        async function deliver(overrides: Record<string, unknown>) {
+          const body = JSON.stringify({
+            ...payload,
+            installation: { id: 111 },
+            ...overrides,
+          });
+          return await fixed.handleWebhook(
+            makeWebhookRequest(
+              body,
+              event,
+              verification === "hmac" ? signPayload(body) : undefined
+            ),
+            options
+          );
+        }
+
+        it.each([
+          "*Before*",
+          undefined,
+        ])("dispatches only an edit with prior body %s", async (from) => {
+          const response = await deliver({
+            action: "edited",
+            changes: from ? { body: { from } } : undefined,
+            comment: { ...payload.comment, body: "**Updated** @test-bot" },
+          });
+          expect(response.status).toBe(200);
+          expect(chat.processMessageUpdated).toHaveBeenCalledExactlyOnceWith(
+            {
+              adapter: fixed,
+              threadId,
+              message: expect.objectContaining({
+                id,
+                threadId,
+                text: "Updated @test-bot",
+                isMention: true,
+              }),
+              previousMessage: from
+                ? expect.objectContaining({
+                    id,
+                    threadId,
+                    text: "Before",
+                    formatted: parseMarkdown(from),
+                    raw: expect.objectContaining({
+                      comment: { ...payload.comment, body: from },
+                    }),
+                  })
+                : undefined,
+            },
+            options
+          );
+          expect(chat.processMessage).not.toHaveBeenCalled();
+          expect(chat.processMessageDeleted).not.toHaveBeenCalled();
+        });
+
+        it.each([
+          true,
+          false,
+        ])("dispatches only a deletion (snapshot: %s)", async (snapshot) => {
+          const comment = snapshot
+            ? payload.comment
+            : { ...payload.comment, body: null };
+          const response = await deliver({ action: "deleted", comment });
+          expect(response.status).toBe(200);
+          expect(chat.processMessageDeleted).toHaveBeenCalledExactlyOnceWith(
+            {
+              adapter: fixed,
+              threadId,
+              channelId: "github:acme/app",
+              messageId: id,
+              previousMessage: snapshot
+                ? expect.objectContaining({ id, threadId })
+                : undefined,
+              raw: {
+                ...payload,
+                action: "deleted",
+                comment,
+                installation: { id: 111 },
+              },
+            },
+            options
+          );
+          expect(chat.processMessage).not.toHaveBeenCalled();
+          expect(chat.processMessageUpdated).not.toHaveBeenCalled();
+        });
+
+        it.each([
+          "edited",
+          "deleted",
+        ])("rejects foreign and ignores self-sent %s actions", async (action) => {
+          const foreign = await deliver({ action, installation: { id: 999 } });
+          expect(foreign.status).toBe(404);
+          const self = await deliver({
+            action,
+            sender: { id: 777, login: "test-bot", type: "Bot" },
+          });
+          expect(self.status).toBe(200);
+          expect(chat.processMessage).not.toHaveBeenCalled();
+          expect(chat.processMessageUpdated).not.toHaveBeenCalled();
+          expect(chat.processMessageDeleted).not.toHaveBeenCalled();
+        });
+      });
+
       it("logs the expected and received installation IDs on rejection", async () => {
         const body = JSON.stringify(
           makeIssueCommentPayload({ installation: { id: 999 } })
@@ -707,7 +824,8 @@ describe("GitHubAdapter", () => {
       it.each([
         ["issues", { ...issueOpened, action: "closed" }],
         ["pull_request", { action: "opened" }],
-        ["issue_comment", makeIssueCommentPayload({ action: "edited" })],
+        ["issue_comment", { ...makeIssueCommentPayload(), action: "unknown" }],
+        ["pull_request_review_comment", { ...reviewReply, action: "unknown" }],
       ] as const)("acknowledges %s deliveries from other installations without dispatching", async (event, basePayload) => {
         for (const installation of [{ id: 999 }, undefined]) {
           const body = JSON.stringify({ ...basePayload, installation });
@@ -723,6 +841,8 @@ describe("GitHubAdapter", () => {
           expect(await response.text()).toBe("ok");
         }
         expect(chat).not.toHaveDispatched("processMessage");
+        expect(chat).not.toHaveDispatched("processMessageUpdated");
+        expect(chat).not.toHaveDispatched("processMessageDeleted");
         expect(mockLogger.warn).not.toHaveBeenCalled();
       });
 
@@ -1181,23 +1301,6 @@ describe("GitHubAdapter", () => {
       expect(chat).not.toHaveDispatched("processMessage");
     });
 
-    it("should ignore issue_comment with action other than created", async () => {
-      const mockChat = createMockChatInstance();
-      mockUsersGetAuthenticated.mockResolvedValueOnce({
-        data: { id: 777, login: "test-bot" },
-      });
-      await adapter.initialize(mockChat);
-
-      const payload = makeIssueCommentPayload({ action: "edited" });
-      const body = JSON.stringify(payload);
-      const signature = signPayload(body);
-      const request = makeWebhookRequest(body, "issue_comment", signature);
-
-      const response = await adapter.handleWebhook(request);
-      expect(response.status).toBe(200);
-      expect(mockChat).not.toHaveDispatched("processMessage");
-    });
-
     it("should process pull_request_review_comment event", async () => {
       const mockChat = createMockChatInstance();
       mockUsersGetAuthenticated.mockResolvedValueOnce({
@@ -1256,27 +1359,6 @@ describe("GitHubAdapter", () => {
         expect.objectContaining({ id: "300" }),
         undefined
       );
-    });
-
-    it("should ignore review_comment with action other than created", async () => {
-      const mockChat = createMockChatInstance();
-      mockUsersGetAuthenticated.mockResolvedValueOnce({
-        data: { id: 777, login: "test-bot" },
-      });
-      await adapter.initialize(mockChat);
-
-      const payload = makeReviewCommentPayload({ action: "deleted" });
-      const body = JSON.stringify(payload);
-      const signature = signPayload(body);
-      const request = makeWebhookRequest(
-        body,
-        "pull_request_review_comment",
-        signature
-      );
-
-      const response = await adapter.handleWebhook(request);
-      expect(response.status).toBe(200);
-      expect(mockChat).not.toHaveDispatched("processMessage");
     });
 
     it("should return ok for unrecognized event types", async () => {
