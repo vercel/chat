@@ -1,12 +1,55 @@
+import { IconArrowUpRightSmall } from "@vercel/geistdocs/assets/icons/icon-arrow-up-right-small";
 import type { Metadata } from "next";
 import Link from "next/link";
+import releaseData from "@/.generated/release-index.json";
 import { ListingContainer } from "@/components/listing-container";
 import { ListingHeader } from "@/components/listing-header";
 import { Button } from "@/components/ui/button";
 import { stories } from "@/lib/changelog";
-import { github as GitHub } from "@/lib/logos";
-import { StoryDate } from "./story";
+import { releaseLabel } from "@/lib/group-notes.mts";
+import {
+  discord,
+  gchat,
+  github,
+  gitlab,
+  gmail,
+  instagram,
+  linear,
+  messenger,
+  notion,
+  slack,
+  teams,
+  telegram,
+  twilio,
+  twitch,
+  web,
+  whatsapp,
+  x,
+} from "@/lib/logos";
+import type { ReleaseIndex } from "@/scripts/release-history.mts";
+import { ReleaseDetails } from "./release-details";
+import { ListingDate } from "./story";
 
+const logos = {
+  slack,
+  teams,
+  gchat,
+  discord,
+  github,
+  gitlab,
+  gmail,
+  instagram,
+  web,
+  linear,
+  notion,
+  telegram,
+  whatsapp,
+  twilio,
+  messenger,
+  twitch,
+  x,
+};
+const GitHub = github;
 const description = "See what's new in Chat SDK and try it in your bot.";
 
 export const metadata: Metadata = {
@@ -19,10 +62,31 @@ export const metadata: Metadata = {
 };
 
 const updatesByDate = Map.groupBy(stories, (story) => story.date);
+const releases = releaseData as ReleaseIndex;
+const byDate = Map.groupBy(
+  releases,
+  (release) => release.date || releaseLabel(release.version)
+);
+const dates = [...new Set([...updatesByDate.keys(), ...byDate.keys()])].sort(
+  (a, b) => b.localeCompare(a, "en", { numeric: true })
+);
 
 export default function ChangelogPage() {
   return (
     <ListingContainer>
+      <svg
+        aria-hidden="true"
+        className="absolute size-0 overflow-hidden"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <defs>
+          {Object.entries(logos).map(([name, Logo]) => (
+            <g id={`changelog-logo-${name}`} key={name}>
+              <Logo height="16" width="16" />
+            </g>
+          ))}
+        </defs>
+      </svg>
       <div className="relative isolate">
         <div
           aria-hidden="true"
@@ -48,32 +112,85 @@ export default function ChangelogPage() {
           title="Changelog"
         />
       </div>
-      {Array.from(updatesByDate, ([date, updates]) => (
-        <section
-          className="grid gap-5 pb-12 last:pb-0 md:grid-cols-[minmax(140px,1fr)_3fr] md:gap-6 md:pb-16"
-          key={date}
-        >
-          <StoryDate story={updates[0]} />
-          <div className="max-w-[610px] space-y-7 md:space-y-9">
-            {updates.map((story) => (
-              <article className="scroll-mt-24" id={story.id} key={story.id}>
-                <Link
-                  className="relative isolate block rounded-md no-underline before:absolute before:-inset-x-3 before:-inset-y-2.5 before:-z-10 before:rounded-xl hover:before:bg-gray-alpha-100 focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-4 focus-visible:before:bg-gray-alpha-100 motion-safe:before:transition-colors md:before:-inset-x-4 md:before:-inset-y-3.5"
-                  href={`/changelog/${story.id}`}
-                  prefetch={true}
+      {dates.map((date) => {
+        const updates = updatesByDate.get(date) ?? [];
+        const versions = byDate.get(date) ?? [];
+        const packageCount = new Set(versions.flatMap((r) => r.packages)).size;
+        const adapters = [
+          ...new Set(versions.flatMap((r) => r.adapters)),
+        ].slice(0, 4);
+        const notes = versions.flatMap(({ version, notes: entries }) =>
+          entries.map((entry) => ({ ...entry, version }))
+        );
+        return (
+          <section
+            className="grid gap-5 pb-12 last:pb-0 md:grid-cols-[minmax(140px,1fr)_3fr] md:gap-6 md:pb-16"
+            key={date}
+          >
+            {versions[0]?.date === "" ? (
+              <span className="text-gray-900 text-sm md:pt-1">{date}</span>
+            ) : (
+              <ListingDate date={date} />
+            )}
+            <div className="min-w-0 max-w-[610px] space-y-7 md:space-y-9">
+              {updates.map((story) => (
+                <article className="scroll-mt-24" id={story.id} key={story.id}>
+                  <Link
+                    className="group/story relative isolate block rounded-md no-underline before:absolute before:-inset-x-3 before:-inset-y-2.5 before:-z-10 before:rounded-xl hover:before:bg-gray-alpha-100 focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-4 focus-visible:before:bg-gray-alpha-100 motion-safe:before:transition-colors md:before:-inset-x-4 md:before:-inset-y-3.5"
+                    href={`/changelog/${story.id}`}
+                    prefetch={true}
+                  >
+                    <h2 className="text-balance font-[550] text-[20px] leading-[1.3] tracking-[-0.035em] md:text-[23px]">
+                      <span className="underline-offset-4 group-hover/story:underline group-focus-visible/story:underline">
+                        {story.title}
+                      </span>
+                      {"\u2060"}
+                      <IconArrowUpRightSmall
+                        aria-hidden="true"
+                        className="inline-block align-[-0.12em]"
+                        size={22}
+                      />
+                    </h2>
+                    <p className="mt-2 max-w-[34rem] text-balance text-[15px] text-gray-900 leading-[1.55] tracking-[-0.012em] md:text-base lg:text-pretty">
+                      {story.description}
+                    </p>
+                  </Link>
+                </article>
+              ))}
+              {versions.length > 0 && (
+                <ReleaseDetails
+                  multiple={versions.length > 1}
+                  notes={notes}
+                  packageCount={packageCount}
                 >
-                  <h2 className="text-balance font-[550] text-[20px] leading-[1.3] tracking-[-0.035em] md:text-[23px]">
-                    {story.title}
-                  </h2>
-                  <p className="mt-2 max-w-[34rem] text-balance text-[15px] text-gray-900 leading-[1.55] tracking-[-0.012em] md:text-base lg:text-pretty">
-                    {story.description}
-                  </p>
-                </Link>
-              </article>
-            ))}
-          </div>
-        </section>
-      ))}
+                  <span
+                    aria-hidden
+                    className="ml-auto hidden -space-x-1.5 sm:flex"
+                  >
+                    {adapters.map(
+                      (name) =>
+                        Object.hasOwn(logos, name) && (
+                          <span
+                            className="grid size-7 place-items-center rounded-full border border-gray-300 bg-background-100"
+                            key={name}
+                          >
+                            <svg
+                              aria-hidden="true"
+                              className="size-4"
+                              viewBox="0 0 16 16"
+                            >
+                              <use href={`#changelog-logo-${name}`} />
+                            </svg>
+                          </span>
+                        )
+                    )}
+                  </span>
+                </ReleaseDetails>
+              )}
+            </div>
+          </section>
+        );
+      })}
     </ListingContainer>
   );
 }

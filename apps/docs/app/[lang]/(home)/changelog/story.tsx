@@ -37,9 +37,13 @@ export function StoryDate({
       </div>
     );
   }
+  return <ListingDate date={publishedAt} />;
+}
+
+export function ListingDate({ date }: { date: string }) {
   return (
-    <time className="text-gray-900 text-sm md:pt-1" dateTime={publishedAt}>
-      {dateFormat.format(date)}
+    <time className="text-gray-900 text-sm md:pt-1" dateTime={date}>
+      {dateFormat.format(new Date(date))}
     </time>
   );
 }

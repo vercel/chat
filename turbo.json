@@ -64,6 +64,16 @@
       "cache": false,
       "persistent": true
     },
+    "docs#build": {
+      "cache": false,
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/*/CHANGELOG.md"],
+      "outputs": [
+        ".next/**",
+        "!.next/cache/**",
+        ".generated/release-index.json"
+      ]
+    },
     "chat#build": {
       "dependsOn": ["^build"],
       "env": ["CHAT_INTEGRATION_JS_ONLY"],
