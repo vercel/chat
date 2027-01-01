@@ -1,4 +1,5 @@
 import { modalLabel, staticSelectOptions } from "./controls";
+import { SlackBlockError } from "./errors";
 import { LIMITS } from "./limits";
 import type { SlackBlock, SlackButtonStyle } from "./types";
 
@@ -82,18 +83,23 @@ export function inputRequestToSlackBlocks(
       },
     ];
   }
-  const limit =
-    extras.length > 0 ? LIMITS.actionsElements - 1 : LIMITS.actionsElements;
-  return [
-    prompt,
-    {
-      elements: options
-        .slice(0, limit)
-        .map((option, index) => buttonElement(request.requestId, option, index))
-        .concat(extras),
+  const maxButtons = (LIMITS.blocks - 1) * LIMITS.actionsElements;
+  if (options.length + extras.length > maxButtons) {
+    throw new SlackBlockError(
+      `Slack input requests support at most ${maxButtons} buttons, including the freeform button`
+    );
+  }
+  const buttons = options
+    .map((option, index) => buttonElement(request.requestId, option, index))
+    .concat(extras);
+  const blocks: SlackBlock[] = [prompt];
+  for (let i = 0; i < buttons.length; i += LIMITS.actionsElements) {
+    blocks.push({
+      elements: buttons.slice(i, i + LIMITS.actionsElements),
       type: "actions",
-    },
-  ];
+    });
+  }
+  return blocks;
 }
 
 export function parseSlackInputResponse(
@@ -218,36 +224,42 @@ function buttonElement(
   });
 }
 
-function selectElement(request: SlackInputRequest): Record<string, unknown> {
-  const options = (request.options ?? []).map((option) => ({
+function inputOption(option: SlackInputOption) {
+  return compact({
+    description: option.description
+      ? {
+          text: truncate(option.description, LIMITS.optionDescription),
+          type: "plain_text",
+        }
+      : undefined,
     text: {
       text: truncate(option.label, LIMITS.optionText),
       type: "plain_text",
     },
     value: truncate(option.id, LIMITS.optionValue),
-  }));
+  });
+}
+
+function selectElement(request: SlackInputRequest): Record<string, unknown> {
+  const options = (request.options ?? [])
+    .slice(0, LIMITS.options)
+    .map(inputOption);
   return {
     action_id: `${SLACK_INPUT_ACTION_PREFIX}${request.requestId}`,
-    ...staticSelectOptions(options.slice(0, LIMITS.options)),
+    ...staticSelectOptions(options),
     placeholder: { text: "Choose an option", type: "plain_text" },
     type: "static_select",
   };
 }
 
 function radioElement(request: SlackInputRequest): Record<string, unknown> {
-  const options = (request.options ?? []).map((option) => ({
-    text: {
-      text: truncate(option.label, LIMITS.optionText),
-      type: "plain_text",
-    },
-    value: truncate(option.id, LIMITS.optionValue),
-  }));
+  const options = request.options ?? [];
   if (options.length > LIMITS.radioOptions) {
     return selectElement(request);
   }
   return {
     action_id: `${SLACK_INPUT_ACTION_PREFIX}${request.requestId}`,
-    options,
+    options: options.map(inputOption),
     type: "radio_buttons",
   };
 }

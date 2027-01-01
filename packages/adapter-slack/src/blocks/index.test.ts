@@ -10,6 +10,7 @@ import {
   inputRequestToSlackBlocks,
   parseSlackFreeformValue,
   parseSlackInputResponse,
+  SlackBlockError,
   type SlackCardElement,
 } from "./index";
 
@@ -18,6 +19,14 @@ function card(children: SlackCardElement["children"] = []): SlackCardElement {
     children,
     type: "card",
   };
+}
+
+function planOptions(length: number) {
+  return Array.from({ length }, (_, i) => ({
+    description: "For teams",
+    id: `plan-${i + 1}`,
+    label: `Plan ${i + 1}`,
+  }));
 }
 
 describe("Slack Block Kit primitives", () => {
@@ -806,6 +815,104 @@ describe("Slack Block Kit primitives", () => {
       ],
       type: "actions",
     });
+  });
+
+  it.each([
+    "select",
+    "radio",
+  ] as const)("keeps nonempty %s descriptions up to 75 characters", (display) => {
+    const text = "a".repeat(75);
+    const [, actions] = inputRequestToSlackBlocks({
+      display,
+      options: [
+        { description: text, id: "one", label: "One" },
+        { description: `${text}b`, id: "two", label: "Two" },
+        { description: "", id: "three", label: "Three" },
+        { id: "four", label: "Four" },
+      ],
+      prompt: "Pick",
+      requestId: "req-1",
+    });
+
+    const [{ options }] = actions.elements as Array<{ options: unknown[] }>;
+    const description = { text, type: "plain_text" };
+    expect(options[0]).toEqual({
+      description,
+      text: { text: "One", type: "plain_text" },
+      value: "one",
+    });
+    expect(options[1]).toMatchObject({ description });
+    expect(options[2]).not.toHaveProperty("description");
+    expect(options[3]).not.toHaveProperty("description");
+  });
+
+  it("keeps descriptions when 11 radio options become a searchable select", () => {
+    const [, actions] = inputRequestToSlackBlocks({
+      display: "radio",
+      options: planOptions(11),
+      prompt: "Pick",
+      requestId: "req-1",
+    });
+
+    expect(actions).toMatchObject({
+      elements: [{ show_search_input: true, type: "static_select" }],
+    });
+    expect(actions).toHaveProperty("elements.0.options.10", {
+      description: { text: "For teams", type: "plain_text" },
+      text: { text: "Plan 11", type: "plain_text" },
+      value: "plan-11",
+    });
+  });
+
+  it.each([
+    [25, false, [25]],
+    [26, false, [25, 1]],
+    [24, true, [25]],
+    [25, true, [25, 1]],
+  ] as const)("keeps %i choices in order with allowFreeform=%s", (count, allowFreeform, sizes) => {
+    const options = planOptions(count);
+    const [prompt, ...actions] = inputRequestToSlackBlocks({
+      allowFreeform,
+      options,
+      prompt: "Pick",
+      requestId: "req-1",
+    });
+    expect(prompt.type).toBe("section");
+    expect(actions.map((block) => block.type)).toEqual(
+      sizes.map(() => "actions")
+    );
+    const groups = actions.map(
+      (block) => block.elements as Array<{ action_id: string; value: string }>
+    );
+    expect(groups.map((group) => group.length)).toEqual(sizes);
+    const buttons = groups.flat();
+    expect(buttons.map((button) => button.value)).toEqual([
+      ...options.map((option) => option.id),
+      ...(allowFreeform ? ["req-1"] : []),
+    ]);
+    if (allowFreeform) {
+      expect(buttons.at(-1)?.action_id).toBe("input-freeform:req-1");
+    }
+    if (count === 26) {
+      const { action_id, value } = groups[1][0];
+      expect(action_id).toBe("input:req-1:button:25");
+      expect(parseSlackInputResponse({ actionId: action_id, value })).toEqual({
+        optionId: "plan-26",
+        requestId: "req-1",
+      });
+    }
+  });
+
+  it("reserves one of Slack's 50 blocks for the input prompt", () => {
+    const request = {
+      options: planOptions(1225),
+      prompt: "Pick",
+      requestId: "req-1",
+    };
+    expect(inputRequestToSlackBlocks(request)).toHaveLength(50);
+    expect(() =>
+      inputRequestToSlackBlocks({ ...request, allowFreeform: true })
+    ).toThrow(SlackBlockError);
   });
 
   it("renders freeform alongside options when allowed", () => {
