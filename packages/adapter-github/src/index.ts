@@ -1577,6 +1577,11 @@ export class GitHubAdapter
         prNumber,
         prTitle: pr.title,
         prState: pr.state,
+        prDraft: pr.draft,
+        prMerged: pr.merged,
+        prBaseRef: pr.base.ref,
+        prHeadRef: pr.head.ref,
+        prUrl: pr.html_url,
         reviewCommentId,
       },
     };
