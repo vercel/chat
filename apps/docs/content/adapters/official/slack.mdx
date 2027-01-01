@@ -1510,6 +1510,8 @@ if (payload.kind === "block_actions") {
 
 Set `display: "radio"` for radio buttons, or `display: "select"` for a static select menu. Set `allowFreeform: true` to add a **Type your answer** button after the options.
 
+For button labels, option labels, and option descriptions, `inputRequestToSlackBlocks` keeps as many whole characters as fit in 75 UTF-16 code units, so it never splits an emoji.
+
 With the default button display, `inputRequestToSlackBlocks` throws `SlackBlockError` if you provide more than 1,225 choices (1,224 with `allowFreeform: true`).
 
 For freeform answers, use `buildSlackFreeformView` with `openSlackView`, then read the submitted value from `payload.values` with `parseSlackFreeformValue`.
