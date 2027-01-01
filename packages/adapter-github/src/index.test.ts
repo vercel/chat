@@ -717,10 +717,15 @@ describe("GitHubAdapter", () => {
           "*Before*",
           undefined,
         ])("dispatches only an edit with prior body %s", async (from) => {
+          const updatedAt = "2026-01-16T09:00:00Z";
           const response = await deliver({
             action: "edited",
             changes: from ? { body: { from } } : undefined,
-            comment: { ...payload.comment, body: "**Updated** @test-bot" },
+            comment: {
+              ...payload.comment,
+              body: "**Updated** @test-bot",
+              updated_at: updatedAt,
+            },
           });
           expect(response.status).toBe(200);
           expect(chat.processMessageUpdated).toHaveBeenCalledExactlyOnceWith(
@@ -732,6 +737,10 @@ describe("GitHubAdapter", () => {
                 threadId,
                 text: "Updated @test-bot",
                 isMention: true,
+                metadata: expect.objectContaining({
+                  edited: true,
+                  editedAt: new Date(updatedAt),
+                }),
               }),
               previousMessage: from
                 ? expect.objectContaining({
@@ -739,8 +748,16 @@ describe("GitHubAdapter", () => {
                     threadId,
                     text: "Before",
                     formatted: parseMarkdown(from),
+                    metadata: expect.objectContaining({
+                      edited: false,
+                      editedAt: undefined,
+                    }),
                     raw: expect.objectContaining({
-                      comment: { ...payload.comment, body: from },
+                      comment: {
+                        ...payload.comment,
+                        body: from,
+                        updated_at: payload.comment.created_at,
+                      },
                     }),
                   })
                 : undefined,

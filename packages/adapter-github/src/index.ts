@@ -908,7 +908,12 @@ export class GitHubAdapter
           threadId,
           message,
           ...(typeof from === "string" && {
-            previousMessage: parse({ ...comment, body: from }),
+            // GitHub supplies the previous body but no prior edit timestamp.
+            previousMessage: parse({
+              ...comment,
+              body: from,
+              updated_at: comment.created_at,
+            }),
           }),
         },
         options
