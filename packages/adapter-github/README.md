@@ -162,7 +162,7 @@ Better rate limits, security, and supports multiple installations.
 
 **Single-tenant:**
 
-Set `installationId` to accept new issues and comments only from that GitHub App installation. After verification with `webhookSecret` or a custom `webhookVerifier`, the adapter checks `issues.opened`, `issue_comment.created`, and `pull_request_review_comment.created` deliveries. If the installation ID differs, the adapter returns `404`, logs a warning with both IDs, and skips your handlers.
+Set `installationId` to restrict issue openings and comment events to one GitHub App installation. After verification with `webhookSecret` or a custom `webhookVerifier`, the adapter checks `issues.opened` and the `created`, `edited`, and `deleted` actions for `issue_comment` and `pull_request_review_comment`. If the installation ID differs, the adapter returns `404`, logs a warning with both IDs, and skips your handlers.
 
 Deliveries without an `installation` object still reach handlers. GitHub omits it from repository and organization webhooks, so those keep working in this mode. Vercel Connect mode (`installationToken`) has no configured installation ID and skips this check.
 
@@ -247,7 +247,9 @@ For repository or organization webhooks:
 
 For a GitHub App, [configure the webhook in the app settings](#option-c--github-app-recommended) instead. Select `application/json` there too.
 
-The adapter processes only the `opened` action for `issues` and the `created` action for `issue_comment` and `pull_request_review_comment`. It uses `botUserId` to ignore issues and comments from the bot itself.
+The adapter treats `issues.opened` and new comments as new messages. It uses `botUserId` to ignore events from the bot itself.
+
+For issue comments, pull request conversation comments, and inline review comments and replies, use `onMessageUpdated` for edits and `onMessageDeleted` for deletions. Neither triggers a new message or mention, even if an edit mentions your bot. Edits include `previousMessage` when GitHub sends the previous text. For deletions, use `event.messageId` even when `event.previousMessage` is unavailable.
 
 In an unsubscribed thread, use `onNewMention` for issues that mention your bot in the title or body and `onNewMessage` for issues without a mention. In issues and comments, including pull request review comments, mention detection ignores inline code, code blocks, block quotes, and HTML comments.
 

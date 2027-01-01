@@ -331,6 +331,7 @@ export interface IssueOpenedWebhookPayload {
  */
 export interface IssueCommentWebhookPayload {
   action: "created" | "edited" | "deleted";
+  changes?: { body?: { from?: string } };
   comment: GitHubIssueComment;
   /** Present when webhook is from a GitHub App */
   installation?: GitHubInstallation;
@@ -350,6 +351,7 @@ export interface IssueCommentWebhookPayload {
  */
 export interface PullRequestReviewCommentWebhookPayload {
   action: "created" | "edited" | "deleted";
+  changes?: { body?: { from?: string } };
   comment: GitHubReviewComment;
   /** Present when webhook is from a GitHub App */
   installation?: GitHubInstallation;

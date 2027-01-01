@@ -685,10 +685,12 @@ export class GitHubAdapter
     }
 
     const isIssueOpened = eventType === "issues" && payload.action === "opened";
-    const isCommentCreated =
+    const isCommentEvent =
       (eventType === "issue_comment" ||
         eventType === "pull_request_review_comment") &&
-      payload.action === "created";
+      (payload.action === "created" ||
+        payload.action === "edited" ||
+        payload.action === "deleted");
 
     // Extract and store installation ID for multi-tenant mode
     const rawInstallationId = (payload as { installation?: { id?: unknown } })
@@ -701,7 +703,7 @@ export class GitHubAdapter
       rawInstallationId != null &&
       installationId !== this.fixedInstallationId
     ) {
-      if (!(isIssueOpened || isCommentCreated)) {
+      if (!(isIssueOpened || isCommentEvent)) {
         return new Response("ok", { status: 200 });
       }
       this.logger.warn("GitHub webhook rejected for unknown installation", {
@@ -734,13 +736,13 @@ export class GitHubAdapter
     this.requestContext.run({ installationId }, () => {
       if (isIssueOpened) {
         this.handleIssueOpened(payload as IssueOpenedWebhookPayload, options);
-      } else if (isCommentCreated && eventType === "issue_comment") {
+      } else if (isCommentEvent && eventType === "issue_comment") {
         this.handleIssueComment(
           payload as IssueCommentWebhookPayload,
           installationId,
           options
         );
-      } else if (isCommentCreated) {
+      } else if (isCommentEvent) {
         this.handleReviewComment(
           payload as PullRequestReviewCommentWebhookPayload,
           installationId,
@@ -796,39 +798,29 @@ export class GitHubAdapter
     _installationId: number | undefined,
     options?: WebhookOptions
   ): void {
-    if (!this.chat) {
-      this.logger.warn("Chat instance not initialized, ignoring comment");
-      return;
-    }
+    const { issue, repository } = payload;
 
-    const { comment, issue, repository, sender } = payload;
-
-    const isPR = !!issue.pull_request;
+    const threadType = issue.pull_request ? "pr" : "issue";
     const threadId = this.encodeThreadId({
       owner: repository.owner.login,
       repo: repository.name,
       prNumber: issue.number,
-      type: isPR ? "pr" : "issue",
+      type: threadType,
     });
 
-    // Build message
-    const message = this.parseIssueComment(
-      comment,
-      repository,
-      issue.number,
+    this.dispatchComment(
+      payload,
       threadId,
-      isPR ? "pr" : "issue"
+      (comment) =>
+        this.parseIssueComment(
+          comment,
+          repository,
+          issue.number,
+          threadId,
+          threadType
+        ),
+      options
     );
-
-    // Check if this is from the bot itself
-    if (sender.id === this._botUserId) {
-      this.logger.debug("Ignoring message from self", {
-        messageId: comment.id,
-      });
-      return;
-    }
-
-    this.chat.processMessage(this, threadId, message, options);
   }
 
   /**
@@ -839,12 +831,7 @@ export class GitHubAdapter
     _installationId: number | undefined,
     options?: WebhookOptions
   ): void {
-    if (!this.chat) {
-      this.logger.warn("Chat instance not initialized, ignoring comment");
-      return;
-    }
-
-    const { comment, pull_request, repository, sender } = payload;
+    const { comment, pull_request, repository } = payload;
 
     // Determine root comment ID for thread
     // If in_reply_to_id exists, use that (this is a reply in existing thread)
@@ -859,15 +846,36 @@ export class GitHubAdapter
       reviewCommentId: rootCommentId,
     });
 
-    // Build message
-    const message = this.parseReviewComment(
-      comment,
-      repository,
-      pull_request.number,
-      threadId
+    this.dispatchComment(
+      payload,
+      threadId,
+      (review) =>
+        this.parseReviewComment(
+          review,
+          repository,
+          pull_request.number,
+          threadId
+        ),
+      options
     );
+  }
 
-    // Check if this is from the bot itself
+  private dispatchComment<
+    T extends
+      | IssueCommentWebhookPayload
+      | PullRequestReviewCommentWebhookPayload,
+  >(
+    payload: T,
+    threadId: string,
+    parse: (comment: T["comment"]) => Message<GitHubRawMessage>,
+    options?: WebhookOptions
+  ): void {
+    if (!this.chat) {
+      this.logger.warn("Chat instance not initialized, ignoring comment");
+      return;
+    }
+
+    const { comment, sender } = payload;
     if (sender.id === this._botUserId) {
       this.logger.debug("Ignoring message from self", {
         messageId: comment.id,
@@ -875,6 +883,43 @@ export class GitHubAdapter
       return;
     }
 
+    if (payload.action === "deleted") {
+      this.chat.processMessageDeleted(
+        {
+          adapter: this,
+          threadId,
+          channelId: this.channelIdFromThreadId(threadId),
+          messageId: String(comment.id),
+          raw: payload,
+          ...(typeof comment.body === "string" &&
+            comment.user?.id != null && { previousMessage: parse(comment) }),
+        },
+        options
+      );
+      return;
+    }
+
+    const message = parse(comment);
+    if (payload.action === "edited") {
+      const from = payload.changes?.body?.from;
+      this.chat.processMessageUpdated(
+        {
+          adapter: this,
+          threadId,
+          message,
+          ...(typeof from === "string" && {
+            // GitHub supplies the previous body but no prior edit timestamp.
+            previousMessage: parse({
+              ...comment,
+              body: from,
+              updated_at: comment.created_at,
+            }),
+          }),
+        },
+        options
+      );
+      return;
+    }
     this.chat.processMessage(this, threadId, message, options);
   }
 
