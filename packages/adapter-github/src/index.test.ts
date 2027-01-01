@@ -2867,17 +2867,23 @@ describe("GitHubAdapter", () => {
   });
 
   describe("fetchThread", () => {
-    it("should fetch PR metadata for thread info", async () => {
+    it("returns draft PR metadata for the main conversation", async () => {
       mockPullsGet.mockResolvedValueOnce({
         data: {
           title: "Add new feature",
           state: "open",
+          draft: true,
+          merged: false,
+          base: { ref: "main" },
+          head: { ref: "feature/search" },
+          html_url: "https://github.example.com/acme/app/pull/42",
           number: 42,
         },
       });
 
       const result = await adapter.fetchThread("github:acme/app:42");
 
+      expect(mockPullsGet).toHaveBeenCalledTimes(1);
       expect(mockPullsGet).toHaveBeenCalledWith({
         owner: "acme",
         repo: "app",
@@ -2893,15 +2899,25 @@ describe("GitHubAdapter", () => {
         prNumber: 42,
         prTitle: "Add new feature",
         prState: "open",
+        prDraft: true,
+        prMerged: false,
+        prBaseRef: "main",
+        prHeadRef: "feature/search",
+        prUrl: "https://github.example.com/acme/app/pull/42",
         reviewCommentId: undefined,
       });
     });
 
-    it("should include reviewCommentId in metadata for review thread", async () => {
+    it("returns merged PR metadata and the review comment ID", async () => {
       mockPullsGet.mockResolvedValueOnce({
         data: {
           title: "Fix bug",
-          state: "open",
+          state: "closed",
+          draft: false,
+          merged: true,
+          base: { ref: "release" },
+          head: { ref: "fix/typo" },
+          html_url: "https://github.com/acme/app/pull/42",
           number: 42,
         },
       });
@@ -2909,7 +2925,15 @@ describe("GitHubAdapter", () => {
       const result = await adapter.fetchThread("github:acme/app:42:rc:200");
 
       expect(result.channelId).toBe("github:acme/app");
-      expect(result.metadata.reviewCommentId).toBe(200);
+      expect(result.metadata).toMatchObject({
+        prState: "closed",
+        prDraft: false,
+        prMerged: true,
+        prBaseRef: "release",
+        prHeadRef: "fix/typo",
+        prUrl: "https://github.com/acme/app/pull/42",
+        reviewCommentId: 200,
+      });
     });
 
     it("should fetch issue metadata for issue thread", async () => {

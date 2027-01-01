@@ -318,6 +318,8 @@ A new issue and its comments share a thread. Pull request review comments have s
 
 `fetchThread(threadId)` returns a channel ID in the format `github:{owner}/{repo}`. Pass it to `fetchChannelInfo` to look up the repository.
 
+For PR conversations and inline review threads, `fetchThread` also returns `prDraft`, `prMerged`, `prBaseRef`, `prHeadRef`, and `prUrl` in `metadata`.
+
 When someone opens an issue, the adapter sends it as the first message in the thread. Its `message.id` equals `thread.id`. The adapter builds `message.text` from the title followed by a blank line and the Markdown body. If the issue has no body, it uses the title alone.
 
 The opening message keeps the `"issue_comment"` raw type for compatibility. Check `message.raw.type === "issue_comment" && message.raw.issue` to access the original issue. Use `message.id` for adapter operations, not the numeric issue ID in `message.raw.comment.id`.
