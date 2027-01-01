@@ -1,23 +1,17 @@
 "use client";
 
 import { ChevronDown, Search } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { matchesNote } from "@/lib/group-notes.mts";
 
-// Filter the existing HTML rather than shipping a second copy of the archive as client props.
-export function ReleaseFilters({
-  children,
-  names,
-}: {
-  children: ReactNode;
-  names: string[];
-}) {
-  const list = useRef<HTMLDivElement>(null);
+export function ReleaseFilters({ names }: { names: string[] }) {
+  const controls = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const select = useRef<HTMLSelectElement>(null);
   const [empty, setEmpty] = useState(false);
-  function filter() {
-    if (!list.current) {
+  const filter = useCallback(() => {
+    const list = controls.current?.nextElementSibling;
+    if (!list) {
       return;
     }
     const query = search.current?.value.trim().toLowerCase() ?? "";
@@ -26,9 +20,13 @@ export function ReleaseFilters({
     // When filtering by package, give all matching rows one heading and count.
     let selectedBadge: HTMLElement | undefined;
     let total = 0;
-    for (const group of list.current.querySelectorAll("section")) {
+    for (const group of list.querySelectorAll<HTMLElement>(
+      ":scope > section"
+    )) {
       let count = 0;
-      for (const row of group.querySelectorAll("li")) {
+      for (const row of group.querySelectorAll<HTMLLIElement>(
+        ":scope > ul > li"
+      )) {
         const visible = matchesNote(
           row.dataset.packages ?? "",
           row.dataset.version ?? "",
@@ -42,7 +40,7 @@ export function ReleaseFilters({
         }
       }
       group.hidden = count === 0;
-      const heading = group.querySelector("h3");
+      const heading = group.querySelector<HTMLHeadingElement>(":scope > h3");
       const badge = heading?.querySelector<HTMLElement>("[data-count]");
       const label = heading?.querySelector<HTMLElement>("[data-package-name]");
       if (heading && badge && label) {
@@ -61,9 +59,19 @@ export function ReleaseFilters({
       selectedBadge.textContent = String(total);
     }
     setEmpty(total === 0);
-  }
+  }, []);
+  useEffect(() => {
+    function restore(event?: PageTransitionEvent) {
+      if (event?.persisted || search.current?.value || select.current?.value) {
+        filter();
+      }
+    }
+    restore();
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, [filter]);
   return (
-    <div className="border-gray-300 border-t">
+    <div ref={controls}>
       <div className="flex flex-wrap gap-2 p-4 [@media(scripting:none)]:hidden">
         <label className="flex h-9 min-w-36 flex-1 items-center gap-2 rounded-lg border border-gray-400 bg-background-100 px-3 focus-within:ring-2 focus-within:ring-blue-700">
           <Search aria-hidden className="size-4 shrink-0 text-gray-900" />
@@ -96,12 +104,9 @@ export function ReleaseFilters({
           />
         </div>
       </div>
-      {empty && (
-        <output className="block px-4 pb-6 text-center text-gray-900 text-sm">
-          No matching changes
-        </output>
-      )}
-      <div ref={list}>{children}</div>
+      <output className="block px-4 pb-6 text-center text-gray-900 text-sm empty:hidden">
+        {empty ? "No matching changes" : ""}
+      </output>
     </div>
   );
 }

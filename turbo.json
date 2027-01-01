@@ -65,6 +65,7 @@
       "persistent": true
     },
     "docs#build": {
+      "cache": false,
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/*/CHANGELOG.md"],
       "outputs": [

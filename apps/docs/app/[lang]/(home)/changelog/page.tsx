@@ -70,6 +70,19 @@ const dates = [...new Set([...updatesByDate.keys(), ...byDate.keys()])]
 export default function ChangelogPage() {
   return (
     <ListingContainer>
+      <svg
+        aria-hidden="true"
+        className="absolute size-0 overflow-hidden"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <defs>
+          {Object.entries(logos).map(([name, Logo]) => (
+            <g id={`changelog-logo-${name}`} key={name}>
+              <Logo height="16" width="16" />
+            </g>
+          ))}
+        </defs>
+      </svg>
       <div className="relative isolate">
         <div
           aria-hidden="true"
@@ -146,17 +159,23 @@ export default function ChangelogPage() {
                     aria-hidden
                     className="ml-auto hidden -space-x-1.5 sm:flex"
                   >
-                    {adapters.map((name) => {
-                      const Logo = logos[name as keyof typeof logos];
-                      return Logo ? (
-                        <span
-                          className="grid size-7 place-items-center rounded-full border border-gray-300 bg-background-100"
-                          key={name}
-                        >
-                          <Logo className="size-4" />
-                        </span>
-                      ) : null;
-                    })}
+                    {adapters.map(
+                      (name) =>
+                        Object.hasOwn(logos, name) && (
+                          <span
+                            className="grid size-7 place-items-center rounded-full border border-gray-300 bg-background-100"
+                            key={name}
+                          >
+                            <svg
+                              aria-hidden="true"
+                              className="size-4"
+                              viewBox="0 0 16 16"
+                            >
+                              <use href={`#changelog-logo-${name}`} />
+                            </svg>
+                          </span>
+                        )
+                    )}
                   </span>
                 </ReleaseDetails>
               )}

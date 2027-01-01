@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "build": "node scripts/release-notes.mts && next build",
-    "dev": "node scripts/release-notes.mts --allow-partial && next dev",
+    "dev": "node scripts/release-notes.mts && next dev",
     "start": "next start",
     "postinstall": "fumadocs-mdx",
     "translate": "npx @vercel/geistdocs translate",

@@ -16,6 +16,40 @@ interface Release extends Publication {
   packages: string[];
 }
 
+const patchStart = /^@(?=\d+\n)/m;
+const fileStart = /^diff --git /m;
+const addedVersion = /^\+## (\d+\.\d+\.\d+)$/gm;
+
+// First-parent diffs date a version to the commit that brought it onto the
+// release branch. Only group the CLI with an SDK version added in that diff.
+export function releaseCalendar(log: string) {
+  const calendar = new Map<string, Publication>();
+  for (const patch of log.split(patchStart).slice(1)) {
+    const [stamp, ...files] = patch.split(fileStart);
+    const date = new Date(Number(stamp.trim()) * 1000)
+      .toISOString()
+      .slice(0, 10);
+    const versions = (name: string) => {
+      const diff =
+        files.find((file) =>
+          file.startsWith(`a/packages/${name}/CHANGELOG.md `)
+        ) ?? "";
+      return [...diff.matchAll(addedVersion)].map((match) => match[1]);
+    };
+    const sdk = versions("chat");
+    for (const version of sdk) {
+      calendar.set(`chat@${version}`, { date, version });
+    }
+    for (const cli of versions("create-chat-sdk")) {
+      calendar.set(`create-chat-sdk@${cli}`, {
+        date,
+        version: sdk[0] ?? `cli-${cli}`,
+      });
+    }
+  }
+  return calendar;
+}
+
 const sentenceEnd = /\. |\n/;
 const levelHeading = /^### /m;
 const bullet = /^- /m;
@@ -101,7 +135,7 @@ function serialize({ changes, packages, ...info }: Release) {
       count: notes.filter((n) => name in n.packages).length,
     }))
     .filter((p) => p.count)
-    .sort((a, b) => b.count - a.count)
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "en"))
     .slice(0, 4)
     .map((p) => p.name.slice("@chat-adapter/".length));
   return { ...info, packages, notes, adapters };
@@ -118,7 +152,8 @@ export function buildReleases(
     return { name: heading.split("\n")[0].slice(2).trim(), sections };
   });
   for (const { name, sections } of sources.sort(
-    (a, b) => order(a.name) - order(b.name)
+    (a, b) =>
+      order(a.name) - order(b.name) || a.name.localeCompare(b.name, "en")
   )) {
     const family = name === "create-chat-sdk" ? name : "chat";
     for (const section of sections) {
@@ -127,7 +162,10 @@ export function buildReleases(
         continue;
       }
       const publication = calendar.get(`${family}@${version}`);
-      if (!publication || publication.date < "2026-02-23") {
+      if (!publication) {
+        throw new Error(`Missing release commit for ${family}@${version}`);
+      }
+      if (publication.date < "2026-02-23") {
         continue;
       }
       const release: Release = releases.get(publication.version) ?? {

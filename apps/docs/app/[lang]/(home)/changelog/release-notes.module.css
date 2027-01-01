@@ -1,0 +1,135 @@
+.groups {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ds-gray-1000);
+}
+
+.groups > section > h3 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 16px;
+  font: 500 13px / 20px var(--font-mono, monospace);
+  background: var(--ds-gray-100);
+  border-block: 1px solid var(--ds-gray-200);
+}
+
+.groups [data-count] {
+  margin-left: auto;
+  font: 400 12px / 16px var(--font-sans, sans-serif);
+  color: var(--ds-gray-900);
+}
+
+.groups [data-package-name] + [data-count] {
+  padding-inline: 6px;
+  margin-left: 0;
+  background: var(--ds-gray-300);
+  border-radius: 9999px;
+}
+
+.groups > section > ul {
+  padding-inline: 16px;
+}
+
+.groups [data-packages] {
+  position: relative;
+  overflow-wrap: anywhere;
+}
+
+/* A filtered package can span several lists. Put the separator before each
+   visible result except the first, including where a heading was hidden. */
+.groups [data-packages]:not([hidden]) ~ [data-packages],
+.groups h3[hidden] + ul > [data-packages] {
+  border-top: 1px solid var(--ds-gray-200);
+}
+
+.groups summary {
+  padding: 12px 64px 12px 24px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.groups summary::-webkit-details-marker {
+  display: none;
+}
+
+.groups summary::before {
+  position: absolute;
+  top: 18px;
+  left: 4px;
+  width: 7px;
+  height: 7px;
+  content: "";
+  border: solid var(--ds-gray-900);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+
+.groups details[open] > summary::before {
+  transform: rotate(135deg);
+}
+
+.groups summary:hover,
+.groups details > div,
+.groups small {
+  color: var(--ds-gray-900);
+}
+
+.groups details > div {
+  padding: 0 0 16px 24px;
+  line-height: 1.625;
+}
+
+.groups details > div > * + * {
+  margin-top: 8px;
+}
+
+.groups small {
+  display: block;
+  font: 12px / 16px var(--font-mono, monospace);
+}
+
+.groups a {
+  color: var(--ds-blue-900);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.groups [data-packages] > a {
+  position: absolute;
+  top: 12px;
+  right: 0;
+  font: 13px / 20px var(--font-mono, monospace);
+  color: var(--ds-gray-900);
+  text-decoration: none;
+}
+
+.groups [data-packages] > a:hover {
+  color: var(--ds-blue-900);
+  text-decoration: underline;
+}
+
+.groups details ul,
+.groups details ol {
+  padding-left: 20px;
+  list-style: revert;
+}
+
+.groups code {
+  padding: 2px 4px;
+  font-size: 13px;
+  color: var(--ds-gray-1000);
+  background: var(--ds-gray-200);
+  border-radius: 4px;
+}
+
+.groups pre {
+  padding: 12px;
+  overflow-x: auto;
+  background: var(--ds-gray-200);
+  border-radius: 6px;
+}
+
+.groups pre code {
+  padding: 0;
+}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { matchesNote } from "../lib/group-notes.mts";
-import { buildReleases } from "./release-history.mts";
+import { buildReleases, releaseCalendar } from "./release-history.mts";
 
 const sdk = { version: "5.0.0", date: "2026-06-15" };
 const patch = { ...sdk, version: "5.0.1" };
@@ -62,7 +62,7 @@ test("keeps distinct notes on one commit and groups a separately versioned CLI w
 test("preserves separate same-day versions and uses the note when commit history is missing", () => {
   const releases = buildReleases(
     [
-      "# chat\n\n## 5.0.1\n\n### Patch Changes\n\n- 0123456: Fix replies.\n\n## 5.0.0\n\n### Minor Changes\n\n- abcdef0: Add replies.\n\n## 4.0.0\n\n### Patch Changes\n\n- 9876543: No known date.",
+      "# chat\n\n## 5.0.1\n\n### Patch Changes\n\n- 0123456: Fix replies.\n\n## 5.0.0\n\n### Minor Changes\n\n- abcdef0: Add replies.",
     ],
     calendar,
     new Map()
@@ -119,5 +119,56 @@ test("filters by exact package, version and visible metadata", () => {
   );
   assert.ok(
     matchesNote(packages, "v5.0.0", "Return undefined", "", "undefined")
+  );
+});
+
+test("derives UTC dates from version additions by file, not their position in the diff", () => {
+  const history = releaseCalendar(`@1798812000
+diff --git a/packages/create-chat-sdk/CHANGELOG.md b/packages/create-chat-sdk/CHANGELOG.md
++## 1.1.0
+diff --git a/packages/chat/CHANGELOG.md b/packages/chat/CHANGELOG.md
++Correct the text of an existing version.
+@1797241351
+diff --git a/packages/create-chat-sdk/CHANGELOG.md b/packages/create-chat-sdk/CHANGELOG.md
++## 1.0.0
+diff --git a/packages/chat/CHANGELOG.md b/packages/chat/CHANGELOG.md
++## 5.0.0`);
+  assert.equal(history.has("chat@1.1.0"), false);
+  assert.deepEqual(history.get("create-chat-sdk@1.1.0"), {
+    date: "2027-01-01",
+    version: "cli-1.1.0",
+  });
+  assert.deepEqual(history.get("create-chat-sdk@1.0.0"), {
+    date: "2026-12-14",
+    version: "5.0.0",
+  });
+  assert.deepEqual(
+    history.get("chat@5.0.0"),
+    history.get("create-chat-sdk@1.0.0")
+  );
+});
+
+test("refuses to cache a partial archive when a version has no release commit", () => {
+  assert.throws(
+    () =>
+      buildReleases(
+        ["# chat\n\n## 6.0.0\n\n### Minor Changes\n\n- abcdef0: New release"],
+        calendar,
+        commits
+      ),
+    { message: "Missing release commit for chat@6.0.0" }
+  );
+});
+
+test("shared notes and tied adapter icons do not depend on directory order", () => {
+  const files = ["slack", "discord"].map(
+    (name) =>
+      `# @chat-adapter/${name}\n\n## 5.0.0\n\n### Minor Changes\n\n- abcdef0: Same change.`
+  );
+  const [release] = buildReleases(files, calendar, commits);
+  assert.deepEqual(release.adapters, ["discord", "slack"]);
+  assert.deepEqual(
+    release,
+    buildReleases(files.reverse(), calendar, commits)[0]
   );
 });

@@ -2,15 +2,18 @@ import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import {
   buildReleases,
   type Commit,
-  type Publication,
+  releaseCalendar,
 } from "./release-history.mts";
 
 const docs = resolve(import.meta.dirname, "..");
@@ -21,123 +24,117 @@ const files = readdirSync(packages)
   .filter((file) => existsSync(file));
 const changelogs = files.map((file) => readFileSync(file, "utf8"));
 
-function git(...args: string[]) {
-  try {
-    return execFileSync("git", args, {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 16 * 1024 * 1024,
-    });
-  } catch {
-    return "";
-  }
+function git(cwd: string, ...args: string[]) {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: 120_000,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  }).trimEnd();
 }
 
-// The shallow boundary is not a release: its diff would date the entire archive to one day.
-const log = git(
-  "-c",
-  "log.showRoot=false",
-  "log",
-  "--format=@%ct",
-  "-U0",
-  "-p",
-  "--",
-  "packages/chat/CHANGELOG.md",
-  "packages/create-chat-sdk/CHANGELOG.md"
-);
-// These version sections were superseded on the same day before npm publication.
-// Keep their changes visible even in checkouts missing the original release commits.
-const calendar = new Map<string, Publication>([
-  ["chat@4.28.0", { date: "2026-05-08", version: "4.28.0" }],
-  ["chat@4.46.0", { date: "2026-12-08", version: "4.46.0" }],
-  ["create-chat-sdk@0.7.2", { date: "2026-12-08", version: "4.46.0" }],
-]);
-for (const patch of log.split(/^@(?=\d+\n)/m)) {
-  const timestamp = Number(patch.split("\n")[0]);
-  const versions = [...patch.matchAll(/^\+## (\d+\.\d+\.\d+)$/gm)].map(
-    (m) => m[1]
-  );
-  // Changesets writes the fixed SDK packages and the independently versioned CLI together.
-  const sdk = patch.includes("+++ b/packages/chat/CHANGELOG.md")
-    ? versions.shift()
+const prSuffix = / \(#(\d+)\)$/;
+const conventionalPrefix = /^[a-z]+(?:\([^)]+\))?!?:\s*/i;
+
+// Read only ancestors of the checked-out SHA. A build must not deepen or move the
+// caller's checkout, especially when a publish step uses it after the docs build.
+function readHistory() {
+  const head = git(root, "rev-parse", "HEAD");
+  const shallow = git(root, "rev-parse", "--is-shallow-repository") === "true";
+  const temp = shallow
+    ? mkdtempSync(resolve(tmpdir(), "chat-history-"))
     : undefined;
-  if (sdk || versions.length) {
-    const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
-    const release = { date, version: sdk ?? `cli-${versions[0]}` };
-    if (sdk) {
-      calendar.set(`chat@${sdk}`, release);
-    }
-    for (const cli of versions) {
-      calendar.set(`create-chat-sdk@${cli}`, release);
-    }
-  }
-}
-
-const commits = new Map<string, Commit>();
-for (const line of git("log", "--format=%H %s").trim().split("\n")) {
-  const subject = line.slice(41);
-  const title = subject
-    .replace(/ \(#\d+\)$/, "")
-    .replace(/^[a-z]+(?:\([^)]+\))?!?:\s*/i, "");
-  commits.set(line.slice(0, 7), {
-    pr: subject.match(/\(#(\d+)\)$/)?.[1],
-    title: title.charAt(0).toUpperCase() + title.slice(1),
-  });
-}
-
-const semver = /^\d+\.\d+\.\d+$/;
-async function publishedTimes(name: string): Promise<Record<string, string>> {
-  const response = await fetch(`https://registry.npmjs.org/${name}`, {
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!response.ok) {
-    throw new Error(
-      `Cannot read ${name} publication dates: ${response.status}`
-    );
-  }
-  return (await response.json()).time;
-}
-
-// Previews and CI may have only the tip of the release branch. Only dev may serve an incomplete archive if npm is offline.
-if (git("rev-parse", "--is-shallow-repository").trim() !== "false") {
   try {
-    const [sdk, cli] = await Promise.all([
-      publishedTimes("chat"),
-      publishedTimes("create-chat-sdk"),
-    ]);
-    for (const [version, time] of Object.entries(sdk)) {
-      if (semver.test(version)) {
-        calendar.set(`chat@${version}`, { version, date: time.slice(0, 10) });
-      }
-    }
-    for (const [version, time] of Object.entries(cli)) {
-      if (!semver.test(version)) {
-        continue;
-      }
-      const date = time.slice(0, 10);
-      const sameDay = Object.keys(sdk).filter(
-        (v) => semver.test(v) && sdk[v].startsWith(date)
+    if (temp) {
+      // Fetch only at the shallow boundaries, since HEAD may be a local commit.
+      // Run from the source directory with its remote config so relative URLs
+      // and Git credentials work without passing the URL on the command line.
+      const config = git(
+        root,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "config"
       );
-      if (!calendar.has(`create-chat-sdk@${version}`)) {
-        calendar.set(`create-chat-sdk@${version}`, {
-          date,
-          version: sameDay.length === 1 ? sameDay[0] : `cli-${version}`,
-        });
+      const objects = git(
+        root,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "objects"
+      );
+      const boundaries = git(root, "rev-list", "--max-parents=0", head).split(
+        "\n"
+      );
+      git(temp, "init", "--bare", "--quiet");
+      try {
+        git(
+          root,
+          `--git-dir=${temp}`,
+          "-c",
+          `include.path=${config}`,
+          "-c",
+          "core.bare=true",
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          "--no-recurse-submodules",
+          "--no-write-fetch-head",
+          "--refmap=",
+          "origin",
+          ...boundaries
+        );
+      } catch {
+        throw new Error(
+          "Cannot read the full changelog history. Build from a full Git checkout."
+        );
       }
+      // Only expose local objects after fetching, or Git may skip the boundary.
+      writeFileSync(resolve(temp, "objects/info/alternates"), `${objects}\n`);
     }
-  } catch (error) {
-    // A successful production build would let Turbo cache a partial archive.
-    if (!process.argv.includes("--allow-partial")) {
-      throw error;
+    const cwd = temp ?? root;
+    const log = git(
+      cwd,
+      "log",
+      "--first-parent",
+      "--diff-merges=first-parent",
+      "--root",
+      "--no-ext-diff",
+      "--src-prefix=a/",
+      "--dst-prefix=b/",
+      "--no-color",
+      "--format=@%ct",
+      "-U0",
+      "-p",
+      head,
+      "--",
+      "packages/chat/CHANGELOG.md",
+      "packages/create-chat-sdk/CHANGELOG.md"
+    );
+    const commits = new Map<string, Commit>();
+    for (const line of git(cwd, "log", "--format=%H %s", head).split("\n")) {
+      const subject = line.slice(41);
+      const title = subject
+        .replace(prSuffix, "")
+        .replace(conventionalPrefix, "");
+      commits.set(line.slice(0, 7), {
+        pr: subject.match(prSuffix)?.[1],
+        title: title.charAt(0).toUpperCase() + title.slice(1),
+      });
     }
-    console.warn("Using only locally dated changelog entries.", error);
+    return { commits, calendar: releaseCalendar(log) };
+  } finally {
+    if (temp) {
+      rmSync(temp, { recursive: true, force: true });
+    }
   }
 }
-
-// The server page imports this at build time. No per-version API or client fetch.
+const { calendar, commits } = readHistory();
+const releases = buildReleases(changelogs, calendar, commits);
 mkdirSync(resolve(docs, ".generated"), { recursive: true });
 writeFileSync(
   resolve(docs, ".generated/release-index.json"),
-  JSON.stringify(buildReleases(changelogs, calendar, commits))
+  JSON.stringify(releases)
 );
