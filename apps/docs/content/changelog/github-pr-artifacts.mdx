@@ -1,0 +1,26 @@
+---
+title: Publish test reports to a GitHub pull request
+description: "Update a report in the Artifacts tab instead of posting a new comment after every test run."
+date: "2027-01-01"
+version: "4.50.0"
+release: https://github.com/vercel/chat/releases/tag/%40chat-adapter/github%404.50.0
+---
+
+Your bot can publish a Markdown or HTML report in a pull request's **Artifacts** tab. When a reviewer asks for a rerun, the bot can update the same report and leave the conversation for review comments.
+
+[Pull request artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts) are in public preview on GitHub.com. Your bot needs write access to the pull request.
+
+In a GitHub pull request handler, pass `publishArtifact` the conversation or inline review thread ID. Here, `results` contains the full commit SHA and test counts from your test runner:
+
+```ts
+const github = bot.getAdapter("github");
+await github.publishArtifact(thread.id, {
+  name: "Test results",
+  commitSha: results.sha,
+  markdown: `## Tests\n\n${results.passed} passed, ${results.failed} failed.`,
+});
+```
+
+Both thread types publish to the same pull request. Keep the name and format the same on each run so your bot updates **Test results** for the commit it tested.
+
+Use the GitHub adapter to [list reports for a commit or read a report by number](/adapters/official/github#pull-request-artifacts).
