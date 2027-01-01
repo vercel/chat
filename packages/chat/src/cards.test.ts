@@ -224,6 +224,27 @@ describe("Card Builder Functions", () => {
       expect(actions.children[1].type).toBe("link-button");
     });
 
+    it("keeps screen reader labels separate from visible button text", () => {
+      const approve = "A".repeat(76);
+      const open = "O".repeat(76);
+      const actions = Actions([
+        Button({
+          id: "approve",
+          label: "Approve",
+          accessibilityLabel: approve,
+        }),
+        LinkButton({
+          url: "https://example.com",
+          label: "Open",
+          accessibilityLabel: open,
+        }),
+      ]);
+      expect(actions.children).toMatchObject([
+        { label: "Approve", accessibilityLabel: approve },
+        { label: "Open", accessibilityLabel: open },
+      ]);
+    });
+
     it("creates empty actions", () => {
       const actions = Actions([]);
       expect(actions.children).toEqual([]);

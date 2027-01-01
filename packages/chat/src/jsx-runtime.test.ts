@@ -228,6 +228,32 @@ describe("toCardElement", () => {
     });
   });
 
+  it("preserves accessibilityLabel alongside button children", () => {
+    const approve = "A".repeat(76);
+    const open = "O".repeat(76);
+    const actions = jsxs(Actions, {
+      children: [
+        jsx(Button, {
+          id: "approve",
+          children: "Approve",
+          accessibilityLabel: approve,
+        }),
+        jsx(LinkButton, {
+          url: "https://example.com",
+          children: "Open",
+          accessibilityLabel: open,
+        }),
+      ],
+    });
+    const card = toCardElement(jsx(Card, { children: actions }));
+    expect(card?.children[0]).toMatchObject({
+      children: [
+        { label: "Approve", accessibilityLabel: approve },
+        { label: "Open", accessibilityLabel: open },
+      ],
+    });
+  });
+
   it("converts visibleTo on Button and LinkButton", () => {
     const button = jsx(Button, { id: "ok", label: "OK", visibleTo: ["U123"] });
     const linkButton = jsx(LinkButton, {

@@ -54,6 +54,7 @@ interface SlackTextObject {
 }
 
 interface SlackButtonElement {
+  accessibility_label?: string;
   action_id: string;
   disabled?: boolean;
   style?: "primary" | "danger";
@@ -64,6 +65,7 @@ interface SlackButtonElement {
 }
 
 interface SlackLinkButtonElement {
+  accessibility_label?: string;
   action_id: string;
   style?: "primary" | "danger";
   text: SlackTextObject;
@@ -323,6 +325,12 @@ function resolveVisibleToUserIds(
   return unique;
 }
 
+function buttonAccessibilityLabel(label?: string) {
+  return label?.trim()
+    ? { accessibility_label: truncateSlackText(label, BUTTON_TEXT_MAX_CHARS) }
+    : {};
+}
+
 function convertButtonToElement(button: ButtonElement): SlackButtonElement {
   const element: SlackButtonElement = {
     type: "button",
@@ -334,6 +342,7 @@ function convertButtonToElement(button: ButtonElement): SlackButtonElement {
       ),
       emoji: true,
     },
+    ...buttonAccessibilityLabel(button.accessibilityLabel),
     action_id: button.id,
   };
 
@@ -371,6 +380,7 @@ function convertLinkButtonToElement(
       ),
       emoji: true,
     },
+    ...buttonAccessibilityLabel(button.accessibilityLabel),
     action_id: button.id ?? `link-${button.url.slice(0, 200)}`,
     url: button.url,
   };

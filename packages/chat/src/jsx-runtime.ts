@@ -127,6 +127,8 @@ export interface TextProps extends TextOptions {
 
 /** Props for Button component in JSX */
 export interface ButtonProps {
+  /** Text screen readers announce instead of the visible button label on Slack. */
+  accessibilityLabel?: string;
   actionType?: "action" | "modal";
   callbackUrl?: string;
   children?: string | number | (string | number | undefined)[];
@@ -143,6 +145,8 @@ export interface ButtonProps {
 
 /** Props for LinkButton component in JSX */
 export interface LinkButtonProps {
+  /** Text screen readers announce instead of the visible button label on Slack. */
+  accessibilityLabel?: string;
   children?: string | number | (string | number | undefined)[];
   id?: string;
   label?: string;
@@ -765,6 +769,7 @@ function resolveJSXElement(element: JSXElement): AnyCardElement {
       actionType: props.actionType,
       callbackUrl: props.callbackUrl,
       disabled: props.disabled,
+      accessibilityLabel: props.accessibilityLabel,
       tooltip: props.tooltip,
       visibleTo: props.visibleTo,
     });
@@ -785,6 +790,7 @@ function resolveJSXElement(element: JSXElement): AnyCardElement {
       url: props.url,
       label,
       style: props.style,
+      accessibilityLabel: props.accessibilityLabel,
       tooltip: props.tooltip,
       visibleTo: props.visibleTo,
     });
