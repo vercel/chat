@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import datePicker from "../../fixtures/date-picker.fixture.json";
 import {
   parseSlackWebhookBody,
   readSlackWebhook,
@@ -456,20 +457,15 @@ describe("parseSlackWebhookBody", () => {
     });
   });
 
-  it.each([
-    "2027-01-02",
-    null,
-  ])("parses date picker action %s without state", (date) => {
-    const raw = {
-      type: "block_actions",
-      actions: [{ action_id: "due", type: "datepicker", selected_date: date }],
-    };
-    const payload = parseSlackWebhookBody(
-      new URLSearchParams({ payload: JSON.stringify(raw) }).toString()
-    );
+  it("parses selected and cleared dates without adding state", () => {
+    const { body, contentType } = datePicker.cases[0].input;
+    const payload = parseSlackWebhookBody(body, { contentType });
     expect(payload).toMatchObject({
       kind: "block_actions",
-      actions: [{ actionId: "due", value: date ?? undefined }],
+      actions: [
+        { actionId: "due", value: "2027-01-02" },
+        { actionId: "end", value: undefined },
+      ],
     });
     expect(payload).not.toHaveProperty("values");
   });
