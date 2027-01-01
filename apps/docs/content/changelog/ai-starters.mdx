@@ -1,0 +1,21 @@
+---
+title: Start a streaming AI agent with create-chat-sdk
+description: "Generate a bot that uses thread history and streams replies with AI SDK or TanStack AI."
+date: "2027-01-01"
+version: "0.9.0"
+release: https://github.com/vercel/chat/releases/tag/create-chat-sdk%400.9.0
+---
+
+Pass `--ai` to `create-chat-sdk` to start with a bot that streams replies instead of echoing messages. When someone mentions the bot, it subscribes to the thread so they can ask follow-up questions without mentioning it again.
+
+With Node.js 22.18.0 or later, this command creates a Slack bot that uses Hono for webhooks, Redis for state, and AI SDK for replies:
+
+```bash
+pnpm create chat-sdk@latest slack-agent --framework hono --ai --adapter slack redis -y
+```
+
+To use TanStack AI instead, replace `--ai` with `--ai tanstack`. You can choose either library with any supported framework.
+
+In `slack-agent`, copy `.env.example` to `.env` and fill in your Slack credentials, Redis URL, and AI Gateway API key. Run `pnpm dev` and [connect Slack](/adapters/official/slack#platform-setup) to `/api/webhooks/slack` on your public HTTPS URL.
+
+Mention the bot and ask "What time is it in UTC?" to try the generated `getCurrentTime` tool. Then [customize the agent](/docs/create-chat-sdk#build-an-ai-agent) in `src/lib/bot.ts` with your own tools and instructions.

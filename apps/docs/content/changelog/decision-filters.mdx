@@ -1,0 +1,25 @@
+---
+title: Choose when your bot replies
+description: "Keep listening for follow-up questions without answering every message in a thread."
+date: "2027-01-01"
+version: "4.50.0"
+release: https://github.com/vercel/chat/releases/tag/chat%404.50.0
+---
+
+After your bot explains a failed build, someone replies "Thanks!" and then asks "Which test failed?" Use `decide.shouldRespond()` to skip the acknowledgment and answer the follow-up, even if nobody mentions the bot again.
+
+The filter runs before your reply handler. By default, it lets direct mentions and DMs through without calling a model. For other messages, a decision model checks whether the sender expects a reply from the bot.
+
+[Set up the decision model](/docs/ai/decision-filters#set-up-the-decision-model) first. The default model requires purchased AI Gateway credits.
+
+If your bot already subscribes to threads and calls `respond` to generate replies, replace `bot.onSubscribedMessage(respond)` with:
+
+```ts
+import { decide } from "chat/ai";
+
+bot.onSubscribedMessage({ filter: decide.shouldRespond() }, respond);
+```
+
+When the filter returns `false`, Chat SDK skips `respond` for that turn. Your bot stays subscribed, so it can still answer the next question.
+
+[Choose which messages the decision model sees](/docs/ai/decision-filters#choose-which-messages-to-include) or pass `history: false` to send only the current message.
