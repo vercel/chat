@@ -56,6 +56,10 @@ bot.onSubscribedMessage(async (thread, message) => {
 
 > **Tip:** PostgreSQL and ioredis adapters are also available for production. See [State Adapters](https://chat-sdk.dev/docs/state-adapters) for all options.
 
+## AI frameworks
+
+To generate replies in a thread, connect your bot to [AI SDK](https://chat-sdk.dev/docs/ai/ai-sdk), [TanStack AI](https://chat-sdk.dev/docs/ai/tanstack-ai), [eve](https://chat-sdk.dev/docs/ai/eve), or [Mastra](https://chat-sdk.dev/docs/ai/mastra).
+
 ## Configuration
 
 | Option | Type | Default | Description |
