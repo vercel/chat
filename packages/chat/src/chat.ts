@@ -1252,12 +1252,12 @@ export class Chat<
     this.logger.debug("Registered app context changed handler");
   }
 
-  /** Handle bot installation, including upgrades that add the bot (currently Teams only). */
+  /** Handle bot installation, including upgrades that add the bot (currently Teams and Linear). */
   onInstalled(handler: InstalledHandler): void {
     this.installedHandlers.push(handler);
   }
 
-  /** Handle bot removal, including upgrades that remove the bot (currently Teams and Slack). */
+  /** Handle bot removal, including upgrades that remove the bot (currently Teams, Slack, and Linear). */
   onUninstalled(handler: UninstalledHandler): void {
     this.uninstalledHandlers.push(handler);
   }

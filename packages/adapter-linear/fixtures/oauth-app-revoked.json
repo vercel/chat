@@ -1,0 +1,9 @@
+{
+  "type": "OAuthApp",
+  "action": "revoked",
+  "createdAt": "2026-04-01T12:00:00.000Z",
+  "organizationId": "org-a",
+  "oauthClientId": "client-a",
+  "webhookTimestamp": 1775044800006,
+  "webhookId": "a6e945a3-97b6-48f1-8963-6896002ca7bc"
+}

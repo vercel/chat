@@ -333,7 +333,8 @@ This dispatches bot joins only. Personal installs, ordinary member additions, an
 `bot.onUninstalled` fires for `remove` and `remove-upgrade`. Both cover personal,
 group chat, and team installs and receive the `action`, the activity `id`, the
 platform `conversationId`, the actor `userId`, `tenantId`, `locale`, and the raw
-activity. Only Teams emits `onInstalled`. Slack also emits `onUninstalled`, as
+activity. [Linear](/adapters/official/linear#installation-events) also emits
+both events. Slack emits only `onUninstalled`, as
 described in [Slack uninstalls](/adapters/official/slack#uninstalls), so check
 `event.adapter.name` in handlers that read Teams fields from `event.raw`.
 

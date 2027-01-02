@@ -626,7 +626,7 @@ Slack reports members joining channels the bot can see. Teams reports only the b
 
 ### onInstalled
 
-Fires when the bot is installed, including when an app upgrade adds the bot to the manifest. Routine upgrades do not emit this event. Only the Teams adapter emits it, for personal, group chat, and team installs.
+Fires when the bot is installed, including when an app upgrade adds the bot to the manifest. Routine upgrades do not emit this event. Teams emits it for personal, group chat, and team installs. Linear emits it for [workspace app installs](/adapters/official/linear#installation-events) through multi-tenant OAuth.
 
 ```typescript
 bot.onInstalled(async (event) => {
@@ -646,11 +646,11 @@ bot.onInstalled(async (event) => {
       type: 'string | undefined',
     },
     'event.conversationId': {
-      description: 'Platform conversation ID of the installation location.',
+      description: 'Platform conversation ID of the installation location, or the Linear organization ID.',
       type: 'string',
     },
     'event.id': {
-      description: 'Platform activity ID, useful for idempotency.',
+      description: 'Event ID, useful for idempotency.',
       type: 'string',
     },
     'event.userId': {
@@ -692,6 +692,10 @@ workspace or org uninstalls the app. `conversationId` is the Slack installation
 key: the `team_id`, or the `enterprise_id` for org-wide installs. `tenantId` is
 the Enterprise Grid `enterprise_id` when the event carries one. See
 [Slack uninstalls](/adapters/official/slack#uninstalls).
+
+The Linear adapter emits `"remove"` after it deletes a revoked workspace's
+credentials. `conversationId` is the organization ID. See
+[Linear installation events](/adapters/official/linear#installation-events).
 
 ## Utility methods
 
@@ -784,7 +788,7 @@ The client uses the credentials from your adapter config. In a multi-tenant webh
 <Callout type="warn">
   Outside a webhook handler, multi-tenant client getters throw unless you bind credentials explicitly:
 
-  - **Linear:** With [multi-tenant OAuth](/adapters/official/linear#multi-tenant-oauth-installs) or an `accessToken` resolver such as Vercel Connect, call `await bot.initialize()` and read `adapter.linearClient` in the callback you pass to `adapter.withInstallation(organizationId, callback)`.
+  - **Linear:** With [multi-tenant OAuth](/adapters/official/linear#multi-tenant-oauth-installs) or an `accessToken` resolver such as Vercel Connect, call `await bot.initialize()` and read `adapter.linearClient` in the callback you pass to `adapter.withInstallation(organizationId, callback)`. Do the same in `onInstalled`.
   - **Slack:** In multi-workspace mode, access `adapter.webClient` inside `adapter.withBotToken(token, fn)`. If `botToken` is an async resolver, await it first and bind the resulting token because `.webClient` resolves credentials synchronously.
   - **GitHub:** A GitHub App without a fixed installation ID requires a webhook handler to access `.octokit`.
 

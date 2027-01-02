@@ -164,6 +164,7 @@ Example callback route:
 await bot.initialize();
 const { organizationId } = await adapter.handleOAuthCallback(request, {
   redirectUri: process.env.LINEAR_REDIRECT_URI!,
+  waitUntil, // From your platform, so `onInstalled` can finish after the response
 });
 ```
 
@@ -174,6 +175,8 @@ await adapter.withInstallation("org-id", async () => {
   await adapter.postMessage("linear:issue-id", "Hello from a background job");
 });
 ```
+
+`bot.onInstalled` runs after the callback saves a new workspace app installation. `bot.onUninstalled` runs after the workspace revokes the app and the adapter deletes its credentials. In both, `event.conversationId` is the Linear organization ID. To call Linear from `onInstalled`, use `withInstallation(event.conversationId, callback)`. See [Installation events](https://chat-sdk.dev/adapters/official/linear#installation-events).
 
 ### Option E — Single-tenant client credentials
 
@@ -277,7 +280,7 @@ const issue = await linear.issue("ENG-123");
 const project = await issue.project;
 ```
 
-With an API key, a static access token, or single-tenant client credentials, you can access `.linearClient` anywhere after initialization. With multi-tenant OAuth or an access token resolver, use `.linearClient` inside a webhook handler or a `withInstallation()` callback. Access outside either context throws an `AuthenticationError`.
+With an API key, a static access token, or single-tenant client credentials, you can access `.linearClient` anywhere after initialization. With multi-tenant OAuth or an access token resolver, use `.linearClient` inside a webhook handler or a `withInstallation()` callback. Access outside either context throws an `AuthenticationError`. `onInstalled` and `onUninstalled` handlers don't inherit a client.
 
 > The previous `.client` getter still works as a deprecated alias for `.linearClient`.
 

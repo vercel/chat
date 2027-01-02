@@ -27,6 +27,7 @@ import {
   type AgentSessionEventWebhookPayload,
   type EntityWebhookPayloadWithCommentData as CommentWebhookPayload,
   LinearWebhookClient,
+  type OAuthAppWebhookPayload,
   type EntityWebhookPayloadWithReactionData as ReactionWebhookPayload,
 } from "@linear/sdk/webhooks";
 import type {
@@ -55,6 +56,13 @@ import type {
 import { ConsoleLogger, Message, StreamingMarkdownRenderer } from "chat";
 import { fromLinearEmoji, hasKnownLinearName, toLinearEmoji } from "./emoji";
 import { findUploads, isLinearUpload, uploadFiles } from "./files";
+import {
+  canSaveRefresh,
+  endInstallation,
+  type LifecycleStore,
+  readLifecycle,
+  saveGrant,
+} from "./lifecycle";
 import { LinearFormatConverter } from "./markdown";
 import {
   abortableStream,
@@ -891,6 +899,56 @@ export class LinearAdapter
     this.logger.info("Linear installation deleted", { organizationId });
   }
 
+  /** Null if this adapter doesn't track installations, and works without events. */
+  private installationLifecycle(organizationId: string) {
+    const { chat, logger } = this;
+    const { deleteInstallation, getInstallation, setInstallation } =
+      LinearAdapter.prototype;
+    if (
+      !(chat && organizationId && this.oauthClientId) ||
+      // A subclass can store credentials anywhere.
+      this.deleteInstallation !== deleteInstallation ||
+      this.getInstallation !== getInstallation ||
+      this.setInstallation !== setInstallation
+    ) {
+      return null;
+    }
+    const state = chat.getState();
+    const credentialsKey = this.installationKey(organizationId);
+    const store: LifecycleStore = {
+      key: `linear:lifecycle:${this.oauthClientId}:${credentialsKey}`,
+      logger,
+      readCredentials: () => state.get(credentialsKey),
+      state,
+    };
+    const notify = (
+      action: "add" | "remove",
+      installationId: string,
+      options?: WebhookOptions
+    ) => {
+      const event = {
+        adapter: this,
+        conversationId: organizationId,
+        id: `linear:${installationId}:${action}`,
+        raw: {
+          installationId,
+          oauthClientId: this.oauthClientId,
+          organizationId,
+          source: action === "add" ? "oauth_callback" : "OAuthApp.revoked",
+        },
+      };
+      // Handlers must not inherit another workspace's client from the caller.
+      this.requestContext.exit(() => {
+        if (action === "add") {
+          chat.processInstalled?.({ ...event, action }, options);
+        } else {
+          chat.processUninstalled?.({ ...event, action }, options);
+        }
+      });
+    };
+    return { notify, store };
+  }
+
   async getUser(userId: string): Promise<UserInfo | null> {
     try {
       await this.ensureValidToken();
@@ -911,7 +969,8 @@ export class LinearAdapter
   /**
    * Handle the Linear OAuth callback.
    * Accepts the incoming request, extracts the authorization code,
-   * exchanges it for tokens, and saves the installation.
+   * exchanges it for tokens, and saves the installation. Runs `onInstalled`
+   * handlers if this installs the app in the workspace.
    */
   async handleOAuthCallback(
     request: Request,
@@ -973,9 +1032,27 @@ export class LinearAdapter
       refreshToken: token.refresh_token,
     };
 
-    await this.setInstallation(identity.organizationId, installation);
+    const { organizationId } = identity;
+    const save = () => this.setInstallation(organizationId, installation);
+    const lifecycle = this.installationLifecycle(organizationId);
+    if (!lifecycle) {
+      await save();
+      return { organizationId, installation };
+    }
 
-    return { organizationId: identity.organizationId, installation };
+    const installationId = await saveGrant(
+      lifecycle.store,
+      {
+        app: identity.app === true,
+        at: identity.serverTime ?? Date.now(),
+        botUserId: identity.botUserId,
+      },
+      save
+    );
+    if (installationId) {
+      lifecycle.notify("add", installationId, options);
+    }
+    return { organizationId, installation };
   }
 
   /**
@@ -1019,13 +1096,16 @@ export class LinearAdapter
    * Get the identity of an authenticated client.
    */
   protected async fetchClientIdentity(client: LinearClient): Promise<{
+    app?: boolean;
     botUserId: string;
     displayName: string;
     organizationId: string;
+    serverTime?: number;
   }> {
     const result = await client.client.rawRequest<
       {
         viewer: {
+          app: boolean;
           id: string;
           displayName: string;
           organization: {
@@ -1037,6 +1117,7 @@ export class LinearAdapter
     >(/* GraphQL */ `
         query LinearAdapterViewerOrganization {
           viewer {
+            app
             id
             displayName
             organization {
@@ -1054,9 +1135,11 @@ export class LinearAdapter
     }
 
     return {
+      app: result.data.viewer.app,
       botUserId: result.data.viewer.id,
       displayName: result.data.viewer.displayName,
       organizationId: result.data.viewer.organization.id,
+      serverTime: Date.parse(result.headers?.get("date") ?? "") || undefined,
     };
   }
 
@@ -1109,6 +1192,9 @@ export class LinearAdapter
       return installation;
     }
 
+    const { organizationId } = installation;
+    const store = this.installationLifecycle(organizationId)?.store;
+    const before = store && (await readLifecycle(store));
     const token = await this.fetchOAuthToken(
       new URLSearchParams({
         refresh_token: installation.refreshToken,
@@ -1126,10 +1212,14 @@ export class LinearAdapter
       refreshToken: token.refresh_token ?? installation.refreshToken,
     };
 
-    await this.setInstallation(
-      installation.organizationId,
-      refreshedInstallation
-    );
+    if (store && !(await canSaveRefresh(store, before))) {
+      const current = await this.requestContext.exit(() =>
+        this.getInstallation(organizationId)
+      );
+      return current ?? refreshedInstallation;
+    }
+
+    await this.setInstallation(organizationId, refreshedInstallation);
     return refreshedInstallation;
   }
 
@@ -1455,7 +1545,7 @@ export class LinearAdapter
 
     webhookHandler.on(
       "OAuthApp",
-      async (payload) => await this.onOAuthAppEvent(payload)
+      async (payload) => await this.onOAuthAppEvent(payload, options)
     );
     webhookHandler.on(
       "Comment",
@@ -1531,9 +1621,7 @@ export class LinearAdapter
   ): Promise<void> {
     switch (payload.type) {
       case "OAuthApp":
-        await this.onOAuthAppEvent(
-          payload as { action: string; organizationId: string }
-        );
+        await this.onOAuthAppEvent(payload as OAuthAppWebhookPayload, options);
         break;
       case "Comment":
         await this.onCommentEvent(
@@ -1561,21 +1649,48 @@ export class LinearAdapter
     }
   }
 
-  protected async onOAuthAppEvent(payload: {
-    action: string;
-    organizationId: string;
-  }): Promise<void> {
+  protected async onOAuthAppEvent(
+    payload: {
+      action: string;
+      createdAt?: Date | string;
+      oauthClientId?: string;
+      organizationId: string;
+    },
+    options?: WebhookOptions
+  ): Promise<void> {
+    const { createdAt, oauthClientId, organizationId } = payload;
     if (payload.action !== "revoked") {
       return;
     }
+    const lifecycle = this.installationLifecycle(organizationId);
+    if (lifecycle && oauthClientId && oauthClientId !== this.oauthClientId) {
+      return;
+    }
 
+    const remove = () => this.deleteInstallation(organizationId);
+    let installationId: string | undefined;
     try {
-      await this.deleteInstallation(payload.organizationId);
+      if (lifecycle) {
+        installationId = await endInstallation(
+          lifecycle.store,
+          new Date(createdAt ?? Number.NaN).getTime(),
+          remove
+        );
+      } else {
+        await remove();
+      }
     } catch (error) {
       this.logger.error("Failed to delete Linear installation on revoke", {
-        organizationId: payload.organizationId,
+        organizationId,
         error,
       });
+      if (lifecycle) {
+        // The webhook responds with a 500, so Linear retries.
+        throw error;
+      }
+    }
+    if (installationId) {
+      lifecycle?.notify("remove", installationId, options);
     }
   }
 

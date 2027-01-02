@@ -2985,8 +2985,8 @@ export type InstallationAction =
   | "remove-upgrade";
 
 /**
- * Installation lifecycle metadata. Currently emitted by the Teams adapter, and
- * by the Slack adapter for uninstalls.
+ * Installation lifecycle metadata. Currently emitted by the Teams and Linear
+ * adapters, and by the Slack adapter for uninstalls.
  */
 export interface InstallationEvent {
   action: InstallationAction;
@@ -3000,10 +3000,11 @@ export interface InstallationEvent {
   /**
    * Platform ID identifying the installation location. Teams sends the
    * conversation ID. Slack sends the installation key, the `team_id` or the
-   * `enterprise_id` for org-wide installs, which is not a channel.
+   * `enterprise_id` for org-wide installs, which is not a channel. Linear sends
+   * the organization ID, which is not a channel either.
    */
   conversationId: string;
-  /** Platform activity ID, useful for application-level idempotency. */
+  /** Event ID, useful for application-level idempotency. */
   id: string;
   locale?: string;
   raw: unknown;

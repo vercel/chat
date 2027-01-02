@@ -133,19 +133,51 @@ createLinearAdapter({
 });
 ```
 
-In your OAuth callback, use the adapter registered with `bot` to save the installation:
+In your OAuth callback, use the adapter registered with `bot` to save the installation. This example uses `after` from `next/server`:
 
 ```typescript
 await bot.initialize();
 const adapter = bot.getAdapter("linear");
 const { organizationId } = await adapter.handleOAuthCallback(request, {
   redirectUri: process.env.LINEAR_REDIRECT_URI!,
+  waitUntil: (task) => after(() => task),
 });
 
 await adapter.withInstallation(organizationId, async () => {
   await adapter.postMessage("linear:issue-id", "Hello from a background job");
 });
 ```
+
+#### Installation events
+
+In either `mode`, `onInstalled` runs after `handleOAuthCallback()` saves a new workspace app installation (`actor=app`). `onUninstalled` runs after a verified [`OAuthApp` revocation](https://linear.app/developers/webhooks#oauthapp-revoked-fields) deletes its credentials. To receive revocations, set the webhook URL in your OAuth app's settings to your [webhook route](#quick-start). Then register both handlers:
+
+```typescript title="lib/bot.ts" lineNumbers
+const linear = bot.getAdapter("linear");
+
+bot.onInstalled(async (event) => {
+  if (event.adapter.name !== "linear") return;
+  await linear.withInstallation(event.conversationId, async () => {
+    const organization = await linear.linearClient.organization;
+    await saveWorkspace(event.conversationId, organization.name);
+  });
+});
+
+bot.onUninstalled(async (event) => {
+  if (event.adapter.name !== "linear") return;
+  await deleteWorkspace(event.conversationId);
+});
+```
+
+`saveWorkspace` and `deleteWorkspace` are your own functions. The credentials are gone when `onUninstalled` runs, so only clean up your own records.
+
+- `event.conversationId` is the Linear organization ID, not a place to post.
+- `event.id` is stable for each install or removal. Use it to make side effects idempotent.
+- `event.raw` is `{ installationId, oauthClientId, organizationId, source }`. An install and its removal share `installationId`, and a reinstall gets a new one. If a workspace was installed before the adapter supported these events, its removal has an `installationId` you haven't seen.
+
+Token refreshes, reauthorization, scope changes, individual user grants, and direct `setInstallation()` or `deleteInstallation()` calls don't emit events. Neither do single-workspace credentials, Vercel Connect, or a `LinearAdapter` subclass that overrides `setInstallation()`, `getInstallation()`, or `deleteInstallation()`.
+
+Pass `waitUntil` to the callback and the webhook route so handlers can finish after the response. If the adapter can't delete the credentials, the webhook returns HTTP 500 and Linear retries. Handlers run after the change is saved, so a crash in between can lose an event, and a handler error doesn't undo the change. Linear can report a removal with a delay. If a workspace reinstalls before then, the adapter treats it as reauthorization and neither event fires.
 
 ### Single-tenant client credentials
 
@@ -412,7 +444,7 @@ const linear = bot.getAdapter("linear").linearClient;
 const issue = await linear.issue("ENG-123");
 ```
 
-With an API key, a static access token, or single-tenant client credentials, you can access `.linearClient` anywhere after initialization. With multi-tenant OAuth or an `accessToken` resolver such as Vercel Connect, read `.linearClient` inside a webhook handler or the callback you pass to [`withInstallation(organizationId, callback)`](#multi-tenant-oauth-installs). Outside either context, the getter throws an `AuthenticationError`.
+With an API key, a static access token, or single-tenant client credentials, you can access `.linearClient` anywhere after initialization. With multi-tenant OAuth or an `accessToken` resolver such as Vercel Connect, read `.linearClient` inside a webhook handler or the callback you pass to [`withInstallation(organizationId, callback)`](#multi-tenant-oauth-installs). Outside either context, the getter throws an `AuthenticationError`. [Installation handlers](#installation-events) don't inherit a client.
 
 The previous `.client` getter still works as a deprecated alias for `.linearClient`.
 

@@ -6,7 +6,7 @@
  * and GraphQL response shapes specific to this adapter.
  */
 
-import type { Logger, TaskUpdateChunk } from "chat";
+import type { Logger, TaskUpdateChunk, WebhookOptions } from "chat";
 
 // =============================================================================
 // Configuration
@@ -38,6 +38,8 @@ export interface LinearInstallation {
 export interface LinearOAuthCallbackOptions {
   /** The exact redirect URI used in the authorize request. */
   redirectUri: string;
+  /** Keeps the request alive while `onInstalled` handlers run. */
+  waitUntil?: WebhookOptions["waitUntil"];
 }
 
 /** Incoming webhook handling mode for the Linear adapter. */

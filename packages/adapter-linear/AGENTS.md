@@ -34,6 +34,7 @@ packages/adapter-linear/
 │   ├── emoji.test.ts
 │   ├── files.ts             # Upload outgoing files, find incoming ones
 │   ├── files.test.ts
+│   ├── lifecycle.ts         # State behind onInstalled / onUninstalled
 │   ├── reactions.test.ts
 │   ├── markdown.ts          # LinearFormatConverter (mdast ↔ Linear MD)
 │   ├── markdown.test.ts
@@ -128,6 +129,10 @@ Two modes:
   resulting access token in state under
   `{installationKeyPrefix}:{workspaceId}`, and refreshes ahead of
   expiry.
+
+`lifecycle.ts` tracks installs and removals under its own state key. Keep that
+metadata out of the credential record, because older versions overwrite that
+record.
 
 The personal API key path bypasses the state adapter for token
 resolution; OAuth always reads/writes installations.
