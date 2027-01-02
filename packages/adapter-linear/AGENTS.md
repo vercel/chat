@@ -30,6 +30,8 @@ packages/adapter-linear/
 │   ├── index.ts             # LinearAdapter + createLinearAdapter
 │   ├── index.test.ts
 │   ├── cards.test.ts
+│   ├── files.ts             # Upload outgoing files, find incoming ones
+│   ├── files.test.ts
 │   ├── markdown.ts          # LinearFormatConverter (mdast ↔ Linear MD)
 │   ├── markdown.test.ts
 │   ├── utils.ts             # Comment rendering, GraphQL helpers, identifier parsing
@@ -148,9 +150,7 @@ resolution; OAuth always reads/writes installations.
 
 - Header / Section → markdown headings and paragraphs.
 - Field → bulleted `**label:** value` lines.
-- Image → markdown image with the comment-attachment URL when binary
-  data is provided (uploaded via the GraphQL `attachmentUpload`
-  mutation first).
+- Image → markdown image with the card's URL.
 - Buttons / LinkButtons → markdown links to a deep-link URL. Linear
   doesn't render interactive buttons inside comments.
 - Divider → `---`.
@@ -158,6 +158,21 @@ resolution; OAuth always reads/writes installations.
 
 `cardToFallbackText` is identical to `cardToMarkdown` for this
 adapter.
+
+## Files
+
+Linear has no list of files on a comment: uploads are images and links to
+`https://uploads.linear.app` in its Markdown. `files.ts` uploads outgoing files
+and finds incoming ones. `postMessage` uploads everything before it writes, and
+the bot's credentials go only to Linear, never to the storage upload URL.
+
+`fetchMetadata` holds the organization ID, not a token, so
+`rehydrateAttachment` can look up credentials later. A message drained from a
+queue runs in the request context of the webhook that started the queue, so its
+downloads and writes use that webhook's credentials. `editMessage` keeps
+a comment's uploads unless the caller passes `files` or the new text contains
+uploads of its own. The edits
+made while streaming a comment don't.
 
 ## Streaming
 

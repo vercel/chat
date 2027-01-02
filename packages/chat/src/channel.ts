@@ -20,6 +20,7 @@ import type { ThreadHistoryCache } from "./thread-history";
 import type {
   Adapter,
   AdapterPostableMessage,
+  Attachment,
   Author,
   Channel,
   ChannelInfo,
@@ -391,7 +392,9 @@ export class ChannelImpl<TState = Record<string, unknown>>
     const sent = this.createSentMessage(
       rawMessage.id,
       postable,
-      rawMessage.threadId
+      rawMessage.threadId,
+      undefined,
+      rawMessage.attachments
     );
 
     if (this._threadHistory) {
@@ -571,14 +574,16 @@ export class ChannelImpl<TState = Record<string, unknown>>
     messageId: string,
     postable: AdapterPostableMessage,
     threadIdOverride?: string,
-    previousMetadata?: MessageMetadata
+    previousMetadata?: MessageMetadata,
+    stored?: Attachment[]
   ): SentMessage {
     const adapter = this.adapter;
     const threadId = threadIdOverride || this.id;
     const self = this;
 
-    const { plainText, formatted, attachments } =
+    const { plainText, formatted, ...content } =
       extractMessageContent(postable);
+    const attachments = stored?.length ? stored : content.attachments;
 
     const sentMessage: SentMessage = {
       id: messageId,
@@ -620,12 +625,17 @@ export class ChannelImpl<TState = Record<string, unknown>>
           id: threadId,
           type: "thread",
         });
-        await adapter.editMessage(threadId, messageId, editPostable);
+        const edited = await adapter.editMessage(
+          threadId,
+          messageId,
+          editPostable
+        );
         return self.createSentMessage(
           messageId,
           editPostable,
           threadId,
-          sentMessage.metadata
+          sentMessage.metadata,
+          edited?.attachments
         );
       },
 

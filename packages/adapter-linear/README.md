@@ -346,7 +346,7 @@ LINEAR_API_URL=...
 | Post message | Yes |
 | Edit message | Partial |
 | Delete message | Partial |
-| File uploads | No |
+| File uploads | Yes |
 | Streaming | Agent sessions / Post+Edit fallback |
 
 ### Rich content

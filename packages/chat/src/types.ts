@@ -1784,6 +1784,8 @@ export type FormattedContent = Root;
 
 /** Raw message returned from adapter (before wrapping as SentMessage) */
 export interface RawMessage<TRawMessage = unknown> {
+  /** Files on the message as the platform stored them, downloadable with `fetchData`. */
+  attachments?: Attachment[];
   id: string;
   raw: TRawMessage;
   threadId: string;

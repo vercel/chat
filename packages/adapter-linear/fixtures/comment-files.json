@@ -1,0 +1,30 @@
+{
+  "type": "Comment",
+  "action": "create",
+  "organizationId": "org-123",
+  "webhookId": "webhook-1",
+  "createdAt": "2026-04-01T12:04:05.000Z",
+  "actor": {
+    "type": "user",
+    "id": "editor",
+    "name": "Editor",
+    "email": "editor@example.com",
+    "url": "https://linear.app/example/profiles/editor"
+  },
+  "data": {
+    "id": "reply",
+    "issueId": "issue-123",
+    "parentId": "root",
+    "userId": "author",
+    "user": {
+      "id": "author",
+      "name": "Author",
+      "url": "https://linear.app/example/profiles/author",
+      "email": "author@example.com"
+    },
+    "body": "![Example image 1.2.png](https://uploads.linear.app/org-1/image-1/file-1)\n\n[example-video (1).mp4](https://uploads.linear.app/org-1/video-1/file-2)\n\n[example-document.pdf](https://uploads.linear.app/org-1/pdf-1/file-3)",
+    "createdAt": "2026-04-01T12:00:00.000Z",
+    "updatedAt": "2026-04-01T12:00:00.000Z",
+    "reactionData": []
+  }
+}

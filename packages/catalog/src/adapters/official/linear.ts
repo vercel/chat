@@ -57,7 +57,7 @@ export const linear = {
     postMessage: "yes",
     editMessage: { status: "partial" },
     deleteMessage: { status: "partial" },
-    fileUploads: "no",
+    fileUploads: "yes",
     streaming: { status: "partial", label: "Agent sessions / Post+Edit" },
     scheduledMessages: "no",
     cardFormat: { status: "yes", label: "Markdown" },

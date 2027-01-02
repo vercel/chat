@@ -357,6 +357,35 @@ Linear has four thread variants:
 
 A reply keeps its own `message.id` and shares the root comment's `message.threadId`.
 
+## Files
+
+Add `files` to a message to upload them to Linear. Images appear inline, and other files appear as links below the text, in the order you pass them:
+
+```typescript title="lib/bot.ts" lineNumbers
+await thread.post({
+  markdown: "Here are the results.",
+  files: [
+    { data: chart, filename: "chart.png" },
+    { data: report, filename: "report.pdf" },
+  ],
+});
+```
+
+This works for comments and agent sessions. The adapter uploads every file before it writes the message, so if one upload fails, `thread.post()` rejects and nothing is posted.
+
+Images and files that people add in Linear arrive in `message.attachments`. Nothing is downloaded until you call `fetchData()`, which uses the workspace's stored credentials and accepts files up to 25 MB. To send a file on, pass the attachment to [`attachmentToFile()`](/docs/files):
+
+```typescript title="lib/bot.ts" lineNumbers
+import { attachmentToFile } from "chat";
+
+bot.onNewMention(async (thread, message) => {
+  const files = await Promise.all(message.attachments.map(attachmentToFile));
+  await thread.post({ markdown: "Received.", files });
+});
+```
+
+Linear stores uploads as links in the comment's Markdown. When you edit a comment's text, the adapter keeps its uploads. Pass `files` to replace them, or `files: []` to remove them. If the new text contains Linear upload links itself, those replace the existing uploads too. Links to other sites and native Linear Documents aren't treated as attachments.
+
 ## Streaming comments
 
 When you stream a comment, Chat SDK posts `"..."` and edits that comment as text arrives. Set `fallbackStreamingPlaceholderText` on `Chat` to customize the placeholder. Set it to `null` to wait for text before posting. If the stream ends without text and the placeholder is disabled, the adapter throws a `ValidationError` without posting a comment.

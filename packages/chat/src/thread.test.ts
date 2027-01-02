@@ -215,6 +215,55 @@ describe("ThreadImpl", () => {
       expect(result.id).toBe("msg-1");
     });
 
+    it("should return the files the adapter stored, from posts and edits", async () => {
+      const files = (name: string) => [
+        { type: "file" as const, name, fetchData: async () => Buffer.from("") },
+      ];
+      const stored = { id: "m", raw: {}, threadId: thread.id };
+      vi.mocked(mockAdapter.postMessage).mockResolvedValueOnce({
+        ...stored,
+        attachments: files("posted.pdf"),
+      });
+      vi.mocked(mockAdapter.editMessage)
+        .mockResolvedValueOnce({ ...stored, attachments: files("edited.pdf") })
+        .mockResolvedValueOnce(stored);
+
+      const sent = await thread.post("one");
+      const edited = await sent.edit("two");
+      const plain = await edited.edit("three");
+
+      expect(
+        [sent, edited, plain].map(({ attachments }) =>
+          attachments.map(({ name }) => name)
+        )
+      ).toEqual([["posted.pdf"], ["edited.pdf"], []]);
+    });
+
+    it("should return stored files from streams and replies", async () => {
+      const stored = (name: string) => ({
+        id: "m",
+        raw: {},
+        threadId: thread.id,
+        attachments: [{ type: "file" as const, name }],
+      });
+      const stream = async function* () {
+        yield "text";
+      };
+      vi.mocked(mockAdapter.postMessage).mockResolvedValue(
+        stored("placeholder")
+      );
+      vi.mocked(mockAdapter.editMessage).mockResolvedValue(stored("edited"));
+      const fallback = await thread.post(stream());
+      mockAdapter.stream = vi.fn().mockResolvedValue(stored("streamed"));
+      const native = await thread.post(stream());
+      mockAdapter.reply = vi.fn().mockResolvedValue(stored("replied"));
+      const reply = await thread.reply("m", "text");
+
+      expect(
+        [fallback, native, reply].map(({ attachments }) => attachments[0]?.name)
+      ).toEqual(["edited", "streamed", "replied"]);
+    });
+
     it("should post a raw message", async () => {
       const result = await thread.post({ raw: "raw text" });
 
