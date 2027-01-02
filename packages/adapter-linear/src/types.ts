@@ -6,7 +6,7 @@
  * and GraphQL response shapes specific to this adapter.
  */
 
-import type { Logger } from "chat";
+import type { Logger, TaskUpdateChunk } from "chat";
 
 // =============================================================================
 // Configuration
@@ -64,6 +64,10 @@ export type LinearWebhookVerifier = (
 interface LinearAdapterBaseConfig {
   /** Override the Linear API base URL. Defaults to LINEAR_API_URL env var. */
   apiUrl?: string;
+  /** Trusted HTTPS origins without paths for account linking. No origins are trusted by default. */
+  authOrigins?: readonly string[];
+  /** Send a fallback thought after about 5 seconds, sooner on delayed delivery. Defaults to false. */
+  autoAcknowledge?: boolean;
   /**
    * Optional 32-byte AES-256-GCM key used to encrypt OAuth `accessToken` and
    * `refreshToken` values at rest in the state store. Accepts either a 64-char
@@ -257,6 +261,33 @@ export type LinearAgentSessionThreadId = LinearThreadId & {
   agentSessionId: string;
 };
 
+/** The signal and original Linear event time (Unix milliseconds) for a session turn. */
+export interface LinearSessionTurn {
+  signal: AbortSignal;
+  turnStartedAt: number;
+}
+
+/** Supply the complete ordered task snapshot when continuing a previous plan. */
+export interface LinearProgressOptions extends LinearSessionTurn {
+  initialTasks?: readonly TaskUpdateChunk[];
+}
+
+/** A Linear elicitation. Choices are suggestions, not authorization. */
+export type LinearSessionQuestion =
+  | { kind: "plain"; body: string }
+  | {
+      kind: "select";
+      body: string;
+      options: readonly { label?: string; value: string }[];
+    }
+  | {
+      kind: "auth";
+      body: string;
+      url: string;
+      userId: string;
+      providerName?: string;
+    };
+
 // =============================================================================
 // Raw Message Type
 // =============================================================================
@@ -317,6 +348,8 @@ export interface LinearCommentRawMessage extends LinearRawMessageBase {
 /** Platform-specific raw message for a comment backed by an agent session. */
 export interface LinearAgentSessionCommentRawMessage
   extends LinearRawMessageBase {
+  /** Signal on an incoming prompt, including Stop when the state adapter lacks setMax. */
+  agentActivitySignal?: string;
   /** The agent session the comment belongs to. */
   agentSessionId: string;
   /** The prompt context associated with this agent session comment. */

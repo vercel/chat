@@ -41,10 +41,12 @@ import type {
   FormattedContent,
   Logger,
   MessageSubject,
+  PlanUpdateChunk,
   RawMessage,
   Root,
   StreamChunk,
   StreamOptions,
+  TaskUpdateChunk,
   Thread,
   ThreadInfo,
   UserInfo,
@@ -54,6 +56,21 @@ import { ConsoleLogger, Message, StreamingMarkdownRenderer } from "chat";
 import { fromLinearEmoji, hasKnownLinearName, toLinearEmoji } from "./emoji";
 import { findUploads, isLinearUpload, uploadFiles } from "./files";
 import { LinearFormatConverter } from "./markdown";
+import {
+  abortableStream,
+  normalizeAuthOrigin,
+  questionActivity,
+  seedSteps,
+  thought,
+} from "./session-activities";
+import {
+  delay,
+  readStop,
+  recordStop,
+  type SessionStore,
+  StaleTurnError,
+} from "./session-state";
+import { firstReceipt, SessionWriter, type WriteTurn } from "./session-writer";
 import type {
   LinearActorData,
   LinearAdapterAutoConfig,
@@ -66,7 +83,10 @@ import type {
   LinearInstallation,
   LinearOAuthCallbackOptions,
   LinearOAuthTokenResponse,
+  LinearProgressOptions,
   LinearRawMessage,
+  LinearSessionQuestion,
+  LinearSessionTurn,
   LinearThreadId,
   LinearWebhookVerifier,
 } from "./types";
@@ -89,6 +109,51 @@ const ENTITY_NOT_FOUND_PATTERN = /entity not found|could not find referenced/i;
 const WEBHOOK_DEDUPE_TTL_MS = 8 * 60 * 60 * 1000;
 const INSTALLATION_KEY_PREFIX = "linear:installation";
 const INSTALLATION_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+
+// The issue and ID of the message an event becomes, if it can become one.
+// Parsing and pre-upgrade delivery claims must agree on both.
+function sessionMessageIds({
+  action,
+  agentSession,
+  agentActivity,
+  createdAt,
+}: AgentSessionEventWebhookPayload): { id?: string; issueId?: string } {
+  const issueId = agentSession.issueId ?? agentSession.issue?.id;
+  // Never substitute the receipt clock for a missing or invalid Linear event
+  // time. That could turn an old prompt into a new one after Stop.
+  const eventTime =
+    action === "prompted" && agentActivity
+      ? agentActivity.createdAt
+      : createdAt;
+  if (
+    !(issueId && eventTime && Number.isFinite(new Date(eventTime).getTime()))
+  ) {
+    return {};
+  }
+  if (action === "created") {
+    return {
+      issueId,
+      id: agentSession.comment?.id ?? `agent-session-${agentSession.id}`,
+    };
+  }
+  if (action === "prompted") {
+    return { issueId, id: agentActivity?.sourceCommentId ?? agentActivity?.id };
+  }
+  return { issueId };
+}
+
+// Without setMax a Stop is still routed and deduplicated as an ordinary prompt.
+function isCancellableStop(
+  payload: AgentSessionEventWebhookPayload,
+  chat: ChatInstance
+) {
+  return Boolean(
+    payload.action === "prompted" &&
+      payload.agentActivity?.signal === AgentActivitySignal.Stop &&
+      chat.abortScope &&
+      chat.getState().setMax
+  );
+}
 
 function isEntityNotFoundError(error: unknown): boolean {
   return (
@@ -171,7 +236,10 @@ export type {
   LinearCommentRawMessage,
   LinearInstallation,
   LinearOAuthCallbackOptions,
+  LinearProgressOptions,
   LinearRawMessage,
+  LinearSessionQuestion,
+  LinearSessionTurn,
   LinearThreadId,
   LinearWebhookVerifier,
 } from "./types";
@@ -279,6 +347,20 @@ export class LinearAdapter
 
   protected readonly mode: LinearAdapterMode;
   readonly supportsTurnCancellation: boolean;
+  private readonly autoAcknowledge: boolean;
+  private readonly authOrigins: readonly string[];
+  private warnedAboutAcknowledgement = false;
+  private readonly pendingAcknowledgements = new Map<
+    string,
+    { controller: AbortController; turnStartedAt: number }
+  >();
+  private readonly webhookReceipt = new AsyncLocalStorage<number>();
+  private readonly sessionTurn = new AsyncLocalStorage<{
+    threadId: string;
+    scope: string | undefined;
+    signal?: AbortSignal;
+    turn: WriteTurn;
+  }>();
   private shouldRecommendAgentSessions: boolean;
   protected readonly webhookSecret?: string;
   protected readonly webhookVerifier?: LinearWebhookVerifier;
@@ -338,6 +420,9 @@ export class LinearAdapter
     }
     this.mode = mode ?? "comments";
     this.supportsTurnCancellation = this.mode === "agent-sessions";
+    this.autoAcknowledge =
+      this.mode === "agent-sessions" && config.autoAcknowledge === true;
+    this.authOrigins = config.authOrigins?.map(normalizeAuthOrigin) ?? [];
     this.shouldRecommendAgentSessions =
       mode === undefined &&
       typeof config.accessToken === "function" &&
@@ -661,6 +746,17 @@ export class LinearAdapter
     }
 
     return id;
+  }
+
+  /** Namespace Chat's delivery, queue and cancellation keys without changing thread IDs. */
+  getConcurrencyScope(): string | undefined {
+    if (this.mode !== "agent-sessions") {
+      return;
+    }
+    const installation = this.requestContext.getStore()?.installation;
+    const org = installation?.organizationId ?? this.defaultOrganizationId;
+    const bot = installation?.botUserId ?? this.defaultBotUserId;
+    return org && bot ? JSON.stringify([org, bot]) : undefined;
   }
 
   protected isMultiTenantMode(): boolean {
@@ -1192,18 +1288,15 @@ export class LinearAdapter
   protected parseMessageFromAgentSessionEvent(
     payload: AgentSessionEventWebhookPayload
   ): Message<LinearRawMessage> | null {
-    const issueId =
-      payload.agentSession.issueId ?? payload.agentSession.issue?.id;
+    const { id, issueId } = sessionMessageIds(payload);
     if (!issueId) {
       return null;
     }
 
-    //
-    // When user is posting a new message in an agent session thread
-    //
+    // When a user posts a new message in an agent session thread.
     if (payload.action === "prompted") {
       const { agentActivity } = payload;
-      if (!agentActivity) {
+      if (!(agentActivity && id)) {
         this.logger.warn("Missing agent activity for prompted action", {
           agentSessionId: payload.agentSession.id,
         });
@@ -1212,7 +1305,7 @@ export class LinearAdapter
 
       const content = agentActivity.content as { type: "prompt"; body: string };
       const commentData: LinearCommentData = {
-        id: agentActivity.sourceCommentId ?? agentActivity.id,
+        id,
         body: content.body,
         issueId,
         user: {
@@ -1234,6 +1327,9 @@ export class LinearAdapter
         organizationId: payload.organizationId,
         comment: commentData,
         agentSessionId: payload.agentSession.id,
+        ...(agentActivity.signal && {
+          agentActivitySignal: agentActivity.signal,
+        }),
         agentSessionPromptContext: payload.promptContext ?? undefined,
       });
     }
@@ -1241,25 +1337,11 @@ export class LinearAdapter
     //
     // When user is mentioning the bot in an issue, creating a new agent session and posting the first message
     //
-    if (payload.action === "created") {
+    if (payload.action === "created" && id) {
       const { agentSession } = payload;
-
-      if (agentSession.appUserId !== this.botUserId) {
-        this.logger.warn("Ignoring agent session event from another bot", {
-          agentSessionId: payload.agentSession.id,
-          appUserId: agentSession.appUserId,
-        });
-        return null;
-      }
-
-      const sessionComment = agentSession.comment ?? {
-        id: `agent-session-${agentSession.id}`,
-        body: payload.promptContext ?? "",
-      };
-
       const commentData: LinearCommentData = {
-        id: sessionComment.id,
-        body: sessionComment.body,
+        id,
+        body: agentSession.comment?.body ?? payload.promptContext ?? "",
         issueId,
         user: agentSession.creator
           ? {
@@ -1349,6 +1431,15 @@ export class LinearAdapter
    * @see https://linear.app/developers/webhooks
    */
   async handleWebhook(
+    request: Request,
+    options?: WebhookOptions
+  ): Promise<Response> {
+    return await this.webhookReceipt.run(Date.now(), () =>
+      this.receiveWebhook(request, options)
+    );
+  }
+
+  private async receiveWebhook(
     request: Request,
     options?: WebhookOptions
   ): Promise<Response> {
@@ -1508,7 +1599,7 @@ export class LinearAdapter
     payload: AgentSessionEventWebhookPayload,
     options?: WebhookOptions
   ): Promise<void> {
-    await this.withWebhookInstallation(payload.organizationId, () => {
+    await this.withWebhookInstallation(payload.organizationId, async () => {
       if (this.mode !== "agent-sessions") {
         this.logger.warn(
           "Received AgentSessionEvent webhook but adapter is not in agent-sessions mode, ignoring"
@@ -1516,6 +1607,21 @@ export class LinearAdapter
         return;
       }
 
+      // Older workers claimed deliveries without an installation scope. Honor
+      // those claims until expiry, before scheduling any work. Events that the
+      // handler ignores don't need state. A Stop must record its cutoff even on
+      // a retry, so it checks the claim separately.
+      const chat = this.chat;
+      const key =
+        chat &&
+        options?.deduplicate !== false &&
+        this.getConcurrencyScope() &&
+        !isCancellableStop(payload, chat) &&
+        !this.sessionEventRejection(payload) &&
+        this.sessionMessageDedupeKey(payload);
+      if (key && (await chat.getState().get<boolean>(key))) {
+        return;
+      }
       this.handleAgentSessionEvent(payload, options);
     });
   }
@@ -1695,14 +1801,17 @@ export class LinearAdapter
       return;
     }
 
-    // State adapters without setMax cannot tell a late stop from a newer prompt,
-    // so the stop stays an ordinary message there.
-    if (
-      payload.action === "prompted" &&
-      payload.agentActivity?.signal === AgentActivitySignal.Stop &&
-      this.chat.abortScope &&
-      this.chat.getState().setMax
-    ) {
+    const { agentSession } = payload;
+    const rejection = this.sessionEventRejection(payload);
+    if (rejection) {
+      this.logger.warn(rejection, {
+        agentSessionId: agentSession.id,
+        appUserId: agentSession.appUserId,
+      });
+      return;
+    }
+
+    if (isCancellableStop(payload, this.chat)) {
       this.handleAgentSessionStopped(payload, this.chat, options);
       return;
     }
@@ -1717,7 +1826,151 @@ export class LinearAdapter
       );
       return;
     }
+    if (
+      this.autoAcknowledge &&
+      payload.action === "created" &&
+      !message.author.isMe
+    ) {
+      this.scheduleAcknowledgement(message, agentSession.createdAt, options);
+    }
     this.chat.processMessage(this, message.threadId, message, options);
+  }
+
+  /** Why a session event must be ignored, if it must. Doesn't use shared state. */
+  private sessionEventRejection({
+    agentActivity,
+    agentSession,
+    appUserId,
+    organizationId,
+  }: AgentSessionEventWebhookPayload) {
+    if (
+      agentSession.appUserId !== this.botUserId ||
+      (appUserId && appUserId !== this.botUserId)
+    ) {
+      return "Ignoring agent session event from another bot";
+    }
+    const installation = this.requestContext.getStore()?.installation;
+    if (
+      !(organizationId && agentSession.id) ||
+      (installation && installation.organizationId !== organizationId) ||
+      (this.defaultOrganizationId &&
+        this.defaultOrganizationId !== organizationId) ||
+      (agentSession.organizationId &&
+        agentSession.organizationId !== organizationId) ||
+      (agentSession.issueId &&
+        agentSession.issue &&
+        agentSession.issueId !== agentSession.issue.id) ||
+      (agentActivity?.agentSessionId &&
+        agentActivity.agentSessionId !== agentSession.id)
+    ) {
+      return "Ignoring inconsistent Linear agent session event";
+    }
+  }
+
+  private sessionMessageDedupeKey(payload: AgentSessionEventWebhookPayload) {
+    const { id } = sessionMessageIds(payload);
+    return id ? `dedupe:${this.name}:${id}` : undefined;
+  }
+
+  private sessionStore(sessionId: string): SessionStore {
+    if (
+      this.mode !== "agent-sessions" ||
+      !this.chat?.abortScope ||
+      !this.chat.getState().setMax
+    ) {
+      throw new ValidationError(
+        "linear",
+        "Linear session helpers require agent-sessions mode and an initialized Chat state adapter with setMax"
+      );
+    }
+    return {
+      botUserId: this.botUserId,
+      key: `linear:session:${JSON.stringify([this.organizationId, this.botUserId, sessionId])}`,
+      state: this.chat.getState(),
+    };
+  }
+
+  private scheduleAcknowledgement(
+    message: Message<LinearRawMessage>,
+    createdAt: string,
+    options?: WebhookOptions
+  ) {
+    if (
+      !(
+        options?.waitUntil &&
+        this.chat?.abortScope &&
+        this.chat.getState().setMax
+      )
+    ) {
+      if (!this.warnedAboutAcknowledgement) {
+        this.warnedAboutAcknowledgement = true;
+        this.logger.warn(
+          "Linear autoAcknowledge requires waitUntil and a state adapter with setMax. Use thread.startTyping() instead."
+        );
+      }
+      return;
+    }
+    const receivedAt = this.webhookReceipt.getStore() ?? Date.now();
+    const turnStartedAt = message.metadata.dateSent.getTime();
+    const created = createdAt
+      ? Math.min(turnStartedAt, Date.parse(createdAt))
+      : turnStartedAt;
+    if (!(created + 10_000 > Date.now())) {
+      return;
+    }
+    const thread = this.decodeThreadId(message.threadId);
+    assertAgentSessionThread(thread);
+    const { organizationId, botUserId } = this;
+    const store = this.sessionStore(thread.agentSessionId);
+    if (this.pendingAcknowledgements.has(store.key)) {
+      return;
+    }
+    const controller = new AbortController();
+    this.pendingAcknowledgements.set(store.key, { controller, turnStartedAt });
+    // A webhook's cached installation may have been revoked by the time we wake up.
+    const task = this.requestContext
+      .exit(async () => {
+        const first = await firstReceipt(store, receivedAt);
+        if (first === null) {
+          return;
+        }
+        const deadline = Math.min(created, first) + 10_000;
+        // Aim for five seconds after receipt, reserving four seconds for Linear's API
+        // when the webhook itself was delayed. Don't wait at all on late delivery.
+        const target = Math.min(first + 5000, deadline - 4000);
+        await delay(target - Date.now(), controller.signal);
+        if (controller.signal.aborted || Date.now() >= deadline) {
+          return;
+        }
+        await this.withInstallation(organizationId, async () => {
+          if (
+            this.botUserId !== botUserId ||
+            this.organizationId !== organizationId
+          ) {
+            return;
+          }
+          await this.ensureValidToken();
+          const writer = this.createSessionWriter(thread, {
+            turnStartedAt,
+            messageId: message.id,
+          });
+          await writer.acknowledge(deadline, () => this.ownedSession(thread));
+        });
+      })
+      .finally(() => this.pendingAcknowledgements.delete(store.key));
+    options.waitUntil(
+      task.catch((error) => {
+        if (error instanceof StaleTurnError) {
+          return;
+        }
+        this.logger.warn("Failed to acknowledge a Linear agent session", {
+          agentSessionId: thread.agentSessionId,
+        });
+        if (options.propagateHandlerErrors) {
+          throw error;
+        }
+      })
+    );
   }
 
   /** Let a stop reach this turn, including one drained from a queue. */
@@ -1733,11 +1986,18 @@ export class LinearAdapter
     ) {
       return await dispatch();
     }
+    const turnStartedAt = message.metadata.dateSent.getTime();
+    if (!Number.isFinite(turnStartedAt)) {
+      this.logger.warn("Ignoring a Linear turn with an invalid event time", {
+        agentSessionId,
+      });
+      return true;
+    }
     try {
       await this.chat.addCancellationScope?.(
         this,
         agentSessionId,
-        message.metadata.dateSent.getTime()
+        turnStartedAt
       );
     } catch (error) {
       // The scope is registered before its first check, and Chat keeps polling it.
@@ -1748,13 +2008,22 @@ export class LinearAdapter
     }
     try {
       thread.signal.throwIfAborted();
-      return await dispatch();
+      return await this.sessionTurn.run(
+        {
+          scope: this.getConcurrencyScope(),
+          threadId: thread.id,
+          signal: thread.signal,
+          turn: { turnStartedAt, messageId: message.id },
+        },
+        dispatch
+      );
     } catch (error) {
       // A stopped turn is handled. Let Chat drain later queued messages.
       if (
-        thread.signal.aborted &&
-        error instanceof Error &&
-        error.name === "AbortError"
+        error instanceof StaleTurnError ||
+        (thread.signal.aborted &&
+          error instanceof Error &&
+          error.name === "AbortError")
       ) {
         return true;
       }
@@ -1782,43 +2051,73 @@ export class LinearAdapter
       issueId,
       agentSessionId: agentSession.id,
     });
+    const stoppedAt = Date.parse(agentActivity.createdAt);
+    if (!Number.isFinite(stoppedAt)) {
+      return;
+    }
+    const scope = this.getConcurrencyScope();
+    const store = this.sessionStore(agentSession.id);
+    const pending = this.pendingAcknowledgements.get(store.key);
+    if (pending && pending.turnStartedAt <= stoppedAt) {
+      pending.controller.abort();
+    }
     const task = (async () => {
-      // Bounded by the stop's own time, so a redelivery cannot reach newer prompts.
-      await chat.abortScope?.(
-        this,
-        agentSession.id,
-        new Date(agentActivity.createdAt).getTime()
-      );
-      // Chat's own message key, so workers on older versions deduplicate too.
-      const isFirst = await chat
-        .getState()
-        .setIfNotExists(
-          `dedupe:${this.name}:${agentActivity.sourceCommentId ?? agentActivity.id}`,
+      // Neither cancellation path waits on a writer. Chat aborts active turns;
+      // the adapter cutoff also covers timers, callbacks and queued writes.
+      await Promise.all([
+        chat.abortScope?.(this, agentSession.id, stoppedAt),
+        recordStop(store, stoppedAt, this.logger).catch(() => {
+          this.logger.error(
+            "Linear Stop persistence failed; background continuations are unsafe",
+            { threadId }
+          );
+        }),
+      ]);
+      // Match Chat's scoped message claim, including legacy Stop-as-message
+      // deliveries. An old worker may already have claimed the unscoped key.
+      const key = this.sessionMessageDedupeKey(payload);
+      const state = chat.getState();
+      if (
+        !key ||
+        (scope && (await state.get(key))) ||
+        !(await state.setIfNotExists(
+          scope
+            ? `concurrency:${JSON.stringify([this.name, scope, key])}`
+            : key,
           true,
           WEBHOOK_DEDUPE_TTL_MS
-        );
-      if (!isFirst) {
+        ))
+      ) {
         return;
       }
       // Hosts may snapshot their tasks, so this one also covers the callback.
-      let callback: Promise<unknown> | undefined;
-      chat.processAgentSessionStopped(
+      await this.sessionTurn.run(
         {
-          adapter: this,
-          channelId: this.channelIdFromThreadId(threadId),
-          streamingMessageTs: [],
+          scope,
           threadId,
-          threadTs: "",
-          userId: agentActivity.user.id,
+          turn: { turnStartedAt: stoppedAt, confirmation: true },
         },
-        {
-          ...options,
-          waitUntil: (promise) => {
-            callback = promise;
-          },
+        async () => {
+          let callback: Promise<unknown> | undefined;
+          chat.processAgentSessionStopped(
+            {
+              adapter: this,
+              channelId: this.channelIdFromThreadId(threadId),
+              streamingMessageTs: [],
+              threadId,
+              threadTs: "",
+              userId: agentActivity.user.id,
+            },
+            {
+              ...options,
+              waitUntil: (promise) => {
+                callback = promise;
+              },
+            }
+          );
+          await callback;
         }
       );
-      await callback;
     })().catch((error) => {
       this.logger.error("Failed to process Linear stop event", {
         error,
@@ -1977,6 +2276,184 @@ export class LinearAdapter
     }
   }
 
+  private createSessionWriter(
+    thread: LinearAgentSessionThreadId,
+    turn?: WriteTurn,
+    signal?: AbortSignal
+  ) {
+    const plans = this.mode === "agent-sessions";
+    const store =
+      plans && this.chat?.abortScope && this.chat.getState().setMax
+        ? this.sessionStore(thread.agentSessionId)
+        : undefined;
+    return new SessionWriter({
+      client: this.getClient(),
+      sessionId: thread.agentSessionId,
+      logger: this.logger,
+      onActivity: store
+        ? () => this.pendingAcknowledgements.get(store.key)?.controller.abort()
+        : undefined,
+      plans,
+      store,
+      turn,
+      signal,
+    });
+  }
+
+  private async ownedSession(thread: LinearAgentSessionThreadId) {
+    const { agentSession } = await this.sessionForIssue(thread);
+    if (
+      agentSession.id !== thread.agentSessionId ||
+      agentSession.appUserId !== this.botUserId ||
+      agentSession.archivedAt
+    ) {
+      throw new ValidationError(
+        "linear",
+        "Expected an active session belonging to this Linear app"
+      );
+    }
+    return agentSession;
+  }
+
+  private async writerFor(
+    thread: LinearAgentSessionThreadId,
+    signal?: AbortSignal,
+    explicit?: LinearSessionTurn
+  ) {
+    const context = this.sessionTurn.getStore();
+    const active =
+      context &&
+      context.scope === this.getConcurrencyScope() &&
+      this.decodeThreadId(context.threadId).agentSessionId ===
+        thread.agentSessionId
+        ? context
+        : undefined;
+    if (
+      active &&
+      explicit &&
+      explicit.turnStartedAt !== active.turn.turnStartedAt
+    ) {
+      throw new ValidationError(
+        "linear",
+        "Use the current Linear message's dateSent for turnStartedAt"
+      );
+    }
+    const turn =
+      active?.turn ?? (explicit && { turnStartedAt: explicit.turnStartedAt });
+    const writer = this.createSessionWriter(
+      thread,
+      turn,
+      active?.signal && signal && active.signal !== signal
+        ? AbortSignal.any([active.signal, signal])
+        : (active?.signal ?? signal)
+    );
+    // Only a verified webhook for this exact thread and installation can
+    // supply ownership without looking the session up again.
+    if (
+      this.chat &&
+      this.mode === "agent-sessions" &&
+      active?.threadId !== this.encodeThreadId(thread)
+    ) {
+      await writer.checkStop();
+      await this.ownedSession(thread);
+    }
+    return writer;
+  }
+
+  private sessionThread(threadId: string, turn: LinearSessionTurn) {
+    const thread = this.decodeThreadId(threadId);
+    assertAgentSessionThread(thread);
+    this.sessionStore(thread.agentSessionId);
+    if (!(turn?.signal && Number.isFinite(turn.turnStartedAt))) {
+      throw new ValidationError(
+        "linear",
+        "Expected an AbortSignal and Linear event timestamp"
+      );
+    }
+    turn.signal.throwIfAborted();
+    return thread;
+  }
+
+  /** Latest Stop event time in Unix milliseconds for this installation and session. */
+  async getSessionStopTime(threadId: string): Promise<number | null> {
+    const thread = this.decodeThreadId(threadId);
+    assertAgentSessionThread(thread);
+    const store = this.sessionStore(thread.agentSessionId);
+    const context = this.sessionTurn.getStore();
+    if (
+      context?.turn.confirmation &&
+      context.threadId === threadId &&
+      context.scope === this.getConcurrencyScope()
+    ) {
+      // The app can still cancel its pending work when the auxiliary store is down.
+      const eventTime = context.turn.turnStartedAt;
+      const cutoff = await readStop(store).catch(() => null);
+      return Math.max(eventTime, cutoff ?? eventTime);
+    }
+    return await readStop(store);
+  }
+
+  /** Show progress without posting a final response or creating a SentMessage. */
+  async streamProgress(
+    threadId: string,
+    chunks: AsyncIterable<PlanUpdateChunk | TaskUpdateChunk>,
+    options: LinearProgressOptions
+  ): Promise<void> {
+    const thread = this.sessionThread(threadId, options);
+    const initial = seedSteps(options.initialTasks);
+    await this.ensureValidToken();
+    const writer = await this.writerFor(thread, options.signal, options);
+    for await (const chunk of abortableStream(
+      chunks,
+      writer.signal ?? options.signal
+    )) {
+      if (chunk?.type === "task_update") {
+        await writer.update(chunk, "progress", initial);
+      } else if (chunk?.type !== "plan_update") {
+        throw new ValidationError(
+          "linear",
+          "streamProgress accepts only task_update and plan_update chunks"
+        );
+      }
+    }
+  }
+
+  /** Ask the user and end this turn. Returns the elicitation activity ID, not the answer. */
+  async ask(
+    threadId: string,
+    question: LinearSessionQuestion,
+    turn: LinearSessionTurn
+  ): Promise<string> {
+    const thread = this.sessionThread(threadId, turn);
+    const input = questionActivity(question, this.authOrigins);
+    await this.ensureValidToken();
+    const writer = await this.writerFor(thread, turn.signal, turn);
+    return await writer.ask(input);
+  }
+
+  /** Resume a saved question after the application has verified and claimed its answer. */
+  async resumeSession<T>(
+    threadId: string,
+    options: LinearSessionTurn & { activityId: string },
+    run: () => Promise<T>
+  ): Promise<T> {
+    const thread = this.sessionThread(threadId, options);
+    const turn = {
+      turnStartedAt: options.turnStartedAt,
+      resumeId: options.activityId,
+    };
+    const { signal } = options;
+    await this.ensureValidToken();
+    const writer = this.createSessionWriter(thread, turn, signal);
+    await writer.checkStop();
+    await this.ownedSession(thread);
+    await writer.resume();
+    return await this.sessionTurn.run(
+      { scope: this.getConcurrencyScope(), threadId, signal, turn },
+      run
+    );
+  }
+
   /**
    * Post a message to a thread (create a comment on an issue).
    *
@@ -1993,23 +2470,28 @@ export class LinearAdapter
     await this.ensureValidToken();
     const client = this.getClient();
     const decoded = this.decodeThreadId(threadId);
+    let writer: SessionWriter | undefined;
+    if (decoded.agentSessionId) {
+      assertAgentSessionThread(decoded);
+      writer = await this.writerFor(decoded);
+    }
     const body = [
       renderMessageToLinearMarkdown(message, this.formatConverter),
-      ...(await uploadFiles(client, extractFiles(message))),
+      ...(await uploadFiles(
+        client,
+        extractFiles(message),
+        writer?.checkStop.bind(writer)
+      )),
     ]
       .filter(Boolean)
       .join("\n\n");
 
-    if (decoded.agentSessionId) {
+    if (writer) {
       assertAgentSessionThread(decoded);
       return await this.parseMessageFromAgentActivity(
         decoded,
-        await client.createAgentActivity({
-          agentSessionId: decoded.agentSessionId,
-          content: {
-            type: AgentActivityType.Response,
-            body,
-          },
+        await writer.send({
+          content: { type: AgentActivityType.Response, body },
         })
       );
     }
@@ -2396,15 +2878,9 @@ export class LinearAdapter
     const decoded = this.decodeThreadId(threadId);
 
     if (decoded.agentSessionId) {
-      await this.getClient().createAgentActivity({
-        agentSessionId: decoded.agentSessionId,
-        content: {
-          type: AgentActivityType.Thought,
-          body: status ?? "Thinking...",
-        },
-        ephemeral: true,
-      });
-
+      assertAgentSessionThread(decoded);
+      const writer = await this.writerFor(decoded);
+      await writer.send(thought(status));
       return;
     }
 
@@ -2444,101 +2920,35 @@ export class LinearAdapter
     const renderer = new StreamingMarkdownRenderer({
       wrapTablesForAppend: false,
     });
-    const client = this.getClient();
-    assertAgentSessionThread(decoded);
-
-    let lastAppended = "";
-    // Nothing may follow the stop handler's acknowledgment.
-    const assertRunning = () => options?.signal?.throwIfAborted();
-
-    /** Flush the current markdown buffer into a new agent activity */
-    const flushMarkdown = async (
-      type: AgentActivityType.Response | AgentActivityType.Thought,
-      markdown: string = renderer.getCommittableText(),
-      force = false
-    ) => {
-      const delta = markdown.slice(lastAppended.length).trim();
-      if (delta || force) {
-        assertRunning();
-        lastAppended = markdown;
-        return await client.createAgentActivity({
-          agentSessionId: decoded.agentSessionId,
-          content: {
-            type,
-            body: delta,
-          },
-        });
-      }
-    };
-
-    for await (const chunk of textStream) {
+    const writer = await this.writerFor(decoded, options?.signal);
+    const chunks = writer.signal
+      ? abortableStream(textStream, writer.signal)
+      : textStream;
+    let lastAppended = 0;
+    for await (const chunk of chunks) {
       if (typeof chunk === "string") {
         renderer.push(chunk);
-        continue;
-      }
-
-      if (chunk.type === "markdown_text") {
+      } else if (chunk.type === "markdown_text") {
         renderer.push(chunk.text);
-        continue;
-      }
-
-      if (chunk.type === "task_update") {
-        // Flush any buffered markdown before sending the action
-        // We push it as thought to differentiate it from the main response content
-        // This is a design choice and we might want to allow the caller to specify the type in the future
-        await flushMarkdown(AgentActivityType.Thought);
-        assertRunning();
-
-        if (chunk.status === "error") {
-          await client.createAgentActivity({
-            agentSessionId: decoded.agentSessionId,
-            content: {
-              type: AgentActivityType.Error,
-              body: [chunk.title, chunk.output].filter(Boolean).join("\n"),
-            },
+      } else if (chunk.type === "task_update") {
+        // Flush only committable Markdown before the task. A plan_update title
+        // supplies no task ID or status and must not replace the checklist.
+        const markdown = renderer.getCommittableText();
+        const body = markdown.slice(lastAppended).trim();
+        if (body) {
+          await writer.send({
+            content: { type: AgentActivityType.Thought, body },
           });
-        } else {
-          await client.createAgentActivity({
-            agentSessionId: decoded.agentSessionId,
-            content: {
-              type: AgentActivityType.Action,
-              action: chunk.title,
-              parameter: "",
-              result: chunk.output,
-            },
-            ephemeral: chunk.status !== "complete",
-          });
+          lastAppended = markdown.length;
         }
-
-        continue;
-      }
-
-      if (chunk.type === "plan_update") {
-        assertRunning();
-        // https://linear.app/developers/agent-interaction#agent-plans
-        await this.getClient().updateAgentSession(decoded.agentSessionId, {
-          plan: [
-            {
-              content: chunk.title,
-              status: "completed",
-            },
-          ],
-        });
+        await writer.update(chunk, "ordinary");
       }
     }
-
-    const finalActivity = await flushMarkdown(
-      AgentActivityType.Response,
-      renderer.finish(),
-      true
-    );
-    if (!finalActivity) {
-      throw new Error(
-        "Failed to flush final markdown delta for agent session stream"
-      );
-    }
-
-    return await this.parseMessageFromAgentActivity(decoded, finalActivity);
+    const body = renderer.finish().slice(lastAppended).trim();
+    const response = await writer.send({
+      content: { type: AgentActivityType.Response, body },
+    });
+    return await this.parseMessageFromAgentActivity(decoded, response);
   }
 
   /**
@@ -2708,15 +3118,10 @@ export class LinearAdapter
     return await this.fetchIssueComments(decoded.issueId, options);
   }
 
-  /**
-   * Fetch the visible comment thread associated with an agent session.
-   */
-  protected async fetchAgentSessionMessages(
-    thread: LinearAgentSessionThreadId,
-    options?: FetchOptions
-  ): Promise<FetchResult<LinearRawMessage>> {
-    const linear = this.getClient();
-    const agentSession = await linear.agentSession(thread.agentSessionId);
+  private async sessionForIssue(thread: LinearAgentSessionThreadId) {
+    const agentSession = await this.getClient().agentSession(
+      thread.agentSessionId
+    );
     const issueId = agentSession.issueId;
     const ownershipError = new ValidationError(
       "linear",
@@ -2730,7 +3135,15 @@ export class LinearAdapter
     ) {
       throw ownershipError;
     }
+    return { agentSession, issueId };
+  }
 
+  /** Fetch the visible comment thread associated with an agent session. */
+  protected async fetchAgentSessionMessages(
+    thread: LinearAgentSessionThreadId,
+    options?: FetchOptions
+  ): Promise<FetchResult<LinearRawMessage>> {
+    const { agentSession, issueId } = await this.sessionForIssue(thread);
     const rootComment = await agentSession.comment;
     if (!rootComment) {
       return await this.fetchAgentSessionActivities(

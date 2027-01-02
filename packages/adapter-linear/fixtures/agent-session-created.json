@@ -1,0 +1,23 @@
+{
+  "type": "AgentSessionEvent",
+  "action": "created",
+  "organizationId": "org-123",
+  "webhookId": "webhook-created",
+  "createdAt": "2025-06-01T12:00:00.000Z",
+  "appUserId": "bot-user-id",
+  "promptContext": "<issue identifier=\"TEST-1\"><title>Check the export</title></issue>",
+  "agentSession": {
+    "id": "agent-session-1",
+    "createdAt": "2025-06-01T11:59:59.900Z",
+    "organizationId": "org-123",
+    "issueId": "issue-123",
+    "issue": { "id": "issue-123", "identifier": "TEST-1" },
+    "appUserId": "bot-user-id",
+    "status": "pending",
+    "creator": {
+      "id": "user-456",
+      "name": "Test User",
+      "url": "https://linear.app/test/profiles/test-user"
+    }
+  }
+}
