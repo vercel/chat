@@ -84,7 +84,7 @@ Chat uses an app access token that the adapter mints and refreshes with the clie
 - **Mentions:** an `@mention` of the bot or a reply to one of its messages counts as a mention. The bot's own messages are ignored.
 - **Replies:** `thread.reply(message, ...)` sends a Twitch reply with `reply_parent_message_id`. On incoming replies, `message.replyTo` holds the text and author of the message being replied to.
 - **Formatting:** messages are sent as one line of plain text. Card parts and table rows are joined with ` · `, and messages over 500 characters are cut at a word boundary.
-- **Concurrency:** the adapter locks a whole chat room while a handler runs. Set `concurrency: "queue"` or `"concurrent"` on `Chat` so messages that arrive during a slow reply aren't dropped.
+- **Concurrency:** by default, a whole chat room is locked while a handler runs, and messages that arrive meanwhile are dropped. Set `concurrency: "concurrent"` on `Chat` to handle them in parallel. The `"queue"` strategy routes only the latest queued message, which can come from a different viewer. See the [concurrency guidance](https://chat-sdk.dev/adapters/official/twitch#mentions-and-replies).
 - **History:** Twitch has no history API. Chat SDK keeps thread history in the state adapter (`persistThreadHistory`).
 - **Streaming:** buffered and posted once, because Twitch chat messages can't be edited.
 - **Unsupported:** editing, reactions, typing indicators, file uploads, and interactive components.

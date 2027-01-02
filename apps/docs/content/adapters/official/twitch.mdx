@@ -210,14 +210,20 @@ const prompt = await toAiMessages(
 
 Chat SDK treats a chat room as one thread. After `thread.subscribe()`, `onSubscribedMessage` receives every message in that channel's chat, so filter in your handler on busy channels.
 
-The adapter locks the whole chat room while a handler runs. With Chat SDK's default `drop` [concurrency strategy](/docs/concurrency), messages that arrive during that time are discarded, including mentions. A bot that takes several seconds to answer, such as one that streams an AI reply, misses viewers on a busy channel. Set `concurrency: "queue"` to handle those messages after the current one, or `concurrency: "concurrent"` to handle them in parallel:
+With Chat SDK's default `drop` [concurrency strategy](/docs/concurrency), the whole chat room is locked while a handler runs, and messages that arrive during that time are discarded, including mentions. A bot that takes several seconds to answer, such as one that streams an AI reply, misses viewers on a busy channel.
+
+Set [`concurrency: "concurrent"`](/docs/concurrency#concurrent) to handle each message in its own handler call, in parallel with the others:
 
 ```typescript title="lib/bot.ts"
 export const bot = new Chat({
   // ...userName, adapters, and state as above
-  concurrency: "queue",
+  concurrency: "concurrent",
 });
 ```
+
+This setting applies to every adapter on the same `Chat` instance. Handlers can finish out of order, and two handlers that update [thread state](/docs/api/thread#state) at the same time can overwrite each other's changes. Parallel replies also count toward [Twitch's chat rate limits](https://dev.twitch.tv/docs/chat/#twitch-chat-rate-limits). To cap how many messages from one chat room are handled at once, pass `concurrency: { strategy: "concurrent", maxConcurrent: 5 }`. Later messages wait for a free slot. Each `Chat` instance counts separately, so the cap isn't shared across instances.
+
+Avoid the [`queue` strategy](/docs/concurrency#queue) when each viewer should get their own reply. After the current handler finishes, Chat SDK routes only the latest queued message and passes the earlier ones in `context.skipped`. If the chat room isn't subscribed and one viewer mentions the bot before another posts unrelated chat, `onNewMention` receives the unrelated message. Regular expressions passed to `onNewMessage` are tested only against the latest message, so a queued command such as `!help` is skipped when other chat follows it.
 
 ## Message formatting
 
