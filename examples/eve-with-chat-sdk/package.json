@@ -16,9 +16,9 @@
     "@chat-adapter/slack": "workspace:*",
     "@chat-adapter/state-memory": "workspace:*",
     "@vercel/connect": "^2.9.8",
-    "ai": "^7.1.4",
+    "ai": "^7.1.23",
     "chat": "workspace:*",
-    "eve": "^1.10.0",
+    "eve": "^1.34.1",
     "zod": "4.6.5"
   },
   "devDependencies": {

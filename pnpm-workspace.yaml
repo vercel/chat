@@ -7,3 +7,5 @@ minimumReleaseAge: 2880
 minimumReleaseAgeExclude:
   - "@vercel/connect"
   - "@vercel/geistdocs"
+  - "ai@7.1.23"
+  - "eve@1.34.1"
