@@ -15441,7 +15441,7 @@ describe("native stream rotation", () => {
   it.each([
     false,
     true,
-  ])("keeps the footer on the last paragraph after an age boundary (more text: %s)", async (more) => {
+  ])("never posts a footer without text after an age boundary (more text: %s)", async (more) => {
     await withClock(async (tick) => {
       const { adapter, segments } = setup({ footer: "Details" });
       async function* stream() {
@@ -15453,20 +15453,20 @@ describe("native stream rotation", () => {
         }
       }
       const result = await adapter.stream(THREAD, stream());
-      const last = more ? segments[1] : segments[0];
-      expect(result?.id).toBe(last.ts);
-      expect(result?.messageIds).toEqual(
-        more ? [segments[0].ts, last.ts] : [last.ts]
-      );
-      expect(last.append).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          markdown_text: more ? "Final paragraph." : "Next paragraph.\n\n",
-        })
-      );
-      expect(last.stop).toHaveBeenCalledExactlyOnceWith({
+      const ids = segments.map((segment) => segment.ts);
+      expect(result?.messageIds).toEqual(ids.slice(0, more ? 2 : 1));
+      expect(segments[0].stop).toHaveBeenCalledExactlyOnceWith({
         token: TOKEN,
-        blocks: [expect.objectContaining({ type: "context" })],
+        markdown_text: "Next paragraph.\n\n",
       });
+      if (more) {
+        expect(segments[1].stop).toHaveBeenCalledExactlyOnceWith({
+          token: TOKEN,
+          blocks: [expect.objectContaining({ type: "context" })],
+        });
+      } else {
+        expect(segments[1].stop).not.toHaveBeenCalled();
+      }
     });
   });
 
@@ -15580,14 +15580,15 @@ describe("native stream rotation", () => {
       const { adapter, segments, update } = setup({ footer: "Details" });
       segments[0].append
         .mockResolvedValueOnce({ ok: true })
-        .mockResolvedValueOnce(null)
-        .mockRejectedValueOnce(expiredStreamError());
+        .mockResolvedValueOnce(null);
+      segments[0].stop.mockRejectedValue(expiredStreamError());
       const paragraph = `${"x".repeat(2000)}\n\n`;
       async function* stream() {
         yield "Confirmed.\n";
         yield "Buffered.\n";
         tick(600_001);
         yield paragraph;
+        yield "End.";
       }
       const result = await adapter.stream(THREAD, stream());
       expect(update).toHaveBeenCalledExactlyOnceWith(
@@ -15596,7 +15597,8 @@ describe("native stream rotation", () => {
           markdown_text: "Confirmed.\n",
         })
       );
-      expect(segments[1].append).toHaveBeenCalledExactlyOnceWith(
+      expect(segments[1].append).toHaveBeenNthCalledWith(
+        1,
         expect.objectContaining({ markdown_text: `Buffered.\n${paragraph}` })
       );
       expect(segments[1].stop.mock.calls[0][0].blocks).toMatchObject([

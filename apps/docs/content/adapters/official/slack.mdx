@@ -932,7 +932,7 @@ If Slack reports that a segment expired when the adapter calls `chat.stopStream`
 
 ### Reply footers
 
-Set `footer` to show a [context block](https://docs.slack.dev/reference/block-kit/blocks/context-block) below a reply. For a stream, the footer appears once on the last message, after any `endWith` blocks and before feedback buttons. It also works with post-and-edit streaming. If a raw message exceeds Slack's 3,000-character section limit or a card already uses all 50 blocks, the adapter preserves the original message without a footer.
+Set `footer` to show a [context block](https://docs.slack.dev/reference/block-kit/blocks/context-block) below a reply. For a stream, the footer appears once on the last message, after any `endWith` blocks and before feedback buttons. It also works with post-and-edit streaming. If a long stream ends right where the adapter would continue it in a new message, the reply has no footer. If a raw message exceeds Slack's 3,000-character section limit or a card already uses all 50 blocks, the adapter preserves the original message without a footer.
 
 ```typescript
 import { aiUsage, createSlackAdapter } from "@chat-adapter/slack";

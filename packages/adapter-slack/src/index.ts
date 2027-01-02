@@ -7154,7 +7154,6 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       }
     };
     let rotations = 0;
-    let rotateBeforeNextChunk = false;
     /** Message IDs of the segments finalized so far, in order. */
     const finalizedMessageIds: string[] = [];
     const toStreamResult = (
@@ -7562,14 +7561,15 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
 
     /**
      * Finalize the current segment and continue in a new one. `delta` is the
-     * resolved text about to be sent: the part up to `cutAt` travels with the old
+     * resolved text about to be sent: the part up to `cutAt` (by default its
+     * last paragraph break, or last line break) travels with the old
      * segment's stop call so the cut lands on a block boundary, and a code
      * fence still open there is closed. Returns the text to send on the new
      * segment.
      */
     const rotateSegment = async (
       delta: string,
-      cutAt: number
+      cutAt = segmentCutIndex(delta)
     ): Promise<string> => {
       let head = delta.slice(0, cutAt);
       let tail = delta.slice(cutAt);
@@ -7800,23 +7800,13 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         tableOverflowIndex(segment.text + segmentPrefix(text), text);
       // A delta that does not fit rotates in the loop below instead, at a cut
       // that fits.
-      if (rotateBeforeNextChunk) {
-        rotateBeforeNextChunk = false;
-        text = await rotateSegment(text, 0);
-      } else if (
+      if (
         forceRotation ||
         ((text.length === 0 || text.length <= segmentRoom(text)) &&
           rotationDue(atBlockBoundary || delta.includes("\n\n")) &&
           rowOverflow() === undefined)
       ) {
-        // Keep the last paragraph open for its footer. If more content
-        // arrives, rotate before it instead of starting an empty message.
-        const cut = segmentCutIndex(text);
-        if (this.footer && text.length > 0 && cut === text.length) {
-          rotateBeforeNextChunk = true;
-        } else {
-          text = await rotateSegment(text, cut);
-        }
+        text = await rotateSegment(text);
       }
       while (text.length > 0) {
         const room = segmentRoom(text);
@@ -7878,17 +7868,6 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         await sendDelta(delta, false);
       } catch (error) {
         checkCodeAbort();
-        if (rotateBeforeNextChunk && isStreamExpired(error)) {
-          // The deferred age cut appended to an expired segment. Replay only
-          // what Slack hadn't confirmed, including the SDK's buffered text.
-          rotateBeforeNextChunk = false;
-          segment.closed = true;
-          await repairExpiredSegment();
-          lastAppended = lastFlushed;
-          await startNextSegment(lastFlushed);
-          await sendDelta(resolvedCommitted.slice(lastFlushed.length), false);
-          return;
-        }
         if (fallback.nativeRendered) {
           // A native call succeeded earlier; content is already rendering
           // natively, so a mid-stream failure can't be recovered here.
@@ -8164,7 +8143,9 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
       segment.text.length === 0 &&
       stopBlocks.length === (footer ? 1 : 0)
     ) {
-      // A footer alone doesn't justify a continuation. Preserve caller actions and feedback.
+      // Skip a truly empty continuation, even if that drops the footer. A
+      // blocks-only message still needs the normal final stop for caller
+      // actions and feedback buttons.
       finalizedMessageIds.pop();
       await this.endTyping(threadId, options?.sessionStatus ?? "active");
       return toStreamResult({
