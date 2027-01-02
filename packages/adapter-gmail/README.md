@@ -165,6 +165,17 @@ An email's From header is not proof of the sender's identity; the application mu
 
 For direct delivery, use `await gmail.postMessage(await gmail.openDM(address), message)`, or `bot.thread(await gmail.openDM(address)).post(message)`. `bot.openDM(address)` cannot infer an adapter from an email address. Opening a recipient route sends nothing; each post starts a new email and returns Gmail's actual thread ID. The route itself has no message history. Replies are received through their native Gmail threads and still require the intake label.
 
+## Build with Chat SDK and Vercel
+
+Search the [Vercel docs](https://vercel.com/docs/cli/docs) and [Knowledge Base](https://vercel.com/docs/cli/kb) from your terminal for guides and examples on building with Chat SDK on Vercel. No login or Vercel project required.
+
+```bash
+npx vercel@latest docs search "Chat SDK"
+npx vercel@latest kb search "Chat SDK"
+```
+
+You can also use [Vercel AI Gateway](https://vercel.com/docs/ai-gateway/getting-started) to access models from multiple providers with a single API key. Your Chat SDK agent can run locally or on any hosting provider. You don't need a Vercel project, website, or deployment to get started. Just [create an API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys) with your Vercel account.
+
 ## setup
 
 1. Enable the Gmail API and Pub/Sub in your Google Cloud project. Obtain user-context OAuth credentials for the mailbox. Request `gmail.readonly` for reading and watches, plus `gmail.send` for replies. Draft creation needs `gmail.compose`. The adapter does not need permission to delete email or modify labels. See [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes).

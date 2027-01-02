@@ -62,6 +62,17 @@ When you call `createTwitchAdapter()` without arguments, it reads credentials fr
 | `TWITCH_REFRESH_TOKEN` | No | Bot refresh token for managed whisper token refresh |
 | `TWITCH_ENCRYPTION_KEY` | No | Base64 32-byte key used to encrypt the tokens stored in the state adapter |
 
+## Build with Chat SDK and Vercel
+
+Search the [Vercel docs](https://vercel.com/docs/cli/docs) and [Knowledge Base](https://vercel.com/docs/cli/kb) from your terminal for guides and examples on building with Chat SDK on Vercel. No login or Vercel project required.
+
+```bash
+npx vercel@latest docs search "Chat SDK"
+npx vercel@latest kb search "Chat SDK"
+```
+
+You can also use [Vercel AI Gateway](https://vercel.com/docs/ai-gateway/getting-started) to access models from multiple providers with a single API key. Your Chat SDK agent can run locally or on any hosting provider. You don't need a Vercel project, website, or deployment to get started. Just [create an API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys) with your Vercel account.
+
 ## Twitch setup
 
 1. Create a Twitch account for the bot and register an application in the [Twitch developer console](https://dev.twitch.tv/console/apps). Set the OAuth redirect URL to `http://localhost:3000`, which the Twitch CLI uses in the next step, and choose the Confidential client type.

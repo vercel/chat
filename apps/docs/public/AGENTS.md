@@ -28,14 +28,20 @@ Register handlers on the returned `bot`, pass `thread` and `idempotencyKey: mess
 
 ## Available resources
 
-### Find guides and Vercel docs
+### Build with Chat SDK and Vercel
 
-Use the Vercel CLI with `npx` to search for the task or platform you're working on:
+Search the [Vercel docs](https://vercel.com/docs/cli/docs) and [Knowledge Base](https://vercel.com/docs/cli/kb) from your terminal for guides and examples on building with Chat SDK on Vercel. No login or Vercel project required.
 
-- Run `npx vercel@latest kb search "Chat SDK Slack"` to find Slack bot guides in the [Vercel Knowledge Base](https://vercel.com/kb/chat-sdk).
-- Run `npx vercel@latest docs search "Chat SDK"` to find documentation on using Chat SDK on Vercel.
+```bash
+npx vercel@latest docs search "Chat SDK"
+npx vercel@latest kb search "Chat SDK"
+```
+
+Narrow either search by adding a platform or task, for example `"Chat SDK Slack"`. You can also browse [Chat SDK guides](https://vercel.com/kb/chat-sdk).
 
 To read a result as Markdown, pass its URL to `npx vercel@latest kb inspect <url>` for a guide or `npx vercel@latest docs inspect <url>` for a docs page.
+
+You can also use [Vercel AI Gateway](https://vercel.com/docs/ai-gateway/getting-started) to access models from multiple providers with a single API key. Your Chat SDK agent can run locally or on any hosting provider. You don't need a Vercel project, website, or deployment to get started. Just [create an API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys) with your Vercel account.
 
 <!-- RESOURCES:START -->
 

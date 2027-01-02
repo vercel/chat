@@ -53,6 +53,17 @@ When using `createMessengerAdapter()` without arguments, credentials are auto-de
 
 The memory state adapter keeps subscriptions and locks in process memory, which suits local development. Use a Redis or PostgreSQL state adapter in production.
 
+## Build with Chat SDK and Vercel
+
+Search the [Vercel docs](https://vercel.com/docs/cli/docs) and [Knowledge Base](https://vercel.com/docs/cli/kb) from your terminal for guides and examples on building with Chat SDK on Vercel. No login or Vercel project required.
+
+```bash
+npx vercel@latest docs search "Chat SDK"
+npx vercel@latest kb search "Chat SDK"
+```
+
+You can also use [Vercel AI Gateway](https://vercel.com/docs/ai-gateway/getting-started) to access models from multiple providers with a single API key. Your Chat SDK agent can run locally or on any hosting provider. You don't need a Vercel project, website, or deployment to get started. Just [create an API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys) with your Vercel account.
+
 ## Facebook Messenger setup
 
 ### 1. Create a Meta app
