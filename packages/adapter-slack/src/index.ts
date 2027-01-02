@@ -7878,6 +7878,17 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         await sendDelta(delta, false);
       } catch (error) {
         checkCodeAbort();
+        if (rotateBeforeNextChunk && isStreamExpired(error)) {
+          // The deferred age cut appended to an expired segment. Replay only
+          // what Slack hadn't confirmed, including the SDK's buffered text.
+          rotateBeforeNextChunk = false;
+          segment.closed = true;
+          await repairExpiredSegment();
+          lastAppended = lastFlushed;
+          await startNextSegment(lastFlushed);
+          await sendDelta(resolvedCommitted.slice(lastFlushed.length), false);
+          return;
+        }
         if (fallback.nativeRendered) {
           // A native call succeeded earlier; content is already rendering
           // natively, so a mid-stream failure can't be recovered here.

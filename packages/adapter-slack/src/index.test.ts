@@ -15575,6 +15575,37 @@ describe("native stream rotation", () => {
     });
   });
 
+  it("recovers buffered text and the footer when the last paragraph hits an expired stream", async () => {
+    await withClock(async (tick) => {
+      const { adapter, segments, update } = setup({ footer: "Details" });
+      segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce(null)
+        .mockRejectedValueOnce(expiredStreamError());
+      const paragraph = `${"x".repeat(2000)}\n\n`;
+      async function* stream() {
+        yield "Confirmed.\n";
+        yield "Buffered.\n";
+        tick(600_001);
+        yield paragraph;
+      }
+      const result = await adapter.stream(THREAD, stream());
+      expect(update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ts: segments[0].ts,
+          markdown_text: "Confirmed.\n",
+        })
+      );
+      expect(segments[1].append).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ markdown_text: `Buffered.\n${paragraph}` })
+      );
+      expect(segments[1].stop.mock.calls[0][0].blocks).toMatchObject([
+        { type: "context", elements: [{ text: "Details" }] },
+      ]);
+      expect(result?.id).toBe(segments[1].ts);
+    });
+  });
+
   it("continues in a new message when Slack expired the segment before rotation", async () => {
     await withClock(async (tick) => {
       const { adapter, segments, update } = setup();
