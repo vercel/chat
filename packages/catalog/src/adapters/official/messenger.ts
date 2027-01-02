@@ -1,4 +1,5 @@
 import { secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const messenger = {
@@ -58,7 +59,9 @@ export const messenger = {
   name: "Messenger",
   packageName: "@chat-adapter/messenger",
   peerDeps: [],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-messenger",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-messenger"
+  ),
   slug: "messenger",
   type: "platform",
 } as const satisfies CatalogAdapter;

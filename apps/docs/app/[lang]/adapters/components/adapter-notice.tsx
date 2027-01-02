@@ -1,19 +1,17 @@
+import type { CatalogEntry } from "@chat-adapter/catalog";
 import { Callout } from "@vercel/geistdocs/components/callout";
-import {
-  type Adapter,
-  getAuthor,
-  getIssuesUrl,
-} from "@/lib/geistdocs/adapter-readme";
+
+const GITHUB_REPO_ROOT_PATTERN = /^(https:\/\/github\.com\/[^/]+\/[^/]+)/;
 
 interface AdapterNoticeProps {
-  adapter?: Adapter;
+  adapter?: CatalogEntry;
   group: "community" | "vendor-official";
 }
 
 export const AdapterNotice = ({ adapter, group }: AdapterNoticeProps) => {
   const isVendor = group === "vendor-official";
-  const author = adapter ? getAuthor(adapter) : undefined;
-  const issuesUrl = getIssuesUrl(adapter?.readme);
+  const author = adapter?.author;
+  const repoUrl = adapter?.sourceUrl?.match(GITHUB_REPO_ROOT_PATTERN)?.[1];
   const repository = "the adapter’s repository";
   const maintainer = isVendor
     ? `This adapter is built and maintained by ${author || "the platform vendor"}, not by Vercel.`
@@ -35,10 +33,10 @@ export const AdapterNotice = ({ adapter, group }: AdapterNoticeProps) => {
       </p>
       <p>
         For support, bug reports, or feature requests, visit{" "}
-        {issuesUrl ? (
+        {repoUrl ? (
           <a
             className="whitespace-nowrap"
-            href={issuesUrl}
+            href={`${repoUrl}/issues`}
             rel="noopener noreferrer"
             target="_blank"
           >

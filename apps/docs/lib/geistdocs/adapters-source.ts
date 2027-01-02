@@ -22,8 +22,8 @@ export const getAdapterPageImage = (page: AdapterPage) => {
   };
 };
 
-export const getAdapterLLMText = async (page: AdapterPage, body?: string) => {
-  const content = body ?? (await page.data.getText("processed"));
+export const getAdapterLLMText = async (page: AdapterPage) => {
+  const content = await page.data.getText("processed");
   const { title, description } = page.data;
   const { packageName, tagline } = page.data as unknown as {
     packageName?: string;

@@ -21,6 +21,7 @@ It is consumed by:
 | `src/types.ts` | `AdapterListing`, `CatalogAdapter`, `CommunityAdapter`, env spec types |
 | `src/features.ts` | Capability keys, display categories, and normalization |
 | `src/env.ts` | Internal helpers for declaring env vars (not exported from the package) |
+| `src/source.ts` | Internal helper for the source URL and its deprecated alias |
 | `src/adapters/<group>/<slug>.ts` | One file per adapter |
 | `src/adapters/index.ts` | `ADAPTERS` (official and vendor-official) and `COMMUNITY_ADAPTERS`, in chat-sdk.dev listing order |
 
@@ -33,7 +34,7 @@ It is consumed by:
 - Prefer runtime adapter keys for slugs when they differ from product names. Google Chat uses `gchat` because the adapter name and webhook path are `gchat`.
 - For official adapters, derive peer dependencies from each package's `package.json` dependencies, excluding `workspace:*`, `chat`, and `@chat-adapter/shared`. Entries with an `importPath` also list the package's optional `peerDependencies`, because the subpath is what imports them (for example, `xchat` from `@chat-adapter/x/chat`).
 - For vendor-official adapters, read the corresponding MDX file in `apps/docs/content/adapters/vendor-official/` and update env vars, credential modes, peer deps, and constructor-only config from that source. Keep peer deps that the MDX install command tells users to install, including `@chat-adapter/shared` when applicable.
-- Pin `readme` URLs for vendor-official and community adapters to a commit SHA or tag.
+- Use `...adapterSource(url)` from `src/source.ts` to set `sourceUrl` and its deprecated `readme` alias. Pin source URLs for vendor-official and community adapters to a commit SHA or tag.
 - Update the public docs at `apps/docs/content/docs/adapter-catalog.mdx` when the public API or entry shape changes.
 - Preserve the API that `chat/adapters` re-exports: `ADAPTERS`, `ADAPTER_NAMES`, `AdapterSlug`, `CatalogAdapter`, `AdapterEnvSpec`, `EnvGroup`, `EnvVar`, `getAdapter`, `isAdapterSlug`, `listPlatformAdapters`, `listStateAdapters`, `listEnvVars`, and `getSecretEnvVars`. Its `ADAPTERS` is an alphabetically keyed copy of the catalog's, and its `CatalogAdapter` makes `features` and `readme` optional, so code written against the original subpath keeps working.
 - Use readonly arrays and literal-friendly data (`as const satisfies CatalogAdapter`). Keep `AdapterSlug` derived from `keyof typeof ADAPTERS`; `create-chat-sdk` relies on it for its exhaustive scaffold spec.

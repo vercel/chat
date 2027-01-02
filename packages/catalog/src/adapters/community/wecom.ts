@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const wecom = {
@@ -44,8 +45,9 @@ export const wecom = {
   group: "community",
   name: "WeCom",
   packageName: "@agentor/chat-wecom",
-  readme:
-    "https://github.com/DemoMacro/agentor/tree/6248fcc6b09821cfc2fb7bc50ef16eec1526e756/packages/chat-wecom",
+  ...adapterSource(
+    "https://github.com/DemoMacro/agentor/tree/6248fcc6b09821cfc2fb7bc50ef16eec1526e756/packages/chat-wecom"
+  ),
   slug: "wecom",
   type: "platform",
 } as const satisfies CommunityAdapter;

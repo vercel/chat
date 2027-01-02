@@ -56,7 +56,7 @@ const options = listAdapters({ packageName: "@chat-adapter/x" }).map(
 
 ### Look up setup requirements
 
-Validate a selection with `isCatalogSlug()` before calling `getCatalogEntry()`. For community adapters, link to the maintainer's README instead of assuming an empty environment variable list means no setup is necessary.
+Validate a selection with `isCatalogSlug()` before calling `getCatalogEntry()`. For community adapters, link to the maintainer's source code instead of assuming an empty environment variable list means no setup is necessary.
 
 ```typescript
 import { getCatalogEntry, isCatalogSlug } from "@chat-adapter/catalog";
@@ -67,7 +67,7 @@ for (const slug of ["slack", "notion", "mattermost"]) {
   }
   const adapter = getCatalogEntry(slug);
   if (adapter.group === "community") {
-    console.log(adapter.readme);
+    console.log(adapter.sourceUrl);
     continue;
   }
 

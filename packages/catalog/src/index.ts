@@ -90,12 +90,16 @@ export type CatalogSlug = AdapterSlug | CommunityAdapterSlug;
  */
 export const ADAPTER_NAMES = Object.keys(ADAPTERS).sort() as AdapterSlug[];
 
-const ALL_ENTRIES: readonly CatalogEntry[] = [
+// Existing callers can construct listings without sourceUrl, but every entry
+// returned by the catalog has one.
+type BuiltIn<T> = T & { sourceUrl: string };
+
+const ALL_ENTRIES: readonly BuiltIn<CatalogEntry>[] = [
   ...Object.values(ADAPTERS),
   ...Object.values(COMMUNITY_ADAPTERS),
 ];
 
-const ENTRIES_BY_SLUG: ReadonlyMap<string, CatalogEntry> = new Map(
+const ENTRIES_BY_SLUG: ReadonlyMap<string, BuiltIn<CatalogEntry>> = new Map(
   ALL_ENTRIES.map((entry) => [entry.slug, entry])
 );
 
@@ -144,7 +148,7 @@ export interface ListAdaptersOptions {
  */
 export const listAdapters = (
   options: ListAdaptersOptions = {}
-): readonly CatalogEntry[] => {
+): readonly BuiltIn<CatalogEntry>[] => {
   const groups =
     options.group === undefined
       ? undefined
@@ -177,15 +181,21 @@ export const isCatalogSlug = (slug: string): slug is CatalogSlug =>
  * @param slug - Adapter slug to look up.
  * @returns The catalog entry, otherwise `undefined`.
  */
-export function getCatalogEntry(slug: AdapterSlug): CatalogAdapter;
-export function getCatalogEntry(slug: CommunityAdapterSlug): CommunityAdapter;
-export function getCatalogEntry(slug: CatalogSlug): CatalogEntry;
-export function getCatalogEntry(slug: string): CatalogEntry | undefined;
-export function getCatalogEntry(slug: string): CatalogEntry | undefined {
+export function getCatalogEntry(slug: AdapterSlug): BuiltIn<CatalogAdapter>;
+export function getCatalogEntry(
+  slug: CommunityAdapterSlug
+): BuiltIn<CommunityAdapter>;
+export function getCatalogEntry(slug: CatalogSlug): BuiltIn<CatalogEntry>;
+export function getCatalogEntry(
+  slug: string
+): BuiltIn<CatalogEntry> | undefined;
+export function getCatalogEntry(
+  slug: string
+): BuiltIn<CatalogEntry> | undefined {
   return ENTRIES_BY_SLUG.get(slug);
 }
 
-const listByType = (type: AdapterType): readonly CatalogAdapter[] =>
+const listByType = (type: AdapterType): readonly BuiltIn<CatalogAdapter>[] =>
   ADAPTER_NAMES.map((slug) => ADAPTERS[slug]).filter(
     (adapter) => adapter.type === type
   );
@@ -195,7 +205,7 @@ const listByType = (type: AdapterType): readonly CatalogAdapter[] =>
  *
  * @returns Catalog entries whose {@link CatalogAdapter.type} is `"platform"`.
  */
-export const listPlatformAdapters = (): readonly CatalogAdapter[] =>
+export const listPlatformAdapters = (): readonly BuiltIn<CatalogAdapter>[] =>
   listByType("platform");
 
 /**
@@ -203,7 +213,7 @@ export const listPlatformAdapters = (): readonly CatalogAdapter[] =>
  *
  * @returns Catalog entries whose {@link CatalogAdapter.type} is `"state"`.
  */
-export const listStateAdapters = (): readonly CatalogAdapter[] =>
+export const listStateAdapters = (): readonly BuiltIn<CatalogAdapter>[] =>
   listByType("state");
 
 /**
@@ -230,9 +240,9 @@ export const isAdapterSlug = (slug: string): slug is AdapterSlug =>
  * @param slug - Adapter slug to look up.
  * @returns The catalog entry for known slugs, otherwise `undefined`.
  */
-export function getAdapter(slug: AdapterSlug): CatalogAdapter;
-export function getAdapter(slug: string): CatalogAdapter | undefined;
-export function getAdapter(slug: string): CatalogAdapter | undefined {
+export function getAdapter(slug: AdapterSlug): BuiltIn<CatalogAdapter>;
+export function getAdapter(slug: string): BuiltIn<CatalogAdapter> | undefined;
+export function getAdapter(slug: string): BuiltIn<CatalogAdapter> | undefined {
   return isAdapterSlug(slug) ? ADAPTERS[slug] : undefined;
 }
 

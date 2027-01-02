@@ -119,6 +119,10 @@ describe("Adapter MDX frontmatter", () => {
 
   for (const adapter of allAdapters) {
     describe(adapter.fileName, () => {
+      it("includes a documentation body", () => {
+        expect(adapter.body).toBeTruthy();
+      });
+
       it("has all required frontmatter fields", () => {
         for (const field of REQUIRED_ADAPTER_FIELDS) {
           expect(
@@ -171,10 +175,6 @@ describe("Vendor-Official adapter MDX", () => {
 
       it("declares an author", () => {
         expect(adapter.frontmatter.fields.author).toBeTruthy();
-      });
-
-      it("has mdxBody: true (hand-authored content)", () => {
-        expect(adapter.frontmatter.fields.mdxBody).toBe("true");
       });
 
       it("renders the FeatureSupport matrix", () => {
@@ -234,10 +234,6 @@ describe("Community adapter MDX", () => {
     describe(adapter.fileName, () => {
       it("has community: true", () => {
         expect(adapter.frontmatter.fields.community).toBe("true");
-      });
-
-      it("has mdxBody: true (hand-authored content)", () => {
-        expect(adapter.frontmatter.fields.mdxBody).toBe("true");
       });
 
       it("renders the FeatureSupport matrix", () => {

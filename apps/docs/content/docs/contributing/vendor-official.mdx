@@ -82,7 +82,7 @@ Ship a published npm package before you ask for a listing. Follow the same guide
 3. [Document it](/docs/contributing/documenting)
 4. [Publish it](/docs/contributing/publishing)
 
-Your listing PR must point at that published package and a GitHub README pinned to a commit or tag.
+Your listing PR must point at that published package and a GitHub source URL pinned to a commit or tag.
 
 ## Submit a listing PR
 
@@ -91,7 +91,7 @@ Open a pull request against [vercel/chat](https://github.com/vercel/chat). Copy 
 Include all of the following in the PR:
 
 1. **Docs page.** Add an MDX page under `apps/docs/content/adapters/vendor-official/` and register the slug in that folder's `meta.json`. Mark the page as vendor-official, set your company as the author, render the feature matrix with `<FeatureSupport />`, and add install and quick-start examples that match your published package and README.
-2. **Catalog entry.** Add `packages/catalog/src/adapters/vendor-official/your-slug.ts` and register it in `ADAPTERS` in `packages/catalog/src/adapters/index.ts`. The entry drives the [Adapters](/adapters) listing, the feature matrix on your docs page, and setup UIs that read [`@chat-adapter/catalog`](/docs/adapter-catalog) without importing your package. Copy a similar vendor-official entry and fill in the package name, author, factory export, peer dependencies, environment variables, and `features` from your docs. Point `readme` at a pinned commit or tag, not a branch. See [Pin your README to a commit or tag](/docs/contributing/publishing#pin-your-readme-to-a-commit-or-tag).
+2. **Catalog entry.** Add `packages/catalog/src/adapters/vendor-official/your-slug.ts` and register it in `ADAPTERS` in `packages/catalog/src/adapters/index.ts`. The entry drives the [Adapters](/adapters) listing, the feature matrix on your docs page, and setup UIs that read [`@chat-adapter/catalog`](/docs/adapter-catalog) without importing your package. Copy a similar vendor-official entry and fill in the package name, author, factory export, peer dependencies, environment variables, and `features` from your docs. Use `adapterSource()` to [pin the source URL to a commit or tag](/docs/contributing/publishing#pin-your-source-url-to-a-commit-or-tag).
 3. **CLI scaffold.** Add a matching entry in `packages/create-chat-sdk/src/catalog/scaffold-spec.ts` so `create-chat-sdk` can generate a bot that uses your adapter. Match the factory call shape of a similar adapter. After merge, developers can pass `--adapter your_slug` or browse vendor-official adapters with `--vendor`.
 4. **Test allowlists.** Update the lists in `packages/integration-tests` so CI recognizes the new docs page and package imports.
 5. **Changeset.** Add a changeset that bumps `@chat-adapter/catalog` and `create-chat-sdk` (patch), with one line describing the addition.
@@ -112,7 +112,7 @@ Reviewers check that:
 
 - You meet the qualifications above
 - Install snippets, factory exports, and env vars match the published package and README
-- The README link is pinned to a commit or tag
+- The source URL is pinned to a commit or tag
 - Catalog peer dependencies match what the docs tell people to install
 - Credential fields accept function-form values and are resolved per call
 - The catalog entry matches the docs page, including the package name, author, and capabilities
@@ -122,4 +122,4 @@ Reviewers check that:
 
 After merge, your adapter appears under **Vendor Official** on the [Adapters](/adapters) page, in the static catalog, on [eve.dev/integrations](https://eve.dev/integrations), and in `create-chat-sdk` when it fits the webhook-only scaffold.
 
-When you change env vars, peer dependencies, or the factory API, open a follow-up PR that updates the docs page, catalog entry, and pinned README ref together.
+When you change env vars, peer dependencies, or the factory API, open a follow-up PR that updates the docs page, catalog entry, and pinned source URL together.

@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const memory = {
@@ -23,7 +24,9 @@ export const memory = {
   name: "Memory",
   packageName: "@chat-adapter/state-memory",
   peerDeps: [],
-  readme: "https://github.com/vercel/chat/tree/main/packages/state-memory",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/state-memory"
+  ),
   slug: "memory",
   type: "state",
 } as const satisfies CatalogAdapter;

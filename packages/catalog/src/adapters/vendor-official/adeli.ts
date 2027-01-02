@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const adeli = {
@@ -48,8 +49,9 @@ export const adeli = {
   name: "Adeli",
   packageName: "@adeli/chat-sdk-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/kingscrosslabs/adeli-chat-sdk-adapter/tree/v1.0.2",
+  ...adapterSource(
+    "https://github.com/kingscrosslabs/adeli-chat-sdk-adapter/tree/v1.0.2"
+  ),
   slug: "adeli",
   type: "platform",
 } as const satisfies CatalogAdapter;

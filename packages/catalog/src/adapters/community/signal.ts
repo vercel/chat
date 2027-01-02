@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const signal = {
@@ -44,8 +45,9 @@ export const signal = {
   group: "community",
   name: "Signal",
   packageName: "@stibbons/chat-adapter-signal",
-  readme:
-    "https://github.com/stibbons-ai/chat-adapter-signal/tree/c85ae16eb4392f4b0cac81ef04ca8a0c31a4ea2c",
+  ...adapterSource(
+    "https://github.com/stibbons-ai/chat-adapter-signal/tree/c85ae16eb4392f4b0cac81ef04ca8a0c31a4ea2c"
+  ),
   slug: "signal",
   type: "platform",
 } as const satisfies CommunityAdapter;

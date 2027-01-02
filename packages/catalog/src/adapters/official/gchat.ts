@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const gchat = {
@@ -98,7 +99,9 @@ export const gchat = {
   name: "Google Chat",
   packageName: "@chat-adapter/gchat",
   peerDeps: ["@googleapis/chat", "@googleapis/workspaceevents"],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-gchat",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-gchat"
+  ),
   slug: "gchat",
   type: "platform",
 } as const satisfies CatalogAdapter;

@@ -1,4 +1,5 @@
 import { secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const liveblocks = {
@@ -54,8 +55,9 @@ export const liveblocks = {
   name: "Liveblocks",
   packageName: "@liveblocks/chat-sdk-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/liveblocks/liveblocks/tree/a939486c73819ea78a96443d54cb5557881d80b6/packages/liveblocks-chat-sdk-adapter",
+  ...adapterSource(
+    "https://github.com/liveblocks/liveblocks/tree/a939486c73819ea78a96443d54cb5557881d80b6/packages/liveblocks-chat-sdk-adapter"
+  ),
   slug: "liveblocks",
   type: "platform",
 } as const satisfies CatalogAdapter;

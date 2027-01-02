@@ -1,5 +1,4 @@
-import type { AdapterGroup } from "@chat-adapter/catalog";
-import { type Adapter, getAuthor } from "./adapter-readme";
+import type { AdapterGroup, CatalogEntry } from "@chat-adapter/catalog";
 import {
   absoluteUrl,
   breadcrumbNode,
@@ -21,7 +20,7 @@ export const ADAPTERS_LISTING_JSON_LD_DESCRIPTION =
 const ADAPTERS_CRUMB = { name: "Adapters", url: "/adapters" };
 
 interface AdapterJsonLdInput {
-  adapter?: Adapter;
+  adapter?: CatalogEntry;
   group: AdapterGroup;
   packageName: string;
   slug: string;
@@ -46,7 +45,7 @@ export const getAdapterJsonLd = ({
   const pageUrl = absoluteUrl(pagePath);
   const softwareId = `${pageUrl}#software`;
   const imageUrl = absoluteUrl(`${pagePath}/og`);
-  const authorName = adapter ? getAuthor(adapter) : undefined;
+  const authorName = adapter?.author;
   const isOfficial = group === "official";
 
   // Only official adapters are authored by Vercel. Community/vendor-official
@@ -71,7 +70,7 @@ export const getAdapterJsonLd = ({
     runtimePlatform: "Node.js",
     sameAs: [npmPackageUrl(packageName)],
     ...(author ? { author } : {}),
-    ...(adapter?.readme ? { codeRepository: adapter.readme } : {}),
+    ...(adapter?.sourceUrl ? { codeRepository: adapter.sourceUrl } : {}),
     // Official adapters live in the Chat SDK monorepo under the MIT license.
     ...(isOfficial
       ? {

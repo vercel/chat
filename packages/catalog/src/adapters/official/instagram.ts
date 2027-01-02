@@ -1,4 +1,5 @@
 import { env, secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const instagram = {
@@ -65,7 +66,9 @@ export const instagram = {
   name: "Instagram",
   packageName: "@chat-adapter/instagram",
   peerDeps: [],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-instagram",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-instagram"
+  ),
   slug: "instagram",
   type: "platform",
 } as const satisfies CatalogAdapter;

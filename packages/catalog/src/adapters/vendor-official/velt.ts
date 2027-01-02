@@ -1,4 +1,5 @@
 import { env, secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const velt = {
@@ -52,8 +53,9 @@ export const velt = {
   name: "Velt",
   packageName: "@veltdev/chat-sdk-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/velt-js/velt-chat-sdk-adapter/tree/9974db6ee24dc378987decc5c56cce95a12e7805/packages/chat-sdk-adapter",
+  ...adapterSource(
+    "https://github.com/velt-js/velt-chat-sdk-adapter/tree/9974db6ee24dc378987decc5c56cce95a12e7805/packages/chat-sdk-adapter"
+  ),
   slug: "velt",
   type: "platform",
 } as const satisfies CatalogAdapter;

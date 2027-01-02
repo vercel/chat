@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const zernio = {
@@ -55,8 +56,9 @@ export const zernio = {
   name: "Zernio",
   packageName: "@zernio/chat-sdk-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/zernio-dev/chat-sdk-adapter/tree/0a51a1d224536ae5d117a3afb6ab992fab167214",
+  ...adapterSource(
+    "https://github.com/zernio-dev/chat-sdk-adapter/tree/0a51a1d224536ae5d117a3afb6ab992fab167214"
+  ),
   slug: "zernio",
   type: "platform",
 } as const satisfies CatalogAdapter;

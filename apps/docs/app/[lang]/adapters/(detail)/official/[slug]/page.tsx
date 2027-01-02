@@ -1,4 +1,8 @@
-import type { AdapterFeatures, AdapterType } from "@chat-adapter/catalog";
+import {
+  type AdapterFeatures,
+  type AdapterType,
+  getCatalogEntry,
+} from "@chat-adapter/catalog";
 import { createRelativeLink } from "fumadocs-ui/mdx";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
@@ -9,7 +13,6 @@ import { JsonLd } from "@/components/geistdocs/json-ld";
 import { getMDXComponents } from "@/components/geistdocs/mdx-components";
 import { Upsell } from "@/components/geistdocs/upsell";
 import { getAdapterJsonLd } from "@/lib/geistdocs/adapter-jsonld";
-import { getAdapter } from "@/lib/geistdocs/adapter-readme";
 import { adaptersSource } from "@/lib/geistdocs/adapters-source";
 import { getAdapterPrompt } from "../../../components/adapter-prompt";
 import { MoreAdapters } from "../../../components/more-adapters";
@@ -48,7 +51,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
 
   const data = page.data as unknown as AdapterFrontmatter;
   const MDX = page.data.body;
-  const adapter = getAdapter(slug);
+  const adapter = getCatalogEntry(slug);
   const prompt = getAdapterPrompt(page);
   const markdownPath = `/adapters/official/${slug}.md`;
   const jsonLd = getAdapterJsonLd({
@@ -93,7 +96,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
           logo={data.logo}
           name={data.title}
           packageName={data.packageName}
-          sourceUrl={adapter?.readme}
+          sourceUrl={adapter?.sourceUrl}
           tagline={data.tagline}
         />
         <MDX

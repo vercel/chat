@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const qq = {
@@ -41,8 +42,9 @@ export const qq = {
   group: "community",
   name: "QQ Bot",
   packageName: "@agentor/chat-qq",
-  readme:
-    "https://github.com/DemoMacro/agentor/tree/6248fcc6b09821cfc2fb7bc50ef16eec1526e756/packages/chat-qq",
+  ...adapterSource(
+    "https://github.com/DemoMacro/agentor/tree/6248fcc6b09821cfc2fb7bc50ef16eec1526e756/packages/chat-qq"
+  ),
   slug: "qq",
   type: "platform",
 } as const satisfies CommunityAdapter;

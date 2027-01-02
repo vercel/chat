@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const teams = {
@@ -71,7 +72,9 @@ export const teams = {
     "@microsoft/teams.graph",
     "@microsoft/teams.graph-endpoints",
   ],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-teams",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-teams"
+  ),
   slug: "teams",
   type: "platform",
   vercelConnect: {

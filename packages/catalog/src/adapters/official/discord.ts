@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const discord = {
@@ -62,7 +63,9 @@ export const discord = {
   name: "Discord",
   packageName: "@chat-adapter/discord",
   peerDeps: ["discord-api-types", "discord-interactions", "discord.js"],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-discord",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-discord"
+  ),
   slug: "discord",
   type: "platform",
   vercelConnect: {

@@ -94,7 +94,7 @@ for (const adapter of listAdapters({ packageName: "@chat-adapter/x" })) {
 | `CatalogSlug` | `CatalogEntry` |
 | `string` | `CatalogEntry` or `undefined` if the slug is unknown |
 
-Use `isCatalogSlug()` to narrow a string from a dropdown or URL to `CatalogSlug`. Check `group` before reading setup fields. For community adapters, link to the maintainer's README:
+Use `isCatalogSlug()` to narrow a string from a dropdown or URL to `CatalogSlug`. Check `group` before reading setup fields. For community adapters, link to the maintainer's source code:
 
 ```typescript lineNumbers
 import { getCatalogEntry, isCatalogSlug } from "@chat-adapter/catalog";
@@ -105,7 +105,7 @@ for (const value of ["resend", "mattermost"]) {
   }
   const adapter = getCatalogEntry(value);
   if (adapter.group === "community") {
-    console.log(adapter.name, adapter.readme);
+    console.log(adapter.name, adapter.sourceUrl);
   } else {
     console.log(adapter.name, adapter.factoryExport, adapter.peerDeps);
   }
@@ -187,9 +187,13 @@ Official and vendor-official entries are `CatalogAdapter` objects, and community
       type: "string",
       description: "Maintainer of a vendor-official or community adapter.",
     },
+    sourceUrl: {
+      type: "string",
+      description: "GitHub URL of the adapter's source folder. Catalog lookups and lists always include it. It's optional when you construct a listing.",
+    },
     readme: {
       type: "string",
-      description: "GitHub URL of the adapter's README.",
+      description: "Deprecated alias for `sourceUrl`.",
     },
     features: {
       type: "AdapterFeatures",

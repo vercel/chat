@@ -1,4 +1,8 @@
-import type { AdapterFeatures, AdapterType } from "@chat-adapter/catalog";
+import {
+  type AdapterFeatures,
+  type AdapterType,
+  getCatalogEntry,
+} from "@chat-adapter/catalog";
 import { createRelativeLink } from "fumadocs-ui/mdx";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
@@ -9,16 +13,13 @@ import { JsonLd } from "@/components/geistdocs/json-ld";
 import { getMDXComponents } from "@/components/geistdocs/mdx-components";
 import { Upsell } from "@/components/geistdocs/upsell";
 import { getAdapterJsonLd } from "@/lib/geistdocs/adapter-jsonld";
-import { getAdapter, getReadme } from "@/lib/geistdocs/adapter-readme";
 import { adaptersSource } from "@/lib/geistdocs/adapters-source";
 import { AdapterNotice } from "../../../components/adapter-notice";
 import { getAdapterPrompt } from "../../../components/adapter-prompt";
-import { ReadmeContent } from "../../../components/readme-content";
 
 interface AdapterFrontmatter {
   description: string;
   logo?: string;
-  mdxBody?: boolean;
   packageName: string;
   slug: string;
   tagline: string;
@@ -49,7 +50,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
   }
 
   const data = page.data as unknown as AdapterFrontmatter;
-  const adapter = getAdapter(slug);
+  const adapter = getCatalogEntry(slug);
   const prompt = getAdapterPrompt(page);
   const markdownPath = `/adapters/vendor-official/${slug}.md`;
   const jsonLd = getAdapterJsonLd({
@@ -60,51 +61,11 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
     tagline: data.tagline,
     title: data.title,
   });
-  const useMdxBody = data.mdxBody === true;
-  let readme: string | undefined;
-  if (!useMdxBody && adapter) {
-    readme = await getReadme(adapter);
-  }
   const MDX = page.data.body;
   const BoundFeatureSupport = renderBoundFeatureSupport(
     adapter?.features,
     data.type
   );
-
-  const renderBody = () => {
-    if (useMdxBody) {
-      return (
-        <MDX
-          components={getMDXComponents({
-            ...prompt.components,
-            a: createRelativeLink(adaptersSource, page),
-            FeatureSupport: BoundFeatureSupport,
-          })}
-        />
-      );
-    }
-    if (readme) {
-      return <ReadmeContent>{readme}</ReadmeContent>;
-    }
-    return (
-      <p className="text-muted-foreground">
-        README not available. Visit the{" "}
-        {adapter?.readme ? (
-          <a
-            className="text-primary underline"
-            href={adapter.readme}
-            rel="noopener noreferrer"
-            target="_blank"
-          >
-            GitHub repository
-          </a>
-        ) : (
-          "adapter's repository"
-        )}{" "}
-        for documentation.
-      </p>
-    );
-  };
 
   return (
     <DocsPage
@@ -135,12 +96,18 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
           logo={data.logo}
           name={data.title}
           packageName={data.packageName}
-          sourceUrl={adapter?.readme}
+          sourceUrl={adapter?.sourceUrl}
           tagline={data.tagline}
           vendorOfficial
         />
         <AdapterNotice adapter={adapter} group="vendor-official" />
-        {renderBody()}
+        <MDX
+          components={getMDXComponents({
+            ...prompt.components,
+            a: createRelativeLink(adaptersSource, page),
+            FeatureSupport: BoundFeatureSupport,
+          })}
+        />
         {prompt.afterBody}
       </DocsBody>
     </DocsPage>

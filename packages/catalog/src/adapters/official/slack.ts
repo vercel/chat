@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const slack = {
@@ -83,7 +84,9 @@ export const slack = {
   name: "Slack",
   packageName: "@chat-adapter/slack",
   peerDeps: ["@slack/socket-mode", "@slack/web-api"],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-slack",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-slack"
+  ),
   slug: "slack",
   type: "platform",
   vercelConnect: {

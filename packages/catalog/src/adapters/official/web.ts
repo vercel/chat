@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const web = {
@@ -52,7 +53,9 @@ export const web = {
   name: "Web",
   packageName: "@chat-adapter/web",
   peerDeps: [],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-web",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-web"
+  ),
   slug: "web",
   type: "platform",
 } as const satisfies CatalogAdapter;

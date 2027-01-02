@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const chatwoot = {
@@ -46,7 +47,9 @@ export const chatwoot = {
   group: "community",
   name: "Chatwoot",
   packageName: "chat-adapter-chatwoot",
-  readme: "https://github.com/nivandres/chat-adapter-chatwoot/tree/v0.1.2",
+  ...adapterSource(
+    "https://github.com/nivandres/chat-adapter-chatwoot/tree/v0.1.2"
+  ),
   slug: "chatwoot",
   type: "platform",
 } as const satisfies CommunityAdapter;

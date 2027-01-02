@@ -19,7 +19,7 @@ const buildPrompt = (page: AdapterPage) =>
   ].join("\n\n");
 
 // Insert before the next h2 so subsections stay inside Quick start. Pages
-// without a following section (including README-only pages) append the prompt.
+// without a following section append the prompt.
 export const getAdapterPrompt = (page: AdapterPage) => {
   const toc = [...page.data.toc];
   const quickStart = toc.findIndex((item) => item.url === "#quick-start");

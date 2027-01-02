@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const linear = {
@@ -94,7 +95,9 @@ export const linear = {
   name: "Linear",
   packageName: "@chat-adapter/linear",
   peerDeps: ["@linear/sdk"],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-linear",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-linear"
+  ),
   slug: "linear",
   type: "platform",
   vercelConnect: {

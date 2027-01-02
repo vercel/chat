@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 const botUserId = env(
@@ -76,7 +77,9 @@ export const github = {
   name: "GitHub",
   packageName: "@chat-adapter/github",
   peerDeps: ["@octokit/auth-app", "@octokit/rest"],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-github",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-github"
+  ),
   slug: "github",
   type: "platform",
   vercelConnect: {

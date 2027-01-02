@@ -1,4 +1,5 @@
 import { env, secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const twilio = {
@@ -75,7 +76,9 @@ export const twilio = {
   name: "Twilio",
   packageName: "@chat-adapter/twilio",
   peerDeps: [],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-twilio",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-twilio"
+  ),
   slug: "twilio",
   type: "platform",
 } as const satisfies CatalogAdapter;

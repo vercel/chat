@@ -112,7 +112,6 @@ function expectChanged(result, changed) {
 for (const path of [
   "apps/docs/content/docs/new.mdx",
   "packages/catalog/src/new.ts",
-  "packages/adapter-slack/README.md",
   "pnpm-lock.yaml",
   ".github/workflows/ci.yml",
 ]) {
@@ -120,6 +119,13 @@ for (const path of [
     expectChanged(detect(fixture(t, [path])), true);
   });
 }
+
+test("skips package README changes", (t) => {
+  expectChanged(
+    detect(fixture(t, ["packages/adapter-slack/README.md"])),
+    false
+  );
+});
 
 test("skips unrelated code changes", (t) => {
   expectChanged(detect(fixture(t, ["packages/chat/src/new.ts"])), false);

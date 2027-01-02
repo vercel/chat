@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const jira = {
@@ -64,8 +65,9 @@ export const jira = {
   name: "Jira",
   packageName: "@atlassian/jira-chat-sdk-adapter",
   peerDeps: ["@chat-adapter/shared"],
-  readme:
-    "https://github.com/atlassian/jira-chat-sdk-adapter/tree/e821c67eed123388596756a04efe236ceb6a40af",
+  ...adapterSource(
+    "https://github.com/atlassian/jira-chat-sdk-adapter/tree/e821c67eed123388596756a04efe236ceb6a40af"
+  ),
   slug: "jira",
   type: "platform",
 } as const satisfies CatalogAdapter;

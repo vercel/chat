@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const gitlab = {
@@ -90,7 +91,9 @@ export const gitlab = {
   name: "GitLab",
   packageName: "@chat-adapter/gitlab",
   peerDeps: [],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-gitlab",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-gitlab"
+  ),
   slug: "gitlab",
   type: "platform",
 } as const satisfies CatalogAdapter;
