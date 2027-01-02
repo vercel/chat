@@ -285,27 +285,28 @@ describe("modalToSlackView", () => {
     ["", undefined],
     [undefined, undefined],
   ])("converts select placeholder %#", (placeholder, expected) => {
+    const options = [SelectOption({ label: "General", value: "general" })];
     const modal = Modal({
       callbackId: "test",
       title: "Test",
       children: [
-        Select({
-          id: "category",
-          label: "Category",
-          placeholder,
-          options: [SelectOption({ label: "General", value: "general" })],
-        }),
+        Select({ id: "category", label: "Category", placeholder, options }),
+        MultiSelect({ id: "tags", label: "Tags", placeholder, options }),
+        ExternalSelect({ id: "person", label: "Person", placeholder }),
       ],
     });
 
-    const { element } = modalToSlackView(modal).blocks[0];
-    if (expected === undefined) {
-      expect(element).not.toHaveProperty("placeholder");
-    } else {
-      expect(element).toHaveProperty("placeholder", {
-        type: "plain_text",
-        text: expected,
-      });
+    const { blocks } = modalToSlackView(modal);
+    expect(blocks).toHaveLength(3);
+    for (const { element, block_id } of blocks) {
+      if (expected === undefined) {
+        expect.soft(element, block_id).not.toHaveProperty("placeholder");
+      } else {
+        expect.soft(element, block_id).toHaveProperty("placeholder", {
+          type: "plain_text",
+          text: expected,
+        });
+      }
     }
   });
 

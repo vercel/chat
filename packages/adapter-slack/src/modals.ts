@@ -24,6 +24,7 @@ import {
   convertTextToBlock,
   OPTION_TEXT_MAX_CHARS,
   truncateSlackText,
+  validateSelectOptions,
 } from "./cards";
 import type { SlackBlock } from "./event";
 
@@ -289,14 +290,15 @@ function numberInputToBlock(input: NumberInputElement): SlackBlock {
   };
 }
 
-function selectToBlock(select: SelectElement): SlackBlock {
-  if (select.options.length > LIMITS.options) {
-    throw new ValidationError(
-      "slack",
-      `Slack supports at most ${LIMITS.options} options in select "${select.id}" (got ${select.options.length})`
-    );
-  }
+function selectPlaceholder(text: string) {
+  return {
+    type: "plain_text",
+    text: truncateSlackText(text, LIMITS.placeholder),
+  };
+}
 
+function selectToBlock(select: SelectElement): SlackBlock {
+  validateSelectOptions(select);
   const options = select.options.map(selectOptionToSlackOption);
 
   const element: Record<string, unknown> = {
@@ -306,10 +308,7 @@ function selectToBlock(select: SelectElement): SlackBlock {
   };
 
   if (select.placeholder) {
-    element.placeholder = {
-      type: "plain_text",
-      text: truncateSlackText(select.placeholder, LIMITS.placeholder),
-    };
+    element.placeholder = selectPlaceholder(select.placeholder);
   }
 
   if (select.initialOption) {
@@ -363,7 +362,7 @@ function multiChoiceToBlock(
   }
   if (input.type === "multi_select") {
     if (input.placeholder) {
-      element.placeholder = { type: "plain_text", text: input.placeholder };
+      element.placeholder = selectPlaceholder(input.placeholder);
     }
     if (input.maxSelectedItems !== undefined) {
       element.max_selected_items = input.maxSelectedItems;
@@ -389,7 +388,7 @@ function externalSelectToBlock(select: ExternalSelectElement): SlackBlock {
   };
 
   if (select.placeholder) {
-    element.placeholder = { type: "plain_text", text: select.placeholder };
+    element.placeholder = selectPlaceholder(select.placeholder);
   }
 
   if (select.minQueryLength !== undefined) {

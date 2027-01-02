@@ -395,7 +395,17 @@ function convertLinkButtonToElement(
   return element;
 }
 
+export function validateSelectOptions(select: SelectElement): void {
+  if (select.options.length > LIMITS.options) {
+    throw new ValidationError(
+      "slack",
+      `Slack supports at most ${LIMITS.options} options in select "${select.id}" (got ${select.options.length})`
+    );
+  }
+}
+
 function convertSelectToElement(select: SelectElement): SlackSelectElement {
+  validateSelectOptions(select);
   const options: SlackOptionObject[] = select.options.map((opt) => {
     const option: SlackOptionObject = {
       text: {
