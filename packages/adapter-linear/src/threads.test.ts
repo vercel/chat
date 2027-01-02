@@ -11,9 +11,7 @@ const OTHER_ISSUE = "9b1f4a52-0d6c-4f0e-8a3e-5a7c1f2b3d4e";
 const CHANNEL = `linear:${ISSUE}`;
 const ANY_TEXT = /./;
 const OPERATION = /(?:query|mutation) (\w+)/;
-const NEWEST_REPLY =
-  /children\(first: 1, filter: \$replies, orderBy: createdAt\)/g;
-const BY_CREATION = /orderBy: createdAt/g;
+const BY_CREATION = /orderBy: createdAt/;
 const FEED = "LinearAdapterIssueThreads";
 const at = (time: string) => `2026-01-01T${time}:00.000Z`;
 const thread = (root: string, issue = ISSUE) => `linear:${issue}:c:${root}`;
@@ -42,7 +40,6 @@ interface Variables {
   id: string;
   input: { body: string; issueId: string; parentId?: string };
   issueId: string;
-  replies?: { createdAt: { lte: string } };
 }
 
 const graphqlError = (message: string) =>
@@ -103,7 +100,7 @@ class Workspace {
   private resolve(
     name: string,
     query: string,
-    { after, comments, filter, first, id, input, issueId, replies }: Variables
+    { after, comments, filter, first, id, input, issueId }: Variables
   ): Record<string, unknown> | string {
     switch (name) {
       case "LinearAdapterViewerOrganization":
@@ -126,6 +123,14 @@ class Workspace {
         };
       case "user":
         return { user: { id, name: "Human", displayName: "human" } };
+      case "issue":
+        return {
+          issue: {
+            id: this.issues[id],
+            reactions: [],
+            sharedAccess: { sharedWithUsers: [], disallowedIssueFields: [] },
+          },
+        };
       case "fileUpload":
         return {
           fileUpload: {
@@ -196,28 +201,12 @@ class Workspace {
         if (!issue) {
           return "Entity not found: Issue";
         }
-        if (query.match(NEWEST_REPLY)?.length !== 2) {
-          throw new Error("Unexpected newest reply selection");
-        }
-        if (query.match(BY_CREATION)?.length !== 3) {
+        if (!BY_CREATION.test(query)) {
           throw new Error("Unexpected comment order");
         }
         if (after && !this.comments.some((comment) => comment.id === after)) {
           return "Entity not found: Comment";
         }
-        const withNewestReply = (rootId: string) => ({
-          id: rootId,
-          children: {
-            nodes: this.page(
-              this.comments.filter(
-                ({ createdAt, parentId }) =>
-                  parentId === rootId &&
-                  (!replies || createdAt <= replies.createdAt.lte)
-              ),
-              1
-            ).nodes.map((reply) => ({ id: reply.id })),
-          },
-        });
         const { nodes, pageInfo } = this.page(
           this.comments.filter(
             ({ createdAt, issueId: on }) =>
@@ -231,11 +220,9 @@ class Workspace {
             id: issue,
             comments: {
               nodes: nodes.map((comment) => ({
-                ...withNewestReply(comment.id),
+                id: comment.id,
                 createdAt: comment.createdAt,
-                parent: comment.parentId
-                  ? withNewestReply(comment.parentId)
-                  : null,
+                parent: comment.parentId ? { id: comment.parentId } : null,
               })),
               pageInfo,
             },
@@ -338,6 +325,9 @@ async function walk(limit?: number, cursor?: string) {
     const page = await list({ limit, cursor: next });
     pages.push(roots(page));
     next = page.nextCursor;
+    if (pages.length > 50) {
+      throw new Error("Listing never ended");
+    }
   } while (next);
   return pages;
 }
@@ -363,18 +353,18 @@ it.each([
   ["channel.post() by key", "channel", KEY],
   ["thread.post() by UUID", "thread", ISSUE],
   ["thread.post() by key", "thread", KEY],
-] as const)("%s returns the thread it started", async (_, kind, issueId) => {
+] as const)("%s starts a thread", async (_, kind, issueId) => {
   const { chat } = await start();
   const target = chat[kind](`linear:${issueId}`);
   const sent = await target.post("Ship it?");
 
-  expect([sent.id, sent.threadId]).toEqual(["new-1", thread("new-1")]);
+  expect([sent.id, sent.threadId]).toEqual(["new-1", `linear:${issueId}`]);
   expect(linear.named("createComment")).toEqual([
     { input: { issueId, body: "Ship it?" } },
   ]);
 
-  const reply = await chat.thread(sent.threadId).post("Yes");
-  expect([reply.id, reply.threadId]).toEqual(["new-2", sent.threadId]);
+  const reply = await chat.thread(thread(sent.id)).post("Yes");
+  expect([reply.id, reply.threadId]).toEqual(["new-2", thread("new-1")]);
   expect(linear.named("createComment").slice(1)).toEqual([
     { input: { issueId: ISSUE, parentId: "new-1", body: "Yes" } },
   ]);
@@ -386,15 +376,6 @@ it.each([
     ["new-1", undefined, "Shipped"],
     ["new-2", "new-1", "Yes"],
   ]);
-});
-
-it("reports the issue UUID in raw when posting by key", async () => {
-  const { adapter } = await start();
-  const sent = await adapter.postChannelMessage(`linear:${KEY}`, "Hi");
-  expect(sent.raw).toMatchObject({
-    kind: "comment",
-    comment: { id: "new-1", issueId: ISSUE, parentId: undefined },
-  });
 });
 
 it.each([
@@ -418,7 +399,7 @@ it.each([
 ])("starts one thread with %s", async (_, message, body) => {
   const { chat } = await start();
   const sent = await chat.channel(`linear:${KEY}`).post(message);
-  expect(sent.threadId).toBe(thread("new-1"));
+  expect(sent.threadId).toBe(`linear:${KEY}`);
   expect(linear.named("createComment")).toEqual([
     { input: { issueId: KEY, body: expect.stringContaining(body) } },
   ]);
@@ -431,7 +412,7 @@ it.each([
   const { chat } = await start({ placeholder });
   const sent = await chat.thread(`linear:${KEY}`).post(words());
 
-  expect([sent.id, sent.threadId]).toEqual(["new-1", thread("new-1")]);
+  expect([sent.id, sent.threadId]).toEqual(["new-1", `linear:${KEY}`]);
   expect(linear.named("createComment")).toEqual([
     { input: { issueId: KEY, body: first } },
   ]);
@@ -439,7 +420,7 @@ it.each([
   expect(new Set(edited)).toEqual(new Set(["new-1"]));
   expect(linear.comments.map(({ body }) => body)).toEqual(["One two three"]);
 
-  await chat.thread(sent.threadId).post("Done");
+  await chat.thread(thread(sent.id)).post("Done");
   expect(linear.comments[1].parentId).toBe("new-1");
 });
 
@@ -483,21 +464,21 @@ it("receives replies to a started thread until it unsubscribes", async () => {
   const channel = chat.channel(`linear:${KEY}`);
   const sent = await channel.post("Ship it?");
   const other = await channel.post("Unrelated");
-  await chat.thread(sent.threadId).subscribe();
+  await chat.thread(thread(sent.id)).subscribe();
   linear.requests = [];
 
   await reply("under-sent", sent.id);
   await reply("under-other", other.id);
-  expect(subscribed).toEqual([[sent.threadId, "under-sent"]]);
-  expect(unsubscribed).toEqual([[other.threadId, "under-other"]]);
+  expect(subscribed).toEqual([[thread(sent.id), "under-sent"]]);
+  expect(unsubscribed).toEqual([[thread(other.id), "under-other"]]);
   expect(linear.named("createComment")).toEqual([
     { input: { issueId: ISSUE, parentId: sent.id, body: "Answer" } },
   ]);
 
-  await chat.thread(sent.threadId).unsubscribe();
+  await chat.thread(thread(sent.id)).unsubscribe();
   await reply("after-unsubscribe", sent.id);
   expect(subscribed).toHaveLength(1);
-  expect(unsubscribed[1]).toEqual([sent.threadId, "after-unsubscribe"]);
+  expect(unsubscribed[1]).toEqual([thread(sent.id), "after-unsubscribe"]);
 });
 
 it.each([
@@ -598,14 +579,15 @@ it("bounds each call and still reaches a root behind a long thread", async () =>
     cursor = page.nextCursor;
     pages.push([roots(page), linear.named(FEED).length, Boolean(cursor)]);
     if (pages.length === 2) {
-      const replies = { createdAt: { lte: replyTime(299) } };
+      const until = (index: number) => ({
+        createdAt: { lte: replyTime(index) },
+      });
       expect(linear.named(FEED)).toEqual(
-        [undefined, 250, 200, 150, 100].map((index) => ({
+        [299, 250, 201, 152, 103].map((index) => ({
           issueId: ISSUE,
           first: 50,
-          after: index && `reply-${index}`,
-          comments: replies,
-          replies,
+          after: undefined,
+          comments: until(index),
         }))
       );
     }
@@ -639,26 +621,25 @@ it("lists threads with each root once among its messages", async () => {
 });
 
 it.each([
-  thread("p"),
-  `${CHANNEL}:s:session`,
-  `${thread("p")}:s:session`,
-  `${CHANNEL}:c:`,
-  `${CHANNEL}:extra`,
-  "linear:",
-  `slack:${ISSUE}`,
-  ISSUE,
-  "",
-])("rejects channel ID %j before any request", async (channelId) => {
-  const { adapter } = await start();
-  const files = [{ data: Buffer.from("pdf"), filename: "report.pdf" }];
-  for (const call of [
-    () => adapter.postChannelMessage(channelId, { markdown: "Hi", files }),
-    () => adapter.listThreads(channelId),
-    () => adapter.fetchChannelMessages(channelId),
-  ]) {
-    await expect(call()).rejects.toMatchObject({ name: "ValidationError" });
-  }
-  expect([linear.requests, uploads]).toEqual([[], []]);
+  ["comment thread", thread("p")],
+  ["agent session", `${CHANNEL}:s:session`],
+])("lists the issue's threads from a channel with a %s ID", async (_, id) => {
+  seedChronology();
+  const { chat } = await start();
+  const listed = await Array.fromAsync(chat.channel(id).threads());
+  expect(listed.map((entry) => entry.id)).toEqual(
+    ["p", "r", "q"].map((root) => thread(root))
+  );
+});
+
+it("replies when given a comment thread ID as a channel", async () => {
+  linear.add("p", at("09:00"));
+  const { chat } = await start();
+  const sent = await chat.channel(thread("p")).post("Hi");
+  expect(sent.threadId).toBe(thread("p"));
+  expect(linear.named("createComment")).toMatchObject([
+    { input: { issueId: ISSUE, parentId: "p" } },
+  ]);
 });
 
 it("rejects a malformed cursor before any request", async () => {
@@ -673,6 +654,77 @@ it("keeps paging after the last comment read is deleted", async () => {
   const { nextCursor } = await list({ limit: 1 });
   linear.remove("p");
   expect(await walk(1, nextCursor)).toEqual([["r"], ["q"], []]);
+});
+
+it("lists a thread once when its newest reply is deleted between pages", async () => {
+  seedChronology();
+  const { nextCursor, ...first } = await list({ limit: 1 });
+  linear.remove("p2");
+  const rest = await walk(1, nextCursor);
+  expect([...roots(first), ...rest.flat()]).toEqual(["p", "r", "q"]);
+});
+
+it("keeps listing when a comment is deleted between requests", async () => {
+  linear.add("old", at("08:00"));
+  linear.add("busy", at("08:01"));
+  for (let minute = 10; minute < 60; minute++) {
+    linear.add(`reply-${minute}`, at(`09:${minute}`), "busy");
+  }
+  linear.before[FEED] = () => {
+    if (linear.named(FEED).length === 2) {
+      linear.remove("reply-10");
+    }
+    return;
+  };
+  expect(roots(await list())).toEqual(["busy", "old"]);
+});
+
+it("lists a comment whose external author can't be read", async () => {
+  Object.assign(linear.add("synced", at("09:00")), {
+    userId: undefined,
+    externalUser: { id: "hidden" },
+  });
+  linear.before.externalUser = () => graphqlError("Denied");
+  const { threads } = await list();
+  expect(threads[0].rootMessage.author).toMatchObject({
+    userId: "hidden",
+    userName: "hidden",
+    isBot: true,
+  });
+});
+
+it("still lists a thread that gets a backdated reply between pages", async () => {
+  seedChronology();
+  const { nextCursor } = await list({ limit: 1 });
+  linear.add("imported", at("09:45"), "q");
+  expect((await walk(1, nextCursor)).flat()).toEqual(["q", "r"]);
+});
+
+it("tells roots apart by the end of their IDs", async () => {
+  const ids = ["1", "2"].map(
+    (end) => `2174add1-f7c8-44e3-bbf3-2d60b5ea8bc${end}`
+  );
+  for (const id of ids) {
+    linear.add(id, at("09:00"));
+  }
+  expect((await walk(1)).flat().sort()).toEqual(ids);
+});
+
+it("keeps threads that share a timestamp with a deleted one", async () => {
+  for (const id of ["a", "b", "c", "d"]) {
+    linear.add(id, at("09:00"));
+  }
+  const first = await list({ limit: 2 });
+  for (const id of roots(first)) {
+    linear.remove(id);
+  }
+  const rest = await walk(1, first.nextCursor);
+  expect([...roots(first), ...rest.flat()].sort()).toEqual([
+    "a",
+    "b",
+    "c",
+    "d",
+  ]);
 });
 
 it("lists each root once when many share a timestamp", async () => {
@@ -804,11 +856,11 @@ it("keeps two installations with the same issue key apart", async () => {
   }
 
   const listed = await Promise.all(
-    installations.map(({ org }) =>
+    installations.map(({ issue, org }) =>
       adapter.withInstallation(org, async () => {
         const channel = chat.channel(`linear:${KEY}`);
         const sent = await channel.post(`From ${org}`);
-        await chat.thread(sent.threadId).post("Follow-up");
+        await chat.thread(thread(sent.id, issue)).post("Follow-up");
         const page = await chat.history.channel.listThreads(channel.id);
         return page.threads.map(({ id }) => id);
       })
@@ -849,7 +901,7 @@ it.each([
     { channelId, message: "Ship it?" },
     call
   );
-  expect(sent).toEqual({ messageId: "new-1", threadId: thread("new-1") });
+  expect(sent).toEqual({ messageId: "new-1", threadId: channelId });
   linear.add("reply", "2026-01-02T12:00:00.000Z", "new-1");
   const page = await tools.listThreads?.execute?.(
     { channelId, limit: 20 },

@@ -289,14 +289,18 @@ A reply keeps its own `message.id` and shares the root comment's `message.thread
 
 ### Start and list comment threads
 
-Post to an issue's channel to start a comment thread. The issue can be a UUID or a key such as `ENG-123`. `sent.threadId` identifies the new thread, so you can subscribe to it or reply in it later:
+Post to an issue's channel to start a comment thread. `sent.threadId` is the issue's ID, so build the new thread's ID from `sent.id` to subscribe to the thread or reply in it later:
 
 ```typescript
 await bot.initialize();
 
-const channel = bot.channel("linear:ENG-123");
+const issueId = "2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9";
+const channel = bot.channel(`linear:${issueId}`);
 const sent = await channel.post("Which environments need this fix?");
-await bot.thread(sent.threadId).subscribe();
+const threadId = bot
+  .getAdapter("linear")
+  .encodeThreadId({ issueId, commentId: sent.id });
+await bot.thread(threadId).subscribe();
 
 // Later, reply in the most recently active thread
 const { threads } = await bot.history.channel.listThreads(channel.id, {
@@ -307,17 +311,17 @@ if (threads[0]) {
 }
 ```
 
-Posting to `bot.thread(sent.threadId)` replies in that thread. To start another one, post to the channel again.
+Posting to `bot.thread(threadId)` replies in that thread. To start another one, post to the channel again.
 
-In `comments` mode, replies to a subscribed thread reach `onSubscribedMessage`. Subscribe with `sent.threadId` or an ID from `listThreads()`. Both contain the issue's UUID, as webhook events do. A subscription to an ID built from the issue key doesn't match those events.
+In `comments` mode, replies to a subscribed thread reach `onSubscribedMessage`. Use the issue's UUID when you build a thread ID to subscribe to, because webhook events contain the UUID and not the issue key. Thread IDs from `listThreads()` already do. You can use a key such as `ENG-123` for posting and listing.
 
 Handlers also receive comments from people without a Linear account, such as replies in a synced Slack thread. To limit who your bot responds to, check `message.author.userId`. Comments whose outside author has no email are ignored, because Linear sends messages from Slack bots that way. If your bot is in both Slack and Linear, subscribe to a synced thread in only one of them, or both may answer the same message.
 
-`channel.threads()` and `bot.history.channel.listThreads()` list the most recently active threads first. A new reply counts as activity, but an edit doesn't. `lastReplyAt` is set when a thread has replies, and `replyCount` isn't provided.
+`channel.threads()` and `bot.history.channel.listThreads()` list the most recently active threads first. A new reply counts as activity, but an edit doesn't. `lastReplyAt` is the newest reply's time and is only set when that reply is newer than the root comment, and `replyCount` isn't provided.
 
 `listThreads()` returns up to 50 threads by default and 250 at most. A page can contain fewer threads than `limit`, or none at all, so keep passing `nextCursor` as `cursor` until it's `undefined`. `channel.threads()` does this for you. A thread that gets a reply while you're paging keeps its place until you start over.
 
-When you [scope AI tools](https://chat-sdk.dev/docs/ai/tools) to an issue, use the channel ID with the UUID, `linear:{issueUUID}`. Returned thread IDs contain the UUID, so a scope of `linear:ENG-123` rejects them.
+When you [scope AI tools](https://chat-sdk.dev/docs/ai/tools) to an issue, use the channel ID with the UUID, `linear:{issueUUID}`. Thread IDs from `listThreads()` contain the UUID, so a scope of `linear:ENG-123` rejects them.
 
 ## Streaming comments
 
@@ -458,7 +462,7 @@ For agent-session threads, `fetchMessages()` throws a `ValidationError` if the s
 | Fetch channel messages | Yes (top-level issue comments) |
 | List threads | Yes |
 | Fetch channel info | Yes |
-| Post channel message | Yes |
+| Post channel message | No |
 
 ## Limitations
 

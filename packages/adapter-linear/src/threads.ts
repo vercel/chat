@@ -2,14 +2,15 @@ import { ValidationError } from "@chat-adapter/shared";
 import type { LinearClient } from "@linear/sdk";
 import type { ListThreadsOptions } from "chat";
 
-/** When listing started, then the time and ID of the last comment read. */
-const CURSOR_PATTERN =
-  /^(\d{4}-\d{2}-\d{2}T[\d:.]+Z)_(\d{4}-\d{2}-\d{2}T[\d:.]+Z)_([\w-]+)$/;
+/** The last comment's time, then the roots listed. */
+const CURSOR_PATTERN = /^(\d{4}-\d{2}-\d{2}T[\d:.]+Z)_([\w,-]*)$/;
+/** Enough of a UUID to tell an issue's roots apart in a short cursor. */
+const ROOT_KEY_LENGTH = 12;
 const DEFAULT_LIMIT = 50;
 const FEED_PAGE_SIZE = 50;
 /**
- * Keeps one call short when an issue has very long discussions. It also caps
- * a call at 250 roots, the most Linear can load in one request.
+ * Keeps one call short on issues with long discussions, unless many comments
+ * share a timestamp. It also caps a call at 250 roots, the most Linear can load in one request.
  */
 const MAX_FEED_PAGES = 5;
 
@@ -19,7 +20,6 @@ const FEED_QUERY = /* GraphQL */ `
     $first: Int!
     $after: String
     $comments: CommentFilter
-    $replies: CommentFilter
   ) {
     issue(id: $issueId) {
       id
@@ -32,18 +32,8 @@ const FEED_QUERY = /* GraphQL */ `
         nodes {
           id
           createdAt
-          children(first: 1, filter: $replies, orderBy: createdAt) {
-            nodes {
-              id
-            }
-          }
           parent {
             id
-            children(first: 1, filter: $replies, orderBy: createdAt) {
-              nodes {
-                id
-              }
-            }
           }
         }
         pageInfo {
@@ -54,18 +44,14 @@ const FEED_QUERY = /* GraphQL */ `
   }
 `;
 
-interface NewestReply {
-  children: { nodes: { id: string }[] };
-  id: string;
-}
-
 interface FeedResponse {
   issue: {
     comments: {
-      nodes: (NewestReply & {
+      nodes: {
         createdAt: string;
-        parent?: NewestReply | null;
-      })[];
+        id: string;
+        parent?: { id: string } | null;
+      }[];
       pageInfo: { hasNextPage: boolean };
     };
     id: string;
@@ -81,8 +67,9 @@ export interface ActiveRoot {
  * List an issue's root comments, most recently active first.
  *
  * Linear can't sort roots by their newest reply, so this reads the issue's
- * comments and replies together, newest first. A root is listed at its newest
- * reply, or at the root itself when it has none, so it appears only once.
+ * comments and replies together, newest first, and lists a root the first time
+ * it or one of its replies appears. The cursor remembers the listed roots, so
+ * changes between pages don't repeat or skip a thread.
  */
 export async function listActiveRoots(
   client: LinearClient,
@@ -97,20 +84,18 @@ export async function listActiveRoots(
   }
   const limit = options.limit || DEFAULT_LIMIT;
   const roots: ActiveRoot[] = [];
-  // Replies added after the first page don't move roots in later pages.
-  let [, startedAt, readUntil, lastReadId] = cursor ?? [];
-  // Resume by time, because Linear rejects the ID of a deleted comment.
-  const comments = readUntil ? { createdAt: { lte: readUntil } } : undefined;
-  const resumeFrom = { id: lastReadId, createdAt: readUntil };
-  let resuming = Boolean(cursor);
+  let readUntil = cursor?.[1];
+  const listed = new Set(cursor?.[2].split(","));
+  const nextCursor = () => `${readUntil}_${[...listed].join(",")}`;
+  const resumedAt = readUntil;
   let after: string | undefined;
   let resolvedIssueId = issueId;
 
-  // A page that only skips comments already read doesn't count, or the same
-  // cursor would be returned again.
+  // Keep reading past the page cap until something changes, or the same cursor
+  // would be returned again.
   for (
     let page = 0;
-    page < MAX_FEED_PAGES || lastReadId === resumeFrom.id;
+    page < MAX_FEED_PAGES || (roots.length === 0 && readUntil === resumedAt);
     page++
   ) {
     const { data } = await client.client.rawRequest<
@@ -120,31 +105,21 @@ export async function listActiveRoots(
       issueId,
       first: FEED_PAGE_SIZE,
       after,
-      comments,
-      replies: startedAt ? { createdAt: { lte: startedAt } } : undefined,
+      comments: readUntil ? { createdAt: { lte: readUntil } } : undefined,
     });
-    if (!data) {
-      throw new Error("Linear returned no comments data for the issue");
-    }
-    const { id } = data.issue;
-    const { nodes, pageInfo } = data.issue.comments;
+    // The SDK throws when a response has no data.
+    const { id, comments } = (data as FeedResponse).issue;
+    const { nodes, pageInfo } = comments;
     resolvedIssueId = id;
-    startedAt ??= nodes[0]?.createdAt;
 
     for (const [index, comment] of nodes.entries()) {
-      // Skip what was already read among comments with the same timestamp.
-      if (resuming && comment.createdAt === resumeFrom.createdAt) {
-        resuming = comment.id !== resumeFrom.id;
-        continue;
-      }
-      resuming = false;
       const root = comment.parent ?? comment;
-      const newestId = root.children.nodes[0]?.id ?? root.id;
       readUntil = comment.createdAt;
-      lastReadId = comment.id;
-      if (newestId !== comment.id) {
+      const key = root.id.slice(-ROOT_KEY_LENGTH);
+      if (listed.has(key)) {
         continue;
       }
+      listed.add(key);
       roots.push({
         id: root.id,
         lastReplyAt: comment.parent ? new Date(comment.createdAt) : undefined,
@@ -153,9 +128,7 @@ export async function listActiveRoots(
         const hasMore = index < nodes.length - 1 || pageInfo.hasNextPage;
         return {
           issueId: id,
-          nextCursor: hasMore
-            ? `${startedAt}_${readUntil}_${lastReadId}`
-            : undefined,
+          nextCursor: hasMore ? nextCursor() : undefined,
           roots,
         };
       }
@@ -163,11 +136,13 @@ export async function listActiveRoots(
     if (!pageInfo.hasNextPage) {
       return { issueId: id, roots };
     }
-    after = nodes.at(-1)?.id;
+    // Continue by time, because Linear rejects the ID of a deleted comment. Use
+    // the ID only when the whole page has the same time.
+    after = nodes[0]?.createdAt === readUntil ? nodes.at(-1)?.id : undefined;
   }
   return {
     issueId: resolvedIssueId,
-    nextCursor: `${startedAt}_${readUntil}_${lastReadId}`,
+    nextCursor: nextCursor(),
     roots,
   };
 }

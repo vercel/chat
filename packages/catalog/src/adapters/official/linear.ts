@@ -87,7 +87,7 @@ export const linear = {
     fetchChannelMessages: "yes",
     listThreads: "yes",
     fetchChannelInfo: "yes",
-    postChannelMessage: "yes",
+    postChannelMessage: "no",
   },
   group: "official",
   icon: "linear",

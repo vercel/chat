@@ -38,6 +38,7 @@ packages/adapter-linear/
 │   ├── markdown.ts          # LinearFormatConverter (mdast ↔ Linear MD)
 │   ├── markdown.test.ts
 │   ├── threads.ts           # Order an issue's comment threads by activity
+│   ├── threads.test.ts
 │   ├── utils.ts             # Comment rendering, GraphQL helpers, identifier parsing
 │   ├── utils.test.ts
 │   └── types.ts             # Linear webhook + GraphQL typings
@@ -74,7 +75,7 @@ Main exports from `src/index.ts`:
   unknown>`. Public methods: `handleWebhook`, `postMessage`,
   `editMessage`, `deleteMessage`, `addReaction`, `removeReaction`,
   `fetchThread`, `listThreads`, `fetchMessages`, `fetchSingleMessage`,
-  `fetchChannelInfo`, `postChannelMessage`, `openDM`,
+  `fetchChannelInfo`, `openDM`,
   `getInstallation`, `setInstallation`, `handleOAuthCallback`.
 - Configuration: `LinearAdapterConfig`, `LinearThreadId`,
   `LinearInstallation`.
@@ -94,16 +95,16 @@ linear:{issueId}:c:{commentId}:s:{agentSessionId}  # agent session on a comment 
 ```
 
 `{commentId}` is the root comment's ID. Callers can pass an issue key such as
-`ENG-123` as `{issueId}`, but webhooks and the IDs returned for new and listed
-threads use the issue's UUID. Posting to `linear:{issueId}` starts a thread and
-returns its comment thread ID.
+`ENG-123` as `{issueId}`, but webhooks and `listThreads` use the issue's UUID.
+Posting to `linear:{issueId}` starts a thread and returns that same ID. Build
+the new thread's ID from the returned comment ID.
 
 `encodeThreadId` and `decodeThreadId` are `LinearAdapter` methods in
 `index.ts`. Linear has no DMs, so channel and thread info always have
 `isDM: false`.
 
 `listThreads` uses `threads.ts`, which reads an issue's comments and replies
-newest first and lists each root at its newest reply. One call usually reads
+newest first and lists a root when it or a reply first appears. One call usually reads
 at most 250 comments, so a page can be short or empty and still have a cursor.
 
 ## Webhook flow

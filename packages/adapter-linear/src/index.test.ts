@@ -1545,6 +1545,18 @@ describe("comment lifecycle", () => {
     );
   });
 
+  it("uses the user ID as the name when a user has no profile URL", async () => {
+    const { send, created } = await setup();
+    await send({
+      ...commentUpdate,
+      action: "create",
+      data: { ...commentUpdate.data, user: { id: "author", name: "Author" } },
+    });
+    expect(created.mock.calls[0][2]).toMatchObject({
+      author: { userName: "author", fullName: "Author" },
+    });
+  });
+
   it("handles comments from people outside Linear", async () => {
     const { updated, deleted, send, created } = await setup();
     const { user: _, userId: __, ...data } = commentUpdate.data;
@@ -1607,6 +1619,11 @@ describe("comment lifecycle", () => {
         tasks: 0,
       });
     }
+    await send({
+      ...payload,
+      action: "create",
+      data: { ...payload.data, userId: "slack-bot" },
+    });
     expect(created).not.toHaveBeenCalled();
     expect(updated).not.toHaveBeenCalled();
     await send({ ...payload, action: "remove" });
