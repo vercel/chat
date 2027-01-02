@@ -369,9 +369,8 @@ jobs:
           # Use the event's base commit so reruns do not depend on a moving branch.
           # Keep diff failures outside the condition so they fail the job.
           changed_files=$(git diff --no-renames --name-only "$BASE_SHA"...HEAD)
-          # The docs app, the adapter catalog and package READMEs it renders,
-          # and the dependency and build config it is built with.
-          if printf '%s\n' "$changed_files" | grep -E '^(apps/docs/|packages/catalog/|packages/[^/]+/README\.md$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|turbo\.json$|\.nvmrc$|\.github/workflows/ci\.yml$|\.github/scripts/docs-changes\.test\.mjs$)' > /dev/null; then
+          # Check the docs app, adapter catalog, and their build inputs.
+          if printf '%s\n' "$changed_files" | grep -E '^(apps/docs/|packages/catalog/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|turbo\.json$|\.nvmrc$|\.github/workflows/ci\.yml$|\.github/scripts/docs-changes\.test\.mjs$)' > /dev/null; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"

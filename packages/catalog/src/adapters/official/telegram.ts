@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 const webhookSecretToken = secretEnv(
@@ -75,7 +76,9 @@ export const telegram = {
   name: "Telegram",
   packageName: "@chat-adapter/telegram",
   peerDeps: [],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-telegram",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-telegram"
+  ),
   slug: "telegram",
   type: "platform",
   vercelConnect: {

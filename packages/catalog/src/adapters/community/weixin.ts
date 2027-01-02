@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const weixin = {
@@ -41,8 +42,9 @@ export const weixin = {
   group: "community",
   name: "Weixin",
   packageName: "chat-adapter-weixin",
-  readme:
-    "https://github.com/wong2/weixin-chat-adapter/tree/62a2b42a26b48f731ef585114017669fccf95ca5",
+  ...adapterSource(
+    "https://github.com/wong2/weixin-chat-adapter/tree/62a2b42a26b48f731ef585114017669fccf95ca5"
+  ),
   slug: "weixin",
   type: "platform",
 } as const satisfies CommunityAdapter;

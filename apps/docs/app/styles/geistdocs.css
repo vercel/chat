@@ -191,18 +191,6 @@
   @apply text-gray-1000;
 }
 
-/* Streamdown clips long code lines with overflow-hidden — allow horizontal scroll. */
-div[data-streamdown="code-block-body"] {
-  overflow-x: auto;
-  overflow-y: hidden;
-  padding-right: 0;
-}
-
-/* Move right padding inside the scrollable element so it survives scroll-end. */
-div[data-streamdown="code-block-body"] > pre {
-  padding-right: 1rem;
-}
-
 /* Geist gray-800 muted text is below the WCAG AA 4.5:1 contrast ratio on light
    backgrounds (callouts, card descriptions). Use gray-900 in light mode; dark
    mode already passes. */

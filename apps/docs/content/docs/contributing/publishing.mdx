@@ -169,21 +169,21 @@ You should see your exported symbols (`createMatrixAdapter`, `MatrixAdapter`, et
 
 ## Listing on chat-sdk.dev
 
-Community adapters can be listed on the [Adapters](https://chat-sdk.dev/adapters) page by opening a PR against the [Chat SDK repo](https://github.com/vercel/chat) that adds a docs page under `apps/docs/content/adapters/community/` and an entry in [`@chat-adapter/catalog`](/docs/adapter-catalog). Add the entry as `packages/catalog/src/adapters/community/my-adapter.ts` and register it in `COMMUNITY_ADAPTERS` in `packages/catalog/src/adapters/index.ts`. Your adapter's README is fetched from GitHub at build time and rendered on its dedicated page.
+To list a community adapter on the [Adapters](/adapters) page, open a PR against the [Chat SDK repo](https://github.com/vercel/chat) with two changes:
+
+1. Add an MDX page under `apps/docs/content/adapters/community/` and register it in that folder's `meta.json`. Include installation steps, usage examples, and `<FeatureSupport />`. The site uses this file for both the web page and its Markdown version.
+2. Add an entry to [`@chat-adapter/catalog`](/docs/adapter-catalog) in `packages/catalog/src/adapters/community/my-adapter.ts`. Register it in `COMMUNITY_ADAPTERS` in `packages/catalog/src/adapters/index.ts`.
 
 <Callout type="info">
   Platform vendors should follow the [vendor-official guide](/docs/contributing/vendor-official) instead.
 </Callout>
 
-### Pin your README to a commit or tag
+### Pin your source URL to a commit or tag
 
-<Callout type="warn">
-  The `readme` field must reference a specific commit SHA or tag, not a branch name like `main`.
-</Callout>
-
-The docs site re-renders on every deploy, so an unpinned `readme` would serve whatever is on your default branch at that moment, including edits made after the listing PR was reviewed. Pinning keeps the rendered content at the version we approved. To publish new README content, open a follow-up PR that bumps the ref.
+Use `adapterSource()` to set `sourceUrl` to the GitHub folder that contains your adapter. Pin the URL to a commit SHA or version tag so readers can inspect the version the docs describe. To update the listing, change the MDX page and the pinned URL in the same PR.
 
 ```typescript title="packages/catalog/src/adapters/community/my-adapter.ts"
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const myAdapter = {
@@ -197,7 +197,7 @@ export const myAdapter = {
   group: "community",
   name: "My Adapter",
   packageName: "YOUR_PUBLISHED_ADAPTER_PACKAGE",
-  readme: "https://github.com/your-org/chat-adapter-my-thing/tree/v1.2.0",
+  ...adapterSource("https://github.com/your-org/chat-adapter-my-thing/tree/v1.2.0"),
   slug: "my-adapter",
   type: "platform",
 } as const satisfies CommunityAdapter;
@@ -205,7 +205,7 @@ export const myAdapter = {
 
 The `features` keys are listed in `PLATFORM_FEATURE_CATEGORIES` and `STATE_FEATURE_CATEGORIES` in `packages/catalog/src/features.ts`. Omitted keys render as unsupported.
 
-Accepted `readme` formats:
+Accepted `sourceUrl` formats:
 
 | Format | Example |
 |--------|---------|
@@ -213,4 +213,4 @@ Accepted `readme` formats:
 | Repo root at a commit | `https://github.com/owner/repo/tree/abc1234...` |
 | Subpath in a monorepo | `https://github.com/owner/repo/tree/<ref>/packages/adapter` |
 
-Unpinned refs, such as `tree/main` or a URL without `/tree/<ref>`, emit a build warning and are rejected during PR review.
+The catalog tests reject branch names such as `main` and URLs without `/tree/<ref>`.

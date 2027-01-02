@@ -1,4 +1,5 @@
 import { env, secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const xchat = {
@@ -80,7 +81,9 @@ export const xchat = {
   name: "XChat",
   packageName: "@chat-adapter/x",
   peerDeps: ["@xdevplatform/chat-xdk", "@xdevplatform/xdk", "juicebox-sdk"],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-x",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-x"
+  ),
   slug: "xchat",
   type: "platform",
 } as const satisfies CatalogAdapter;

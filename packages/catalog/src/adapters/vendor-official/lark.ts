@@ -1,4 +1,5 @@
 import { env, secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const lark = {
@@ -51,8 +52,9 @@ export const lark = {
   name: "Lark / Feishu",
   packageName: "@larksuite/vercel-chat-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/larksuite/node-sdk/tree/cbc4adf13cbcb93b389db01faf428e3b3cef053c/docs/vercel-chat-adapter",
+  ...adapterSource(
+    "https://github.com/larksuite/node-sdk/tree/cbc4adf13cbcb93b389db01faf428e3b3cef053c/docs/vercel-chat-adapter"
+  ),
   slug: "lark",
   type: "platform",
 } as const satisfies CatalogAdapter;

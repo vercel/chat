@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const gmail = {
@@ -84,7 +85,9 @@ export const gmail = {
   name: "Gmail",
   packageName: "@chat-adapter/gmail",
   peerDeps: ["html-to-text", "jose", "mimetext", "postal-mime", "zod"],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-gmail",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-gmail"
+  ),
   slug: "gmail",
   type: "platform",
 } as const satisfies CatalogAdapter;

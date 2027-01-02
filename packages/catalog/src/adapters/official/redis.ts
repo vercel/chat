@@ -1,4 +1,5 @@
 import { redisUrlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const redis = {
@@ -34,7 +35,9 @@ export const redis = {
   name: "Redis",
   packageName: "@chat-adapter/state-redis",
   peerDeps: ["redis"],
-  readme: "https://github.com/vercel/chat/tree/main/packages/state-redis",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/state-redis"
+  ),
   slug: "redis",
   type: "state",
 } as const satisfies CatalogAdapter;

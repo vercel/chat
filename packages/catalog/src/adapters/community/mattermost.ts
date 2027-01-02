@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const mattermost = {
@@ -41,8 +42,9 @@ export const mattermost = {
   group: "community",
   name: "Mattermost",
   packageName: "chat-adapter-mattermost",
-  readme:
-    "https://github.com/thiagoferolla/chat-adapter-mattermost/tree/70eb85321cba65d511f6e158b9a2f5aac2aa922c",
+  ...adapterSource(
+    "https://github.com/thiagoferolla/chat-adapter-mattermost/tree/70eb85321cba65d511f6e158b9a2f5aac2aa922c"
+  ),
   slug: "mattermost",
   type: "platform",
 } as const satisfies CommunityAdapter;

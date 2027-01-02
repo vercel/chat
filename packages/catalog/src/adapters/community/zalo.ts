@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const zalo = {
@@ -41,8 +42,9 @@ export const zalo = {
   group: "community",
   name: "Zalo",
   packageName: "chat-adapter-zalo",
-  readme:
-    "https://github.com/buiducnhat/chat-adapter-zalo/tree/a11acb91efa9752c6d15c0a00c759b92c479e6fa",
+  ...adapterSource(
+    "https://github.com/buiducnhat/chat-adapter-zalo/tree/a11acb91efa9752c6d15c0a00c759b92c479e6fa"
+  ),
   slug: "zalo",
   type: "platform",
 } as const satisfies CommunityAdapter;

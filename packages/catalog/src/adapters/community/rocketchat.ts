@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const rocketchat = {
@@ -46,8 +47,9 @@ export const rocketchat = {
   group: "community",
   name: "Rocket.Chat",
   packageName: "chat-adapter-rocketchat",
-  readme:
-    "https://github.com/mandreev-dev/chat-adapter-rocketchat/tree/b98001d9f274c1fa7b2e9638bcc04f4170263b75",
+  ...adapterSource(
+    "https://github.com/mandreev-dev/chat-adapter-rocketchat/tree/b98001d9f274c1fa7b2e9638bcc04f4170263b75"
+  ),
   slug: "rocketchat",
   type: "platform",
 } as const satisfies CommunityAdapter;

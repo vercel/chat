@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const whatsapp = {
@@ -57,7 +58,9 @@ export const whatsapp = {
   name: "WhatsApp Business Cloud",
   packageName: "@chat-adapter/whatsapp",
   peerDeps: [],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-whatsapp",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-whatsapp"
+  ),
   slug: "whatsapp",
   type: "platform",
 } as const satisfies CatalogAdapter;

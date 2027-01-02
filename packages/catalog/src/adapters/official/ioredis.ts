@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const ioredis = {
@@ -25,7 +26,9 @@ export const ioredis = {
   name: "ioredis",
   packageName: "@chat-adapter/state-ioredis",
   peerDeps: ["ioredis"],
-  readme: "https://github.com/vercel/chat/tree/main/packages/state-ioredis",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/state-ioredis"
+  ),
   slug: "ioredis",
   type: "state",
 } as const satisfies CatalogAdapter;

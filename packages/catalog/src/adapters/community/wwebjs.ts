@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const wwebjs = {
@@ -46,7 +47,9 @@ export const wwebjs = {
   group: "community",
   name: "whatsapp-web.js WhatsApp",
   packageName: "chat-adapter-wwebjs",
-  readme: "https://github.com/nivandres/chat-adapter-wwebjs/tree/v0.1.5",
+  ...adapterSource(
+    "https://github.com/nivandres/chat-adapter-wwebjs/tree/v0.1.5"
+  ),
   slug: "wwebjs",
   type: "platform",
 } as const satisfies CommunityAdapter;

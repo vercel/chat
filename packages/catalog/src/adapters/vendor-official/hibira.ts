@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const hibira = {
@@ -79,7 +80,7 @@ export const hibira = {
   name: "Hibira Live Chat",
   packageName: "@hibira-io/chat-adapter",
   peerDeps: [],
-  readme: "https://github.com/hibira-io/chat-adapter/tree/v0.1.1",
+  ...adapterSource("https://github.com/hibira-io/chat-adapter/tree/v0.1.1"),
   slug: "hibira",
   type: "platform",
 } as const satisfies CatalogAdapter;

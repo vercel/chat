@@ -1,4 +1,5 @@
 import { env, secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const samva = {
@@ -35,8 +36,9 @@ export const samva = {
   name: "Samva",
   packageName: "@samva/chat-adapter",
   peerDeps: ["samva"],
-  readme:
-    "https://github.com/SamvaHQ/samva/tree/4fdb7934976899a3ee2b81ed3d21cfb35543dc53/packages/chat-adapter",
+  ...adapterSource(
+    "https://github.com/SamvaHQ/samva/tree/4fdb7934976899a3ee2b81ed3d21cfb35543dc53/packages/chat-adapter"
+  ),
   slug: "samva",
   type: "platform",
 } as const satisfies CatalogAdapter;

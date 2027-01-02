@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const twitch = {
@@ -96,7 +97,9 @@ export const twitch = {
   name: "Twitch",
   packageName: "@chat-adapter/twitch",
   peerDeps: [],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-twitch",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-twitch"
+  ),
   slug: "twitch",
   type: "platform",
 } as const satisfies CatalogAdapter;

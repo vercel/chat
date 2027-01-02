@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const photon = {
@@ -66,8 +67,9 @@ export const photon = {
   name: "Photon",
   packageName: "@photon-ai/chat-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/photon-hq/chat-adapter/tree/6ce80ad32af764f49e97eecf25beef5c65c8177e",
+  ...adapterSource(
+    "https://github.com/photon-hq/chat-adapter/tree/6ce80ad32af764f49e97eecf25beef5c65c8177e"
+  ),
   slug: "photon",
   type: "platform",
 } as const satisfies CatalogAdapter;

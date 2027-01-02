@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const blooio = {
@@ -41,8 +42,9 @@ export const blooio = {
   group: "community",
   name: "Blooio iMessage",
   packageName: "chat-adapter-blooio",
-  readme:
-    "https://github.com/midday-ai/chat-adapter-blooio/tree/283678e3490275c7b440221ce3cdeac56bbfb60a",
+  ...adapterSource(
+    "https://github.com/midday-ai/chat-adapter-blooio/tree/283678e3490275c7b440221ce3cdeac56bbfb60a"
+  ),
   slug: "blooio",
   type: "platform",
 } as const satisfies CommunityAdapter;

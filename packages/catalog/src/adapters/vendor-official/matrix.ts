@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const matrix = {
@@ -86,8 +87,9 @@ export const matrix = {
   name: "Beeper Matrix",
   packageName: "@beeper/chat-adapter-matrix",
   peerDeps: [],
-  readme:
-    "https://github.com/beeper/chat-adapter-matrix/tree/632fb141b07d7243f2a09ee12ec55854c628217d",
+  ...adapterSource(
+    "https://github.com/beeper/chat-adapter-matrix/tree/632fb141b07d7243f2a09ee12ec55854c628217d"
+  ),
   slug: "matrix",
   type: "platform",
 } as const satisfies CatalogAdapter;

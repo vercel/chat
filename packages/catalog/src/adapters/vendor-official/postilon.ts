@@ -1,4 +1,5 @@
 import { secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const postilon = {
@@ -54,8 +55,9 @@ export const postilon = {
   name: "Postilon",
   packageName: "@postilon/chat-sdk-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/postilon/postilon-chat-sdk/tree/5abd91e80eaff5581daf19e6ab0b17bf91f20ade",
+  ...adapterSource(
+    "https://github.com/postilon/postilon-chat-sdk/tree/5abd91e80eaff5581daf19e6ab0b17bf91f20ade"
+  ),
   slug: "postilon",
   type: "platform",
 } as const satisfies CatalogAdapter;

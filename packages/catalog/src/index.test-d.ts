@@ -18,6 +18,8 @@ import {
   isCatalogSlug,
   type ListAdaptersOptions,
   listAdapters,
+  listPlatformAdapters,
+  listStateAdapters,
   type PlatformFeatureKey,
   type StateFeatureKey,
   type VercelConnectSpec,
@@ -39,7 +41,9 @@ describe("adapter slugs", () => {
     >();
     if (isCatalogSlug(input)) {
       expectTypeOf(input).toEqualTypeOf<CatalogSlug>();
-      expectTypeOf(getCatalogEntry(input)).toEqualTypeOf<CatalogEntry>();
+      expectTypeOf(getCatalogEntry(input)).toEqualTypeOf<
+        CatalogEntry & { sourceUrl: string }
+      >();
     }
   });
 
@@ -53,20 +57,39 @@ describe("adapter slugs", () => {
 
 describe("lookups", () => {
   it("returns a defined entry for known slugs", () => {
-    expectTypeOf(getAdapter("slack")).toEqualTypeOf<CatalogAdapter>();
-    expectTypeOf(getCatalogEntry("slack")).toEqualTypeOf<CatalogAdapter>();
-    expectTypeOf(getCatalogEntry("kapso")).toEqualTypeOf<CatalogAdapter>();
-    expectTypeOf(
-      getCatalogEntry("mattermost")
-    ).toEqualTypeOf<CommunityAdapter>();
+    expectTypeOf(getAdapter("slack")).toEqualTypeOf<
+      CatalogAdapter & { sourceUrl: string }
+    >();
+    expectTypeOf(getCatalogEntry("slack")).toEqualTypeOf<
+      CatalogAdapter & { sourceUrl: string }
+    >();
+    expectTypeOf(getCatalogEntry("kapso")).toEqualTypeOf<
+      CatalogAdapter & { sourceUrl: string }
+    >();
+    expectTypeOf(getCatalogEntry("mattermost")).toEqualTypeOf<
+      CommunityAdapter & { sourceUrl: string }
+    >();
   });
 
   it("returns an optional entry for arbitrary strings", () => {
     const slug: string = "slack";
-    expectTypeOf(getAdapter(slug)).toEqualTypeOf<CatalogAdapter | undefined>();
-    expectTypeOf(getCatalogEntry(slug)).toEqualTypeOf<
-      CatalogEntry | undefined
+    expectTypeOf(getAdapter(slug)).toEqualTypeOf<
+      (CatalogAdapter & { sourceUrl: string }) | undefined
     >();
+    expectTypeOf(getCatalogEntry(slug)).toEqualTypeOf<
+      (CatalogEntry & { sourceUrl: string }) | undefined
+    >();
+  });
+
+  it("provides source URLs without requiring them on existing listings", () => {
+    expectTypeOf(listPlatformAdapters()[0].sourceUrl).toEqualTypeOf<string>();
+    expectTypeOf(listStateAdapters()[0].sourceUrl).toEqualTypeOf<string>();
+    expectTypeOf<
+      Omit<CatalogAdapter, "sourceUrl">
+    >().toMatchTypeOf<CatalogAdapter>();
+    expectTypeOf<
+      Omit<CommunityAdapter, "sourceUrl">
+    >().toMatchTypeOf<CommunityAdapter>();
   });
 
   it("keeps literal types on catalog entries", () => {
@@ -107,7 +130,7 @@ describe("features", () => {
         includePartial: true,
         packageName: "@chat-adapter/slack",
       })
-    ).toEqualTypeOf<readonly CatalogEntry[]>();
+    ).toEqualTypeOf<readonly (CatalogEntry & { sourceUrl: string })[]>();
   });
 
   it("derives feature keys from the categories", () => {

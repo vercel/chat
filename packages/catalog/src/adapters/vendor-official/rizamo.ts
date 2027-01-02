@@ -1,4 +1,5 @@
 import { secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const rizamo = {
@@ -79,8 +80,9 @@ export const rizamo = {
   name: "Rizamo",
   packageName: "@rizamo/chat-sdk-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/rizamohq/rizamo-chat-sdk-adapter/tree/61bb65a01888e821c5cd01d43ea6b3c196f8ea32",
+  ...adapterSource(
+    "https://github.com/rizamohq/rizamo-chat-sdk-adapter/tree/61bb65a01888e821c5cd01d43ea6b3c196f8ea32"
+  ),
   slug: "rizamo",
   type: "platform",
 } as const satisfies CatalogAdapter;

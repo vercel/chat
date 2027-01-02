@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const zoom = {
@@ -46,8 +47,9 @@ export const zoom = {
   group: "community",
   name: "Zoom Team Chat",
   packageName: "zoom-chat-adapter",
-  readme:
-    "https://github.com/aradhyacp/zoom-chat-adapter/tree/dd72885088831486aa306202f59343144a6f2131",
+  ...adapterSource(
+    "https://github.com/aradhyacp/zoom-chat-adapter/tree/dd72885088831486aa306202f59343144a6f2131"
+  ),
   slug: "zoom",
   type: "platform",
 } as const satisfies CommunityAdapter;

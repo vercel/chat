@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const kapso = {
@@ -80,8 +81,9 @@ export const kapso = {
   name: "Kapso",
   packageName: "@kapso/chat-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/gokapso/chat-sdk-adapter/tree/7c7e9b349323b8cfa060cc64b15d97bcb9f906b3",
+  ...adapterSource(
+    "https://github.com/gokapso/chat-sdk-adapter/tree/7c7e9b349323b8cfa060cc64b15d97bcb9f906b3"
+  ),
   slug: "kapso",
   type: "platform",
 } as const satisfies CatalogAdapter;

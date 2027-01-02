@@ -1,4 +1,5 @@
 import { secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const resend = {
@@ -51,8 +52,9 @@ export const resend = {
   name: "Resend",
   packageName: "@resend/chat-sdk-adapter",
   peerDeps: ["@chat-adapter/shared"],
-  readme:
-    "https://github.com/resend/resend-chat-sdk/tree/6b66fc12eabdf2529422fc0c0cf946392f1b5a76",
+  ...adapterSource(
+    "https://github.com/resend/resend-chat-sdk/tree/6b66fc12eabdf2529422fc0c0cf946392f1b5a76"
+  ),
   slug: "resend",
   type: "platform",
   vercelConnect: {

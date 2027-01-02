@@ -41,7 +41,6 @@ export const adapters = defineDocs({
       community: z.boolean().optional(),
       vendorOfficial: z.boolean().optional(),
       author: z.string().optional(),
-      mdxBody: z.boolean().optional(),
     }),
     postprocess: {
       includeProcessedMarkdown: true,

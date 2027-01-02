@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const wati = {
@@ -77,7 +78,9 @@ export const wati = {
   name: "Wati",
   packageName: "@wati-io/chat-sdk-adapter",
   peerDeps: [],
-  readme: "https://github.com/wati-io/chat-sdk-adapter/tree/v0.1.1/adapter",
+  ...adapterSource(
+    "https://github.com/wati-io/chat-sdk-adapter/tree/v0.1.1/adapter"
+  ),
   slug: "wati",
   type: "platform",
 } as const satisfies CatalogAdapter;

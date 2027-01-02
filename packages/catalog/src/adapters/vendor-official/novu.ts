@@ -1,4 +1,5 @@
 import { env, secretEnv, urlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const novu = {
@@ -67,8 +68,9 @@ export const novu = {
   name: "Novu",
   packageName: "@novu/chat-sdk-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/novuhq/novu/tree/24d8855c294bcf27450c91d2e2a0f9db9ffb8f73/packages/chat-adapter",
+  ...adapterSource(
+    "https://github.com/novuhq/novu/tree/24d8855c294bcf27450c91d2e2a0f9db9ffb8f73/packages/chat-adapter"
+  ),
   slug: "novu",
   type: "platform",
 } as const satisfies CatalogAdapter;

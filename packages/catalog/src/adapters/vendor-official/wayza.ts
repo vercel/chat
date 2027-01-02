@@ -1,4 +1,5 @@
 import { env, secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const wayza = {
@@ -79,8 +80,9 @@ export const wayza = {
   name: "Wayza",
   packageName: "@wayza/chat-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/wayza-protocol/wayza-js/tree/9f55110fa672798628f4893ab5a37e5e2c46cf23/packages/chat-adapter",
+  ...adapterSource(
+    "https://github.com/wayza-protocol/wayza-js/tree/9f55110fa672798628f4893ab5a37e5e2c46cf23/packages/chat-adapter"
+  ),
   slug: "wayza",
   type: "platform",
 } as const satisfies CatalogAdapter;

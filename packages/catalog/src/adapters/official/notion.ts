@@ -1,4 +1,5 @@
 import { env, secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 const verificationToken = secretEnv(
@@ -77,7 +78,9 @@ export const notion = {
   name: "Notion",
   packageName: "@chat-adapter/notion",
   peerDeps: [],
-  readme: "https://github.com/vercel/chat/tree/main/packages/adapter-notion",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/adapter-notion"
+  ),
   slug: "notion",
   type: "platform",
   vercelConnect: {

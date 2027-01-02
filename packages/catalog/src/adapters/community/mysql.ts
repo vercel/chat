@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const mysql = {
@@ -20,8 +21,9 @@ export const mysql = {
   group: "community",
   name: "MySQL",
   packageName: "chat-state-mysql",
-  readme:
-    "https://github.com/DivyanshGolyan/chat-state-mysql/tree/26502f2c43e2aee16b0b58f2066a81e01b2c289b",
+  ...adapterSource(
+    "https://github.com/DivyanshGolyan/chat-state-mysql/tree/26502f2c43e2aee16b0b58f2066a81e01b2c289b"
+  ),
   slug: "mysql",
   type: "state",
 } as const satisfies CommunityAdapter;

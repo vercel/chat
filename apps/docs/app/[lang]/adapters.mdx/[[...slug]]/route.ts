@@ -1,5 +1,4 @@
 import { notFound } from "next/navigation";
-import { getAdapter, getReadme } from "@/lib/geistdocs/adapter-readme";
 import {
   adaptersSource,
   getAdapterLLMText,
@@ -16,22 +15,7 @@ export async function GET(
     notFound();
   }
 
-  // Official adapters render their MDX body directly. Community and
-  // vendor-official adapters render an upstream README (unless they opt into an
-  // MDX body), so serve that same content in the markdown version.
-  const type = slug?.[0];
-  let body: string | undefined;
-  if (type !== "official") {
-    const data = page.data as unknown as { mdxBody?: boolean; slug: string };
-    if (data.mdxBody !== true) {
-      const adapter = getAdapter(data.slug);
-      if (adapter) {
-        body = await getReadme(adapter);
-      }
-    }
-  }
-
-  return new Response(await getAdapterLLMText(page, body), {
+  return new Response(await getAdapterLLMText(page), {
     headers: {
       "Content-Type": "text/markdown",
     },

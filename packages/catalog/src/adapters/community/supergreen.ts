@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const supergreen = {
@@ -46,7 +47,9 @@ export const supergreen = {
   group: "community",
   name: "Supergreen (WhatsApp & Telegram)",
   packageName: "chat-adapter-supergreen",
-  readme: "https://github.com/uriva/chat-adapter-supergreen/tree/v0.1.1",
+  ...adapterSource(
+    "https://github.com/uriva/chat-adapter-supergreen/tree/v0.1.1"
+  ),
   slug: "supergreen",
   type: "platform",
 } as const satisfies CommunityAdapter;

@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const baileys = {
@@ -43,8 +44,9 @@ export const baileys = {
   group: "community",
   name: "Baileys WhatsApp",
   packageName: "chat-adapter-baileys",
-  readme:
-    "https://github.com/rama-adi/chat-adapter-baileys/tree/b5454e7c04c75d91b06213f16a4af82ddb4a120f",
+  ...adapterSource(
+    "https://github.com/rama-adi/chat-adapter-baileys/tree/b5454e7c04c75d91b06213f16a4af82ddb4a120f"
+  ),
   slug: "baileys",
   type: "platform",
 } as const satisfies CommunityAdapter;

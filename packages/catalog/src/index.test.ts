@@ -322,12 +322,19 @@ describe("adapters catalog", () => {
     }
   });
 
+  test("keeps the deprecated readme alias for every adapter", () => {
+    for (const adapter of listAdapters()) {
+      expect(adapter.sourceUrl).toBeTruthy();
+      expect(adapter.readme).toBe(adapter.sourceUrl);
+    }
+  });
+
   test("official adapters point at packages and READMEs in this repo", () => {
     expect(OFFICIAL_ADAPTERS.length).toBeGreaterThan(0);
     for (const adapter of OFFICIAL_ADAPTERS) {
       const pkg = workspacePackageFor(adapter);
       expect(adapter.packageName).toMatch(CHAT_ADAPTER_PACKAGE);
-      expect(adapter.readme).toBe(
+      expect(adapter.sourceUrl).toBe(
         `https://github.com/vercel/chat/tree/main/packages/${pkg.dir}`
       );
       expect(
@@ -360,19 +367,19 @@ describe("adapters catalog", () => {
     }
   });
 
-  test("vendor-official and community READMEs are pinned to a commit or tag", () => {
+  test("vendor-official and community source URLs are pinned to a commit or tag", () => {
     const thirdParty = listAdapters({
       group: ["vendor-official", "community"],
     });
     for (const adapter of thirdParty) {
-      const ref = adapter.readme.match(GITHUB_TREE_REF_PATTERN)?.[1];
+      const ref = adapter.sourceUrl.match(GITHUB_TREE_REF_PATTERN)?.[1];
       expect(
         ref,
-        `${adapter.slug}: readme must use a /tree/<ref> URL`
+        `${adapter.slug}: sourceUrl must use a /tree/<ref> URL`
       ).toBeDefined();
       expect(
         PINNED_REF_PATTERN.test(ref ?? ""),
-        `${adapter.slug}: readme ref "${ref}" is not a commit SHA or version tag`
+        `${adapter.slug}: sourceUrl ref "${ref}" is not a commit SHA or version tag`
       ).toBe(true);
     }
   });

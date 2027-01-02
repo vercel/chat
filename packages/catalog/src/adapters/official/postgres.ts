@@ -1,4 +1,5 @@
 import { postgresUrlEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const postgres = {
@@ -33,7 +34,9 @@ export const postgres = {
   name: "PostgreSQL",
   packageName: "@chat-adapter/state-pg",
   peerDeps: ["pg"],
-  readme: "https://github.com/vercel/chat/tree/main/packages/state-pg",
+  ...adapterSource(
+    "https://github.com/vercel/chat/tree/main/packages/state-pg"
+  ),
   slug: "postgres",
   type: "state",
 } as const satisfies CatalogAdapter;

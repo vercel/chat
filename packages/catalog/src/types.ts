@@ -114,16 +114,18 @@ export interface AdapterListing {
    * npm package that provides the adapter implementation.
    */
   packageName: string;
-  /**
-   * GitHub tree URL of the adapter's source folder, pinned to a commit or
-   * tag for third-party adapters. The docs read the README from this folder
-   * and link to it as the adapter's source.
-   */
+  /** @deprecated Use `sourceUrl` instead. */
   readme: string;
   /**
    * Stable catalog slug.
    */
   slug: string;
+  /**
+   * GitHub URL of the adapter's source folder, pinned to a commit or tag for
+   * third-party adapters. All built-in entries include it. Optional for listings
+   * created with earlier versions of the catalog.
+   */
+  sourceUrl?: string;
   /**
    * Whether the adapter connects to a messaging platform or stores Chat SDK
    * state.

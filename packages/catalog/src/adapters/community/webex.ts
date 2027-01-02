@@ -1,3 +1,4 @@
+import { adapterSource } from "../../source";
 import type { CommunityAdapter } from "../../types";
 
 export const webex = {
@@ -41,8 +42,9 @@ export const webex = {
   group: "community",
   name: "Webex",
   packageName: "@bitbasti/chat-adapter-webex",
-  readme:
-    "https://github.com/SebastianBodza/chat-adapter-webex/tree/982d76b24217dfe2e248ec13a17d16c2df32e09e",
+  ...adapterSource(
+    "https://github.com/SebastianBodza/chat-adapter-webex/tree/982d76b24217dfe2e248ec13a17d16c2df32e09e"
+  ),
   slug: "webex",
   type: "platform",
 } as const satisfies CommunityAdapter;

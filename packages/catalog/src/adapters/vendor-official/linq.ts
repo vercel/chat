@@ -1,4 +1,5 @@
 import { secretEnv } from "../../env";
+import { adapterSource } from "../../source";
 import type { CatalogAdapter } from "../../types";
 
 export const linq = {
@@ -54,8 +55,9 @@ export const linq = {
   name: "Linq",
   packageName: "@linqapp/chat-sdk-adapter",
   peerDeps: [],
-  readme:
-    "https://github.com/linq-team/linq-chat-sdk/tree/caa798044551ca9c8e509ca305ed7ec384b32635/packages/adapter-linq",
+  ...adapterSource(
+    "https://github.com/linq-team/linq-chat-sdk/tree/caa798044551ca9c8e509ca305ed7ec384b32635/packages/adapter-linq"
+  ),
   slug: "linq",
   type: "platform",
 } as const satisfies CatalogAdapter;
