@@ -1,5 +1,55 @@
 # @chat-adapter/telegram
 
+## 4.50.0
+
+### Patch Changes
+
+- c36403b: Keep the blank line between paragraphs, lists, and other blocks inside a block quote when the adapter sends MarkdownV2. Previously, two quoted paragraphs in a file caption, a card, or a message sent without rich message support looked the same as one paragraph with a line break.
+- 8ca220d: The Telegram adapter reports `edited_message`, `edited_channel_post`, and `edited_business_message` updates to `onMessageUpdated`. It used to send edits through the new message path with the original message ID, so the Chat dedupe dropped an edit made within 10 minutes and handled a later one as a new message. Edits also started a typing indicator in private chats. Telegram sends only the new version, so `previousMessage` is `undefined`. Edits no longer start typing or run slash commands. The adapter reports caption edits immediately. If the album is still pending, the combined message includes the updated caption.
+  
+  The catalog lists Telegram message edit events as supported.
+- 1ee9a20: Keep link and image URLs when Telegram rejects MarkdownV2 and the adapter retries in plain text. Posts, replies, edits, media captions, streaming drafts, and final messages now use the same `label (url)` format as Instagram.
+- Updated dependencies [2325eac]
+- Updated dependencies [532cc84]
+- Updated dependencies [e93c0c1]
+- Updated dependencies [9151865]
+- Updated dependencies [5ce4466]
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [5572557]
+- Updated dependencies [156b779]
+- Updated dependencies [b18d69d]
+- Updated dependencies [8415b8c]
+- Updated dependencies [9fe14f4]
+- Updated dependencies [75b6e94]
+- Updated dependencies [8ca220d]
+- Updated dependencies [6149eaa]
+- Updated dependencies [76d2cc3]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [ea38d0f]
+- Updated dependencies [705931c]
+- Updated dependencies [5aeae9b]
+- Updated dependencies [762fe53]
+- Updated dependencies [0833bde]
+- Updated dependencies [326e6a3]
+- Updated dependencies [af8d1fe]
+- Updated dependencies [04aff08]
+- Updated dependencies [2309f7f]
+- Updated dependencies [35c1518]
+- Updated dependencies [7204fb2]
+- Updated dependencies [b47c9dd]
+- Updated dependencies [6c2cdf9]
+- Updated dependencies [cb22ddb]
+- Updated dependencies [c30fdb1]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes

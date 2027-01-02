@@ -1,5 +1,45 @@
 # @chat-adapter/catalog
 
+## 4.50.0
+
+### Minor Changes
+
+- 413d49f: Use `sourceUrl` to link to an adapter's source code on GitHub. The existing `readme` field remains available as a deprecated alias.
+- 4b1d343: Filter `listAdapters()` by npm package name or by the features your app needs. Set `includePartial: true` to accept partial support for any requested feature.
+  
+  Use `isCatalogSlug()` to narrow a string to `CatalogSlug`, including community adapters. `getCatalogEntry()` now returns a defined entry for known slugs.
+
+### Patch Changes
+
+- 782c66c: Handle edits and deletions of GitHub issue comments, pull request conversation comments, and inline review comments with `onMessageUpdated` and `onMessageDeleted`.
+- bd5a036: Fetch individual GitHub issue, pull request, and review comments with `fetchMessage(threadId, messageId)`. The GitHub adapter now accepts Unicode emoji when adding and removing reactions. `fetchThread` returns a `github:owner/repo` channel ID that you can pass directly to `fetchChannelInfo`.
+- ee7989b: Subscribe your GitHub webhook to **Issues** to receive newly opened issues as messages in the same thread as their comments. The opening message includes the original issue in `message.raw.issue`. Use the thread ID to fetch or react to the opening message.
+- fe22473: Mark GitHub link buttons as partially supported. The adapter renders them as Markdown links in comments.
+- e16ccfc: Add Atlassian's vendor-official Jira adapter (`@atlassian/jira-chat-sdk-adapter`) to the catalog and `create-chat-sdk`.
+- 8c1466e: Use `bot.history.channel.listMessages()` to read top-level comments on a Linear issue. Replies stay in their comment threads.
+- a095422: Handle edits and deletions of Linear issue comments with `onMessageUpdated` and `onMessageDeleted` in `comments` mode. Use `fetchMessage()` to read a single comment and `thread.channel.fetchMetadata()` to get the issue title, identifier, and URL.
+- 8415b8c: Send and receive files in Linear comments and agent sessions. Pass `files` to `thread.post()` to upload them, and read uploads from `message.attachments` with `fetchData()`, including after a message waits in a queue.
+  
+  Editing a comment's text keeps its files, unless the new text contains Linear upload links of its own. Pass `files` to replace them, or `files: []` to remove them.
+  
+  Adapters can return `attachments` from `postMessage()` and `editMessage()` so the sent message includes the files the platform stored.
+- abffe0b: Use `LINEAR_MODE` to select `comments` or `agent-sessions` when you omit `mode`. The Linear adapter now fetches the issue state, assignee, and labels in parallel for `message.subject`.
+- 9fe14f4: Handle reactions on Linear issue comments with `onReaction`, and remove the bot's own reactions with `removeReaction`. To receive reactions, enable **Emoji reactions** in your Linear webhook settings.
+  
+  `addReaction` now succeeds if the bot already added the reaction, and accepts SDK names, Unicode emoji, and Linear names in colons, such as `:tada:`.
+  
+  Adapters can pass `claim` to `chat.processReaction()` to check for duplicate deliveries right before handlers run.
+- 87b7bd0: Replace promotional and overstated vendor-official adapter descriptions in `@chat-adapter/catalog` with neutral, factual wording.
+- c3d68d9: Correct feature filters for Slack's native client, Google Chat message lookup, X user lookup, and list and queue support in the built-in state adapters. Update card rendering, Discord command responses, WhatsApp history, and XChat endpoint support to match the adapters.
+- 1433a73: Add the vendor-official Postilon adapter `@postilon/chat-sdk-adapter` to the catalog and `create-chat-sdk`.
+- c490961: Add Rizamo as a vendor-official adapter (`@rizamo/chat-sdk-adapter`) to the catalog, docs listing, and CLI scaffold spec.
+- c1408fc: Add Samva's vendor-official adapter (`@samva/chat-adapter`) to the catalog and `create-chat-sdk` for email and WhatsApp bots.
+- f173779: Preserve plain text in Teams Graph reads and include the last edit time in message history. The Teams webhook parser now reads nested Adaptive Card action IDs and matches bot mentions case-insensitively. The adapter catalog now lists Teams as supporting select menus.
+- 8ca220d: The Telegram adapter reports `edited_message`, `edited_channel_post`, and `edited_business_message` updates to `onMessageUpdated`. It used to send edits through the new message path with the original message ID, so the Chat dedupe dropped an edit made within 10 minutes and handled a later one as a new message. Edits also started a typing indicator in private chats. Telegram sends only the new version, so `previousMessage` is `undefined`. Edits no longer start typing or run slash commands. The adapter reports caption edits immediately. If the album is still pending, the combined message includes the updated caption.
+  
+  The catalog lists Telegram message edit events as supported.
+- 3124d0c: Fix WhatsApp cards that silently dropped tables, charts, and inline links. Tables and charts now render as ASCII tables in code blocks, and inline links render as `Label: url`. When a card with reply buttons exceeds WhatsApp's 1024-character body limit, tables and charts lose rows before other text is truncated. The adapter catalog now lists partial table support for WhatsApp.
+
 ## 4.49.0
 
 ### Minor Changes

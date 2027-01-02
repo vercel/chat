@@ -1,5 +1,20 @@
 # @chat-adapter/tests
 
+## 4.50.0
+
+### Minor Changes
+
+- 9151865: Add optional stack, columns, and carousel layout hints to sections, including JSX and React conversion. Slack, Teams, and Google Chat render eligible groups natively; unsupported groups retain the existing vertical rendering. Preserve nested controls and callback data in native layouts and fallbacks.
+  
+  Render nested inline links once in XChat fallback text. Export a shared section-layout test fixture from the adapter test kit.
+- d5e09c9: Test how an adapter handles message edits, deletions, unsupported operations, and cached history with shared Vitest contracts. Check malformed thread IDs and channel routing with `threadIdContract`, and choose rendering tests that match the platform's output format.
+- c3452e2: Use `stateAdapterContract` to run shared Vitest cases against a state adapter. Use `createTestQueueEntry` to build a queue entry with a Chat SDK message.
+
+### Patch Changes
+
+- d3736d9: Fix `toHavePosted`, `toHaveEdited`, and `toHavePostedToChannel` so you can reuse global and sticky regular expressions without changing `lastIndex`. When the text doesn't match, the error now shows the message text for the requested target.
+- 326e6a3: Ship the `chat-sdk` agent skill with `chat`, `@chat-adapter/shared`, and `@chat-adapter/tests` so pnpm can discover it in direct dependencies. The skill now includes guidance on building and testing platform adapters.
+
 ## 4.49.0
 
 ### Minor Changes

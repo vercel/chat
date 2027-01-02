@@ -1,5 +1,70 @@
 # @chat-adapter/teams
 
+## 4.50.0
+
+### Minor Changes
+
+- 9151865: Add optional stack, columns, and carousel layout hints to sections, including JSX and React conversion. Slack, Teams, and Google Chat render eligible groups natively; unsupported groups retain the existing vertical rendering. Preserve nested controls and callback data in native layouts and fallbacks.
+  
+  Render nested inline links once in XChat fallback text. Export a shared section-layout test fixture from the adapter test kit.
+- c30fdb1: Add Microsoft Teams link unfurling (`composeExtension/queryLink`) support via `createTeamsAdapter({ onLinkUnfurl })` and `link_unfurl` payload parsing in `@chat-adapter/teams/webhook`.
+  
+  Use `runInHandlerWithoutConversation` to dispatch adapter callbacks like `onLinkUnfurl` without inheriting a conversation. Thread and channel tools in these callbacks require an explicit scope.
+
+### Patch Changes
+
+- 623d848: Render Markdown images as links instead of dropping them from outgoing messages. Images inside links use the alt text as the label and keep the outer link's destination.
+- ea3d488: Filter individual message handlers with a synchronous or asynchronous predicate. Use `decide` from `chat/ai` to ask a yes/no question or choose `decide.shouldRespond()`, `decide.shouldSubscribe()`, or `decide.shouldUnsubscribe()`. The presets use Gemini Decision 2 by default and leave replies and subscription changes to your handler.
+  
+  Decision filters share a bounded history read within a turn. Set `history: false` for the current message only, or supply a callback to choose the earlier messages. Gmail defaults to the current message only. GitHub, Notion, Slack, and Teams support bounded thread reads with `singleNativePage`, and Teams recognizes the bot's own messages and mentions in Graph history even when the app ID differs in case or carries a `28:` prefix.
+- c291a44: Read Teams DM and group chat history oldest first with `thread.allMessages`, `thread.getParticipants()`, or `direction: "forward"`. Microsoft Graph rejected these requests because it lists chat messages newest first only. A `limit` above 50 no longer fails in chats: `fetchMessages` and `fetchChannelMessages` send several Graph requests, and `listThreads` returns 50 threads with a cursor for the rest.
+- 9027570: Return a cursor from `listThreads` in Teams group chats and DMs when Microsoft Graph has another page. `channel.threads()` previously stopped after the first page and left out older messages.
+- cb22ddb: Keep overlapping Teams DM replies on their own streams and report `isDM` in `fetchThread()` without changing channel IDs. In a personal chat, `postEphemeral()` now returns `null` when `fallbackToDM` is `false`. When fallback is allowed, it sends to the requested user's DM instead of assuming the current chat belongs to that user. Chat binds button callbacks to the destination DM.
+- 62671bd: Preserve explicit `<a href>` link destinations in `message.formatted` when an inbound Teams message exceeds the markdown parse budget.
+- abc6e84: Keep image URLs out of Teams message text when the alt text contains `>`. Ignore image tags inside comments and quoted attributes when reading history through Microsoft Graph.
+- f173779: Preserve plain text in Teams Graph reads and include the last edit time in message history. The Teams webhook parser now reads nested Adaptive Card action IDs and matches bot mentions case-insensitively. The adapter catalog now lists Teams as supporting select menus.
+- 59d467f: Report the reacted-to reply in `event.messageId` without changing the Teams thread. The webhook parser and SDK now fall back to the conversation root when Teams omits `replyToId`.
+- Updated dependencies [2325eac]
+- Updated dependencies [532cc84]
+- Updated dependencies [e93c0c1]
+- Updated dependencies [9151865]
+- Updated dependencies [5ce4466]
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [5572557]
+- Updated dependencies [156b779]
+- Updated dependencies [b18d69d]
+- Updated dependencies [8415b8c]
+- Updated dependencies [9fe14f4]
+- Updated dependencies [75b6e94]
+- Updated dependencies [8ca220d]
+- Updated dependencies [6149eaa]
+- Updated dependencies [76d2cc3]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [ea38d0f]
+- Updated dependencies [705931c]
+- Updated dependencies [5aeae9b]
+- Updated dependencies [762fe53]
+- Updated dependencies [0833bde]
+- Updated dependencies [326e6a3]
+- Updated dependencies [af8d1fe]
+- Updated dependencies [04aff08]
+- Updated dependencies [2309f7f]
+- Updated dependencies [35c1518]
+- Updated dependencies [7204fb2]
+- Updated dependencies [b47c9dd]
+- Updated dependencies [6c2cdf9]
+- Updated dependencies [cb22ddb]
+- Updated dependencies [c30fdb1]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Minor Changes
