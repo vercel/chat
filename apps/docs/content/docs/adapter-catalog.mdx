@@ -317,61 +317,168 @@ Official and vendor-official entries are `CatalogAdapter` objects, and community
 - `listEnvVars(slug)` flattens required, credential-mode, and optional env vars, de-duplicated by key.
 - `getSecretEnvVars(slug)` returns the subset of `listEnvVars(slug)` marked as secrets.
 
-## Example: build a setup checklist
+## Recipes
 
-Use `isAdapterSlug()` to restrict a native setup checklist to official and vendor-official adapters. This script prints an install command, a `.env.example` template, and a warning for each platform adapter that doesn't fully support a required capability.
+After you [install the catalog](#install), save any of these scripts in your project and run it with a TypeScript runner, such as `pnpm dlx tsx scripts/adapter-picker.ts`.
 
-```typescript title="scripts/setup-checklist.ts" lineNumbers
-import {
-  type FeatureKey,
-  getAdapter,
-  getFeatureSupport,
-  isAdapterSlug,
-  listEnvVars,
-} from "@chat-adapter/catalog";
+### Build an adapter picker
 
-// Adapters the user picked, and capabilities the bot depends on.
-const selected = ["slack", "teams", "redis"];
-const requiredFeatures: FeatureKey[] = ["streaming", "modals"];
+Give users separate choices for where the bot replies and where it stores state. This picker requires full streaming support and persistent storage. It keeps incompatible options visible so users can see why they're disabled.
 
-const packages = new Set(["chat"]);
-const envLines: string[] = [];
-const warnings: string[] = [];
+```typescript title="scripts/adapter-picker.ts" lineNumbers
+import { getFeatureSupport, listAdapters } from "@chat-adapter/catalog";
 
-for (const slug of selected) {
-  if (!isAdapterSlug(slug)) {
-    throw new Error(`No setup metadata for adapter: ${slug}`);
+function optionsFor(type: "platform" | "state") {
+  const feature = type === "platform" ? "streaming" : "persistence";
+  return listAdapters({ type }).map((adapter) => {
+    const { status } = getFeatureSupport(adapter, feature);
+    return {
+      label: `${adapter.name} (${feature}: ${status})`,
+      value: adapter.slug,
+      disabled: status !== "yes",
+    };
+  });
+}
+
+for (const type of ["platform", "state"] as const) {
+  for (const option of optionsFor(type)) {
+    const suffix = option.disabled ? " [disabled]" : "";
+    console.log(`${type}: ${option.label}${suffix}`);
   }
-  const adapter = getAdapter(slug);
+}
+```
 
+For example, the output includes these options:
+
+```text
+platform: Slack (streaming: yes)
+platform: Microsoft Teams (streaming: partial) [disabled]
+state: Redis (persistence: yes)
+state: Memory (persistence: no) [disabled]
+```
+
+### Generate a feature comparison table
+
+Generate a Markdown table for your README from the platforms your bot supports. Include the catalog's labels so readers can see what partial support means.
+
+```typescript title="scripts/compare-features.ts" lineNumbers
+import { getAdapter, getFeatureSupport } from "@chat-adapter/catalog";
+
+const platforms = ["slack", "teams", "discord"] as const;
+const features = ["streaming", "modals"] as const;
+
+console.log(`| Platform | ${features.join(" | ")} |`);
+console.log(`| --- |${" --- |".repeat(features.length)}`);
+for (const slug of platforms) {
+  const platform = getAdapter(slug);
+  const cells = features.map((feature) => {
+    const { status, label } = getFeatureSupport(platform, feature);
+    return label ? `${status}: ${label}` : status;
+  });
+  console.log(`| ${platform.name} | ${cells.join(" | ")} |`);
+}
+```
+
+The generated Markdown renders as:
+
+| Platform | streaming | modals |
+| --- | --- | --- |
+| Slack | yes: Native | yes |
+| Microsoft Teams | partial: Native (DMs) / Buffered | yes |
+| Discord | partial: Post+Edit | no |
+
+### Scaffold a bot
+
+Generate a `bot.ts` file for Slack and Redis. Both factories [read credentials from the environment](/docs/usage#basic-setup), so you can call them without arguments. Use `packageName` for installation and `importPath` for factories that ship on a subpath.
+
+```typescript title="scripts/scaffold.ts" lineNumbers
+import { getAdapter } from "@chat-adapter/catalog";
+
+const platform = getAdapter("slack");
+const state = getAdapter("redis");
+const packages = new Set(["chat"]);
+const imports = ['import { Chat } from "chat";'];
+
+for (const adapter of [platform, state]) {
   packages.add(adapter.packageName);
   for (const dependency of adapter.peerDeps) {
     packages.add(dependency);
   }
+  const path = adapter.importPath ?? adapter.packageName;
+  imports.push(`import { ${adapter.factoryExport} } from "${path}";`);
+}
 
-  envLines.push(`# ${adapter.name}`);
-  for (const envVar of listEnvVars(slug)) {
-    const secret = envVar.secret ? " (secret)" : "";
-    envLines.push(`# ${envVar.description}${secret}`, `${envVar.key}=`);
-  }
+console.log(`// pnpm add ${[...packages].join(" ")}`);
+console.log(imports.join("\n"));
+console.log(`
+export const bot = new Chat({
+  userName: "my-bot",
+  adapters: { "${platform.slug}": ${platform.factoryExport}() },
+  state: ${state.factoryExport}(),
+});`);
+```
 
-  if (adapter.type === "platform") {
-    for (const feature of requiredFeatures) {
-      const { status } = getFeatureSupport(adapter, feature);
-      if (status !== "yes") {
-        warnings.push(`${adapter.name}: ${feature} is ${status}`);
-      }
-    }
+Run `pnpm dlx tsx scripts/scaffold.ts > bot.ts` in a project without an existing `bot.ts`. The first line of the generated file shows the install command to run:
+
+```typescript title="bot.ts" lineNumbers
+// pnpm add chat @chat-adapter/slack @slack/socket-mode @slack/web-api @chat-adapter/state-redis redis
+import { Chat } from "chat";
+import { createSlackAdapter } from "@chat-adapter/slack";
+import { createRedisState } from "@chat-adapter/state-redis";
+
+export const bot = new Chat({
+  userName: "my-bot",
+  adapters: { "slack": createSlackAdapter() },
+  state: createRedisState(),
+});
+```
+
+Set `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, and `REDIS_URL` before you import the bot. To generate webhook routes and an environment template too, use [the CLI](/docs/create-chat-sdk).
+
+### Validate a deployment in CI
+
+Before deploying a bot that replies to GitHub issues, check that the adapter supports posting messages and adding reactions. For [native GitHub authentication](/adapters/official/github), check the required webhook secret and one complete credential mode: a personal access token or GitHub App credentials.
+
+```typescript title="scripts/check-deployment.ts" lineNumbers
+import { getAdapter, getFeatureSupport } from "@chat-adapter/catalog";
+
+const adapter = getAdapter("github");
+const { required = [], credentialModes = [] } = adapter.env;
+const isSet = (key: string) => Boolean(process.env[key]?.trim());
+const errors: string[] = [];
+
+for (const { key } of required) {
+  if (!isSet(key)) {
+    errors.push(`Set ${key}`);
   }
 }
 
-console.log(`npm install ${[...packages].join(" ")}\n`);
-console.log(envLines.join("\n"));
-for (const warning of warnings) {
-  console.warn(`Warning: ${warning}`);
+const configured = credentialModes.some((mode) =>
+  mode.vars.every(({ key }) => isSet(key))
+);
+if (credentialModes.length && !configured) {
+  const choices = credentialModes.map((mode) =>
+    mode.vars.map(({ key }) => key).join(" and ")
+  );
+  errors.push(`Set ${choices.join(" or ")}`);
+}
+
+for (const feature of ["postMessage", "addReactions"] as const) {
+  const { status } = getFeatureSupport(adapter, feature);
+  if (status !== "yes") {
+    errors.push(`${adapter.name}: expected full ${feature} support, got ${status}`);
+  }
+}
+
+if (errors.length) {
+  console.error(errors.join("\n"));
+  process.exitCode = 1;
 }
 ```
 
-For Slack, Microsoft Teams, and Redis, the install command includes each adapter's peer dependencies, such as `@slack/web-api` and `redis`, and the script warns that Microsoft Teams streaming is `partial`.
+Run the script in a CI step with access to the deployment's environment variables. It checks for nonempty values without printing them or contacting GitHub. With no credentials or webhook secret, it exits with code `1` and prints:
 
-The template includes optional variables and all credential modes. To show only what a user must set, read `adapter.env.required` and let the user choose a mode if `adapter.env.credentialModes` is present. List `adapter.env.optional` separately.
+```text
+Set GITHUB_WEBHOOK_SECRET
+Set GITHUB_TOKEN or GITHUB_APP_ID and GITHUB_PRIVATE_KEY
+```
