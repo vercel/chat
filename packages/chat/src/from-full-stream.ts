@@ -1,4 +1,24 @@
-import type { StreamChunk } from "./types";
+import { StreamUsageCollector } from "./stream-usage";
+import type { StreamChunk, StreamMetadata } from "./types";
+
+/** Collect metadata in the same pass as text, without teeing the source or buffering events. */
+export function normalizeStream(
+  source: AsyncIterable<unknown>,
+  collect?: boolean
+) {
+  if (!collect) {
+    return { stream: fromFullStream(source) };
+  }
+  const started = Date.now();
+  const usage = new StreamUsageCollector();
+  return {
+    stream: normalizeEvents(source, usage),
+    getStreamMetadata: (): StreamMetadata => ({
+      ...usage.snapshot(),
+      durationMs: Math.max(0, Date.now() - started),
+    }),
+  };
+}
 
 const STREAM_CHUNK_TYPES = new Set([
   "markdown_text",
@@ -33,8 +53,15 @@ const STREAM_CHUNK_TYPES = new Set([
  * await thread.post(chat({ adapter, messages })); // TanStack AI
  * ```
  */
-export async function* fromFullStream(
+export function fromFullStream(
   stream: AsyncIterable<unknown>
+): AsyncIterable<string | StreamChunk> {
+  return normalizeEvents(stream);
+}
+
+async function* normalizeEvents(
+  stream: AsyncIterable<unknown>,
+  usage?: StreamUsageCollector
 ): AsyncIterable<string | StreamChunk> {
   let needsSeparator = false;
   let hasEmittedText = false;
@@ -50,6 +77,7 @@ export async function* fromFullStream(
     if (event === null || typeof event !== "object" || !("type" in event)) {
       continue;
     }
+    usage?.observe(event);
     const typed = event as {
       blocks?: unknown;
       delta?: unknown;

@@ -39,6 +39,7 @@ import {
   Select,
   SelectOption,
   stringifyMarkdown,
+  ThreadImpl,
 } from "chat";
 import {
   afterEach,
@@ -15474,6 +15475,38 @@ describe("native stream rotation", () => {
     });
   });
 
+  it.each([
+    false,
+    true,
+  ])("never posts a footer without text after an age boundary (more text: %s)", async (more) => {
+    await withClock(async (tick) => {
+      const { adapter, segments } = setup({ footer: "Details" });
+      async function* stream() {
+        yield "First paragraph.\n\n";
+        tick(MAX_AGE + 1);
+        yield "Next paragraph.\n\n";
+        if (more) {
+          yield "Final paragraph.";
+        }
+      }
+      const result = await adapter.stream(THREAD, stream());
+      const ids = segments.map((segment) => segment.ts);
+      expect(result?.messageIds).toEqual(ids.slice(0, more ? 2 : 1));
+      expect(segments[0].stop).toHaveBeenCalledExactlyOnceWith({
+        token: TOKEN,
+        markdown_text: "Next paragraph.\n\n",
+      });
+      if (more) {
+        expect(segments[1].stop).toHaveBeenCalledExactlyOnceWith({
+          token: TOKEN,
+          blocks: [expect.objectContaining({ type: "context" })],
+        });
+      } else {
+        expect(segments[1].stop).not.toHaveBeenCalled();
+      }
+    });
+  });
+
   it("does not rotate when the final flush has nothing new to send", async () => {
     await withClock(async (tick) => {
       const { adapter, segments, chatStream } = setup();
@@ -15576,6 +15609,39 @@ describe("native stream rotation", () => {
         id: segments[1].ts,
         messageIds: [segments[0].ts, segments[1].ts],
       });
+    });
+  });
+
+  it("recovers buffered text and the footer when the last paragraph hits an expired stream", async () => {
+    await withClock(async (tick) => {
+      const { adapter, segments, update } = setup({ footer: "Details" });
+      segments[0].append
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce(null);
+      segments[0].stop.mockRejectedValue(expiredStreamError());
+      const paragraph = `${"x".repeat(2000)}\n\n`;
+      async function* stream() {
+        yield "Confirmed.\n";
+        yield "Buffered.\n";
+        tick(600_001);
+        yield paragraph;
+        yield "End.";
+      }
+      const result = await adapter.stream(THREAD, stream());
+      expect(update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ts: segments[0].ts,
+          markdown_text: "Confirmed.\n",
+        })
+      );
+      expect(segments[1].append).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ markdown_text: `Buffered.\n${paragraph}` })
+      );
+      expect(segments[1].stop.mock.calls[0][0].blocks).toMatchObject([
+        { type: "context", elements: [{ text: "Details" }] },
+      ]);
+      expect(result?.id).toBe(segments[1].ts);
     });
   });
 
@@ -17731,6 +17797,143 @@ describe("native streaming outgoing mention resolution", () => {
     await adapter.stream("slack:D123:1234567890.000000", stream());
 
     expect(appendedText(append)).toBe("```\n@alice\n```\nping <@U_ALICE_1>");
+  });
+});
+
+describe("reply footers", () => {
+  const threadId = "slack:D123:123.456";
+  function setup(footer: SlackAdapterConfig["footer"]) {
+    return createSlackAdapter({
+      botToken: "xoxb-test",
+      signingSecret: "test",
+      footer,
+      logger: mockLogger,
+      feedbackButtons: true,
+    });
+  }
+
+  it("keeps the message body and notification text on posts and edits", async () => {
+    const adapter = setup("View logs");
+    const post = vi.fn().mockResolvedValue({ ok: true, ts: "1" });
+    const update = vi.fn().mockResolvedValue({ ok: true, ts: "1" });
+    mockClientMethod(adapter, "chat.postMessage", post);
+    mockClientMethod(adapter, "chat.update", update);
+    await adapter.postMessage(threadId, "*Starting*");
+    await adapter.editMessage(threadId, "1", { markdown: "**Done**" });
+    const footer = {
+      type: "context",
+      elements: [{ type: "mrkdwn", text: "View logs" }],
+    };
+    expect(post.mock.calls[0][0]).toMatchObject({
+      text: "*Starting*",
+      blocks: [{ type: "section", text: { text: "*Starting*" } }, footer],
+    });
+    expect(update.mock.calls[0][0]).toMatchObject({
+      text: "**Done**",
+      blocks: [{ type: "markdown", text: "**Done**" }, footer],
+    });
+  });
+
+  it("places the footer between caller blocks and feedback on the final segment only", async () => {
+    const adapter = setup(async ({ threadId: id }) => id);
+    const stop = vi.fn().mockResolvedValue({ ok: true, ts: "1" });
+    mockClientMethod(
+      adapter,
+      "chatStream",
+      vi.fn(() => ({
+        ts: "1",
+        append: vi.fn().mockResolvedValue({ ok: true }),
+        stop,
+      }))
+    );
+    async function* stream() {
+      yield "first\n\n".repeat(1800);
+      yield "done";
+    }
+    const divider = { type: "divider" };
+    await adapter.stream(threadId, stream(), { stopBlocks: [divider] });
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(stop.mock.calls[0][0].blocks).toBeUndefined();
+    expect(stop.mock.calls[1][0].blocks).toMatchObject([
+      divider,
+      { type: "context", elements: [{ text: threadId }] },
+      { type: "context_actions" },
+    ]);
+  });
+
+  it("keeps the full Markdown block when the notification preview must be shorter", async () => {
+    const adapter = setup("Details");
+    const update = vi.fn().mockResolvedValue({ ok: true, ts: "1" });
+    mockClientMethod(adapter, "chat.update", update);
+    const markdown = "x".repeat(12000);
+    await adapter.editMessage(threadId, "1", { markdown });
+    const [body] = update.mock.calls[0];
+    expect(body.text.length).toBeLessThanOrEqual(4000);
+    expect(body.blocks).toMatchObject([
+      { type: "markdown", text: markdown },
+      { type: "context" },
+    ]);
+  });
+
+  it("preserves raw text too long for a section", async () => {
+    const adapter = setup("Details");
+    const post = vi.fn().mockResolvedValue({ ok: true, ts: "1" });
+    mockClientMethod(adapter, "chat.postMessage", post);
+    const text = "a".repeat(3001);
+    await adapter.postMessage(threadId, text);
+    expect(post.mock.calls[0][0].text).toBe(text);
+    expect(post.mock.calls[0][0].blocks).toBeUndefined();
+  });
+
+  it("doesn't report partial usage when a fallback stream is interrupted", async () => {
+    const adapter = createSlackAdapter({
+      botToken: "xoxb-test",
+      signingSecret: "test",
+      footer: ({ model }) => model ?? null,
+      nativeStreaming: false,
+      logger: mockLogger,
+    });
+    const post = vi.fn().mockResolvedValue({ ok: true, ts: "1" });
+    const update = vi.fn().mockResolvedValue({ ok: true, ts: "1" });
+    mockClientMethod(adapter, "chat.postMessage", post);
+    mockClientMethod(adapter, "chat.update", update);
+    const controller = new AbortController();
+    const thread = new ThreadImpl({
+      adapter,
+      id: threadId,
+      channelId: "slack:D123",
+      stateAdapter: createMockState(),
+      signal: controller.signal,
+    });
+    async function* stream() {
+      yield "First step";
+      yield { type: "finish-step", response: { modelId: "test" } };
+      controller.abort();
+      yield "Second step";
+    }
+    await thread.post(stream());
+    expect(update.mock.calls.at(-1)?.[0]).toMatchObject({
+      markdown_text: "First step",
+    });
+    expect(update.mock.calls.at(-1)?.[0].blocks).toBeUndefined();
+  });
+
+  it("sends the original message if Slack rejects footer blocks", async () => {
+    const adapter = setup("Details");
+    const post = vi
+      .fn()
+      .mockRejectedValueOnce({
+        code: "slack_webapi_platform_error",
+        data: { error: "invalid_blocks" },
+      })
+      .mockResolvedValue({ ok: true, ts: "1" });
+    mockClientMethod(adapter, "chat.postMessage", post);
+    await adapter.postMessage(threadId, { markdown: "**Hello**" });
+    expect(post.mock.calls[0][0].blocks.at(-1)).toMatchObject({
+      type: "context",
+    });
+    expect(post.mock.calls[1][0]).toMatchObject({ markdown_text: "**Hello**" });
+    expect(post.mock.calls[1][0].blocks).toBeUndefined();
   });
 });
 

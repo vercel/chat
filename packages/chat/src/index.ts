@@ -493,6 +493,7 @@ export type {
   StateAdapter,
   StreamChunk,
   StreamEvent,
+  StreamMetadata,
   StreamOptions,
   SubscribedMessageHandler,
   TaskUpdateChunk,

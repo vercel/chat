@@ -2,7 +2,7 @@ import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from "@workflow/serde";
 import { type CallbackOptions, processCardCallbackUrls } from "./callback-url";
 import { cardToFallbackText } from "./cards";
 import { ChatBinding, type ChatSingleton } from "./chat-singleton";
-import { fromFullStream } from "./from-full-stream";
+import { normalizeStream } from "./from-full-stream";
 import { hasNextPage } from "./history/pagination";
 import { type ChatElement, isJSX, toCardElement } from "./jsx-runtime";
 import {
@@ -26,6 +26,7 @@ import type {
   ChannelVisibility,
   EphemeralMessage,
   MessageMetadata,
+  PostableMarkdown,
   PostableMessage,
   PostableObject,
   PostEphemeralOptions,
@@ -91,18 +92,25 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<string> {
   );
 }
 
-async function accumulateStreamText(
-  stream: AsyncIterable<unknown>
-): Promise<string> {
+async function accumulateStream(
+  source: AsyncIterable<unknown>,
+  collect?: boolean
+): Promise<PostableMarkdown> {
+  const { stream, getStreamMetadata } = normalizeStream(source, collect);
   let accumulated = "";
-  for await (const chunk of fromFullStream(stream)) {
+  for await (const chunk of stream) {
     if (typeof chunk === "string") {
       accumulated += chunk;
     } else if (chunk.type === "markdown_text") {
       accumulated += chunk.text;
     }
   }
-  return accumulated;
+  return {
+    markdown: accumulated,
+    ...(getStreamMetadata
+      ? { streamMetadata: { usage: getStreamMetadata() } }
+      : {}),
+  };
 }
 
 export class ChannelImpl<TState = Record<string, unknown>>
@@ -328,7 +336,10 @@ export class ChannelImpl<TState = Record<string, unknown>>
       if (message.kind === "stream") {
         const { stream, options } = message.getPostData() as StreamingPlanData;
         await this.postSingleMessage({
-          markdown: await accumulateStreamText(stream),
+          ...(await accumulateStream(
+            stream,
+            this.adapter.supportsStreamMetadata
+          )),
           ...(options.aiGenerated ? { aiGenerated: true } : {}),
           ...(options.feedbackButtons ? { feedbackButtons: true } : {}),
         });
@@ -340,9 +351,9 @@ export class ChannelImpl<TState = Record<string, unknown>>
 
     // Handle AsyncIterable (streaming) — accumulate and post as single message
     if (isAsyncIterable(message)) {
-      return this.postSingleMessage({
-        markdown: await accumulateStreamText(message),
-      });
+      return this.postSingleMessage(
+        await accumulateStream(message, this.adapter.supportsStreamMetadata)
+      );
     }
 
     // Auto-convert JSX elements to CardElement
