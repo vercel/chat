@@ -440,7 +440,10 @@ export class ChannelImpl<TState = Record<string, unknown>>
       postable = message as AdapterPostableMessage;
     }
 
-    if (this.adapter.postEphemeral) {
+    if (
+      this.adapter.postEphemeral &&
+      this.adapter.canPostEphemeralInPlace?.(this.id, userId, options) !== false
+    ) {
       postable = await this.processCallbackUrls(postable);
       return this.adapter.postEphemeral(this.id, userId, postable, options);
     }

@@ -367,6 +367,7 @@ export class TeamsGraphReader {
     return {
       id: threadId,
       channelId: conversationId,
+      isDM: isDM(threadId),
       metadata: {},
     };
   }

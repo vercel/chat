@@ -12,7 +12,9 @@ import {
 } from "@chat-adapter/tests";
 import type { IStreamer } from "@microsoft/teams.apps";
 import {
+  Actions,
   type AdapterPostableMessage,
+  Button,
   Card,
   CardText,
   Chat,
@@ -59,6 +61,7 @@ import {
 } from "./search";
 import {
   appId,
+  StreamTestAdapter,
   sampleQueryLinkInvoke,
   sampleSearchInvoke,
   TestTeamsAdapter,
@@ -87,6 +90,33 @@ class MockTeamsError extends Error {
 
 const logger = new ConsoleLogger("error");
 const TEST_SERVICE_URL = "https://smba.trafficmanager.net/teams/";
+
+async function streamInDM(options: {
+  aiGenerated?: boolean;
+  feedbackButtons?: boolean;
+}) {
+  const adapter = new StreamTestAdapter({ appId, appPassword: "test", logger });
+  const bot = new Chat({
+    userName: "test",
+    adapters: { teams: adapter },
+    state: createMockState(),
+    logger,
+  });
+  vi.spyOn(adapter, "getUser").mockResolvedValue(null);
+  bot.onDirectMessage(async (thread) => {
+    await adapter.stream(
+      thread.id,
+      (async function* () {
+        yield "Usage ";
+        yield "rose.";
+      })(),
+      options
+    );
+  });
+  await bot.initialize();
+  await adapter.receiveDM("test");
+  return adapter.emit;
+}
 
 class AttachmentTestAdapter extends TeamsAdapter {
   createTestAttachment(
@@ -1390,6 +1420,45 @@ describe("TeamsAdapter", () => {
   // ==========================================================================
 
   describe("fetchThread", () => {
+    it.each([
+      ["a:personal", undefined, true],
+      ["19:personal", "personal", true],
+      ["a:group", "groupChat", false],
+      ["19:channel@thread.tacv2;messageid=123", "channel", false],
+    ] as const)("reports DM status without changing %s in the AI tool", async (conversationId, conversationType, isDM) => {
+      const adapter = createTeamsAdapter({
+        appId,
+        appPassword: "test",
+        logger,
+      });
+      const bot = new Chat({
+        userName: "test",
+        adapters: { teams: adapter },
+        state: createMockState(),
+        logger,
+      });
+      const threadId = adapter.encodeThreadId({
+        conversationId,
+        conversationType,
+        serviceUrl: TEST_SERVICE_URL,
+      });
+      const tools = createChatTools({
+        chat: bot,
+        scope: threadId,
+        preset: "reader",
+      });
+      await expect(adapter.fetchThread(threadId)).resolves.toMatchObject({
+        isDM,
+        channelId: conversationId,
+      });
+      await expect(
+        tools.fetchThread?.execute?.(
+          { threadId },
+          { toolCallId: "info", messages: [], context: {} }
+        )
+      ).resolves.toMatchObject({ isDM, channelId: conversationId });
+    });
+
     it("should return basic thread info", async () => {
       const adapter = createTeamsAdapter({
         appId: "test",
@@ -1673,7 +1742,10 @@ describe("TeamsAdapter", () => {
   });
 
   describe("postEphemeral", () => {
-    it("should send a targeted text message to the requested user", async () => {
+    it.each([
+      "channel",
+      "groupChat",
+    ] as const)("still targets a user in %s when fallback is disabled", async (conversationType) => {
       const adapter = createTeamsAdapter({
         appId: "test-app-id",
         appPassword: "test",
@@ -1690,16 +1762,24 @@ describe("TeamsAdapter", () => {
 
       const threadId = adapter.encodeThreadId({
         conversationId: "19:abc@thread.tacv2",
+        conversationType,
         serviceUrl: "https://smba.trafficmanager.net/teams/",
       });
 
-      const result = await adapter.postEphemeral(threadId, "29:target-user", {
-        markdown: "Only you can see this",
-      });
+      const result = await adapter.postEphemeral(
+        threadId,
+        "29:target-user",
+        {
+          markdown: "Only you can see this",
+        },
+        { fallbackToDM: false }
+      );
 
-      expect(result.id).toBe("targeted-msg-123");
-      expect(result.threadId).toBe(threadId);
-      expect(result.usedFallback).toBe(false);
+      expect(result).toMatchObject({
+        id: "targeted-msg-123",
+        threadId,
+        usedFallback: false,
+      });
       expect(mockApp.sendTo).toHaveBeenCalledWith(
         expect.objectContaining({ conversationId: "19:abc@thread.tacv2" }),
         expect.objectContaining({
@@ -1783,6 +1863,148 @@ describe("TeamsAdapter", () => {
       ).rejects.toThrow(AuthenticationError);
     });
 
+    it("honors the fallback option and the requested recipient in a personal chat", async () => {
+      const adapter = new StreamTestAdapter({
+        appId,
+        appPassword: "test",
+        logger,
+      });
+      const send = adapter.stubOutbound();
+      const bot = new Chat({
+        userName: "test",
+        adapters: { teams: adapter },
+        state: createMockState(),
+        logger,
+      });
+      const other = adapter.encodeThreadId({
+        conversationId: "a:other",
+        serviceUrl: TEST_SERVICE_URL,
+      });
+      const open = vi.spyOn(adapter, "openDM").mockResolvedValue(other);
+      const results: unknown[] = [];
+      bot.onDirectMessage(async (thread, message) => {
+        results.push(
+          await thread.postEphemeral(message.author, "disabled", {
+            fallbackToDM: false,
+          })
+        );
+        results.push(
+          await thread.channel.postEphemeral("29:other", "disabled", {
+            fallbackToDM: false,
+          })
+        );
+        results.push(
+          await thread.postEphemeral(message.author, "same", {
+            fallbackToDM: true,
+          })
+        );
+        results.push(
+          await thread.channel.postEphemeral("29:other", "different", {
+            fallbackToDM: true,
+          })
+        );
+      });
+      await bot.initialize();
+      await adapter.receiveDM("personal");
+      expect(results).toEqual([
+        null,
+        null,
+        expect.objectContaining({
+          usedFallback: true,
+          threadId: adapter.dmThreadId,
+        }),
+        expect.objectContaining({ usedFallback: true, threadId: other }),
+      ]);
+      expect(open).toHaveBeenCalledExactlyOnceWith("29:other");
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ conversationId: "a:1-dm" }),
+        expect.objectContaining({ text: "same" })
+      );
+      expect(send).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ conversationId: "a:other" }),
+        expect.objectContaining({ text: "different" })
+      );
+    });
+
+    it.each([
+      "thread",
+      "channel",
+    ])("binds %s button callbacks to the destination DM only", async (surface) => {
+      const adapter = new TestTeamsAdapter({
+        appId,
+        appPassword: "test",
+        logger,
+      });
+      const state = createMockState();
+      const bot = new Chat({
+        userName: "test",
+        adapters: { teams: adapter },
+        state,
+        logger,
+      });
+      const source = adapter.encodeThreadId({
+        conversationId: "a:source",
+        serviceUrl: TEST_SERVICE_URL,
+      });
+      const destination = adapter.encodeThreadId({
+        conversationId: "a:destination",
+        serviceUrl: TEST_SERVICE_URL,
+      });
+      const open = vi.spyOn(adapter, "openDM").mockResolvedValue(destination);
+      const send = adapter.stubOutbound();
+      const card = Card({
+        children: [
+          Actions([
+            Button({
+              id: "ack",
+              label: "OK",
+              callbackUrl: "https://example.com/ack",
+            }),
+          ]),
+        ],
+      });
+      await bot.initialize();
+      const target =
+        surface === "thread" ? bot.thread(source) : bot.channel(source);
+      await expect(
+        target.postEphemeral("29:other", card, { fallbackToDM: false })
+      ).resolves.toBeNull();
+      expect(state.cache.size).toBe(0);
+      await target.postEphemeral("29:other", card, { fallbackToDM: true });
+      expect(open).toHaveBeenCalledExactlyOnceWith("29:other");
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ conversationId: "a:destination" }),
+        expect.anything()
+      );
+      expect([...state.cache.values()]).toContainEqual(
+        expect.objectContaining({
+          actionId: "ack",
+          scope: { id: destination, type: "channel" },
+        })
+      );
+    });
+
+    it("never sends to the current DM when resolving another recipient fails", async () => {
+      const adapter = new TestTeamsAdapter({
+        appId,
+        appPassword: "test",
+        logger,
+      });
+      const send = adapter.stubOutbound();
+      const id = adapter.encodeThreadId({
+        conversationId: "a:personal",
+        serviceUrl: TEST_SERVICE_URL,
+      });
+      vi.spyOn(adapter, "openDM").mockRejectedValue(new Error("No tenant"));
+      await expect(
+        adapter.postEphemeral(id, "29:other", "private", { fallbackToDM: true })
+      ).rejects.toThrow("No tenant");
+      expect(send).not.toHaveBeenCalled();
+    });
+
     it("falls back to a normal post in a 1:1 chat instead of a targeted send", async () => {
       const adapter = createTeamsAdapter({
         appId: "test-app-id",
@@ -1803,10 +2025,17 @@ describe("TeamsAdapter", () => {
         serviceUrl: "https://smba.trafficmanager.net/teams/",
       });
 
+      const open = vi.spyOn(adapter, "openDM").mockResolvedValue(threadId);
+      await expect(
+        adapter.postEphemeral(threadId, "29:target-user", "skip", {
+          fallbackToDM: false,
+        })
+      ).resolves.toBeNull();
+      expect(mockApp.sendTo).not.toHaveBeenCalled();
       const result = await adapter.postEphemeral(threadId, "29:target-user", {
         markdown: "Only you can see this",
       });
-
+      expect(open).toHaveBeenCalledExactlyOnceWith("29:target-user");
       expect(result.id).toBe("personal-msg-123");
       expect(result.usedFallback).toBe(true);
 
@@ -1974,6 +2203,7 @@ describe("TeamsAdapter", () => {
     it("posts the card normally when postEphemeral runs in a 1:1 chat", async () => {
       const { adapter, sent, sendTo, threadId } =
         createAdapterWithMocks(DM_CONVERSATION_ID);
+      vi.spyOn(adapter, "openDM").mockResolvedValue(threadId);
 
       const result = await adapter.postEphemeral(threadId, "29:target-user", {
         adaptiveCard,
@@ -3293,41 +3523,20 @@ describe("TeamsAdapter", () => {
         expect(sentEntities()).not.toEqual(AI_LABEL);
       });
 
-      function setUpNativeStream() {
-        const { adapter, threadId } = setUp();
-        let onChunk: ((activity: { id: string }) => void) | undefined;
-        const streamer = {
-          canceled: false,
-          close: vi.fn(),
-          emit: vi.fn(() => onChunk?.({ id: "answer-id" })),
-          events: {
-            once: vi.fn((_event, listener) => {
-              onChunk = listener;
-            }),
-          },
-          update: vi.fn(),
-        };
-        (
-          adapter as unknown as { activeStreams: Map<string, unknown> }
-        ).activeStreams.set(threadId, streamer);
-        return { adapter, threadId, emit: streamer.emit };
-      }
-
       it("labels every chunk emitted to an active streamer", async () => {
-        const { adapter, threadId, emit } = setUpNativeStream();
-        await adapter.stream(threadId, chunks(["Usage ", "rose."]), {
-          aiGenerated: true,
-        });
+        const emit = await streamInDM({ aiGenerated: true });
         expect(emit).toHaveBeenCalledTimes(2);
-        for (const [arg] of emit.mock.calls as unknown[][]) {
+        for (const [arg] of emit.mock.calls) {
           expect(arg).toEqual(expect.objectContaining({ entities: AI_LABEL }));
         }
       });
 
       it("emits plain strings to an active streamer without the flag", async () => {
-        const { adapter, threadId, emit } = setUpNativeStream();
-        await adapter.stream(threadId, chunks(["Usage ", "rose."]));
-        expect(emit.mock.calls).toEqual([["Usage "], ["rose."]]);
+        const emit = await streamInDM({});
+        expect(emit.mock.calls.map(([chunk]) => chunk)).toEqual([
+          "Usage ",
+          "rose.",
+        ]);
       });
     });
   });
@@ -3490,27 +3699,7 @@ describe("TeamsAdapter", () => {
       });
 
       it("adds buttons to every chunk emitted to an active streamer", async () => {
-        const { adapter, threadId } = setUp();
-        let onChunk: ((activity: { id: string }) => void) | undefined;
-        const emit = vi.fn(() => onChunk?.({ id: "answer-id" }));
-        (
-          adapter as unknown as { activeStreams: Map<string, unknown> }
-        ).activeStreams.set(threadId, {
-          canceled: false,
-          close: vi.fn(),
-          emit,
-          events: {
-            once: vi.fn((_event, listener) => {
-              onChunk = listener;
-            }),
-          },
-          update: vi.fn(),
-        });
-
-        await adapter.stream(threadId, chunks(["Usage ", "rose."]), {
-          feedbackButtons: true,
-        });
-
+        const emit = await streamInDM({ feedbackButtons: true });
         expect(emit).toHaveBeenCalledTimes(2);
         for (const [arg] of emit.mock.calls as unknown[][]) {
           expect((arg as SentActivity).channelData?.feedbackLoop).toEqual(

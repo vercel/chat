@@ -49,10 +49,12 @@ import type {
   Logger,
   ModalElement,
   OptionsLoadEvent,
+  PostEphemeralOptions,
   RawMessage,
   ReactionEvent,
   StreamChunk,
   StreamOptions,
+  Thread,
   ThreadInfo,
   UserInfo,
   WebhookOptions,
@@ -212,6 +214,16 @@ function createCardActivity(
   return activity;
 }
 
+interface DmTurn {
+  closing?: Promise<void>;
+  ended?: boolean;
+  messageId: string;
+  senderId?: string;
+  stream?: IStreamer;
+  streamState?: "writing" | "complete";
+  threadId: string;
+}
+
 export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
   readonly name = "teams";
   readonly userName: string;
@@ -248,18 +260,73 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
   protected readonly logger: Logger;
   protected readonly formatConverter = new TeamsFormatConverter();
   protected readonly config: TeamsAdapterConfig;
-  private readonly activeStreams = new Map<string, IStreamer>();
+  private readonly dmTurn = new AsyncLocalStorage<DmTurn>();
   /** When each user's context was last written from a search invoke. */
   private readonly searchContextCachedAt = new Map<string, number>();
-  /**
-   * Set while handling an activity that must not write into a DM's active
-   * streamer, which belongs to the message request still in flight.
-   */
-  private readonly nativeStreamBlocked = new AsyncLocalStorage<true>();
 
-  /** Run a dispatch whose handlers must not stream into a DM's active streamer. */
   private withoutNativeStream<T>(dispatch: () => T): T {
-    return this.nativeStreamBlocked.run(true, dispatch);
+    return this.dmTurn.exit(dispatch);
+  }
+
+  // Teams closes the stream when the webhook returns. Flush a finished reply
+  // earlier if another send would otherwise reach the same DM before it.
+  private async finalizeReply(threadId: string): Promise<void> {
+    const turn = this.dmTurn.getStore();
+    if (!turn || turn.threadId !== threadId) {
+      return;
+    }
+    if (turn.stream && turn.streamState === "complete") {
+      const stream = turn.stream;
+      turn.stream = undefined;
+      turn.closing = this.closeReply(stream);
+    }
+    await turn.closing;
+  }
+
+  private async closeReply(stream: IStreamer): Promise<void> {
+    try {
+      await stream.close();
+    } catch (error) {
+      // A failed close must not strand later messages in the queue.
+      this.logger.warn("Failed to finalize Teams stream before follow-up", {
+        error,
+      });
+    }
+  }
+
+  // Chat drains queued messages inside the lock holder's async context. Only
+  // the original message can use the Teams streamer kept alive by that request.
+  async runMessageTurn(
+    thread: Thread<unknown>,
+    message: Message,
+    _hasMention: boolean,
+    dispatch: () => Promise<boolean>
+  ): Promise<boolean> {
+    const turn = this.dmTurn.getStore();
+    if (!turn) {
+      return dispatch();
+    }
+    if (
+      !turn.ended &&
+      turn.threadId === thread.id &&
+      turn.messageId === message.id
+    ) {
+      try {
+        return await dispatch();
+      } finally {
+        turn.ended = true;
+      }
+    }
+
+    await this.finalizeReply(turn.threadId);
+    return this.dmTurn.run(
+      {
+        threadId: thread.id,
+        messageId: message.id,
+        senderId: (message.raw as Activity | undefined)?.from?.id,
+      },
+      dispatch
+    );
   }
 
   constructor(config: TeamsAdapterConfig = {}) {
@@ -710,7 +777,12 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
     // For DMs, capture ctx.stream and await processing so the stream stays
     // alive for native streaming via emit(). Group chats use fire-and-forget.
     if (this.isDM(threadId)) {
-      this.activeStreams.set(threadId, ctx.stream);
+      const turn: DmTurn = {
+        threadId,
+        messageId: message.id,
+        senderId: activity.from?.id,
+        stream: ctx.stream,
+      };
 
       let resolveProcessing: () => void;
       const processingDone = new Promise<void>((resolve) => {
@@ -718,21 +790,25 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
       });
 
       const baseOptions = this.bridgeAdapter.getWebhookOptions();
-      this.chat.processMessage(this, threadId, message, {
-        ...baseOptions,
-        waitUntil: (task: Promise<unknown>) => {
-          baseOptions?.waitUntil?.(task);
-          task.then(
-            () => resolveProcessing(),
-            () => resolveProcessing()
-          );
-        },
-      });
-
+      const chat = this.chat;
       try {
+        this.dmTurn.run(turn, () =>
+          chat.processMessage(this, threadId, message, {
+            ...baseOptions,
+            waitUntil: (task: Promise<unknown>) => {
+              baseOptions?.waitUntil?.(task);
+              task.then(
+                () => resolveProcessing(),
+                () => resolveProcessing()
+              );
+            },
+          })
+        );
         await processingDone;
       } finally {
-        this.activeStreams.delete(threadId);
+        // Detached work can retain the store after Teams closes the stream.
+        turn.ended = true;
+        turn.stream = undefined;
       }
     } else {
       this.chat.processMessage(
@@ -1700,7 +1776,19 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
     threadId: string,
     input: TeamsPostableMessage
   ): Promise<RawMessage<unknown>> {
-    const prepared = prepareTeamsMessage(input);
+    return this.postPreparedMessage(
+      threadId,
+      input,
+      prepareTeamsMessage(input)
+    );
+  }
+
+  private async postPreparedMessage(
+    threadId: string,
+    input: TeamsPostableMessage,
+    prepared: PreparedTeamsMessage
+  ): Promise<RawMessage<unknown>> {
+    await this.finalizeReply(threadId);
     const target = this.decodeThreadId(threadId);
     const { conversationId } = target;
 
@@ -1765,13 +1853,51 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
     }
   }
 
-  async postEphemeral(
+  canPostEphemeralInPlace(
+    threadId: string,
+    userId: string,
+    options: PostEphemeralOptions
+  ): boolean {
+    return (
+      !this.isDM(threadId) ||
+      (options.fallbackToDM && this.isDmSender(threadId, userId))
+    );
+  }
+
+  // A personal conversation ID alone doesn't identify its participant.
+  private isDmSender(threadId: string, userId: string): boolean {
+    const turn = this.dmTurn.getStore();
+    return Boolean(
+      userId && turn?.threadId === threadId && turn.senderId === userId
+    );
+  }
+
+  postEphemeral(
+    threadId: string,
+    userId: string,
+    input: TeamsPostableMessage,
+    options: PostEphemeralOptions | undefined
+  ): Promise<EphemeralMessage<unknown> | null>;
+  postEphemeral(
     threadId: string,
     userId: string,
     input: TeamsPostableMessage
-  ): Promise<EphemeralMessage<unknown>> {
+  ): Promise<EphemeralMessage<unknown>>;
+  async postEphemeral(
+    threadId: string,
+    userId: string,
+    input: TeamsPostableMessage,
+    options?: PostEphemeralOptions
+  ): Promise<EphemeralMessage<unknown> | null> {
     if (this.isDM(threadId)) {
-      const sent = await this.postMessage(threadId, input);
+      if (options?.fallbackToDM === false) {
+        return null;
+      }
+      const prepared = prepareTeamsMessage(input);
+      const destination = this.isDmSender(threadId, userId)
+        ? threadId
+        : await this.openDM(userId);
+      const sent = await this.postPreparedMessage(destination, input, prepared);
       return {
         id: sent.id,
         threadId: sent.threadId,
@@ -2218,19 +2344,27 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
     textStream: AsyncIterable<string | StreamChunk>,
     options?: StreamOptions
   ): Promise<RawMessage<unknown> | null> {
-    const activeStream = this.nativeStreamBlocked.getStore()
-      ? undefined
-      : this.activeStreams.get(threadId);
+    const turn = this.dmTurn.getStore();
+    const activeStream =
+      turn?.threadId === threadId && !turn.ended && !turn.streamState
+        ? turn.stream
+        : undefined;
 
-    if (activeStream && !activeStream.canceled) {
-      return this.streamViaEmit(
-        threadId,
-        textStream,
-        activeStream,
-        options?.fallbackStreamingPlaceholderText,
-        options?.aiGenerated,
-        options?.feedbackButtons
-      );
+    if (turn && activeStream && !activeStream.canceled) {
+      // A Teams streamer accumulates text until close. Give it to one post only.
+      turn.streamState = "writing";
+      try {
+        return await this.streamViaEmit(
+          threadId,
+          textStream,
+          activeStream,
+          options?.fallbackStreamingPlaceholderText,
+          options?.aiGenerated,
+          options?.feedbackButtons
+        );
+      } finally {
+        turn.streamState = "complete";
+      }
     }
 
     if (
@@ -2265,8 +2399,7 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
    * Sends typing activities with streamType: 'streaming', then a final
    * message with streamType: 'final' on close (handled by the framework).
    *
-   * We do NOT call stream.close() — the Teams SDK calls it automatically
-   * after the handler returns.
+   * Teams closes it after the handler returns (or we finalize before a queued turn).
    */
   protected async streamViaEmit(
     threadId: string,
@@ -2278,6 +2411,8 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
   ): Promise<RawMessage<unknown>> {
     let accumulated = "";
     let messageId = "";
+    const turn = this.dmTurn.getStore();
+    let suffix = "";
 
     const idCaptured = new Promise<string>((resolve) => {
       stream.events.once("chunk", (activity: SentActivity) => {
@@ -2306,14 +2441,28 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
           continue;
         }
 
-        stream.emit(streamChunkActivity(text, aiGenerated, feedbackButtons));
-        accumulated += text;
+        // A detached producer can outlive its handler. Never reopen a closed
+        // stream or duplicate text already delivered to the native stream.
+        if (turn?.ended) {
+          suffix += text;
+        } else {
+          stream.emit(streamChunkActivity(text, aiGenerated, feedbackButtons));
+          accumulated += text;
+        }
       }
     } catch (error) {
       if (!(error instanceof StreamCancelledError)) {
         throw error;
       }
       this.logger.debug("Teams stream canceled during iteration", { threadId });
+    }
+
+    if (suffix && !stream.canceled) {
+      return this.postMessage(threadId, {
+        markdown: suffix,
+        aiGenerated,
+        feedbackButtons,
+      });
     }
 
     // Only await the chunk ID if we emitted text and the stream wasn't
@@ -2439,6 +2588,7 @@ export class TeamsAdapter implements Adapter<TeamsThreadId, unknown> {
     input: TeamsPostableMessage
   ): Promise<RawMessage<unknown>> {
     const prepared = prepareTeamsMessage(input);
+    await this.finalizeReply(channelId);
     const target = this.decodeThreadId(channelId);
     const { conversationId } = target;
     const baseConversationId = conversationId.replace(
