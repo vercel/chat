@@ -202,6 +202,18 @@ createLinearAdapter({
       description:
         "Set agent-sessions for the recommended Vercel Connect setup with a Linear app-actor installation.",
     },
+    autoAcknowledge: {
+      type: "boolean",
+      default: "false",
+      description:
+        "Send a fallback thought for a slow first turn in agent-sessions mode. Requires waitUntil and state with setMax.",
+    },
+    authOrigins: {
+      type: "readonly string[]",
+      default: "[]",
+      description:
+        "Trusted HTTPS origins for account-linking questions, for example https://app.example.com.",
+    },
     webhookSecret: {
       type: "string",
       description:
@@ -273,13 +285,93 @@ https://linear.app/oauth/authorize?
   actor=app
 ```
 
-Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter treats `AgentSessionEvent` as the entrypoint:
+Request [`app:assignable`](https://linear.app/developers/agents) too if users should be able to delegate issues to your app.
 
-- `onNewMention` fires from session-created events.
-- `thread.startTyping(status)` sends an ephemeral Linear `thought` with your status text or `Thinking...` if you omit it. Comment threads ignore `startTyping()`.
-- `thread.post(stream)` uses agent activities and session plan updates.
-- For both text and streamed replies, `sent.id` is the source comment ID if Linear links the response to a comment. Otherwise, it's the response activity ID.
-- Session threads are append-only; `sent.edit()` / `sent.delete()` are not supported there.
+## Agent sessions
+
+With `actor=app` and `mode: "agent-sessions"`, a mention or delegation starts a session and triggers `onNewMention`. Call `thread.subscribe()` to route later prompts to `onSubscribedMessage` in the same thread. Without a subscription, prompts still count as mentions.
+
+Use `thread.post()` for a final answer. For both text and streamed replies, `sent.id` is the source comment ID if Linear links the response to a comment. Otherwise, it's the response activity ID. Session activities are append-only, so you can't edit or delete the reply.
+
+### Acknowledge a slow start
+
+[Linear](https://linear.app/developers/agent-interaction) expects your webhook to respond within 5 seconds and a new session to receive an activity or external URL within 10 seconds. Call `await thread.startTyping("Reading the issue")` for immediate feedback. The default status is `Thinking...`. Comment threads ignore typing indicators. To cover slow starts, enable `autoAcknowledge` and pass `waitUntil` as in the [webhook route](#quick-start):
+
+```typescript
+const linear = createLinearAdapter({
+  mode: "agent-sessions",
+  autoAcknowledge: true,
+  authOrigins: ["https://app.example.com"],
+});
+```
+
+The adapter schedules an ephemeral `Thinking...` thought about 5 seconds after the first `created` webhook arrives. If delivery was slow, it starts sooner to leave time for Linear's API. A retry on another worker can take over without restarting the clock. The adapter skips the fallback once the 10-second window closes.
+
+The timer runs independently of your handler. A successful activity, including manual typing, suppresses the fallback. A plan update alone doesn't. A local activity or Stop releases the pending timer early. The timer is off by default. If you enable it without `waitUntil`, the adapter warns once and skips it.
+
+Automatic acknowledgment, `ask()`, `streamProgress()`, and `resumeSession()` need an initialized bot with a state adapter that implements `setMax`. Use [Redis](/adapters/official/redis), [ioredis](/adapters/official/ioredis), or [PostgreSQL](/adapters/official/postgres) across workers. [Memory](/adapters/official/memory) only coordinates work in one process. The adapter orders its own writes per installation and session. Calls through `linear.linearClient` don't participate in that ordering.
+
+Deploy the same adapter version to all workers. Agent-session locks, queues, and message deduplication now include the installation, so drain old workers before switching. Chat subscriptions and thread state still use the thread ID. If installations can share thread IDs, give them separate state namespaces. Keep pending requests keyed by installation and session.
+
+### Show progress and ask a question
+
+`thread.post(stream)` finishes with a response. If you need input first, use `linear.streamProgress()` instead. It accepts only `task_update` and `plan_update` chunks and returns no `SentMessage`. It never sends a final answer or adds a Chat history entry. Linear still records the activities.
+
+Both paths build a [preview checklist](https://linear.app/developers/agent-interaction#agent-plans) in the order task IDs first appear. Reuse an ID to rename or complete a task. An output change can update the activity without replacing the checklist. A plan title alone doesn't create a task or clear the checklist. A failed task sends an error activity. Linear clears the checklist on error, so the adapter restores it after the next activity, with the failed step marked `canceled` and prefixed with `Failed:`. A rejected checklist update logs a warning without discarding the final answer. The standalone `Plan` object isn't supported in Linear sessions.
+
+For a bot that needs to buffer an answer while `ask()` is in flight, set [`concurrency: "concurrent"`](/docs/concurrency#concurrent) on `Chat`. The default `drop` strategy can discard overlapping prompts. Use a transaction in your application's `pending` store to reserve the request and ordered tasks **before** posting progress. Check the current request and sender inside that transaction.
+
+This handler excerpt assumes `linear` is the registered adapter. `ask()` returns the elicitation activity ID, not a comment ID or the user's answer. Return from the handler without sending another activity.
+
+```typescript title="lib/bot.ts" lineNumbers
+import type { TaskUpdateChunk } from "chat";
+
+bot.onNewMention(async (thread, message) => {
+  const turnStartedAt = message.metadata.dateSent.getTime();
+  const turn = { signal: thread.signal, turnStartedAt };
+  const tasks: TaskUpdateChunk[] = [
+    { type: "task_update", id: "read", title: "Read issue", status: "complete" },
+    { type: "task_update", id: "repo", title: "Check access", status: "in_progress" },
+  ];
+  const options = [{ value: "org/web" }, { value: "org/api" }];
+  const request = await pending.prepare({
+    installation: linear.getConcurrencyScope(),
+    threadId: thread.id,
+    userId: message.author.userId,
+    turnStartedAt,
+    tasks,
+    options,
+  });
+  if (!request) return;
+  await thread.subscribe();
+  async function* updates() {
+    yield* tasks;
+  }
+  await linear.streamProgress(thread.id, updates(), turn);
+  if (!(await pending.isCurrent(request.id))) return;
+  const activityId = await linear.ask(thread.id, {
+    kind: "select",
+    body: "Which repository?",
+    options,
+  }, turn);
+  await pending.markSentIfCurrent(request.id, activityId);
+});
+```
+
+Keep one current request per session. Buffer replies that arrive during `ask()` until Linear confirms the send. On a definite rejection, invalidate only that request. For a rate limit, respect `retryAfter` when Linear provides it.
+
+If a send reports `LINEAR_ACTIVITY_UNCERTAIN` with an `activityId`, save the ID and check delivery with the scoped Linear client. A missing activity doesn't prove the send failed. **Retry the lookup, not the send.** If the adapter can't confirm the activity, it blocks further writes for that turn. A Stop confirmation or a newer user prompt can still proceed. An unconfirmed fallback thought never blocks an explicit reply. The adapter retains the checkpoint for 24 hours.
+
+### Resume after input
+
+- **Text or choices:** Use `{ kind: "plain", body }` or `{ kind: "select", body, options }`. A choice and a typed answer both arrive as ordinary prompts without a trusted question ID. Check the installation, current request, sender, event time, expiry, and resource access. Ask again if the answer is ambiguous. To continue a checklist, pass the saved `initialTasks` to `streamProgress()` and stream only changes. Send the answer once with `thread.post()`.
+- **Account linking:** Use `{ kind: "auth", body, url, userId, providerName }`. `providerName` is optional. Set `userId` to the intended Linear user UUID. List trusted HTTPS origins in `authOrigins`, not full callback URLs. The adapter rejects credentials, paths, query strings, and fragments in that list at startup. A [new agent activity dismisses the link](https://linear.app/developers/agent-signals). Don't respond to unrelated text or accept it as proof of authorization. Verify one-time state, the signed-in user, account, installation, provider result, and expiry on your server.
+
+For background work, claim the current request and enqueue the job in one transaction. Restore the saved organization with `linear.withInstallation()` and check the bot identity. Call `linear.resumeSession(threadId, { activityId, turnStartedAt, signal }, run)` with the saved question ID, original event time, and a fresh job signal. The adapter checks the question and Stop cutoff and sends a thought before invoking `run`.
+
+Aborting the job signal interrupts `streamProgress()` and `bot.thread(threadId).post(stream)` inside `run`. Pass the signal to your model too. Your app owns authorization, job cancellation, and recovery. The [application example](https://github.com/vercel/chat/blob/main/examples/nextjs-chat/src/lib/linear-agent.ts) and [two-worker tests](https://github.com/vercel/chat/blob/main/examples/nextjs-chat/src/lib/linear-agent.test.ts) show how to expire waiting and queued requests without interrupting a job that already started.
+
+### Handle Stop
 
 When a user presses **Stop**, Chat SDK aborts `thread.signal` for the session's running prompts, skips turns for older queued ones, and calls `onAgentSessionStopped`. The stop doesn't cancel newer prompts. With the `queue` strategy, a skipped prompt can still appear in a later turn's `context.skipped`. Pass `thread.signal` to your model, and confirm the stop in the handler, because Chat SDK doesn't post a confirmation:
 
@@ -291,9 +383,11 @@ bot.onAgentSessionStopped(async (event) => {
 });
 ```
 
-A stopped stream discards its unsent text, and `thread.post(stream)` rejects with an `AbortError`. If the reply runs on a different worker than the one that receives the stop, it can take about 250 ms to notice, and a reply that finishes in that time still posts.
+A stopped stream discards its unsent text, and `thread.post(stream)` rejects with an `AbortError`. It can take about 250 ms for `thread.signal` to abort on another worker. The adapter also checks for Stop before starting a session write. It can't recall a request already sent to Linear.
 
-Stop needs a state adapter that implements `setMax`, which all official state adapters do. With other state adapters, a stop arrives as an ordinary message.
+For pending questions and jobs, call `await linear.getSessionStopTime(threadId)` when preparing a request, before claiming it, and again when the job runs. It returns the latest Linear Stop time in Unix milliseconds, or `null` if none is recorded. Cancel only requests with `turnStartedAt <= stoppedAt`. Never use receipt time: a delayed Stop can arrive after a new prompt. Keep pending requests shorter than the adapter's 24-hour retention window. If the cutoff check fails, don't resume.
+
+Without `setMax`, Stop still arrives as an ordinary message with `message.raw.agentActivitySignal` set to `"stop"`. Don't consume it as an answer.
 
 See the [Linear Agents docs](https://linear.app/developers/agents) for full details.
 

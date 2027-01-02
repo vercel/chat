@@ -55,7 +55,7 @@ The adapter defaults to `mode: "comments"` and handles `Comment` webhooks. For V
 
 ## Configuration
 
-All options are auto-detected from environment variables when not provided.
+The adapter reads credentials and the webhook mode from the environment unless you pass them explicitly.
 
 | Option | Required | Description |
 |--------|----------|-------------|
@@ -67,6 +67,8 @@ All options are auto-detected from environment variables when not provided.
 | `clientCredentials` | No* | Single-tenant client credentials config |
 | `clientCredentials.scopes` | No | Scopes for client credentials auth. Defaults to `["read", "write", "comments:create", "issues:create"]` |
 | `mode` | No | Inbound webhook handling mode. Defaults to `"comments"`. Set `"agent-sessions"` for the recommended Connect setup |
+| `autoAcknowledge` | No | Send a fallback thought for slow new agent sessions. Defaults to `false`. Requires `waitUntil` and `setMax` |
+| `authOrigins` | No | Trusted HTTPS origins for account-linking questions. Defaults to `[]` |
 | `webhookSecret` | No** | Webhook signing secret. Auto-detected from `LINEAR_WEBHOOK_SECRET` |
 | `webhookVerifier` | No** | Custom verifier `(request, body) => unknown \| Promise<unknown>` used in place of `webhookSecret`. Takes precedence over `webhookSecret`/`LINEAR_WEBHOOK_SECRET`. Required in Connect mode |
 | `userName` | No | Bot display name. Auto-detected from `LINEAR_BOT_USERNAME` (default: `"linear-bot"`) |
@@ -236,11 +238,33 @@ Once installed with `actor=app`, set `mode: "agent-sessions"` so the adapter tre
 
 - `onNewMention` fires from the session-created event
 - `thread.startTyping(status)` sends an ephemeral Linear `thought` with your status text. If you omit `status`, it uses `Thinking...`
-- `thread.post(stream)` uses agent activities and session plan updates
+- `thread.post(stream)` sends progress and a final response. A `task_update` adds or replaces a checklist entry by ID. A `plan_update` title alone doesn't change the checklist
 - For both text and streamed replies, `sent.id` is the source comment ID if Linear links the response to a comment. Otherwise, it's the response activity ID
-- Session threads are append-only, so `sent.edit()` / `sent.delete()` are not supported there
+- Session threads are append-only, so `sent.edit()`, `sent.delete()`, and the standalone `Plan` object aren't supported there
 
-See the [Linear Agents docs](https://linear.app/developers/agents) for full details.
+## Agent sessions
+
+Request `app:assignable` for [issue delegation](https://linear.app/developers/agents). For slow handlers, set `autoAcknowledge: true` and pass `waitUntil` to `bot.webhooks.linear`. The adapter schedules an ephemeral `Thinking...` thought about 5 seconds after the first `created` webhook arrives, or sooner if delivery was slow. A successful activity suppresses it. A plan alone doesn't. Without `waitUntil`, use `thread.startTyping()` instead.
+
+Use `streamProgress()` instead of `thread.post(stream)` when you need to ask a question before sending a final answer. The [application example](https://github.com/vercel/chat/blob/main/examples/nextjs-chat/src/lib/linear-agent.ts) uses `concurrency: "concurrent"` on `Chat` to receive early replies. This handler excerpt assumes you've subscribed to the thread and saved a pending request in your application:
+
+```typescript
+const linear = bot.getAdapter("linear");
+const turn = { signal: thread.signal, turnStartedAt: message.metadata.dateSent.getTime() };
+await linear.streamProgress(thread.id, updates, { ...turn, initialTasks: savedTasks });
+const activityId = await linear.ask(thread.id, {
+  kind: "plain",
+  body: "Which repository should I check?",
+}, turn);
+await pending.markSentIfCurrent(request.id, activityId);
+return;
+```
+
+`streamProgress()` accepts only task and plan updates. Pass the complete ordered snapshot as `initialTasks` to resume without replaying actions. A failed task sends an error activity. Linear clears the checklist on error, so the adapter restores it after the next activity with a `Failed:` prefix and `canceled` status for the failed step.
+
+`ask()` returns an activity ID. Plain and select answers arrive as regular prompts. Check the sender, request, expiry, and permissions. For `auth`, list trusted HTTPS origins such as `https://app.example.com` in `authOrigins`, without paths or query strings. Verify the provider callback and one-time state yourself. Never treat a message as authorization. Restore the saved installation, claim the request once, and call `resumeSession()` to start the continuation with a thought. Direct SDK writes bypass the adapter's ordering.
+
+These helpers and automatic acknowledgment need an initialized bot with `setMax`. Use Redis, ioredis, or PostgreSQL across workers, or memory in one process. Check `getSessionStopTime(thread.id)` before claiming a request and again before a job runs. Cancel only work that started at or before the cutoff. Confirm Stop in `onAgentSessionStopped`. See the [session guide](https://chat-sdk.dev/adapters/official/linear#agent-sessions) for deployment and recovery details.
 
 ## Direct API client
 

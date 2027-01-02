@@ -21,7 +21,7 @@ When you pass an AI SDK `fullStream` or a TanStack AI stream directly to `thread
 Complete [AI setup](/docs/ai#setup) for your framework. No additional packages are required beyond `chat` and your AI framework.
 
 - On [Slack](/adapters/official/slack#agent-messaging-experience), native task cards require `createSlackAdapter({ agentView: true })` and the `assistant:write` scope in your app manifest. Subscribe to `agent_session_stopped` too if you want Slack's native **Stop** button to cancel generation (see [Stop a stream](/docs/streaming#stop-a-stream)).
-- On [Linear](/adapters/official/linear), task and plan chunks render in agent-session threads.
+- In [Linear agent sessions](/adapters/official/linear), `task_update` chunks build the checklist. A `plan_update` title alone doesn't create a task.
 - On [Web](/adapters/official/web#task-and-plan-updates), task and plan chunks arrive as `data-task` and `data-plan` parts (`CUSTOM` events named `task` and `plan` on AG-UI).
 
 Adapters without structured streaming ignore `plan_update` and `task_update` chunks and render only the streamed text.
@@ -302,7 +302,7 @@ bot.onDirectMessage(respond);
 | Platform | How `plan_update` and `task_update` render |
 |---|---|
 | Slack (native stream) | Grouped plan block (`groupTasks: "plan"`) or inline timeline cards (`"timeline"`) during native streaming. |
-| Linear (agent sessions) | Updates the agent session plan and posts action or error activities per task. |
+| Linear (agent sessions) | Builds the checklist from task IDs and posts action or error activities when their content changes. |
 | Web (`"ai-sdk"` / `"ag-ui"`) | Streams `data-plan` and `data-task` parts (or `CUSTOM` `plan` and `task` events on AG-UI). |
 | Other adapters and post+edit fallback | Ignores task and plan chunks and streams the text content. |
 
