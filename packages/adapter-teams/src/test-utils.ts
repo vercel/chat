@@ -77,3 +77,53 @@ export class TestTeamsAdapter extends TeamsAdapter {
     return this.app.process({ body, token });
   }
 }
+
+/** Record the activity that owns each native chunk, without sending it to Teams. */
+export class StreamTestAdapter extends TestTeamsAdapter {
+  readonly close = vi.fn((_activityId: string) => {});
+  readonly emit = vi.fn((_chunk: unknown, _activityId: string) => {});
+  readonly dmThreadId = this.encodeThreadId({
+    conversationId: "a:1-dm",
+    serviceUrl,
+  });
+
+  receiveDM(id: string) {
+    return this.receive({
+      type: "message",
+      id,
+      text: id,
+      channelId: "msteams",
+      serviceUrl,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      conversation: {
+        id: "a:1-dm",
+        conversationType: "personal",
+        tenantId: "tenant",
+      },
+      from: { id: "29:user-1", name: "Ada" },
+      recipient: { id: botId, name: "Bot" },
+    });
+  }
+
+  protected override handleMessageActivity(
+    ctx: Parameters<TeamsAdapter["handleMessageActivity"]>[0]
+  ) {
+    const id = ctx.activity.id;
+    vi.spyOn(ctx.stream, "close").mockImplementation(async () => {
+      this.close(id);
+      return undefined;
+    });
+    let onChunk: ((activity: { id: string }) => void) | undefined;
+    vi.spyOn(ctx.stream.events, "once").mockImplementation(((
+      _event: string,
+      listener: typeof onChunk
+    ) => {
+      onChunk = listener;
+    }) as never);
+    vi.spyOn(ctx.stream, "emit").mockImplementation((chunk) => {
+      this.emit(chunk, id);
+      onChunk?.({ id: `sent-${id}` });
+    });
+    return super.handleMessageActivity(ctx);
+  }
+}

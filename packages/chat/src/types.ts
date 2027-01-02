@@ -273,6 +273,16 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
   readonly botUserId?: string | undefined;
 
   /**
+   * Return false to use the SDK's DM fallback (or skip delivery) before it
+   * binds card callbacks to the current conversation. Defaults to true.
+   */
+  canPostEphemeralInPlace?(
+    threadId: string,
+    userId: string,
+    options: PostEphemeralOptions
+  ): boolean;
+
+  /**
    * Derive channel ID from a thread ID.
    * Default fallback: first two colon-separated parts (e.g., "slack:C123").
    * Adapters with different structures should override this.

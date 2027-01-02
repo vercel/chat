@@ -747,7 +747,10 @@ export class ThreadImpl<TState = Record<string, unknown>>
     }
 
     // Let the adapter handle native ephemeral or a context-aware fallback
-    if (this.adapter.postEphemeral) {
+    if (
+      this.adapter.postEphemeral &&
+      this.adapter.canPostEphemeralInPlace?.(this.id, userId, options) !== false
+    ) {
       postable = await this.processCallbackUrls(postable);
       return this.adapter.postEphemeral(this.id, userId, postable, options);
     }

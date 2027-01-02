@@ -1,15 +1,14 @@
 import { createMockLogger, createMockState } from "@chat-adapter/tests";
-import type { IStreamer } from "@microsoft/teams.apps";
 import { Chat } from "chat";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUTO_SUBMIT_ACTION_ID } from "./cards";
 import {
   appId,
   botId,
+  StreamTestAdapter,
   sampleQueryLinkInvoke,
   sampleSearchInvoke,
   serviceUrl,
-  TestTeamsAdapter,
 } from "./test-utils";
 import type { TeamsLinkUnfurlHandler } from "./types";
 
@@ -46,8 +45,16 @@ async function* chunks(parts: string[]) {
 /** Yields to the event loop so the caller resumes on a later async hop. */
 const nextTurn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
+function gate() {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 interface Harness {
-  adapter: TestTeamsAdapter;
+  adapter: StreamTestAdapter;
   bot: Chat;
   /** The thread whose message is still streaming. */
   dmThreadId: string;
@@ -283,6 +290,198 @@ describe("Teams DM activities while a message is streaming", () => {
     vi.restoreAllMocks();
   });
 
+  function setUp(concurrency: "queue" | "concurrent" = "concurrent") {
+    const adapter = new StreamTestAdapter({
+      appId,
+      appPassword: "test",
+      logger,
+    });
+    const send = adapter.stubOutbound();
+    const bot = new Chat({
+      userName: "test",
+      adapters: { teams: adapter },
+      state: createMockState(),
+      concurrency,
+      logger,
+    });
+    return { adapter, send, bot };
+  }
+
+  it("gives only one of two posts in a turn the native streamer", async () => {
+    const { adapter, bot, send } = setUp();
+    bot.onDirectMessage(async (thread) => {
+      await Promise.all([
+        thread.post(chunks(["one"])),
+        thread.post(chunks(["two"])),
+      ]);
+    });
+    await bot.initialize();
+    await adapter.receiveDM("turn");
+    expect(adapter.emit.mock.calls).toEqual([["one", "turn"]]);
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ text: "two" })
+    );
+  });
+
+  it.each([
+    "text",
+    "private",
+    "stream",
+  ])("finalizes the first stream before the next %s post", async (kind) => {
+    const { adapter, bot, send } = setUp();
+    bot.onDirectMessage(async (thread, message) => {
+      await thread.post(chunks(["first"]));
+      if (kind === "private") {
+        await thread.postEphemeral(message.author, "second", {
+          fallbackToDM: true,
+        });
+      } else {
+        await thread.post(kind === "text" ? "second" : chunks(["second"]));
+      }
+    });
+    await bot.initialize();
+    await adapter.receiveDM("turn");
+    expect(adapter.emit.mock.calls).toEqual([["first", "turn"]]);
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ text: "second" })
+    );
+    expect(adapter.close).toHaveBeenCalledBefore(send);
+  });
+
+  it("sends only the unstreamed suffix when the handler ends mid-stream", async () => {
+    const { adapter, bot, send } = setUp();
+    const emitted = gate();
+    const release = gate();
+    const tasks: Promise<unknown>[] = [];
+    bot.onDirectMessage(async (thread) => {
+      tasks.push(
+        thread.post(
+          (async function* () {
+            yield "first";
+            emitted.resolve();
+            await release.promise;
+            yield "late ";
+            yield "reply";
+          })()
+        )
+      );
+      await emitted.promise;
+    });
+    await bot.initialize();
+    await adapter.receiveDM("turn");
+    release.resolve();
+    await Promise.all(tasks);
+    expect(adapter.emit.mock.calls).toEqual([["first", "turn"]]);
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ text: "late reply" })
+    );
+  });
+
+  it("buffers detached work without reopening a finished stream", async () => {
+    const { adapter, bot, send } = setUp();
+    const release = gate();
+    const tasks: Promise<unknown>[] = [];
+    bot.onDirectMessage((thread) => {
+      tasks.push(
+        thread.post(
+          (async function* () {
+            await release.promise;
+            yield "slow";
+          })()
+        )
+      );
+      tasks.push(release.promise.then(() => thread.post(chunks(["late"]))));
+    });
+    await bot.initialize();
+    await adapter.receiveDM("turn");
+    release.resolve();
+    await Promise.all(tasks);
+    expect(adapter.emit).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const text of ["late", "slow"]) {
+      expect(send).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ text })
+      );
+    }
+  });
+
+  it.each([
+    "first",
+    "second",
+  ] as const)("keeps both same-DM streams when %s finishes first", async (winner) => {
+    const { adapter, bot, send } = setUp();
+    const parked = { first: gate(), second: gate() };
+    const release = { first: gate(), second: gate() };
+    bot.onDirectMessage(async (thread, message) => {
+      const key = message.id === "first" ? "first" : "second";
+      parked[key].resolve();
+      await release[key].promise;
+      await thread.post(chunks([`answer ${key}`]));
+    });
+    await bot.initialize();
+    const first = adapter.receiveDM("first");
+    await parked.first.promise;
+    const second = adapter.receiveDM("second");
+    await parked.second.promise;
+    const loser = winner === "first" ? "second" : "first";
+    const turns = { first, second };
+    for (const key of [winner, loser] as const) {
+      release[key].resolve();
+      await turns[key];
+    }
+    expect(adapter.emit.mock.calls).toEqual([
+      [`answer ${winner}`, winner],
+      [`answer ${loser}`, loser],
+    ]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("buffers a queued reply instead of appending it to the lock holder's stream", async () => {
+    const { adapter, bot, send } = setUp("queue");
+    const open = vi
+      .spyOn(adapter, "openDM")
+      .mockRejectedValue(new Error("unexpected DM lookup"));
+    const parked = gate();
+    const release = gate();
+    bot.onDirectMessage(async (thread, message) => {
+      parked.resolve();
+      await release.promise;
+      await thread.post(chunks([message.id]));
+      if (message.id === "second") {
+        await thread.postEphemeral(message.author, "same user", {
+          fallbackToDM: true,
+        });
+      }
+    });
+    await bot.initialize();
+    const first = adapter.receiveDM("first");
+    await parked.promise;
+    await adapter.receiveDM("second");
+    release.resolve();
+    await first;
+    expect(adapter.emit.mock.calls).toEqual([["first", "first"]]);
+    expect(adapter.close).toHaveBeenNthCalledWith(2, "first");
+    expect(adapter.close.mock.invocationCallOrder[1]).toBeLessThan(
+      send.mock.invocationCallOrder[0]
+    );
+    expect(open).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ conversationId: dm.conversation.id }),
+      expect.objectContaining({ text: "second" })
+    );
+    expect(send).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ conversationId: dm.conversation.id }),
+      expect.objectContaining({ text: "same user" })
+    );
+  });
+
   it.each(
     scenarios
   )("posts a stream from $name as its own message instead of into the message's streamer", async ({
@@ -290,7 +489,7 @@ describe("Teams DM activities while a message is streaming", () => {
     register,
   }) => {
     let linkUnfurlHandler: TeamsLinkUnfurlHandler | undefined;
-    const adapter = new TestTeamsAdapter({
+    const adapter = new StreamTestAdapter({
       appId,
       appPassword: "test",
       logger,
@@ -306,21 +505,13 @@ describe("Teams DM activities while a message is streaming", () => {
       state: createMockState(),
       logger,
     });
-    const activeStreams = (
-      adapter as unknown as { activeStreams: Map<string, IStreamer> }
-    ).activeStreams;
+    const { dmThreadId, emit } = adapter;
 
-    let reachedOriginal: () => void = () => {};
-    const originalParked = new Promise<void>((resolve) => {
-      reachedOriginal = resolve;
-    });
-    let releaseOriginal: () => void = () => {};
-    const originalReleased = new Promise<void>((resolve) => {
-      releaseOriginal = resolve;
-    });
+    const originalParked = gate();
+    const originalReleased = gate();
     bot.onDirectMessage(async (thread) => {
-      reachedOriginal();
-      await originalReleased;
+      originalParked.resolve();
+      await originalReleased.promise;
       await thread.post(chunks(["original ", "reply"]));
     });
     await bot.initialize();
@@ -332,25 +523,9 @@ describe("Teams DM activities while a message is streaming", () => {
       timestamp: "2026-01-01T00:00:00.000Z",
       type: "message",
     });
-    await originalParked;
-
-    expect(activeStreams.size).toBe(1);
-    const [[dmThreadId, streamer]] = [...activeStreams];
-    const chunkListeners: ((sent: { id: string }) => void)[] = [];
-    vi.spyOn(streamer.events, "once").mockImplementation(((
-      _event: string,
-      listener: (sent: { id: string }) => void
-    ) => {
-      chunkListeners.push(listener);
-    }) as never);
-    const emit = vi.spyOn(streamer, "emit").mockImplementation(() => {
-      for (const listener of chunkListeners.splice(0)) {
-        listener({ id: "streamed" });
-      }
-    });
+    await originalParked.promise;
 
     const replies: Promise<unknown>[] = [];
-    const streamerRegisteredDuringReply: boolean[] = [];
     register({
       adapter,
       bot,
@@ -359,9 +534,6 @@ describe("Teams DM activities while a message is streaming", () => {
         replies.push(
           (async () => {
             await nextTurn();
-            streamerRegisteredDuringReply.push(
-              activeStreams.get(dmThreadId) === streamer
-            );
             await post(chunks(["side ", "reply"]));
           })()
         );
@@ -374,18 +546,20 @@ describe("Teams DM activities while a message is streaming", () => {
     await adapter.receive(activity);
     await Promise.all(replies);
 
-    expect(streamerRegisteredDuringReply).toEqual([true]);
     expect(emit).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ conversationId: dm.conversation.id }),
       expect.objectContaining({ text: "side reply" })
     );
 
-    releaseOriginal();
+    originalReleased.resolve();
     await original;
     await Promise.all(tasks);
 
-    expect(emit.mock.calls).toEqual([["original "], ["reply"]]);
+    expect(emit.mock.calls).toEqual([
+      ["original ", "1700000000001"],
+      ["reply", "1700000000001"],
+    ]);
     expect(send).toHaveBeenCalledOnce();
   });
 });

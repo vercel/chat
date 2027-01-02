@@ -430,6 +430,10 @@ await thread.postEphemeral(message.author, "Only you can see this.", {
 
 The result has `usedFallback: false` when Teams accepts the targeted message.
 
+In a personal chat, `fallbackToDM: false` returns `null` without sending anything. With `fallbackToDM: true`, the adapter sends a regular DM to the requested user and returns `usedFallback: true`. Calling `adapter.postEphemeral()` directly without options still allows DM fallback.
+
+When a message handler replies to the sender, the adapter reuses that DM. Otherwise it calls `openDM(userId)`, which requires a tenant ID from configuration or a previous interaction with that user. If the lookup fails, the call rejects without posting to the current chat.
+
 ## AI-generated content labels
 
 Set `aiGenerated: true` on a message object to show Teams' "AI generated" label on the bot's message. The label works on new, edited, channel, and targeted messages:
@@ -1027,6 +1031,8 @@ The package still installs the full Teams adapter dependencies. The subpaths kee
 ## Conversation routing
 
 Incoming thread IDs preserve the Teams conversation type when the legacy ID-prefix heuristic would route it incorrectly. When Teams omits `conversationType`, the adapter falls back to `conversation.isGroup` and the activity's team context. This keeps correctly classified IDs stable while selecting the buffered fallback for group chats whose IDs begin with `a:`. Thread IDs created by older adapter versions remain supported.
+
+Each incoming personal message has its own native reply stream. Await `thread.post(stream)` before returning from the handler. Additional streams in the same handler and replies drained from a queue use the configured fallback instead of appending to the first reply.
 
 ## Troubleshooting
 
