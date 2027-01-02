@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -88,6 +89,20 @@ describe("skill file copies", () => {
       expect(read(copyPath)).toBe(source);
     });
   }
+
+  it("publishes the digest of the downloadable Chat SDK skill", () => {
+    const index = JSON.parse(
+      read("apps/docs/public/.well-known/agent-skills/index.json")
+    ) as {
+      skills: { name: string; url: string; digest: string }[];
+    };
+    const url = "/.well-known/agent-skills/chat-sdk/SKILL.md";
+    const bytes = readFileSync(join(REPO_ROOT, "apps/docs/public", url));
+    expect(index.skills.find(({ name }) => name === "chat-sdk")).toMatchObject({
+      url,
+      digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
+    });
+  });
 
   it("points to CLI searches instead of listing bundled guides", () => {
     for (const command of ["kb", "docs"]) {
