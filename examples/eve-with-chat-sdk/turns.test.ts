@@ -178,6 +178,12 @@ it.each([
   { channel: "D123", user: "U123", target: "a new thread in the same DM" },
   {
     channel: "D456",
+    user: "U123",
+    threadTs: root,
+    target: "another DM channel with the same user and root timestamp",
+  },
+  {
+    channel: "D456",
     user: "U456",
     threadTs: root,
     target: "another user's DM",
@@ -192,9 +198,9 @@ it.each([
   await dm("Who owns it?", next, { channel, user, threadTs });
   const requests = await calls();
   expect(requests).toHaveLength(2);
-  const prompt = JSON.stringify(requests[1].messages);
-  expect(prompt).not.toContain("ENG-123");
-  expect(prompt).not.toContain("Invite fix");
+  const exchange = JSON.stringify([requests[1], posts[1]]);
+  expect(exchange).not.toContain("ENG-123");
+  expect(exchange).not.toContain("Invite fix");
   expect(conversation(requests[1])).toMatchObject([
     { role: "user", parts: [{ text: "Who owns it?" }] },
   ]);
