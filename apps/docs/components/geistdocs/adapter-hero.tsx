@@ -1,3 +1,4 @@
+import { SiTiktok } from "@icons-pack/react-simple-icons";
 import { ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,6 +49,7 @@ const ICON_MAP: Record<
   whatsapp,
   twilio,
   messenger,
+  tiktok: SiTiktok,
   twitch,
   x,
   xchat,

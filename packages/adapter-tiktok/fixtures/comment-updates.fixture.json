@@ -1,0 +1,125 @@
+{
+  "$schema": "../../integration-tests/src/fixtures/fixture.schema.json",
+  "cases": [
+    {
+      "name": "top-level-comment",
+      "description": "A comment starts a thread on the video. Both IDs exceed the safe integer range.",
+      "source": "synthetic",
+      "input": {
+        "contentType": "application/json",
+        "body": {
+          "client_key": "test-client",
+          "event": "comment.update",
+          "create_time": 1687394416,
+          "user_openid": "test-business",
+          "content": "{\"comment_id\":7235861947622916867,\"video_id\":7203946942097902851,\"comment_type\":\"comment\",\"comment_action\":\"insert\",\"unique_identifier\":\"+Test/Viewer\",\"timestamp\":1687394416109,\"text\":\"What camera did you use?\"}"
+        }
+      },
+      "expected": {
+        "sdk": [
+          {
+            "name": "unsubscribed",
+            "response": { "status": 200 },
+            "handlers": [
+              {
+                "name": "onNewMessage",
+                "channelId": "tiktok:test-business:7203946942097902851",
+                "threadId": "tiktok:test-business:7203946942097902851:7235861947622916867",
+                "message": {
+                  "id": "7235861947622916867",
+                  "text": "What camera did you use?",
+                  "isMention": false,
+                  "author": { "userId": "+Test/Viewer" }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "plain-text-mention",
+      "description": "A viewer addresses the bot by its handle in a top-level comment.",
+      "source": "synthetic",
+      "input": {
+        "contentType": "application/json",
+        "body": {
+          "client_key": "test-client",
+          "event": "comment.update",
+          "create_time": 1687394450,
+          "user_openid": "test-business",
+          "content": "{\"comment_id\":7235861947622916869,\"video_id\":7203946942097902851,\"comment_type\":\"comment\",\"comment_action\":\"insert\",\"unique_identifier\":\"+Test/Customer\",\"timestamp\":1687394450123,\"text\":\"@testbot where can I buy this?\"}"
+        }
+      },
+      "expected": {
+        "sdk": [
+          {
+            "name": "unsubscribed",
+            "response": { "status": 200 },
+            "handlers": [
+              {
+                "name": "onNewMention",
+                "threadId": "tiktok:test-business:7203946942097902851:7235861947622916869",
+                "message": {
+                  "id": "7235861947622916869",
+                  "text": "@testbot where can I buy this?",
+                  "isMention": true,
+                  "author": { "userId": "+Test/Customer" }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "comment-reply",
+      "description": "A reply keeps its own message ID but follows the parent comment's subscription.",
+      "source": "synthetic",
+      "input": {
+        "contentType": "application/json",
+        "body": {
+          "client_key": "test-client",
+          "event": "comment.update",
+          "create_time": 1687394510,
+          "user_openid": "test-business",
+          "content": "{\"comment_id\":7247303576418566915,\"video_id\":7203946942097902851,\"parent_comment_id\":7235861947622916867,\"comment_type\":\"reply\",\"comment_action\":\"insert\",\"unique_identifier\":\"+Test/Reader\",\"timestamp\":1687394510222,\"text\":\"And which lens?\"}"
+        }
+      },
+      "expected": {
+        "sdk": [
+          {
+            "name": "unsubscribed",
+            "response": { "status": 200 },
+            "handlers": [
+              {
+                "name": "onNewMessage",
+                "threadId": "tiktok:test-business:7203946942097902851:7235861947622916867",
+                "message": {
+                  "id": "7247303576418566915",
+                  "text": "And which lens?",
+                  "isMention": false,
+                  "author": { "userId": "+Test/Reader" }
+                }
+              }
+            ]
+          },
+          {
+            "name": "subscribed",
+            "given": {
+              "subscribedThreadId": "tiktok:test-business:7203946942097902851:7235861947622916867"
+            },
+            "response": { "status": 200 },
+            "handlers": [
+              {
+                "name": "onSubscribedMessage",
+                "threadId": "tiktok:test-business:7203946942097902851:7235861947622916867",
+                "message": { "id": "7247303576418566915", "isMention": false }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

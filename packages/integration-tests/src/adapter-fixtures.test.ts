@@ -8,6 +8,7 @@ import { parseTwilioWebhookBody } from "@chat-adapter/twilio/webhook";
 import { describe, expect, it } from "vitest";
 import { type Fixture, readCases } from "./fixtures/contract";
 import { BOT_USER_ID, deliverSlack } from "./fixtures/slack";
+import { deliverTikTok } from "./fixtures/tiktok";
 import { deliverWhatsApp } from "./fixtures/whatsapp";
 
 function parse(adapter: string, { body, contentType }: Fixture["input"]) {
@@ -40,6 +41,9 @@ function deliver(
   const { body, contentType } = input;
   if (adapter === "adapter-slack") {
     return deliverSlack(input, given);
+  }
+  if (adapter === "adapter-tiktok" && typeof body !== "string") {
+    return deliverTikTok(input, given);
   }
   if (adapter === "adapter-whatsapp" && typeof body !== "string" && !given) {
     return deliverWhatsApp(body);

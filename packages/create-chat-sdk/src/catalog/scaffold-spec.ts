@@ -294,6 +294,9 @@ export const CLI_SCAFFOLD_SPEC = {
   telegram: {
     invocation: { kind: "zero-arg" },
   },
+  tiktok: {
+    invocation: { kind: "zero-arg" },
+  },
   twilio: {
     invocation: { kind: "zero-arg" },
   },

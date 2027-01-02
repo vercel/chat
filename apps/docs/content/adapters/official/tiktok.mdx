@@ -1,0 +1,152 @@
+---
+title: TikTok
+description: Read and reply to comments on your TikTok videos with the TikTok API for Business.
+packageName: "@chat-adapter/tiktok"
+slug: tiktok
+type: platform
+logo: tiktok
+tagline: Respond to text comments on your public videos and follow the replies to each comment as a separate thread.
+---
+
+## Create a new bot
+
+Scaffold a Next.js bot with the TikTok adapter using [`create-chat-sdk`](/docs/create-chat-sdk):
+
+<CreateChatSdk adapters="tiktok memory" />
+
+Replace the generated handlers with the [quick start example](#quick-start) to answer comments without an @mention. For an existing app, start at [Install](#install).
+
+## Install
+
+<PackageInstall package="chat @chat-adapter/tiktok @chat-adapter/state-memory" />
+
+## Quick start
+
+Set the [environment variables](#environment-variables) on the server. This example answers a question about store hours, then listens for follow-ups in that comment thread.
+
+```typescript title="lib/bot.ts" lineNumbers
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { createTikTokAdapter } from "@chat-adapter/tiktok";
+import { Chat } from "chat";
+
+export const bot = new Chat({
+  userName: "myshop",
+  adapters: { tiktok: createTikTokAdapter() },
+  dedupeTtlMs: 72 * 60 * 60 * 1000,
+  state: createMemoryState(),
+});
+
+bot.onNewMessage(/\bhours\b/i, async (thread) => {
+  await thread.subscribe();
+  await thread.post("We're open Monday through Friday, 9 am to 5 pm.");
+});
+
+bot.onSubscribedMessage(async (thread, message) => {
+  if (/\bweekends?\b/i.test(message.text)) {
+    await thread.post("We're closed on weekends.");
+  }
+});
+```
+
+[TikTok retries failed deliveries](https://business-api.tiktok.com/portal/docs/accounts-api-webhooks-guide/v1.3) for up to 72 hours. The example extends Chat SDK's default 10-minute deduplication window to match. Use shared, persistent state such as [Redis](/adapters/official/redis) or [PostgreSQL](/adapters/official/postgres) in production so all instances remember message IDs and subscriptions across restarts.
+
+Pass the original request to the webhook handler. Parsing and reserializing the body can invalidate [TikTok's signature](https://business-api.tiktok.com/portal/docs/webhook-verification/v1.3).
+
+```typescript title="app/api/webhooks/tiktok/route.ts" lineNumbers
+import { after } from "next/server";
+import { bot } from "@/lib/bot";
+
+export async function POST(request: Request) {
+  return bot.webhooks.tiktok(request, {
+    waitUntil: (task) => after(() => task),
+  });
+}
+```
+
+## Platform setup
+
+1. Complete the [Accounts API Access Application Form](https://business-api.tiktok.com/portal/docs/accounts-api-guide-api-reference/v1.3) before submitting a new developer app or requesting additional TikTok Accounts scopes. Request the [Get Business Comment and Manage Business Comment permissions](https://business-api.tiktok.com/portal/docs/permission-scope/v1.3). Save the app secret as `TIKTOK_APP_SECRET`.
+2. Have the account owner authorize your app. [Exchange the authorization code](https://business-api.tiktok.com/portal/docs/accounts-api-authentication/v1.3) at `/tt_user/oauth2/token/`. Check the returned `scope` for `comment.list` (read comments and receive events) and `comment.list.manage` (reply). Set `TIKTOK_BUSINESS_ID` to `open_id` and `TIKTOK_ACCESS_TOKEN` to `access_token`. Store `refresh_token` securely on the server.
+3. Leave a comment on one of your videos as the owner. [List the comments](https://business-api.tiktok.com/portal/docs/get-comments-on-an-owned-video/v1.3), find your comment with `owner: true`, and copy its `unique_identifier` to `TIKTOK_UNIQUE_IDENTIFIER`. This identifies your own replies so the bot doesn't respond to itself. Don't substitute `open_id` or your handle.
+4. Deploy the route and [register the callback for your developer app](https://business-api.tiktok.com/portal/docs/subscribe-to-tiktok-account-webhook-events-via-webhooks-api/v1.3). Send a `POST` to `https://business-api.tiktok.com/open_api/v1.3/business/webhook/update/` with your app's `app_id` and `secret`, `event_type` set to `COMMENT`, and `callback_url` set to `https://your-domain.com/api/webhooks/tiktok`. Include `item_list` to limit notifications to specific posts.
+5. From a different account, comment "What are your hours?" on a public video. Once the bot answers, ask "What about weekends?" in a reply to your original comment. The bot should say the shop is closed on weekends. TikTok can take up to five minutes to deliver each [comment update](https://business-api.tiktok.com/portal/docs/comment-update-event/v1.3).
+
+## Configuration
+
+`createTikTokAdapter()` returns a `TikTokAdapter` for one account. Pass options directly or set the corresponding environment variables. Options take precedence.
+
+<TypeTable
+  type={{
+    businessId: {
+      type: "string",
+      description: "The authorized account's app-specific open_id.",
+    },
+    accessToken: {
+      type: "string | (() => string | Promise<string>)",
+      description: "Access token or a function that returns the current token for each API request.",
+    },
+    appSecret: {
+      type: "string",
+      description: "The app secret used to verify the TikTok-Signature header.",
+    },
+    uniqueIdentifier: {
+      type: "string",
+      description: "The owner account's unique_identifier in comment data.",
+    },
+    userName: {
+      type: "string",
+      description: "TikTok handle without the @ prefix. Defaults to the `userName` you pass to `Chat`.",
+    },
+  }}
+/>
+
+### Token renewal
+
+[TikTok access tokens expire after 24 hours](https://business-api.tiktok.com/portal/docs/accounts-api-authentication/v1.3). Send the refresh token to `/tt_user/oauth2/refresh_token/` and store the returned tokens on the server. Pass a function as `accessToken` to read the current token on each request without restarting the bot. The adapter doesn't refresh tokens itself. If the refresh token expires, the owner must authorize the app again.
+
+### Environment variables
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `TIKTOK_BUSINESS_ID` | Yes | Account `open_id` for `businessId` |
+| `TIKTOK_ACCESS_TOKEN` | Unless you pass `accessToken` | Accounts API access token |
+| `TIKTOK_APP_SECRET` | Yes | Developer app secret for `appSecret` |
+| `TIKTOK_UNIQUE_IDENTIFIER` | Yes | Owner's comment author ID for `uniqueIdentifier` |
+
+## Webhooks
+
+TikTok sends `comment.update` events for public videos and photo posts to the app's callback. Each adapter handles new text comments and replies (`comment_action: "insert"`) for its configured account. It ignores other accounts, its own messages, deletions, and visibility changes. Keep the owner's `comment.list` authorization active to receive events.
+
+For replies, the adapter looks up the original comment before acknowledging the webhook. If a lookup fails, the adapter returns HTTP 503 so TikTok can retry. If the parent is no longer public, the adapter acknowledges the event without dispatching it.
+
+In an unsubscribed thread, `onNewMessage` can match either the top-level comment or a reply. To handle @mentions separately, set `userName` to your TikTok handle without the `@` and register `onNewMention`. Chat SDK detects mentions in the comment text.
+
+After `thread.subscribe()`, `onSubscribedMessage` receives follow-ups from anyone in that thread. Subscribing doesn't affect other comments on the video.
+
+## Replies
+
+`thread.post()` sends a public [text reply](https://business-api.tiktok.com/portal/docs/reply-to-an-existing-comment-on-an-owned-video/v1.3) to the top-level comment, even when a reply triggered your handler. The adapter converts Markdown and cards to plain text. A reply must contain non-whitespace text and can be up to 1,200 characters.
+
+If you pass a [stream](/docs/streaming) to `thread.post()`, the adapter collects the text and posts one reply when the stream finishes. Viewers don't see intermediate updates.
+
+## Message history
+
+Iterate over `thread.allMessages` to read the public top-level comment and its [replies](https://business-api.tiktok.com/portal/docs/get-all-replies-to-a-comment/v1.3) in chronological order. Use `thread.messages` for newest first. When TikTok returns an image on a public comment or reply, history includes it in `message.attachments`.
+
+## Thread IDs
+
+Each video is a channel with ID `tiktok:{businessId}:{videoId}`. The top-level comment and its replies share one thread ID:
+
+```text
+tiktok:{businessId}:{videoId}:{rootCommentId}
+```
+
+Keep video and comment IDs as strings. They can exceed JavaScript's safe integer range.
+
+## Limitations
+
+The adapter only posts replies to existing comments. It doesn't support direct messages, file uploads, edits, deletions, reactions, or interactive buttons.
+
+## Feature support
+
+<FeatureSupport />
