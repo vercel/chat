@@ -15438,6 +15438,38 @@ describe("native stream rotation", () => {
     });
   });
 
+  it.each([
+    false,
+    true,
+  ])("keeps the footer on the last paragraph after an age boundary (more text: %s)", async (more) => {
+    await withClock(async (tick) => {
+      const { adapter, segments } = setup({ footer: "Details" });
+      async function* stream() {
+        yield "First paragraph.\n\n";
+        tick(MAX_AGE + 1);
+        yield "Next paragraph.\n\n";
+        if (more) {
+          yield "Final paragraph.";
+        }
+      }
+      const result = await adapter.stream(THREAD, stream());
+      const last = more ? segments[1] : segments[0];
+      expect(result?.id).toBe(last.ts);
+      expect(result?.messageIds).toEqual(
+        more ? [segments[0].ts, last.ts] : [last.ts]
+      );
+      expect(last.append).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          markdown_text: more ? "Final paragraph." : "Next paragraph.\n\n",
+        })
+      );
+      expect(last.stop).toHaveBeenCalledExactlyOnceWith({
+        token: TOKEN,
+        blocks: [expect.objectContaining({ type: "context" })],
+      });
+    });
+  });
+
   it("does not rotate when the final flush has nothing new to send", async () => {
     await withClock(async (tick) => {
       const { adapter, segments, chatStream } = setup();
