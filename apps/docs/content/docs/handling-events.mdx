@@ -343,10 +343,12 @@ bot.onReaction(async (event) => {
 ### Example: Approval workflow
 
 ```typescript title="lib/bot.ts" lineNumbers
+import { emoji } from "chat";
+
 bot.onReaction(["thumbs_up", "thumbs_down"], async (event) => {
   if (!event.added) return;
 
-  const approved = event.emoji === "thumbs_up";
+  const approved = event.emoji === emoji.thumbs_up;
   const status = approved ? "approved" : "rejected";
 
   await event.thread.post(

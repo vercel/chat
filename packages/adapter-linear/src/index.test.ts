@@ -27,6 +27,7 @@ import {
 } from "vitest";
 import sessionStop from "../fixtures/agent-session-stop.json";
 import commentUpdate from "../fixtures/comment-update.json";
+import reactionCreate from "../fixtures/reaction-create.json";
 import responseWithoutComment from "../fixtures/response-without-comment.json";
 import type {
   LinearAgentSessionCommentRawMessage,
@@ -382,36 +383,6 @@ function createCommentPayload(overrides?: {
       id: overrides?.userId ?? "user-456",
       name: "Test User",
       type: overrides?.actorType ?? "user",
-    },
-  };
-}
-
-/**
- * Create a valid reaction webhook payload.
- */
-function createReactionPayload(overrides?: {
-  action?: string;
-  emoji?: string;
-  commentId?: string;
-}) {
-  return {
-    type: "Reaction",
-    action: overrides?.action ?? "create",
-    createdAt: "2025-06-01T12:00:00.000Z",
-    organizationId: "org-123",
-    url: "https://linear.app/test/issue/TEST-1",
-    webhookId: "webhook-2",
-    webhookTimestamp: Date.now(),
-    data: {
-      id: "reaction-1",
-      emoji: overrides?.emoji ?? "\u{1F44D}",
-      commentId: overrides?.commentId ?? "comment-abc",
-      userId: "user-456",
-    },
-    actor: {
-      id: "user-456",
-      name: "Test User",
-      type: "user" as const,
     },
   };
 }
@@ -2086,51 +2057,20 @@ describe("handleWebhook - agent session events", () => {
 // =============================================================================
 
 describe("handleWebhook - reaction events", () => {
-  it("should log reaction events", async () => {
-    const logger = createMockLogger();
-    const adapter = createWebhookAdapter(logger);
-    const mockChat = {
-      getLogger: () => logger,
-      getState: vi.fn(),
-      getUserName: () => "test-bot",
-      handleIncomingMessage: vi.fn(),
-      processMessage: vi.fn(),
-    };
-    (adapter as unknown as { chat: typeof mockChat }).chat = mockChat;
-
-    const payload = createReactionPayload({ emoji: "\u{1F525}" });
-    const body = JSON.stringify(payload);
-    const sig = signPayload(body);
-    const request = buildWebhookRequest(body, sig);
-    const response = await adapter.handleWebhook(request);
-
-    expect(response.status).toBe(200);
-    expect(logger.debug).toHaveBeenCalledWith(
-      "Received reaction webhook",
-      expect.objectContaining({
-        emoji: "\u{1F525}",
-        action: "create",
-      })
-    );
-  });
-
   it("should silently return when chat is not initialized for reactions", async () => {
-    const logger = createMockLogger();
-    const adapter = createWebhookAdapter(logger);
-    // chat is null
+    const adapter = createWebhookAdapter();
+    const comment = vi.fn();
+    setDefaultClient(adapter, { comment });
 
-    const payload = createReactionPayload();
-    const body = JSON.stringify(payload);
-    const sig = signPayload(body);
-    const request = buildWebhookRequest(body, sig);
+    const body = JSON.stringify({
+      ...reactionCreate,
+      webhookTimestamp: Date.now(),
+    });
+    const request = buildWebhookRequest(body, signPayload(body));
     const response = await adapter.handleWebhook(request);
 
     expect(response.status).toBe(200);
-    // Should not log debug since chat is null
-    expect(logger.debug).not.toHaveBeenCalledWith(
-      "Received reaction webhook",
-      expect.any(Object)
-    );
+    expect(comment).not.toHaveBeenCalled();
   });
 });
 
@@ -2459,6 +2399,7 @@ describe.each([
   "edit",
   "delete",
   "reaction",
+  "reaction removal",
 ] as const)("%s comment ownership", (operation) => {
   const mutate = (
     adapter: LinearAdapter,
@@ -2471,7 +2412,10 @@ describe.each([
     if (operation === "delete") {
       return adapter.deleteMessage(threadId, messageId);
     }
-    return adapter.addReaction(threadId, messageId, "thumbs_up");
+    if (operation === "reaction") {
+      return adapter.addReaction(threadId, messageId, "thumbs_up");
+    }
+    return adapter.removeReaction(threadId, messageId, "thumbs_up");
   };
 
   const setup = (comment: {
@@ -2481,8 +2425,10 @@ describe.each([
   }) => {
     const adapter = createWebhookAdapter();
     setDefaultOrganizationId(adapter, "org-123");
+    const reactions = [{ id: "own", emoji: "+1", userId: "bot-user-id" }];
     const client = {
-      comment: vi.fn().mockResolvedValue(comment),
+      agentSession: vi.fn().mockResolvedValue({ commentId: comment.id }),
+      comment: vi.fn().mockResolvedValue({ ...comment, reactions }),
       updateComment: vi.fn().mockResolvedValue({
         comment: {
           ...comment,
@@ -2493,6 +2439,7 @@ describe.each([
       }),
       deleteComment: vi.fn().mockResolvedValue({ success: true }),
       createReaction: vi.fn().mockResolvedValue({ success: true }),
+      deleteReaction: vi.fn().mockResolvedValue({ success: true }),
     };
     setDefaultClient(adapter, client);
     return { adapter, client };
@@ -2511,6 +2458,7 @@ describe.each([
     expect(client.updateComment).not.toHaveBeenCalled();
     expect(client.deleteComment).not.toHaveBeenCalled();
     expect(client.createReaction).not.toHaveBeenCalled();
+    expect(client.deleteReaction).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -2527,9 +2475,12 @@ describe.each([
     const mutation =
       operation === "edit" ? client.updateComment : client.deleteComment;
     if (operation === "reaction") {
-      expect(client.createReaction).toHaveBeenCalledWith(
-        expect.objectContaining({ commentId: comment.id })
-      );
+      expect(client.createReaction).toHaveBeenCalledWith({
+        commentId: comment.id,
+        emoji: "+1",
+      });
+    } else if (operation === "reaction removal") {
+      expect(client.deleteReaction).toHaveBeenCalledWith("own");
     } else {
       expect(mutation).toHaveBeenCalled();
     }
@@ -2547,6 +2498,7 @@ describe.each([
     expect(client.updateComment).not.toHaveBeenCalled();
     expect(client.deleteComment).not.toHaveBeenCalled();
     expect(client.createReaction).not.toHaveBeenCalled();
+    expect(client.deleteReaction).not.toHaveBeenCalled();
   });
 
   it("preserves agent-session mutation rules", async () => {
@@ -2558,6 +2510,9 @@ describe.each([
     if (operation === "reaction") {
       await result;
       expect(client.createReaction).toHaveBeenCalled();
+    } else if (operation === "reaction removal") {
+      await result;
+      expect(client.deleteReaction).toHaveBeenCalled();
     } else {
       await expect(result).rejects.toThrow("append-only");
       expect(client.comment).not.toHaveBeenCalled();
@@ -2590,18 +2545,20 @@ describe.each([
         emoji: "thumbs_up",
       };
       const options = { toolCallId: "ownership", messages: [] };
-      const tool =
-        operation === "edit" ? tools.editMessage : tools.deleteMessage;
-      const result =
-        operation === "reaction"
-          ? tools.addReaction?.execute?.(input, options)
-          : tool?.execute?.(input, options);
+      const execute = {
+        edit: tools.editMessage?.execute,
+        delete: tools.deleteMessage?.execute,
+        reaction: tools.addReaction?.execute,
+        "reaction removal": tools.removeReaction?.execute,
+      }[operation];
+      const result = execute?.(input, options);
       await expect(result).rejects.toThrow(
         "Comment does not belong to this thread"
       );
       expect(client.updateComment).not.toHaveBeenCalled();
       expect(client.deleteComment).not.toHaveBeenCalled();
       expect(client.createReaction).not.toHaveBeenCalled();
+      expect(client.deleteReaction).not.toHaveBeenCalled();
     } finally {
       await chat.shutdown();
     }
@@ -2668,6 +2625,7 @@ describe.each([
   "edit",
   "delete",
   "reaction",
+  "reaction removal",
 ] as const)("%s comment ownership with issue identifiers", (operation) => {
   const mutate = (
     adapter: LinearAdapter,
@@ -2680,15 +2638,19 @@ describe.each([
     if (operation === "delete") {
       return adapter.deleteMessage(threadId, messageId);
     }
-    return adapter.addReaction(threadId, messageId, "thumbs_up");
+    if (operation === "reaction") {
+      return adapter.addReaction(threadId, messageId, "thumbs_up");
+    }
+    return adapter.removeReaction(threadId, messageId, "thumbs_up");
   };
 
   const setup = (resolvedIssueId: string) => {
     const adapter = createWebhookAdapter();
     setDefaultOrganizationId(adapter, "org-123");
     const comment = { id: "comment-1", issueId: ISSUE_UUID };
+    const reactions = [{ id: "own", emoji: "+1", userId: "bot-user-id" }];
     const client = {
-      comment: vi.fn().mockResolvedValue(comment),
+      comment: vi.fn().mockResolvedValue({ ...comment, reactions }),
       issue: vi.fn().mockResolvedValue({ id: resolvedIssueId }),
       updateComment: vi.fn().mockResolvedValue({
         comment: {
@@ -2700,12 +2662,14 @@ describe.each([
       }),
       deleteComment: vi.fn().mockResolvedValue({ success: true }),
       createReaction: vi.fn().mockResolvedValue({ success: true }),
+      deleteReaction: vi.fn().mockResolvedValue({ success: true }),
     };
     setDefaultClient(adapter, client);
     const mutation = {
       edit: client.updateComment,
       delete: client.deleteComment,
       reaction: client.createReaction,
+      "reaction removal": client.deleteReaction,
     }[operation];
     return { adapter, client, mutation };
   };
@@ -3194,155 +3158,6 @@ describe("deleteMessage", () => {
     await adapter.deleteMessage("linear:issue-123", "comment-to-delete");
 
     expect(mockDeleteComment).toHaveBeenCalledWith("comment-to-delete");
-  });
-});
-
-// =============================================================================
-// addReaction
-// =============================================================================
-
-describe("addReaction", () => {
-  it("should create reaction with emoji string", async () => {
-    const adapter = createWebhookAdapter();
-    const mockCreateReaction = vi.fn().mockResolvedValue({});
-    (
-      adapter as unknown as {
-        linearClient: {
-          createReaction: typeof mockCreateReaction;
-          comment: ReturnType<typeof vi.fn>;
-        };
-      }
-    ).linearClient = {
-      comment: vi
-        .fn()
-        .mockResolvedValue({ id: "comment-1", issueId: "issue-123" }),
-      createReaction: mockCreateReaction,
-    } as never;
-
-    await adapter.addReaction("linear:issue-123", "comment-1", "rocket");
-
-    expect(mockCreateReaction).toHaveBeenCalledWith({
-      commentId: "comment-1",
-      emoji: "\u{1F680}",
-    });
-  });
-
-  it("should create reaction with EmojiValue object", async () => {
-    const adapter = createWebhookAdapter();
-    const mockCreateReaction = vi.fn().mockResolvedValue({});
-    (
-      adapter as unknown as {
-        linearClient: {
-          createReaction: typeof mockCreateReaction;
-          comment: ReturnType<typeof vi.fn>;
-        };
-      }
-    ).linearClient = {
-      comment: vi
-        .fn()
-        .mockResolvedValue({ id: "comment-1", issueId: "issue-123" }),
-      createReaction: mockCreateReaction,
-    } as never;
-
-    await adapter.addReaction("linear:issue-123", "comment-1", {
-      name: "heart",
-    });
-
-    expect(mockCreateReaction).toHaveBeenCalledWith({
-      commentId: "comment-1",
-      emoji: "\u{2764}\u{FE0F}",
-    });
-  });
-
-  it("should pass through unknown emoji names", async () => {
-    const adapter = createWebhookAdapter();
-    const mockCreateReaction = vi.fn().mockResolvedValue({});
-    (
-      adapter as unknown as {
-        linearClient: {
-          createReaction: typeof mockCreateReaction;
-          comment: ReturnType<typeof vi.fn>;
-        };
-      }
-    ).linearClient = {
-      comment: vi
-        .fn()
-        .mockResolvedValue({ id: "comment-1", issueId: "issue-123" }),
-      createReaction: mockCreateReaction,
-    } as never;
-
-    await adapter.addReaction("linear:issue-123", "comment-1", "custom_emoji");
-
-    expect(mockCreateReaction).toHaveBeenCalledWith({
-      commentId: "comment-1",
-      emoji: "custom_emoji",
-    });
-  });
-
-  it("should resolve all known emoji mappings", async () => {
-    const adapter = createWebhookAdapter();
-    const mockCreateReaction = vi.fn().mockResolvedValue({});
-    (
-      adapter as unknown as {
-        linearClient: {
-          createReaction: typeof mockCreateReaction;
-          comment: ReturnType<typeof vi.fn>;
-        };
-      }
-    ).linearClient = {
-      comment: vi
-        .fn()
-        .mockResolvedValue({ id: "comment-1", issueId: "issue-123" }),
-      createReaction: mockCreateReaction,
-    } as never;
-
-    const knownEmoji: Record<string, string> = {
-      thumbs_up: "\u{1F44D}",
-      thumbs_down: "\u{1F44E}",
-      heart: "\u{2764}\u{FE0F}",
-      fire: "\u{1F525}",
-      rocket: "\u{1F680}",
-      eyes: "\u{1F440}",
-      check: "\u{2705}",
-      warning: "\u{26A0}\u{FE0F}",
-      sparkles: "\u{2728}",
-      wave: "\u{1F44B}",
-      raised_hands: "\u{1F64C}",
-      laugh: "\u{1F604}",
-      hooray: "\u{1F389}",
-      confused: "\u{1F615}",
-    };
-
-    for (const [name, unicode] of Object.entries(knownEmoji)) {
-      mockCreateReaction.mockClear();
-      await adapter.addReaction("linear:issue-123", "comment-1", name);
-      expect(mockCreateReaction).toHaveBeenCalledWith({
-        commentId: "comment-1",
-        emoji: unicode,
-      });
-    }
-  });
-});
-
-// =============================================================================
-// removeReaction
-// =============================================================================
-
-describe("removeReaction", () => {
-  it("should log a warning since it is not fully supported", async () => {
-    const logger = createMockLogger();
-    const adapter = new LinearAdapter({
-      apiKey: "test-api-key",
-      webhookSecret: WEBHOOK_SECRET,
-      userName: "test-bot",
-      logger,
-    });
-
-    await adapter.removeReaction("linear:issue-123", "comment-1", "heart");
-
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining("removeReaction is not fully supported")
-    );
   });
 });
 
@@ -4708,7 +4523,7 @@ describe("runtime operations", () => {
         .fn()
         .mockResolvedValue({ id: "comment-1", issueId: "issue-123" }),
       deleteComment: vi.fn().mockResolvedValue(undefined),
-      createReaction: vi.fn().mockResolvedValue(undefined),
+      createReaction: vi.fn().mockResolvedValue({ success: true }),
     };
     setDefaultClient(adapter, mockClient);
 
@@ -4718,7 +4533,7 @@ describe("runtime operations", () => {
     expect(mockClient.deleteComment).toHaveBeenCalledWith("comment-1");
     expect(mockClient.createReaction).toHaveBeenCalledWith({
       commentId: "comment-1",
-      emoji: "\u{1F680}",
+      emoji: "rocket",
     });
   });
 

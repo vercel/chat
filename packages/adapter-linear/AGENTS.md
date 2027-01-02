@@ -30,8 +30,11 @@ packages/adapter-linear/
 │   ├── index.ts             # LinearAdapter + createLinearAdapter
 │   ├── index.test.ts
 │   ├── cards.test.ts
+│   ├── emoji.ts             # SDK emoji ↔ Linear reaction names
+│   ├── emoji.test.ts
 │   ├── files.ts             # Upload outgoing files, find incoming ones
 │   ├── files.test.ts
+│   ├── reactions.test.ts
 │   ├── markdown.ts          # LinearFormatConverter (mdast ↔ Linear MD)
 │   ├── markdown.test.ts
 │   ├── utils.ts             # Comment rendering, GraphQL helpers, identifier parsing
@@ -107,7 +110,7 @@ returns `false`.
      hooks; `create` events with the bot @mentioned in the description
      also fire `chat.handleIncomingMessage`.
    - `IssueLabel` → optional label hooks.
-   - `Reaction` (`create`, `remove`) → `chat.handleReaction`.
+   - `Reaction` (`create`, `remove`) → `chat.processReaction`.
 3. **Token resolution** — every outbound GraphQL call uses
    `withInstallationToken(workspaceId, …)` for OAuth-installed
    workspaces, or the personal API key when configured.
@@ -184,16 +187,23 @@ the comment ages out.
 
 ## Reactions
 
-`addReaction(threadId, messageId, emoji)` accepts:
+Linear stores a reaction as a short name, such as `+1` for 👍. `emoji.ts`
+converts SDK names, Unicode, and `:shortcodes:` to that name, and converts
+inbound names to SDK emoji. Names it doesn't know, including custom
+emoji, pass through unchanged.
 
-- Unicode emoji (`👍`).
-- Linear shortcodes (`thumbs_up`).
-- Custom emoji names (`my_workspace_emoji`).
+`addReaction` and `removeReaction` check that the comment belongs to the
+thread before writing. `removeReaction` finds the reaction ID in the
+comment's `reactions`, filtered to the bot's user ID. Nothing is cached, so
+it works across restarts and workers. Linear's "already exists" and "could
+not find" errors count as success. Other failures throw.
 
-The adapter normalises these via `utils.ts` before sending the
-GraphQL mutation. Removing a reaction requires the reaction id; the
-adapter looks it up from the in-memory reaction cache populated by
-inbound `Reaction.create` events.
+`handleReaction` fetches the comment to find its issue and root comment. In
+`agent-sessions` mode, it also checks whether the comment or its parent
+belongs to this app's session. Lookup failures throw so that Linear retries
+the delivery. Deleted comments are ignored, a session that can't be found
+falls back to the comment thread, and if the author can't be read, the event
+has no `message`.
 
 ## Linear quirks worth remembering
 
@@ -204,8 +214,8 @@ inbound `Reaction.create` events.
   order during high-traffic windows. Handlers must be idempotent.
 - **Comment edit window.** Older comments cannot be edited; surface
   this gracefully when streaming aborts.
-- **Workspace-scoped emoji.** Reactions accept unicode plus the
-  workspace's custom emoji set. There is no global emoji namespace.
+- **Workspace-scoped emoji.** Reactions accept standard emoji plus
+  the workspace's custom emoji set. There is no global emoji namespace.
 - **GraphQL pagination.** `fetchMessages` / `fetchChannelMessages`
   use cursor pagination via `pageInfo.endCursor` — keep cursors
   out of public types.
