@@ -24,7 +24,7 @@ Automated checks catch a subset of WCAG issues. Keyboard navigation, focus order
 
 `KNOWN_VIOLATIONS` in [apps/docs/scripts/a11y.mts](apps/docs/scripts/a11y.mts) tracks dependency-owned violations that this repository cannot fix directly. Each entry is scoped to one rule, path pattern, and element selector so unrelated failures under the same rule still fail CI. The script prints a notice when an entry stops matching so maintainers can remove it.
 
-The list currently holds one entry: the sidebar section button rendered by `@vercel/geistdocs` triggers `label-content-name-mismatch` on adapter detail pages under `/adapters/official/`, `/adapters/community/`, and `/adapters/vendor-official/`.
+The list currently holds one entry: the sidebar section button rendered by `@vercel/geistdocs` triggers `label-content-name-mismatch` on adapter detail pages under `/adapters/official/`, `/adapters/community/`, and `/adapters/vendor/`.
 
 ### Running checks locally
 

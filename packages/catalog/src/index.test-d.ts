@@ -26,7 +26,7 @@ import {
 } from "./index";
 
 describe("adapter slugs", () => {
-  it("separates official and vendor-official slugs from community slugs", () => {
+  it("separates official and vendor slugs from community slugs", () => {
     expectTypeOf<"slack">().toMatchTypeOf<AdapterSlug>();
     expectTypeOf<"kapso">().toMatchTypeOf<AdapterSlug>();
     expectTypeOf<"mattermost">().not.toMatchTypeOf<AdapterSlug>();

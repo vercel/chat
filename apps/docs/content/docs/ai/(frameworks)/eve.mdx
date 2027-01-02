@@ -15,7 +15,7 @@ Try the [Slack and Linear example](https://github.com/vercel/chat/tree/main/exam
 ## Why use Chat SDK with eve?
 
 - Reach platforms without a built-in eve channel, such as [WhatsApp](/adapters/official/whatsapp).
-- Use vendor-official adapters such as [Resend for email](/adapters/vendor-official/resend) and [Liveblocks for comments](/adapters/vendor-official/liveblocks).
+- Use vendor adapters such as [Resend for email](/adapters/vendor/resend) and [Liveblocks for comments](/adapters/vendor/liveblocks).
 - Write [event handlers](/docs/handling-events) once and reuse them across messaging platforms.
 - Write [interactive cards](/docs/cards) once in JSX and let Chat SDK render them in each platform's native format, such as Slack Block Kit, Teams Adaptive Cards, and Discord embeds or Components.
 - Choose where Chat SDK stores thread subscriptions, locks, and cached data with [state adapters](/docs/state-adapters) such as Redis and PostgreSQL.
@@ -77,7 +77,7 @@ Configure the adapters to receive events directly from Slack and Resend.
 Set these variables in your deployment environment. The adapters read them automatically:
 
 - [Slack](/adapters/official/slack#platform-setup): `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET`.
-- [Resend](/adapters/vendor-official/resend#resend-api-key-and-webhook-secret): `RESEND_API_KEY` and `RESEND_WEBHOOK_SECRET`.
+- [Resend](/adapters/vendor/resend#resend-api-key-and-webhook-secret): `RESEND_API_KEY` and `RESEND_WEBHOOK_SECRET`.
 
 ```typescript title="agent/lib/adapters.ts" lineNumbers
 import { createSlackAdapter } from "@chat-adapter/slack";

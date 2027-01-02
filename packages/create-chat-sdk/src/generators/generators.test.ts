@@ -456,7 +456,7 @@ describe("generatePackageJson", () => {
     expect(result.dependencies?.redis).toBeUndefined();
   });
 
-  it("installs vendor-official adapter peer dependencies", () => {
+  it("installs vendor adapter peer dependencies", () => {
     const result = generatePackageJson(
       { dependencies: {} },
       makeConfig(["resend"])

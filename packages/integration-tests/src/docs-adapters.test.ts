@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { DOCS_CONTENT_DIR, findDocsMdxFiles } from "./documentation-test-utils";
 
 const ADAPTERS_DIR = join(DOCS_CONTENT_DIR, "adapters");
-const VENDOR_DIR = join(ADAPTERS_DIR, "vendor-official");
+const VENDOR_DIR = join(ADAPTERS_DIR, "vendor");
 const COMMUNITY_DIR = join(ADAPTERS_DIR, "community");
 const OFFICIAL_DIR = join(ADAPTERS_DIR, "official");
 
@@ -113,7 +113,7 @@ const packageInstallDeps = (adapter: AdapterFile): string[] => {
 describe("Adapter MDX frontmatter", () => {
   const allAdapters = [
     ...loadAdapterMdx(OFFICIAL_DIR, "official"),
-    ...loadAdapterMdx(VENDOR_DIR, "vendor-official"),
+    ...loadAdapterMdx(VENDOR_DIR, "vendor"),
     ...loadAdapterMdx(COMMUNITY_DIR, "community"),
   ];
 
@@ -163,8 +163,8 @@ const factoryImportSources = (
   return sources;
 };
 
-describe("Vendor-Official adapter MDX", () => {
-  const vendorAdapters = loadAdapterMdx(VENDOR_DIR, "vendor-official");
+describe("Vendor adapter MDX", () => {
+  const vendorAdapters = loadAdapterMdx(VENDOR_DIR, "vendor");
 
   for (const adapter of vendorAdapters) {
     describe(adapter.fileName, () => {
@@ -248,7 +248,7 @@ describe("Official adapter MDX", () => {
 
   for (const adapter of officialAdapters) {
     describe(adapter.fileName, () => {
-      it("is not flagged as community or vendor-official", () => {
+      it("is not flagged as a community or vendor adapter", () => {
         expect(adapter.frontmatter.fields.community).toBeUndefined();
         expect(adapter.frontmatter.fields.vendorOfficial).toBeUndefined();
       });
@@ -268,7 +268,7 @@ describe("@chat-adapter/catalog parity", () => {
       adapter,
       group: "official",
     })),
-    ...loadAdapterMdx(VENDOR_DIR, "vendor-official").map((adapter) => ({
+    ...loadAdapterMdx(VENDOR_DIR, "vendor").map((adapter) => ({
       adapter,
       group: "vendor-official",
     })),

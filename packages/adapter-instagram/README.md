@@ -28,7 +28,7 @@ npx create-chat-sdk@latest my-bot --adapter instagram memory
 ```
 
 Visit the [adapters directory](https://chat-sdk.dev/adapters) to see other
-available official and vendor-official adapters.
+available official and vendor adapters.
 
 ## Configure
 

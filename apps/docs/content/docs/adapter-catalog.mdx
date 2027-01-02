@@ -9,13 +9,13 @@ related:
   - /docs/state-adapters
   - /docs/create-chat-sdk
   - /docs/contributing/publishing
-  - /docs/contributing/vendor-official
+  - /docs/contributing/vendor
 ---
 
-`@chat-adapter/catalog` is a static catalog of every adapter listed on chat-sdk.dev: official, vendor-official, and community. It imports no adapter packages, so you can use it from websites, setup screens, build scripts, or onboarding flows without pulling in Slack, Teams, Redis, or other platform SDKs. The [Adapters](/adapters) page and [`create-chat-sdk`](/docs/create-chat-sdk) both read from it.
+`@chat-adapter/catalog` is a static catalog of every adapter listed on chat-sdk.dev: official, vendor, and community. It imports no adapter packages, so you can use it from websites, setup screens, build scripts, or onboarding flows without pulling in Slack, Teams, Redis, or other platform SDKs. The [Adapters](/adapters) page and [`create-chat-sdk`](/docs/create-chat-sdk) both read from it.
 
 <Callout type="info">
-  The `chat/adapters` subpath is deprecated. It re-exports the original official and vendor-official API from `@chat-adapter/catalog`, so existing imports keep working. Import from `@chat-adapter/catalog` in new code.
+  The `chat/adapters` subpath is deprecated. It re-exports the original API for official and vendor adapters from `@chat-adapter/catalog`, so existing imports keep working. Import from `@chat-adapter/catalog` in new code.
 </Callout>
 
 ## Install
@@ -36,11 +36,11 @@ const options = listAdapters({
 }).map(({ name, slug }) => ({ label: name, value: slug }));
 ```
 
-`listAdapters()` returns official and vendor-official adapters in the order the [Adapters](/adapters) page lists them, followed by community adapters. You can combine any of these `ListAdaptersOptions` filters. An entry must match all the filters you supply.
+`listAdapters()` returns official and vendor adapters in the order the [Adapters](/adapters) page lists them, followed by community adapters. You can combine any of these `ListAdaptersOptions` filters. An entry must match all the filters you supply.
 
 | Option | Behavior |
 | --- | --- |
-| `group` | Match one group or any group in an array. Omit it for all groups. An empty array matches none. |
+| `group` | Match one group or any group in an array. Use `"vendor-official"` for vendor adapters. Omit it for all groups. An empty array matches none. |
 | `type` | Match `"platform"` or `"state"`. Defaults to both. |
 | `features` | Require every key in a `readonly FeatureKey[]`. Omit it or pass `[]` to skip this filter. |
 | `includePartial` | Defaults to `false`, so each requested feature must have status `"yes"`. Set it to `true` to also accept `"partial"`. Missing features and `"no"` never match. |
@@ -85,7 +85,7 @@ for (const adapter of listAdapters({ packageName: "@chat-adapter/x" })) {
 
 ## Look up a slug
 
-`CatalogSlug` combines `AdapterSlug` (official and vendor-official) and `CommunityAdapterSlug`. TypeScript uses the slug you pass to `getCatalogEntry()` to determine the return type:
+`CatalogSlug` combines `AdapterSlug` (official and vendor) and `CommunityAdapterSlug`. TypeScript uses the slug you pass to `getCatalogEntry()` to determine the return type:
 
 | Input | Return type |
 | --- | --- |
@@ -146,7 +146,7 @@ Each entry's `features` field records which Chat SDK capabilities the adapter su
 
 ## Environment specs
 
-Each official and vendor-official entry includes an `env` spec for native setup:
+Each official and vendor entry includes an `env` spec for native setup:
 
 - `required` lists variables needed regardless of auth mode.
 - `credentialModes` groups mutually exclusive ways to authenticate, such as a bot token or OAuth client credentials.
@@ -155,7 +155,7 @@ Each official and vendor-official entry includes an `env` spec for native setup:
 
 ## Types
 
-Official and vendor-official entries are `CatalogAdapter` objects, and community entries are `CommunityAdapter` objects. `CatalogEntry` is the union of the two. Both share these fields:
+Official and vendor entries are `CatalogAdapter` objects, and community entries are `CommunityAdapter` objects. `CatalogEntry` is the union of the two. Both share these fields:
 
 <TypeTable
   type={{
@@ -181,11 +181,11 @@ Official and vendor-official entries are `CatalogAdapter` objects, and community
     },
     group: {
       type: '"official" | "vendor-official" | "community"',
-      description: "Who maintains the adapter. `CatalogAdapter` entries are official or vendor-official.",
+      description: "Who maintains the adapter. `CatalogAdapter` entries represent official or vendor adapters.",
     },
     author: {
       type: "string",
-      description: "Maintainer of a vendor-official or community adapter.",
+      description: "Maintainer of a vendor or community adapter.",
     },
     sourceUrl: {
       type: "string",
@@ -314,9 +314,9 @@ Official and vendor-official entries are `CatalogAdapter` objects, and community
 - `listAdapters(options?)` [filters entries](#list-adapters) by group, type, features, and package name.
 - `isCatalogSlug(slug)` narrows a string to `CatalogSlug`, including community slugs.
 - `getCatalogEntry(slug)` [looks up an entry by slug](#look-up-a-slug) and returns `undefined` for unknown slugs.
-- `getAdapter(slug)` returns one official or vendor-official entry, or `undefined` for other slugs.
-- `isAdapterSlug(slug)` narrows a string to `AdapterSlug`, the official and vendor-official slugs.
-- `listPlatformAdapters()` and `listStateAdapters()` return official and vendor-official entries sorted by slug.
+- `getAdapter(slug)` returns one official or vendor entry, or `undefined` for other slugs.
+- `isAdapterSlug(slug)` narrows a string to `AdapterSlug`, the official and vendor slugs.
+- `listPlatformAdapters()` and `listStateAdapters()` return official and vendor entries sorted by slug.
 - `getFeatureSupport(adapterOrSlug, key)` returns `{ status, label? }` for one capability.
 - `listEnvVars(slug)` flattens required, credential-mode, and optional env vars, de-duplicated by key.
 - `getSecretEnvVars(slug)` returns the subset of `listEnvVars(slug)` marked as secrets.

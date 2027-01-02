@@ -48,7 +48,7 @@ export function buildAdapterList(): string {
       (adapter) => adapter.slug
     );
     lines.push(
-      `  ${group === "official" ? "Official" : "Vendor-official"}: ${values.join(", ")}`
+      `  ${group === "official" ? "Official" : "Vendor"}: ${values.join(", ")}`
     );
   }
   lines.push(
@@ -93,7 +93,7 @@ export function createProgram(): Command {
     .addOption(
       new Option(
         "--vendor",
-        "list vendor-official adapters in the interactive prompt"
+        "list vendor adapters in the interactive prompt"
       ).conflicts(["adapter", "yes"])
     )
     .addOption(

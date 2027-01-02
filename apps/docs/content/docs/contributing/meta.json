@@ -1,10 +1,4 @@
 {
   "title": "Contributing",
-  "pages": [
-    "building",
-    "testing",
-    "documenting",
-    "publishing",
-    "vendor-official"
-  ]
+  "pages": ["building", "testing", "documenting", "publishing", "vendor"]
 }

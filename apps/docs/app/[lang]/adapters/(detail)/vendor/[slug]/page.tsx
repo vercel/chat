@@ -43,7 +43,7 @@ interface PageParams {
 
 const Page = async ({ params }: { params: Promise<PageParams> }) => {
   const { slug, lang } = await params;
-  const page = adaptersSource.getPage(["vendor-official", slug], lang);
+  const page = adaptersSource.getPage(["vendor", slug], lang);
 
   if (!page) {
     notFound();
@@ -52,7 +52,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
   const data = page.data as unknown as AdapterFrontmatter;
   const adapter = getCatalogEntry(slug);
   const prompt = getAdapterPrompt(page);
-  const markdownPath = `/adapters/vendor-official/${slug}.md`;
+  const markdownPath = `/adapters/vendor/${slug}.md`;
   const jsonLd = getAdapterJsonLd({
     adapter,
     group: "vendor-official",
@@ -117,7 +117,7 @@ const Page = async ({ params }: { params: Promise<PageParams> }) => {
 export const generateStaticParams = () =>
   adaptersSource
     .generateParams()
-    .filter((entry) => entry.slug?.[0] === "vendor-official")
+    .filter((entry) => entry.slug?.[0] === "vendor")
     .map((entry) => ({ lang: entry.lang, slug: entry.slug?.[1] }));
 
 export const generateMetadata = async ({
@@ -126,7 +126,7 @@ export const generateMetadata = async ({
   params: Promise<PageParams>;
 }): Promise<Metadata> => {
   const { slug, lang } = await params;
-  const page = adaptersSource.getPage(["vendor-official", slug], lang);
+  const page = adaptersSource.getPage(["vendor", slug], lang);
 
   if (!page) {
     return {};
@@ -137,15 +137,15 @@ export const generateMetadata = async ({
     description: page.data.description,
     openGraph: {
       title: page.data.title,
-      images: `/${lang}/adapters/vendor-official/${slug}/og`,
+      images: `/${lang}/adapters/vendor/${slug}/og`,
     },
     twitter: {
       card: "summary_large_image",
     },
     alternates: {
-      canonical: `/adapters/vendor-official/${slug}`,
+      canonical: `/adapters/vendor/${slug}`,
       types: {
-        "text/markdown": `/adapters/vendor-official/${slug}.md`,
+        "text/markdown": `/adapters/vendor/${slug}.md`,
       },
     },
   };

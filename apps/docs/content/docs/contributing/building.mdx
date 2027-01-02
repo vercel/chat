@@ -8,7 +8,7 @@ prerequisites:
 related:
   - /docs/contributing/testing
   - /docs/contributing/publishing
-  - /docs/contributing/vendor-official
+  - /docs/contributing/vendor
   - /docs/cards
   - /docs/actions
 ---
@@ -19,17 +19,17 @@ Build your adapter as its own npm package. It implements the `Adapter` interface
 
 An adapter connects Chat SDK to one messaging platform. It handles webhook verification, message parsing, and API calls for that platform so your handler code stays platform-agnostic.
 
-Chat SDK ships with Vercel-maintained [official adapters](/adapters). Anyone can build an adapter for another platform with the same `Adapter` interface and publish it as a [community](/docs/contributing/publishing#listing-on-chat-sdkdev) or [vendor-official](/docs/contributing/vendor-official) adapter.
+Chat SDK ships with Vercel-maintained [official adapters](/adapters). Anyone can build an adapter for another platform with the same `Adapter` interface and publish it as a [community](/docs/contributing/publishing#listing-on-chat-sdkdev) or [vendor](/docs/contributing/vendor) adapter.
 
 ### Adapter tiers
 
 | Tier | Description | Examples |
 |------|-------------|---------|
 | Official | Published under `@chat-adapter/*` by Vercel | Slack, Teams, Discord |
-| Vendor-official | Built and maintained by the platform company | Resend, Liveblocks, Photon |
+| Vendor | Built and maintained by the platform company | Resend, Liveblocks, Photon |
 | Community | Built by third-party developers | Any open-source adapter |
 
-This guide covers the implementation. After you publish, [list a community adapter on chat-sdk.dev](/docs/contributing/publishing#listing-on-chat-sdkdev), or follow the [vendor-official guide](/docs/contributing/vendor-official) if you represent the platform vendor.
+This guide covers the implementation. After you publish, [list a community adapter on chat-sdk.dev](/docs/contributing/publishing#listing-on-chat-sdkdev), or follow the [vendor adapter guide](/docs/contributing/vendor) if you represent the platform vendor.
 
 <Callout type="warn">
   The `@chat-adapter/` npm scope is reserved for official adapters. Publish your adapter under your own scope or as an unscoped package.

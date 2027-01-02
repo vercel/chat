@@ -4,7 +4,7 @@
 
 [![MIT License](https://img.shields.io/badge/License-MIT-000?style=flat-square&logo=opensourceinitiative&logoColor=white&labelColor=000&color=000)](../../LICENSE)
 
-Static catalog of [Chat SDK](https://chat-sdk.dev) adapters: every official, vendor-official, and community adapter listed on [chat-sdk.dev/adapters](https://chat-sdk.dev/adapters), with its npm package, maintainer, and supported capabilities. Official and vendor-official entries also include the factory export, peer dependencies, and environment variables needed to set them up.
+Static catalog of [Chat SDK](https://chat-sdk.dev) adapters: every official, vendor, and community adapter listed on [chat-sdk.dev/adapters](https://chat-sdk.dev/adapters), with its npm package, maintainer, and supported capabilities. Official and vendor entries also include the factory export, peer dependencies, and environment variables needed to set them up.
 
 The package has no dependencies and imports no adapter code, so you can use it in websites, build scripts, setup screens, and CLIs. chat-sdk.dev and [`create-chat-sdk`](https://chat-sdk.dev/docs/create-chat-sdk) both read from it.
 
@@ -105,22 +105,22 @@ You can also use [Vercel AI Gateway](https://vercel.com/docs/ai-gateway/getting-
 | --- | --- |
 | `listAdapters(options?)` | Entries in listing order, with community adapters last. Combine `group` (one or more groups), `type`, `packageName`, `features`, and `includePartial`. |
 | `isCatalogSlug(slug)` | Narrows a string to `CatalogSlug`, including community slugs |
-| `getCatalogEntry(slug)` | `CatalogAdapter` for official and vendor-official slugs, `CommunityAdapter` for community slugs, or `undefined` for unknown strings |
-| `getAdapter(slug)` | An official or vendor-official entry by slug, or `undefined` |
-| `isAdapterSlug(slug)` | Narrows a string to `AdapterSlug` (official and vendor-official) |
-| `listPlatformAdapters()` / `listStateAdapters()` | Official and vendor-official entries sorted by slug |
+| `getCatalogEntry(slug)` | `CatalogAdapter` for official and vendor slugs, `CommunityAdapter` for community slugs, or `undefined` for unknown strings |
+| `getAdapter(slug)` | An official or vendor entry by slug, or `undefined` |
+| `isAdapterSlug(slug)` | Narrows a string to `AdapterSlug` (official and vendor) |
+| `listPlatformAdapters()` / `listStateAdapters()` | Official and vendor entries sorted by slug |
 | `getFeatureSupport(adapterOrSlug, key)` | `{ status, label? }` for one capability; undeclared capabilities return `{ status: "no" }` |
 | `getFeatureCategories(type)` | Capability keys and labels grouped for display |
 | `listEnvVars(slug)` / `getSecretEnvVars(slug)` | Flattened, de-duplicated env vars; empty for community adapters |
 | `ADAPTERS` / `COMMUNITY_ADAPTERS` | Entries keyed by slug |
-| `ADAPTER_NAMES` | Official and vendor-official slugs, sorted |
+| `ADAPTER_NAMES` | Official and vendor slugs, sorted |
 | `PLATFORM_FEATURE_CATEGORIES` / `STATE_FEATURE_CATEGORIES` | Every capability key with its display label |
 
-The `chat/adapters` subpath of the `chat` package is a deprecated re-export of the official and vendor-official API in this package.
+The `chat/adapters` subpath of the `chat` package is a deprecated re-export of the API for official and vendor adapters in this package.
 
 ## Adding an adapter
 
-Each adapter is one file in `src/adapters/<group>/<slug>.ts`, registered in `src/adapters/index.ts`, with a docs page in `apps/docs/content/adapters/<group>/`. See [Publishing your adapter](https://chat-sdk.dev/docs/contributing/publishing#listing-on-chat-sdkdev) for community listings and [List a vendor-official adapter](https://chat-sdk.dev/docs/contributing/vendor-official) for vendor-official listings.
+Each adapter is one file in `src/adapters/<group>/<slug>.ts`, registered in `src/adapters/index.ts`, with a docs page in `apps/docs/content/adapters/<tier>/`. For vendor adapters, the catalog group is `vendor-official` and the docs folder is `vendor`. See [Publishing your adapter](https://chat-sdk.dev/docs/contributing/publishing#listing-on-chat-sdkdev) for community listings and [List a vendor adapter](https://chat-sdk.dev/docs/contributing/vendor) for vendor listings.
 
 ## AI Coding Agents
 

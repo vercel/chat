@@ -13,7 +13,7 @@ export const GET = async (
   { params }: { params: Promise<{ lang: string; slug: string }> }
 ) => {
   const { lang, slug } = await params;
-  const page = adaptersSource.getPage(["vendor-official", slug], lang);
+  const page = adaptersSource.getPage(["vendor", slug], lang);
 
   if (!page) {
     return new Response("Not found", { status: 404 });
@@ -30,5 +30,5 @@ export const GET = async (
 export const generateStaticParams = () =>
   adaptersSource
     .generateParams()
-    .filter((entry) => entry.slug?.[0] === "vendor-official")
+    .filter((entry) => entry.slug?.[0] === "vendor")
     .map((entry) => ({ lang: entry.lang, slug: entry.slug?.[1] }));

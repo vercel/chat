@@ -69,7 +69,7 @@ describe("runPrompts", () => {
     expect(result?.shouldInstall).toBe(true);
   });
 
-  it("shows only vendor-official adapters when --vendor is passed", async () => {
+  it("shows only vendor adapters when --vendor is passed", async () => {
     vi.mocked(text).mockResolvedValueOnce("my-bot").mockResolvedValueOnce("");
     vi.mocked(multiselect).mockResolvedValueOnce(["agentphone"]);
     vi.mocked(select).mockResolvedValueOnce("memory");

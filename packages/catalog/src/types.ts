@@ -87,7 +87,7 @@ export interface AdapterEnvSpec {
  */
 export interface AdapterListing {
   /**
-   * Maintainer for vendor-official and community adapters.
+   * Maintainer for vendor and community adapters.
    */
   author?: string;
   /**
@@ -152,7 +152,7 @@ export interface VercelConnectSpec {
 }
 
 /**
- * An official or vendor-official adapter, with the metadata setup tools need
+ * An official or vendor adapter, with the metadata setup tools need
  * to install and configure it.
  */
 export interface CatalogAdapter extends AdapterListing {

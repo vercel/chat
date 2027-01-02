@@ -70,11 +70,11 @@ Use the [Vitest helpers](https://chat-sdk.dev/docs/contributing/testing) from `@
 
 ### Adapter directory
 
-See the 'Official Adapters', 'Vendor-Official Adapters', and 'Community Adapters' sections in the [Chat SDK llms.txt file](https://chat-sdk.dev/llms.txt) for the current list of official, vendor-official, and community adapters.
+See the 'Official Adapters', 'Vendor Adapters', and 'Community Adapters' sections in the [Chat SDK llms.txt file](https://chat-sdk.dev/llms.txt) for the current list of official, vendor, and community adapters.
 
 ### Adapter catalog package
 
-`@chat-adapter/catalog` is a zero-dependency static catalog of official, vendor-official, and community adapters. It replaces the deprecated `chat/adapters` subpath, which still re-exports the original API.
+`@chat-adapter/catalog` is a zero-dependency static catalog of official, vendor, and community adapters. It replaces the deprecated `chat/adapters` subpath, which still re-exports the original API.
 
 Agents can import `listAdapters`, `getCatalogEntry`, `getFeatureSupport`, `ADAPTERS`, `ADAPTER_NAMES`, `getAdapter`, `isAdapterSlug`, `listEnvVars`, `getSecretEnvVars`, and metadata types like `CatalogAdapter`, `CatalogEntry`, and `AdapterSlug` without importing any adapter implementation package.
 
@@ -82,5 +82,5 @@ Use it for:
 - Listing adapter slugs, names, npm packages, maintainers, groups, and platform vs state types.
 - Checking which capabilities an adapter supports, such as streaming, modals, or distributed locking.
 - Building setup or onboarding flows that need package names, peer dependencies, and install guidance before any adapter is installed.
-- Discovering required, optional, and credential-mode environment variables for official and vendor-official adapters, including which variables are secrets.
+- Discovering required, optional, and credential-mode environment variables for official and vendor adapters, including which variables are secrets.
 - Keeping adapter docs and metadata aligned with the catalog when adding or updating a listed adapter.

@@ -103,29 +103,51 @@ const config: NextConfig = {
         destination: "/:lang/adapters/official/gchat/:path*",
         permanent: true,
       },
+      ...["", "/:lang"].flatMap((prefix) => [
+        ...["adapters", "adapters.mdx"].map((section) => ({
+          source: `${prefix}/${section}/vendor-official/:path*`,
+          destination: `${prefix}/${section}/vendor/:path*`,
+          permanent: true,
+        })),
+        ...["", ".md", ".mdx"].map((extension) => ({
+          source: `${prefix}/docs/contributing/vendor-official${extension}`,
+          destination: `${prefix}/docs/contributing/vendor${extension}`,
+          permanent: true,
+        })),
+        {
+          source: `${prefix}/llms.mdx/contributing/vendor-official`,
+          destination: `${prefix}/llms.mdx/contributing/vendor`,
+          permanent: true,
+        },
+        {
+          source: `${prefix}/og/contributing/vendor-official/:path*`,
+          destination: `${prefix}/og/contributing/vendor/:path*`,
+          permanent: true,
+        },
+      ]),
       {
         source: "/adapters/community/matrix",
-        destination: "/adapters/vendor-official/matrix",
+        destination: "/adapters/vendor/matrix",
         permanent: true,
       },
       {
         source: "/adapters/community/resend",
-        destination: "/adapters/vendor-official/resend",
+        destination: "/adapters/vendor/resend",
         permanent: true,
       },
       {
         source: "/adapters/community/zernio",
-        destination: "/adapters/vendor-official/zernio",
+        destination: "/adapters/vendor/zernio",
         permanent: true,
       },
       {
         source: "/adapters/community/liveblocks",
-        destination: "/adapters/vendor-official/liveblocks",
+        destination: "/adapters/vendor/liveblocks",
         permanent: true,
       },
       {
         source: "/adapters/community/sendblue",
-        destination: "/adapters/vendor-official/sendblue",
+        destination: "/adapters/vendor/sendblue",
         permanent: true,
       },
       {
@@ -155,7 +177,7 @@ const config: NextConfig = {
       },
       {
         source:
-          "/adapters/:slug((?!official$|community$|vendor-official$|official/.*|community/.*|vendor-official/.*).+)",
+          "/adapters/:slug((?!official$|community$|official/.*|community/.*|vendor/.*).+)",
         destination: "/adapters",
         permanent: true,
       },

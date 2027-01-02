@@ -3,4 +3,4 @@
 "create-chat-sdk": patch
 ---
 
-Add the vendor-official Postilon adapter `@postilon/chat-sdk-adapter` to the catalog and `create-chat-sdk`.
+Add the Postilon vendor adapter `@postilon/chat-sdk-adapter` to the catalog and `create-chat-sdk`.

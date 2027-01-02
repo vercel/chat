@@ -17,6 +17,7 @@ import { IconPlusCircle } from "@vercel/geistdocs/assets/icons/icon-plus-circle"
 import { LogoIconMicrosoftTeamsSvg as teams } from "@vercel/geistdocs/assets/logos/logo-icon-microsoft-teams-svg";
 import Link from "next/link";
 import type { ComponentType, ReactNode } from "react";
+import { getAdapterPath } from "@/lib/geistdocs/adapter-path";
 import {
   github,
   gitlab,
@@ -133,7 +134,7 @@ const listingGuides = {
   "vendor-official": {
     title: "List a vendor adapter",
     description: "Check eligibility and learn how to submit your adapter.",
-    href: "/docs/contributing/vendor-official",
+    href: "/docs/contributing/vendor",
   },
 };
 
@@ -152,7 +153,7 @@ export function DirectoryCard({ adapter }: { adapter: DirectoryEntry }) {
   return (
     <CardLink
       description={description}
-      href={`/adapters/${group}/${slug}`}
+      href={getAdapterPath(group, slug)}
       title={name}
     >
       {Icon ? (

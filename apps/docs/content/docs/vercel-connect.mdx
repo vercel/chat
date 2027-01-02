@@ -9,7 +9,7 @@ related:
   - /adapters/official/github
   - /adapters/official/linear
   - /adapters/official/discord
-  - /adapters/vendor-official/resend
+  - /adapters/vendor/resend
   - /adapters/official/notion
   - /adapters/official/telegram
 ---
@@ -235,7 +235,7 @@ createResendAdapter({
 });
 ```
 
-The helper resolves `apiKey` at runtime, so you can omit `RESEND_API_KEY`. Connect verifies Resend's Svix signature before forwarding inbound email events to `/api/webhooks/resend`. The adapter verifies the OIDC token that Connect attaches instead of using `RESEND_WEBHOOK_SECRET`. See the [Resend adapter setup](/adapters/vendor-official/resend#vercel-connect).
+The helper resolves `apiKey` at runtime, so you can omit `RESEND_API_KEY`. Connect verifies Resend's Svix signature before forwarding inbound email events to `/api/webhooks/resend`. The adapter verifies the OIDC token that Connect attaches instead of using `RESEND_WEBHOOK_SECRET`. See the [Resend adapter setup](/adapters/vendor/resend#vercel-connect).
 
 ### Notion
 

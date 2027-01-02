@@ -22,7 +22,7 @@ To scaffold a new Gmail bot with this adapter and Redis state preselected:
 npx create-chat-sdk@latest my-bot --adapter gmail redis
 ```
 
-Visit the [adapters directory](https://chat-sdk.dev/adapters) to see other available official and vendor-official adapters.
+Visit the [adapters directory](https://chat-sdk.dev/adapters) to see other available official and vendor adapters.
 
 Follow the [Gmail guide](https://chat-sdk.dev/adapters/official/gmail) for OAuth, authenticated Pub/Sub delivery and watch renewal. The standalone APIs do not require a Chat instance; the root adapter also needs persistent state and an intake label.
 

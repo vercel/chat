@@ -67,7 +67,7 @@ export function generatePackageJson(
     dependencies[adapter.packageName] = "latest";
     // Official adapters declare their provider SDKs as normal dependencies, so
     // they install transitively and must not be duplicated in the app manifest.
-    // Vendor-official catalog peerDeps come from the adapter's documented
+    // Vendor catalog peerDeps come from the adapter's documented
     // install command (genuine peers the app must install itself).
     if (adapter.group === "vendor-official") {
       for (const peerDep of adapter.peerDeps) {

@@ -9,7 +9,7 @@ describe("listCliPlatformAdapters", () => {
     );
   });
 
-  it("sorts vendor-official adapters alphabetically by display name", () => {
+  it("sorts vendor adapters alphabetically by display name", () => {
     const names = listCliPlatformAdapters("vendor-official").map(
       (adapter) => adapter.name
     );

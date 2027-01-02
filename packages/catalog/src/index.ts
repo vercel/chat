@@ -1,8 +1,8 @@
 /**
- * Catalog of Chat SDK adapters: official, vendor-official, and community.
+ * Catalog of Chat SDK adapters: official, vendor, and community.
  *
  * Each entry describes an adapter's package, maintainer, capabilities, and,
- * for official and vendor-official adapters, the factory export, peer
+ * for official and vendor adapters, the factory export, peer
  * dependencies, and environment variables needed to set it up. The module
  * imports no adapter packages and no provider SDKs, so it is safe to use from
  * websites, build scripts, setup screens, and CLIs.
@@ -71,7 +71,7 @@ export type {
 } from "./types";
 
 /**
- * Slug for an official or vendor-official adapter.
+ * Slug for an official or vendor adapter.
  */
 export type AdapterSlug = keyof typeof ADAPTERS;
 
@@ -86,7 +86,7 @@ export type CommunityAdapterSlug = keyof typeof COMMUNITY_ADAPTERS;
 export type CatalogSlug = AdapterSlug | CommunityAdapterSlug;
 
 /**
- * Official and vendor-official adapter slugs, sorted alphabetically.
+ * Official and vendor adapter slugs, sorted alphabetically.
  */
 export const ADAPTER_NAMES = Object.keys(ADAPTERS).sort() as AdapterSlug[];
 
@@ -132,7 +132,7 @@ export interface ListAdaptersOptions {
 /**
  * Return every adapter in the catalog, including community adapters.
  *
- * Official and vendor-official adapters come first, in the order chat-sdk.dev
+ * Official and vendor adapters come first, in the order chat-sdk.dev
  * lists them, followed by community adapters.
  *
  * @param options - Filters to apply together.
@@ -201,7 +201,7 @@ const listByType = (type: AdapterType): readonly BuiltIn<CatalogAdapter>[] =>
   );
 
 /**
- * Return every official and vendor-official platform adapter sorted by slug.
+ * Return every official and vendor platform adapter sorted by slug.
  *
  * @returns Catalog entries whose {@link CatalogAdapter.type} is `"platform"`.
  */
@@ -209,7 +209,7 @@ export const listPlatformAdapters = (): readonly BuiltIn<CatalogAdapter>[] =>
   listByType("platform");
 
 /**
- * Return every official and vendor-official state adapter sorted by slug.
+ * Return every official and vendor state adapter sorted by slug.
  *
  * @returns Catalog entries whose {@link CatalogAdapter.type} is `"state"`.
  */
@@ -217,7 +217,7 @@ export const listStateAdapters = (): readonly BuiltIn<CatalogAdapter>[] =>
   listByType("state");
 
 /**
- * Check whether a string is an official or vendor-official adapter slug.
+ * Check whether a string is an official or vendor adapter slug.
  *
  * @param slug - Candidate adapter slug.
  * @returns Whether the slug exists in {@link ADAPTERS}.
@@ -233,7 +233,7 @@ export const isAdapterSlug = (slug: string): slug is AdapterSlug =>
   Object.hasOwn(ADAPTERS, slug);
 
 /**
- * Look up an official or vendor-official adapter by slug.
+ * Look up an official or vendor adapter by slug.
  *
  * Use {@link getCatalogEntry} to include community adapters.
  *

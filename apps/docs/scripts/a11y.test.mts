@@ -162,7 +162,7 @@ test("rejects a failed sitemap request before scanning pages", async () => {
 });
 
 test("warns for the dependency sidebar button on adapter detail pages", async () => {
-  const paths = ["official", "community", "vendor-official"].map(
+  const paths = ["official", "community", "vendor"].map(
     (group) => `/adapters/${group}/fixture`
   );
   setFixtures(
