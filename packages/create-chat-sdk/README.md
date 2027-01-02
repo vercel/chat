@@ -50,7 +50,7 @@ Minimum Node.js versions: **22.22.0** for TanStack Start, **22.23.4** for Astro,
 
 With npm, the `--` separator is required because npm consumes flags before it instead of forwarding them to the CLI. `pnpm create` and `yarn create` forward flags without it.
 
-Adapter values come from [`@chat-adapter/catalog`](https://chat-sdk.dev/docs/adapter-catalog). The default interactive prompt lists official adapters. Pass `--vendor` to list vendor-official adapters instead. For automation and coding agents, pass official or vendor adapter slugs directly with `--adapter`. Community adapters are not scaffolded.
+Adapter values come from [`@chat-adapter/catalog`](https://chat-sdk.dev/docs/adapter-catalog). The default interactive prompt lists official adapters. Pass `--vendor` to list vendor adapters instead. For automation and coding agents, pass official or vendor adapter slugs directly with `--adapter`. Community adapters are not scaffolded.
 
 When the CLI detects a coding agent environment, it announces the detection and automatically runs in non-interactive mode. Pass at least one platform adapter with `--adapter`; the state adapter defaults to `memory`. If no project name is provided, the default name is `my-bot`. Pass `--interactive` to force prompts.
 
@@ -114,8 +114,7 @@ Options:
                             "nextjs", "nuxt", "tanstack-start", "astro",
                             "express", "hono")
   --adapter <values...>     platform or state adapters to include
-  --vendor                  list vendor-official adapters in the interactive
-                            prompt
+  --vendor                  list vendor adapters in the interactive prompt
   --ai [provider]           stream replies with ai-sdk (alias: aisdk) or
                             tanstack (alias: tanstack-ai) (preset: "ai-sdk")
   --github-tools            add read-only GitHub tools (requires --ai and the

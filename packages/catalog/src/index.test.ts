@@ -224,7 +224,7 @@ describe("adapters catalog", () => {
     }
   });
 
-  test("slugs are unique across official, vendor-official, and community", () => {
+  test("slugs are unique across official, vendor, and community", () => {
     const communitySlugs = Object.keys(COMMUNITY_ADAPTERS);
     for (const slug of communitySlugs) {
       expect(isAdapterSlug(slug), `${slug}: duplicated slug`).toBe(false);
@@ -354,7 +354,7 @@ describe("adapters catalog", () => {
     }
   });
 
-  test("vendor-official and community adapters declare an author", () => {
+  test("vendor and community adapters declare an author", () => {
     const thirdParty = [
       ...Object.values(ADAPTERS).filter(
         (adapter) => adapter.group === "vendor-official"
@@ -367,7 +367,7 @@ describe("adapters catalog", () => {
     }
   });
 
-  test("vendor-official and community source URLs are pinned to a commit or tag", () => {
+  test("vendor and community source URLs are pinned to a commit or tag", () => {
     const thirdParty = listAdapters({
       group: ["vendor-official", "community"],
     });
@@ -521,7 +521,7 @@ describe("getAdapter", () => {
 });
 
 describe("isAdapterSlug", () => {
-  test("accepts official and vendor-official slugs only", () => {
+  test("accepts official and vendor slugs only", () => {
     expect(isAdapterSlug("slack")).toBe(true);
     expect(isAdapterSlug("kapso")).toBe(true);
     expect(isAdapterSlug("mattermost")).toBe(false);
@@ -598,7 +598,7 @@ describe("getSecretEnvVars", () => {
 });
 
 describe("listAdapters", () => {
-  test("returns every entry, official and vendor-official first", () => {
+  test("returns every entry, official and vendor first", () => {
     const entries = listAdapters();
     const slugs = entries.map((adapter) => adapter.slug);
     expect(slugs.slice(0, 3)).toEqual(["slack", "teams", "gchat"]);
@@ -650,7 +650,7 @@ describe("listAdapters", () => {
     }).map((adapter) => adapter.slug);
     // Official and community state adapters are kept.
     expect(slugs).toEqual(expect.arrayContaining(["redis", "mysql"]));
-    // Vendor-official state adapters and platform adapters are dropped.
+    // Vendor state adapters and platform adapters are dropped.
     expect(slugs).not.toContain("cloudflare-agents");
     expect(slugs).not.toContain("slack");
     expect(slugs).not.toContain("mattermost");
@@ -753,7 +753,7 @@ describe("listAdapters", () => {
 });
 
 describe("getCatalogEntry", () => {
-  test("returns official, vendor-official, and community entries", () => {
+  test("returns official, vendor, and community entries", () => {
     expect(getCatalogEntry("slack")).toBe(ADAPTERS.slack);
     expect(getCatalogEntry("kapso")).toBe(ADAPTERS.kapso);
     expect(getCatalogEntry("mattermost")).toBe(COMMUNITY_ADAPTERS.mattermost);

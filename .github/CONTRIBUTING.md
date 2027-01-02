@@ -11,7 +11,7 @@ Pull requests are welcome when they:
 - Fix documentation, examples, or typos
 - Add a failing test or minimal reproduction that captures a bug
 - Clarify an issue or improve an existing fix with a small, focused change
-- Add a community or vendor-official adapter listing, as described in [Building your own adapter](#building-your-own-adapter)
+- Add a community or vendor adapter listing, as described in [Building your own adapter](#building-your-own-adapter)
 
 You don't need to write a full fix to receive credit. When an issue leads to a fix, we credit the issue author as a co-author where appropriate. We also credit pull request authors whose reproductions, tests, or review context help resolve an issue.
 
@@ -45,7 +45,7 @@ Link any related issues in your description so we can keep context together and 
 
 ## Building your own adapter
 
-Want to add Chat SDK support for a platform that isn't covered by the official adapters? See [Building an adapter](https://chat-sdk.dev/docs/contributing/building) for a walkthrough of the `Adapter` interface, testing, and packaging. List as [community](https://chat-sdk.dev/docs/contributing/publishing#listing-on-chat-sdkdev) or [vendor-official](https://chat-sdk.dev/docs/contributing/vendor-official).
+Want to add Chat SDK support for a platform that isn't covered by the official adapters? See [Building an adapter](https://chat-sdk.dev/docs/contributing/building) for a walkthrough of the `Adapter` interface, testing, and packaging. List as [community](https://chat-sdk.dev/docs/contributing/publishing#listing-on-chat-sdkdev) or [vendor](https://chat-sdk.dev/docs/contributing/vendor).
 
 When opening a listing PR from a clone of this repo, use the [`add-adapter` skill](../.agents/skills/add-adapter/SKILL.md) (Cursor / Claude Code) so the registry, docs page, catalog, and tests stay in sync.
 

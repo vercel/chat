@@ -1,4 +1,5 @@
 import type { AdapterGroup, CatalogEntry } from "@chat-adapter/catalog";
+import { getAdapterPath } from "./adapter-path";
 import {
   absoluteUrl,
   breadcrumbNode,
@@ -41,14 +42,14 @@ export const getAdapterJsonLd = ({
   tagline,
   title,
 }: AdapterJsonLdInput) => {
-  const pagePath = `/adapters/${group}/${slug}`;
+  const pagePath = getAdapterPath(group, slug);
   const pageUrl = absoluteUrl(pagePath);
   const softwareId = `${pageUrl}#software`;
   const imageUrl = absoluteUrl(`${pagePath}/og`);
   const authorName = adapter?.author;
   const isOfficial = group === "official";
 
-  // Only official adapters are authored by Vercel. Community/vendor-official
+  // Only official adapters are authored by Vercel. Community and vendor
   // adapters use their declared author, and omit the field entirely when none
   // is declared — never fall back to Vercel.
   let author: Record<string, string> | undefined;

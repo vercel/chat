@@ -27,7 +27,7 @@ describe("buildAdapterList", () => {
   it("lists platform groups and state adapters", () => {
     const result = buildAdapterList();
     expect(result).toContain("Official:");
-    expect(result).toContain("Vendor-official:");
+    expect(result).toContain("Vendor:");
     expect(result).toContain("State:");
     expect(result).toContain("slack");
     expect(result).toContain("memory");
@@ -49,6 +49,7 @@ describe("createProgram", () => {
     program.configureOutput({ writeOut: (value) => (output += value) });
     program.outputHelp();
     expect(output).toContain("Available adapters:");
+    expect(output).toContain("list vendor adapters");
     expect(output).toContain("Examples:");
     expect(output).toContain("--ai [provider]");
     expect(output).toContain("--github-tools");

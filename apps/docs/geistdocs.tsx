@@ -68,7 +68,7 @@ export const agent: GeistdocsAgentReadinessConfig = {
     ],
   },
   instructions: [
-    "See /adapters for the catalog of official, vendor-official, and community platform and state adapters; each adapter page is available as Markdown with a .md extension.",
+    "See /adapters for the catalog of official, vendor, and community platform and state adapters; each adapter page is available as Markdown with a .md extension.",
     "Use /sitemap.md to identify the most relevant documentation pages before answering broad questions.",
     "Use /llms.txt for an index of every documentation page, or /llms-full.txt for the complete documentation corpus as Markdown context.",
     "Fetch individual documentation pages with a .md or .mdx extension for focused page-level context.",

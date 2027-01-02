@@ -36,7 +36,7 @@ To scaffold a new browser chat bot with the Web adapter preselected:
 npx create-chat-sdk@latest my-bot --adapter web memory
 ```
 
-Visit the [adapters directory](https://chat-sdk.dev/adapters) to see other available official and vendor-official adapters.
+Visit the [adapters directory](https://chat-sdk.dev/adapters) to see other available official and vendor adapters.
 
 ## Quick start
 

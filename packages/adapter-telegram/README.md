@@ -25,7 +25,7 @@ To scaffold a new Telegram bot with this adapter preselected:
 npx create-chat-sdk@latest my-bot --adapter telegram memory
 ```
 
-Visit the [adapters directory](https://chat-sdk.dev/adapters) to see other available official and vendor-official adapters.
+Visit the [adapters directory](https://chat-sdk.dev/adapters) to see other available official and vendor adapters.
 
 ## Quick start
 

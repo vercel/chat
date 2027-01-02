@@ -4,7 +4,7 @@
 
 ---
 
-You can build an AI-powered bot that reads and responds to Liveblocks comment threads using [Chat SDK](https://chat-sdk.dev), [AI SDK](https://ai-sdk.dev/docs/reference/ai-sdk-core/tool-loop-agent)'s `ToolLoopAgent`, and the [Liveblocks Chat SDK adapter](https://chat-sdk.dev/adapters/vendor-official/liveblocks). Chat SDK handles webhook verification, message routing, and the Liveblocks API. `ToolLoopAgent` wraps your language model with tools and runs an autonomous reasoning loop, calling tools and feeding results back until it has a complete answer. Redis tracks thread subscriptions and manages distributed locking for concurrent message handling, giving you a production-ready AI bot without managing infrastructure.
+You can build an AI-powered bot that reads and responds to Liveblocks comment threads using [Chat SDK](https://chat-sdk.dev), [AI SDK](https://ai-sdk.dev/docs/reference/ai-sdk-core/tool-loop-agent)'s `ToolLoopAgent`, and the [Liveblocks Chat SDK adapter](https://chat-sdk.dev/adapters/vendor/liveblocks). Chat SDK handles webhook verification, message routing, and the Liveblocks API. `ToolLoopAgent` wraps your language model with tools and runs an autonomous reasoning loop, calling tools and feeding results back until it has a complete answer. Redis tracks thread subscriptions and manages distributed locking for concurrent message handling, giving you a production-ready AI bot without managing infrastructure.
 
 This guide walks you through wiring up a Next.js app directory project that responds to @-mentions in Liveblocks threads with streamed AI replies and tool calling.
 

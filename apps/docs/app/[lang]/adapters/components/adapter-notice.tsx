@@ -22,7 +22,7 @@ export const AdapterNotice = ({ adapter, group }: AdapterNoticeProps) => {
       className="text-balance"
       title={
         <strong className="font-bold! text-inherit">
-          {isVendor ? "Vendor-Official Adapter" : "Community Adapter"}
+          {isVendor ? "Vendor Adapter" : "Community Adapter"}
         </strong>
       }
       type={isVendor ? "info" : "warn"}

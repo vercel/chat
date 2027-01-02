@@ -23,7 +23,7 @@ To scaffold a new Slack bot that uses ioredis for state:
 npx create-chat-sdk@latest my-bot --adapter slack ioredis
 ```
 
-Visit the [adapters directory](https://chat-sdk.dev/adapters) to see other available official and vendor-official adapters.
+Visit the [adapters directory](https://chat-sdk.dev/adapters) to see other available official and vendor adapters.
 
 ## Usage
 

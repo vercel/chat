@@ -63,7 +63,7 @@ import { wayza } from "./vendor-official/wayza";
 import { zernio } from "./vendor-official/zernio";
 
 /**
- * Official and vendor-official adapters keyed by slug, in the order
+ * Official and vendor adapters keyed by slug, in the order
  * chat-sdk.dev lists them.
  */
 export const ADAPTERS = {

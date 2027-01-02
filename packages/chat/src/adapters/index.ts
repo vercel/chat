@@ -29,7 +29,7 @@ export {
 } from "@chat-adapter/catalog";
 
 /**
- * An official or vendor-official adapter, with the metadata setup tools need
+ * An official or vendor adapter, with the metadata setup tools need
  * to install and configure it.
  *
  * `features` and `readme` are optional here so objects written against the
@@ -44,7 +44,7 @@ export interface CatalogAdapter
 }
 
 /**
- * Official and vendor-official adapters keyed by slug, in alphabetical key
+ * Official and vendor adapters keyed by slug, in alphabetical key
  * order.
  *
  * @deprecated Import `ADAPTERS` from `@chat-adapter/catalog` instead. Its keys

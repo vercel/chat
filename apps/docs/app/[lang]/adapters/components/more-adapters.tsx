@@ -18,7 +18,7 @@ interface AdapterCardData {
  * Picks the official adapters to feature: same-type adapters first (the
  * official meta.json separators split platform and state into their own
  * runs), rotated after the current adapter, then the other official group.
- * Vendor-official and community adapters are never included.
+ * Vendor and community adapters are never included.
  */
 const selectMoreAdapters = (page: AdapterPage): AdapterPage[] => {
   const lang = page.locale;

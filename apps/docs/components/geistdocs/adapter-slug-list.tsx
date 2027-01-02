@@ -4,9 +4,10 @@ import {
   listStateAdapters,
   type CatalogAdapter,
 } from "@chat-adapter/catalog";
+import { getAdapterPath } from "@/lib/geistdocs/adapter-path";
 
 const adapterHref = (adapter: CatalogAdapter): string =>
-  `/[lang]/adapters/${adapter.group}/${adapter.slug}`;
+  `/[lang]${getAdapterPath(adapter.group, adapter.slug)}`;
 
 const byName = (first: CatalogAdapter, second: CatalogAdapter): number =>
   first.name.localeCompare(second.name);
@@ -19,7 +20,7 @@ const getGroups = () => [
       .sort(byName),
   },
   {
-    label: "Vendor-official platform adapters",
+    label: "Vendor platform adapters",
     adapters: listPlatformAdapters()
       .filter((adapter) => adapter.group === "vendor-official")
       .sort(byName),

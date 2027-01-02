@@ -94,7 +94,7 @@ export const AdapterCard = ({
               <CardAction>
                 <Badge className="shrink-0" variant="secondary">
                   <VerifiedIcon className="size-4 text-primary" />
-                  {badge === "official" ? "Official" : "Vendor official"}
+                  {badge === "official" ? "Official" : "Vendor"}
                 </Badge>
               </CardAction>
             ) : null}

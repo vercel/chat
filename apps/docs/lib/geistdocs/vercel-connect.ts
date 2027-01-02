@@ -1,4 +1,5 @@
 import { listPlatformAdapters } from "@chat-adapter/catalog";
+import { getAdapterPath } from "./adapter-path";
 
 export const vercelConnectColumns = [
   "Adapter",
@@ -17,7 +18,7 @@ export const vercelConnectRows = listPlatformAdapters().flatMap(
       {
         ...vercelConnect,
         name,
-        href: `/adapters/${group}/${slug}`,
+        href: getAdapterPath(group, slug),
         inbound:
           vercelConnect.inbound === "connect-triggers"
             ? "Connect triggers"

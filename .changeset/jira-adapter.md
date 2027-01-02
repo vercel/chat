@@ -3,4 +3,4 @@
 "create-chat-sdk": patch
 ---
 
-Add Atlassian's vendor-official Jira adapter (`@atlassian/jira-chat-sdk-adapter`) to the catalog and `create-chat-sdk`.
+Add Jira as a vendor adapter from Atlassian (`@atlassian/jira-chat-sdk-adapter`) to the catalog and `create-chat-sdk`.

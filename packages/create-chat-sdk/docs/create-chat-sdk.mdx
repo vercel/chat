@@ -297,7 +297,7 @@ Test forwarded webhooks on a Vercel deployment, not localhost. Adapters without 
 | `-d, --description <text>` | Project description. |
 | `--framework <name>` | Choose `nextjs` (default), `nuxt`, `tanstack-start`, `astro`, `express`, or `hono`. |
 | `--adapter <values...>` | Platform or state adapters to include. |
-| `--vendor` | List only vendor-official adapters in the interactive prompt. |
+| `--vendor` | List only vendor adapters in the interactive prompt. |
 | `--ai [provider]` | Generate an [AI agent](#build-an-ai-agent). Defaults to `ai-sdk` when you pass `--ai` without a value. |
 | `--github-tools` | Add [read-only GitHub tools](#add-github-tools). Requires `--ai` and the GitHub adapter. |
 | `--connect` | Authenticate [supported adapters](/docs/vercel-connect#adapter-support) with Vercel Connect. |
@@ -313,7 +313,7 @@ Color output follows the [NO_COLOR standard](https://no-color.org/). Set `NO_COL
 
 ### Adapters
 
-The prompt lists official adapters by default. Use `--vendor` to list vendor-official adapters instead. With `--adapter`, you can specify either group directly. The CLI excludes adapters that require a long-running process, such as Matrix and Lark. Add those to an existing app manually.
+The prompt lists official adapters by default. Use `--vendor` to list vendor adapters instead. With `--adapter`, you can specify either group directly. The CLI excludes adapters that require a long-running process, such as Matrix and Lark. Add those to an existing app manually.
 
 <AdapterSlugList />
 

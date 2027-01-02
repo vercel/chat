@@ -12,7 +12,7 @@ const compareAdapterNames = (
 /**
  * List platform adapters for CLI display.
  *
- * Official adapters keep catalog order. Vendor-official adapters are sorted by
+ * Official adapters keep catalog order. Vendor adapters are sorted by
  * display name so third-party entries stay easy to scan as the catalog grows.
  *
  * @param group - Platform adapter group to list.

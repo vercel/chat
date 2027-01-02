@@ -41,7 +41,7 @@ const KNOWN_VIOLATIONS: Record<string, { paths: RegExp; selector: string }> = {
   // Its aria-label omits the visible section name, and no public option lets
   // the app change it. Keep this warning until the package fixes the label.
   "label-content-name-mismatch": {
-    paths: /^\/adapters\/(?:official|community|vendor-official)\/[^/]+\/?$/,
+    paths: /^\/adapters\/(?:official|community|vendor)\/[^/]+\/?$/,
     selector:
       '#nd-docs-layout nav[data-geistdocs-sidebar-scroll="true"] [data-sidebar-pane="section"] button[aria-label="Back to all documentation sections"]',
   },

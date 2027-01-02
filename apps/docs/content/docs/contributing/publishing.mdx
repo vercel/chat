@@ -8,7 +8,7 @@ prerequisites:
   - /docs/contributing/documenting
 related:
   - /docs/adapters
-  - /docs/contributing/vendor-official
+  - /docs/contributing/vendor
 ---
 
 Community adapters are published to npm under your own package name. After publishing, you can list your adapter on the chat-sdk.dev Adapters page.
@@ -175,7 +175,7 @@ To list a community adapter on the [Adapters](/adapters) page, open a PR against
 2. Add an entry to [`@chat-adapter/catalog`](/docs/adapter-catalog) in `packages/catalog/src/adapters/community/my-adapter.ts`. Register it in `COMMUNITY_ADAPTERS` in `packages/catalog/src/adapters/index.ts`.
 
 <Callout type="info">
-  Platform vendors should follow the [vendor-official guide](/docs/contributing/vendor-official) instead.
+  Platform vendors should follow the [vendor adapter guide](/docs/contributing/vendor) instead.
 </Callout>
 
 ### Pin your source URL to a commit or tag
