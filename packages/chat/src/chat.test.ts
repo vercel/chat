@@ -1469,6 +1469,40 @@ describe("Chat", () => {
       expect(receivedEvent.thread).toBeDefined();
     });
 
+    it("runs reaction handlers only after a successful claim", async () => {
+      const handler = vi.fn();
+      chat.onReaction(handler);
+      const process = (claim: () => Promise<boolean>) =>
+        chat.processReaction(
+          {
+            emoji: getEmoji("thumbs_up"),
+            rawEmoji: "+1",
+            added: true,
+            user: {
+              userId: "U123",
+              userName: "user",
+              fullName: "Test User",
+              isBot: false,
+              isMe: false,
+            },
+            messageId: "msg-1",
+            threadId: "slack:C123:1234.5678",
+            adapter: mockAdapter,
+            raw: {},
+          },
+          { claim }
+        );
+
+      await process(async () => false);
+      await expect(
+        process(() => Promise.reject(new Error("State is down")))
+      ).rejects.toThrow("State is down");
+      expect(handler).not.toHaveBeenCalled();
+
+      await process(async () => true);
+      expect(handler).toHaveBeenCalledOnce();
+    });
+
     it("should call onReaction handler for specific emoji", async () => {
       const handler = vi.fn().mockResolvedValue(undefined);
       chat.onReaction(["thumbs_up", "heart"], handler);

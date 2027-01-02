@@ -203,7 +203,9 @@ not find" errors count as success. Other failures throw.
 belongs to this app's session. Lookup failures throw so that Linear retries
 the delivery. Deleted comments are ignored, a session that can't be found
 falls back to the comment thread, and if the author can't be read, the event
-has no `message`.
+has no `message`. The delivery is marked as handled right before
+handlers run, so Linear can retry a failure before that point. After it,
+handlers run at most once.
 
 ## Linear quirks worth remembering
 

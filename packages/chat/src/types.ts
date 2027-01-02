@@ -240,6 +240,15 @@ export interface WebhookOptions {
   waitUntil?: (task: Promise<unknown>) => void;
 }
 
+/** Options for adapters that process a reaction event. */
+export interface ReactionOptions extends WebhookOptions {
+  /**
+   * Called right before handlers run. Return `false` to skip them, such as for
+   * a duplicate delivery. If it throws, no handler runs and the task rejects.
+   */
+  claim?: () => Promise<boolean>;
+}
+
 // =============================================================================
 // Adapter Interface
 // =============================================================================
@@ -1002,7 +1011,7 @@ export interface ChatInstance {
    */
   processReaction(
     event: Omit<ReactionEvent, "adapter" | "thread"> & { adapter?: Adapter },
-    options?: WebhookOptions
+    options?: ReactionOptions
   ): Promise<void> | void;
 
   /**

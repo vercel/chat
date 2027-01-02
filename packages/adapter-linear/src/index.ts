@@ -1885,19 +1885,6 @@ export class LinearAdapter
       this.mode === "agent-sessions"
         ? await this.findOwnSessionId(comment)
         : undefined;
-    if (
-      options?.deduplicate !== false &&
-      !(await chat
-        .getState()
-        .setIfNotExists(
-          `dedupe:${this.name}:reaction:${data.id}:${action}`,
-          true,
-          WEBHOOK_DEDUPE_TTL_MS
-        ))
-    ) {
-      return;
-    }
-
     const message = await this.parseMessageFromComment(
       comment,
       issueId,
@@ -1910,6 +1897,10 @@ export class LinearAdapter
       return undefined;
     });
 
+    let onClaimed: (() => void) | undefined;
+    const claimed = new Promise<void>((resolve) => {
+      onClaimed = resolve;
+    });
     const name = data.user?.name ?? userId;
     const task = chat.processReaction(
       {
@@ -1934,8 +1925,25 @@ export class LinearAdapter
           isMe: false,
         },
       },
-      options
+      {
+        ...options,
+        claim: async () => {
+          const isFirst =
+            options?.deduplicate === false ||
+            (await chat
+              .getState()
+              .setIfNotExists(
+                `dedupe:${this.name}:reaction:${data.id}:${action}`,
+                true,
+                WEBHOOK_DEDUPE_TTL_MS
+              ));
+          onClaimed?.();
+          return isFirst;
+        },
+      }
     );
+    // Failures before the claim reach Linear, so it retries the delivery.
+    await Promise.race([claimed, task]);
     if (!options?.waitUntil) {
       try {
         await task;

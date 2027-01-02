@@ -91,6 +91,7 @@ import type {
   OptionsLoadResult,
   ReactionEvent,
   ReactionHandler,
+  ReactionOptions,
   SentMessage,
   SlashCommandEvent,
   SlashCommandHandler,
@@ -1437,7 +1438,7 @@ export class Chat<
    */
   processReaction(
     event: Omit<ReactionEvent, "adapter" | "thread"> & { adapter?: Adapter },
-    options?: WebhookOptions
+    options?: ReactionOptions
   ): Promise<void> {
     const task = traceOperation(
       this.telemetry,
@@ -1447,7 +1448,9 @@ export class Chat<
         "chat.event": "reaction",
       },
       () =>
-        runInConversation(event.threadId, () => this.handleReactionEvent(event))
+        runInConversation(event.threadId, () =>
+          this.handleReactionEvent(event, options?.claim)
+        )
     );
     const tracked = task.catch((err) => {
       this.logger.error("Reaction processing error", {
@@ -2544,7 +2547,8 @@ export class Chat<
    * Handle a reaction event internally.
    */
   private async handleReactionEvent(
-    event: Omit<ReactionEvent, "adapter" | "thread"> & { adapter?: Adapter }
+    event: Omit<ReactionEvent, "adapter" | "thread"> & { adapter?: Adapter },
+    claim?: () => Promise<boolean>
   ): Promise<void> {
     this.logger.debug("Incoming reaction", {
       adapter: event.adapter?.name,
@@ -2585,6 +2589,13 @@ export class Chat<
       adapter: event.adapter,
       thread,
     };
+
+    if (claim && !(await claim())) {
+      this.logger.debug("Skipping duplicate reaction", {
+        messageId: event.messageId,
+      });
+      return;
+    }
 
     // Run matching handlers
     this.logger.debug("Checking reaction handlers", {

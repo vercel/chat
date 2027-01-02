@@ -695,6 +695,27 @@ describe("reaction events", () => {
   });
 
   it.each([
+    ["isSubscribed", true],
+    ["isSubscribed", false],
+    ["setIfNotExists", true],
+    ["setIfNotExists", false],
+  ] as const)("returns 500 when state.%s fails, then accepts the retry (waitUntil: %s)", async (method, background) => {
+    const state = createMockState();
+    const { handler, send } = await createListener({}, state);
+    const tasks: Promise<unknown>[] = [];
+    const options: WebhookOptions | undefined = background
+      ? { waitUntil: (task) => tasks.push(task) }
+      : undefined;
+    vi.spyOn(state, method).mockRejectedValueOnce(new Error("State is down"));
+    expect(await send(reactionCreate, options)).toBe(500);
+    expect(handler).not.toHaveBeenCalled();
+    expect(await send(reactionCreate, options)).toBe(200);
+    expect(await send(reactionCreate, options)).toBe(200);
+    await Promise.all(tasks);
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it.each([
     ["with", true],
     ["without", false],
   ])("logs a handler error %s waitUntil and ignores a redelivery", async (_, background) => {
@@ -708,7 +729,7 @@ describe("reaction events", () => {
     expect(await send(reactionCreate, options)).toBe(200);
     expect(await send(reactionCreate, options)).toBe(200);
     await Promise.all(tasks);
-    expect(tasks).toHaveLength(background ? 1 : 0);
+    expect(tasks).toHaveLength(background ? 2 : 0);
     expect(handler).toHaveBeenCalledOnce();
     expect(logger.error).toHaveBeenCalledExactlyOnceWith(
       "Reaction processing error",
