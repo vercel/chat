@@ -1,5 +1,59 @@
 # @chat-adapter/gchat
 
+## 4.50.0
+
+### Minor Changes
+
+- 9151865: Add optional stack, columns, and carousel layout hints to sections, including JSX and React conversion. Slack, Teams, and Google Chat render eligible groups natively; unsupported groups retain the existing vertical rendering. Preserve nested controls and callback data in native layouts and fallbacks.
+  
+  Render nested inline links once in XChat fallback text. Export a shared section-layout test fixture from the adapter test kit.
+
+### Patch Changes
+
+- babe65d: Google Chat card clicks in direct messages now use the same `:dm` thread ID as incoming messages. Action handlers can read the conversation's state and subscriptions. If you stored state under the previous card-specific thread ID, move it to the DM thread ID.
+- 7b28479: Google Chat's `parseMessage()` now returns the same thread ID as `onDirectMessage`. Pub/Sub events and message history also use that ID when the adapter can identify the DM, so you can look up the conversation's state by thread ID.
+- 623d848: Render Markdown images as links instead of dropping them from outgoing messages. Images inside links use the alt text as the label and keep the outer link's destination.
+- Updated dependencies [2325eac]
+- Updated dependencies [532cc84]
+- Updated dependencies [e93c0c1]
+- Updated dependencies [9151865]
+- Updated dependencies [5ce4466]
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [5572557]
+- Updated dependencies [156b779]
+- Updated dependencies [b18d69d]
+- Updated dependencies [8415b8c]
+- Updated dependencies [9fe14f4]
+- Updated dependencies [75b6e94]
+- Updated dependencies [8ca220d]
+- Updated dependencies [6149eaa]
+- Updated dependencies [76d2cc3]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [ea38d0f]
+- Updated dependencies [705931c]
+- Updated dependencies [5aeae9b]
+- Updated dependencies [762fe53]
+- Updated dependencies [0833bde]
+- Updated dependencies [326e6a3]
+- Updated dependencies [af8d1fe]
+- Updated dependencies [04aff08]
+- Updated dependencies [2309f7f]
+- Updated dependencies [35c1518]
+- Updated dependencies [7204fb2]
+- Updated dependencies [b47c9dd]
+- Updated dependencies [6c2cdf9]
+- Updated dependencies [cb22ddb]
+- Updated dependencies [c30fdb1]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes

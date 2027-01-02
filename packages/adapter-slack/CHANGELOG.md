@@ -1,5 +1,90 @@
 # @chat-adapter/slack
 
+## 4.50.0
+
+### Minor Changes
+
+- 9151865: Add optional stack, columns, and carousel layout hints to sections, including JSX and React conversion. Slack, Teams, and Google Chat render eligible groups natively; unsupported groups retain the existing vertical rendering. Preserve nested controls and callback data in native layouts and fallbacks.
+  
+  Render nested inline links once in XChat fallback text. Export a shared section-layout test fixture from the adapter test kit.
+- af8d1fe: Set `accessibilityLabel` on `Button` and `LinkButton` to give screen reader users more context on Slack without changing the visible button text.
+- 6d3e4fa: Use `slackAdapter.currentInstallation` in a handler to read the installation ID and bot token the adapter is using without another lookup. The getter returns `undefined` when no installation ID or bot token is in scope.
+- 7204fb2: Add a `footer` option to `createSlackAdapter` for static text, a custom formatter, or `aiUsage()`. The helper shows the model and reported cost from AI SDK and TanStack AI streams. You can also show input tokens, output tokens, and elapsed time.
+- b47c9dd: Stream Slack Block Kit blocks between text with a `blocks` chunk in `thread.post()`. The Slack adapter continues the reply in a new message before Slack's limits of 50 blocks and 12,000 characters, skips blocks Slack rejects, and keeps blocks when it repairs an expired stream. Other adapters ignore the chunk.
+
+### Patch Changes
+
+- 5fa3833: Keep Slack dropdowns searchable when they have more than 10 options. Shorten modal titles and button labels to fit Slack's 24-character limit without splitting emoji.
+- ea3d488: Filter individual message handlers with a synchronous or asynchronous predicate. Use `decide` from `chat/ai` to ask a yes/no question or choose `decide.shouldRespond()`, `decide.shouldSubscribe()`, or `decide.shouldUnsubscribe()`. The presets use Gemini Decision 2 by default and leave replies and subscription changes to your handler.
+  
+  Decision filters share a bounded history read within a turn. Set `history: false` for the current message only, or supply a callback to choose the earlier messages. Gmail defaults to the current message only. GitHub, Notion, Slack, and Teams support bounded thread reads with `singleNativePage`, and Teams recognizes the bot's own messages and mentions in Graph history even when the app ID differs in case or carries a `28:` prefix.
+- 0833bde: Fix how cards and incoming links render across adapters:
+  
+  - On GitHub, GitLab, and Linear, a `Divider` in a card `Section` no longer turns the text before it into a heading, and text after a `Table` or `Chart` no longer becomes a table row.
+  - Card tables sent as Markdown to GitHub, GitLab, Linear, and Discord include the column alignment set with `align`.
+  - Slack fallback text converts emoji placeholders in tables and charts.
+  - Links parsed from X and Twitch messages leave out trailing sentence punctuation, so `https://example.com.` links to `https://example.com`.
+- e553564: Honor `fallbackText` when posting, editing, or scheduling Slack cards, including ephemeral messages. The adapter still generates text from the card when `fallbackText` is empty or omitted.
+- 6d3e4fa: On a workspace install, modal submissions and closes now run under the workspace named in `view.app_installed_team_id` when it differs from the payload's `team`, as it can for a modal opened from a Slack Connect channel. When that workspace has no installation, the adapter uses `team` as before. When the lookup fails, it doesn't run the handler. Org-wide installs still resolve by enterprise ID.
+- 24dd724: Slack now disables card buttons when you set `disabled: true`. Previously, the adapter ignored this option and left the buttons clickable.
+- 04aff08: Fix bare Slack mentions of names that contain `.` or `-`. `@jane.doe` now resolves as one name instead of becoming `<@jane>.doe`. A name that does not resolve to a user ID stays as `@name` text, because Slack renders `<@…>` only for IDs. Only an exact name match is mentioned, so `@jane-san` stays as text when only `jane` is known. A user ID keeps its suffix outside the mention: `@U123-san` becomes `<@U123>-san`. Streamed replies now mention bare user IDs too.
+- e7e7344: Rewrite a native Slack stream message that Slack expired with the text it had accepted, so it no longer shows "Something went wrong". The reply still continues in a new message as before.
+- 2309f7f: Distinguish Slack-hosted files from remote files when downloading attachments, including after restoring a saved message. For messages queued before the update, the adapter uses the original Slack file metadata when available.
+- 55a63d2: Keep literal `*` and `~` characters inside words in incoming Slack messages. Text such as `width*height and cost*count` now stays as typed in `message.text` and `message.formatted`. Previously, the adapter read the two operators as bold markers and removed them. `slackMrkdwnToMarkdown` now converts `*bold*` and `~strike~` only when no letter or digit touches the markers from outside.
+- 73537ed: Keep emoji intact when `inputRequestToSlackBlocks` shortens button labels, option labels, and option descriptions.
+- 1f1c82d: `inputRequestToSlackBlocks` now keeps option descriptions in select menus and radio groups. It splits buttons across actions blocks so choices after the first 25 stay in the same message. If the buttons exceed Slack's 50-block message limit, it throws `SlackBlockError` instead of dropping choices.
+- 35c1518: Preserve explicit `LinkButton` IDs in React cards. Slack date picker actions and parsed form fields now expose the selected date in `value`. The standalone Slack API client now reports the method and HTTP status in `SlackApiError` even when the error body isn't JSON.
+- ad0e318: Return `memberCount` from `channel.fetchMetadata()` for Slack channels. Include links inside list items in `message.links` when the same message also has a link outside the list.
+- 2aacfff: The Slack adapter now throws a `ValidationError` before sending a modal if a static `Select` has more than 100 options. It shortens static `Select` placeholders in modals to at most 150 UTF-16 code units, including the ellipsis.
+- e76f4ea: Shorten modal select option labels and descriptions to Slack's 75-character limit, which stops Slack from rejecting the modal. `setSuggestedPrompts()` now sends at most four prompts and logs a warning when it drops any.
+- 1c6c485: Reject card selects with more than 100 options before posting the message. Shorten long `MultiSelect` and `ExternalSelect` placeholders in modals and keep emoji intact when shortening group labels in external select results.
+- 8c733ce: Share one `users.info` request when the Slack adapter looks up the same user concurrently in the same installation.
+- ce94bf6: Split an `Actions` group with more than 25 elements or a `Fields` group with more than 10 fields across several Slack blocks. Each group used to become one block that exceeded Slack's limits, so Slack could reject the whole message or modal.
+- afeff37: Continue a native Slack stream in a new message before its text passes Slack's 12,000-character limit, instead of failing the reply with `msg_too_long`. A streamed table with more than 99 data rows also continues in a new message with its header repeated, because Slack drops the rows past that point.
+- 6c2cdf9: Fix skipped threads when paging through Slack channel history. `channel.threads()` now follows advancing cursors even when a page has no threads.
+  
+  Retrying a Slack reaction now succeeds if the bot already added it or has no matching reaction to remove.
+- Updated dependencies [2325eac]
+- Updated dependencies [532cc84]
+- Updated dependencies [e93c0c1]
+- Updated dependencies [9151865]
+- Updated dependencies [5ce4466]
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [5572557]
+- Updated dependencies [156b779]
+- Updated dependencies [b18d69d]
+- Updated dependencies [8415b8c]
+- Updated dependencies [9fe14f4]
+- Updated dependencies [75b6e94]
+- Updated dependencies [8ca220d]
+- Updated dependencies [6149eaa]
+- Updated dependencies [76d2cc3]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [ea38d0f]
+- Updated dependencies [705931c]
+- Updated dependencies [5aeae9b]
+- Updated dependencies [762fe53]
+- Updated dependencies [0833bde]
+- Updated dependencies [326e6a3]
+- Updated dependencies [af8d1fe]
+- Updated dependencies [04aff08]
+- Updated dependencies [2309f7f]
+- Updated dependencies [35c1518]
+- Updated dependencies [7204fb2]
+- Updated dependencies [b47c9dd]
+- Updated dependencies [6c2cdf9]
+- Updated dependencies [cb22ddb]
+- Updated dependencies [c30fdb1]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Minor Changes

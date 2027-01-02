@@ -1,5 +1,80 @@
 # @chat-adapter/linear
 
+## 4.50.0
+
+### Minor Changes
+
+- 8b0af81: Add opt-in `autoAcknowledge`, progress-only `streamProgress()`, and `ask()` for Linear agent sessions. Use `getSessionStopTime()` and `resumeSession()` to resume a question after your app verifies the answer. Task updates now build a checklist by ID instead of treating a plan title as a completed task.
+- 8c1466e: Use `bot.history.channel.listMessages()` to read top-level comments on a Linear issue. Replies stay in their comment threads.
+- a095422: Handle edits and deletions of Linear issue comments with `onMessageUpdated` and `onMessageDeleted` in `comments` mode. Use `fetchMessage()` to read a single comment and `thread.channel.fetchMetadata()` to get the issue title, identifier, and URL.
+- 8415b8c: Send and receive files in Linear comments and agent sessions. Pass `files` to `thread.post()` to upload them, and read uploads from `message.attachments` with `fetchData()`, including after a message waits in a queue.
+  
+  Editing a comment's text keeps its files, unless the new text contains Linear upload links of its own. Pass `files` to replace them, or `files: []` to remove them.
+  
+  Adapters can return `attachments` from `postMessage()` and `editMessage()` so the sent message includes the files the platform stored.
+- 9fe14f4: Handle reactions on Linear issue comments with `onReaction`, and remove the bot's own reactions with `removeReaction`. To receive reactions, enable **Emoji reactions** in your Linear webhook settings.
+  
+  `addReaction` now succeeds if the bot already added the reaction, and accepts SDK names, Unicode emoji, and Linear names in colons, such as `:tada:`.
+  
+  Adapters can pass `claim` to `chat.processReaction()` to check for duplicate deliveries right before handlers run.
+- 59d166f: Cancel running prompts and skip older queued ones when a user stops a Linear agent session, and call `onAgentSessionStopped` instead of routing the stop to message handlers. Register that handler to confirm the stop, because Chat SDK doesn't post a confirmation. State adapters without `setMax` still receive the stop as a message.
+  
+  When a turn in an agent session is stopped, including with `abortTurn()`, `thread.post(stream)` now discards the unsent text and rejects with an `AbortError` instead of posting a partial response.
+
+### Patch Changes
+
+- 80941db: Return the response activity ID when Linear creates an agent reply without a source comment. Both `postMessage()` and `stream()` now report success instead of throwing after Linear accepts the reply.
+- 084ee14: Preserve the author's email in `message.author.email` when Linear provides it.
+- 3d7ac6f: Keep Linear replies in the root comment's thread, respect `fallbackStreamingPlaceholderText` when streaming comments, and fetch message history in either direction without repeating the root or the first page.
+- abffe0b: Use `LINEAR_MODE` to select `comments` or `agent-sessions` when you omit `mode`. The Linear adapter now fetches the issue state, assignee, and labels in parallel for `message.subject`.
+- 44cdda1: Fix Linear agent session streams that dropped the start of a reply when a task update followed a Markdown table. Tables sent before a task update now appear as tables instead of inside an unclosed code block.
+- 0833bde: Fix how cards and incoming links render across adapters:
+  
+  - On GitHub, GitLab, and Linear, a `Divider` in a card `Section` no longer turns the text before it into a heading, and text after a `Table` or `Chart` no longer becomes a table row.
+  - Card tables sent as Markdown to GitHub, GitLab, Linear, and Discord include the column alignment set with `align`.
+  - Slack fallback text converts emoji placeholders in tables and charts.
+  - Links parsed from X and Twitch messages leave out trailing sentence punctuation, so `https://example.com.` links to `https://example.com`.
+- Updated dependencies [2325eac]
+- Updated dependencies [532cc84]
+- Updated dependencies [e93c0c1]
+- Updated dependencies [9151865]
+- Updated dependencies [5ce4466]
+- Updated dependencies [7b28479]
+- Updated dependencies [fb88ca2]
+- Updated dependencies [ee7989b]
+- Updated dependencies [5572557]
+- Updated dependencies [156b779]
+- Updated dependencies [b18d69d]
+- Updated dependencies [8415b8c]
+- Updated dependencies [9fe14f4]
+- Updated dependencies [75b6e94]
+- Updated dependencies [8ca220d]
+- Updated dependencies [6149eaa]
+- Updated dependencies [76d2cc3]
+- Updated dependencies [08b2acb]
+- Updated dependencies [daa1c85]
+- Updated dependencies [ea3d488]
+- Updated dependencies [ea38d0f]
+- Updated dependencies [705931c]
+- Updated dependencies [5aeae9b]
+- Updated dependencies [762fe53]
+- Updated dependencies [0833bde]
+- Updated dependencies [326e6a3]
+- Updated dependencies [af8d1fe]
+- Updated dependencies [04aff08]
+- Updated dependencies [2309f7f]
+- Updated dependencies [35c1518]
+- Updated dependencies [7204fb2]
+- Updated dependencies [b47c9dd]
+- Updated dependencies [6c2cdf9]
+- Updated dependencies [cb22ddb]
+- Updated dependencies [c30fdb1]
+- Updated dependencies [1ee9a20]
+- Updated dependencies [91613fe]
+- Updated dependencies [44d1963]
+  - chat@4.50.0
+  - @chat-adapter/shared@4.50.0
+
 ## 4.49.0
 
 ### Patch Changes

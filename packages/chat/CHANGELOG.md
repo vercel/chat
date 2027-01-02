@@ -1,5 +1,91 @@
 # chat
 
+## 4.50.0
+
+### Minor Changes
+
+- e93c0c1: Import the `StringifyOptions` type from `chat` to type the options you pass to `stringifyMarkdown`, including custom `handlers`.
+  
+  `ChartComponent`, `ChartProps`, and `TableProps` are now exported from `chat` too, so you can type wrappers around the `Chart` and `Table` card components.
+- 9151865: Add optional stack, columns, and carousel layout hints to sections, including JSX and React conversion. Slack, Teams, and Google Chat render eligible groups natively; unsupported groups retain the existing vertical rendering. Preserve nested controls and callback data in native layouts and fallbacks.
+  
+  Render nested inline links once in XChat fallback text. Export a shared section-layout test fixture from the adapter test kit.
+- 5ce4466: Use `bot.getWebhook(platform)` to look up a webhook handler from a route parameter. It returns `undefined` for unregistered keys. New Next.js, Nuxt, and TanStack Start projects use this lookup in their webhook routes.
+  
+  Use `await attachmentToFile(attachment)` to send an incoming attachment through `files`. It uses the available bytes or calls `fetchData()` without fetching the URL directly.
+- 5572557: Use `listChatTools` from `chat/ai` or `chat/ai/tanstack` to preview tool names and approval defaults without creating a `Chat` instance.
+  
+  The `reader` and `moderator` presets now include `isThreadSubscribed`. It checks whether the bot follows a thread without changing the subscription. You can also import the standalone tool factory from `chat/ai`.
+- 8415b8c: Send and receive files in Linear comments and agent sessions. Pass `files` to `thread.post()` to upload them, and read uploads from `message.attachments` with `fetchData()`, including after a message waits in a queue.
+  
+  Editing a comment's text keeps its files, unless the new text contains Linear upload links of its own. Pass `files` to replace them, or `files: []` to remove them.
+  
+  Adapters can return `attachments` from `postMessage()` and `editMessage()` so the sent message includes the files the platform stored.
+- 9fe14f4: Handle reactions on Linear issue comments with `onReaction`, and remove the bot's own reactions with `removeReaction`. To receive reactions, enable **Emoji reactions** in your Linear webhook settings.
+  
+  `addReaction` now succeeds if the bot already added the reaction, and accepts SDK names, Unicode emoji, and Linear names in colons, such as `:tada:`.
+  
+  Adapters can pass `claim` to `chat.processReaction()` to check for duplicate deliveries right before handlers run.
+- 6149eaa: Use `bot.onSubscribedMessage({ filter: mentionsBot }, handler)` to catch mentions in the latest message or any message in `context.skipped`. Call `message.toMarkdown()` to render the message's formatted content as Markdown.
+  
+  Import the `WebhookHandler` type from `chat` to type a webhook wrapper, or use `POSTABLE_OBJECT` as the `$$typeof` value of a custom `PostableObject`.
+- ea3d488: Filter individual message handlers with a synchronous or asynchronous predicate. Use `decide` from `chat/ai` to ask a yes/no question or choose `decide.shouldRespond()`, `decide.shouldSubscribe()`, or `decide.shouldUnsubscribe()`. The presets use Gemini Decision 2 by default and leave replies and subscription changes to your handler.
+  
+  Decision filters share a bounded history read within a turn. Set `history: false` for the current message only, or supply a callback to choose the earlier messages. Gmail defaults to the current message only. GitHub, Notion, Slack, and Teams support bounded thread reads with `singleNativePage`, and Teams recognizes the bot's own messages and mentions in Graph history even when the app ID differs in case or carries a `28:` prefix.
+- 5aeae9b: Use `include` and `exclude` with `createChatTools` or `createTanStackTools` to filter tools by name. `include` narrows the selected presets, and `exclude` removes tools even when they appear in `include`.
+  
+  Pass `includeAttachments: false` to `toAiMessages` or `toTanStackMessages` to keep text and links without downloading attachments.
+- af8d1fe: Set `accessibilityLabel` on `Button` and `LinkButton` to give screen reader users more context on Slack without changing the visible button text.
+- 7204fb2: Add a `footer` option to `createSlackAdapter` for static text, a custom formatter, or `aiUsage()`. The helper shows the model and reported cost from AI SDK and TanStack AI streams. You can also show input tokens, output tokens, and elapsed time.
+- b47c9dd: Stream Slack Block Kit blocks between text with a `blocks` chunk in `thread.post()`. The Slack adapter continues the reply in a new message before Slack's limits of 50 blocks and 12,000 characters, skips blocks Slack rejects, and keeps blocks when it repairs an expired stream. Other adapters ignore the chunk.
+- c30fdb1: Add Microsoft Teams link unfurling (`composeExtension/queryLink`) support via `createTeamsAdapter({ onLinkUnfurl })` and `link_unfurl` payload parsing in `@chat-adapter/teams/webhook`.
+  
+  Use `runInHandlerWithoutConversation` to dispatch adapter callbacks like `onLinkUnfurl` without inheriting a conversation. Thread and channel tools in these callbacks require an explicit scope.
+
+### Patch Changes
+
+- 2325eac: Fix a race in `queue`, `burst`, and `debounce` that could leave a message unprocessed until the next webhook. The SDK now checks for messages queued during lock release and continues draining pending messages when a handler throws.
+- 532cc84: Fix `thread.isSubscribed()` returning `true` after `await thread.unsubscribe()` in a subscribed handler. On adapters that persist history in the SDK, `chat.channel(id)` now shares cached reads and posts with `thread.channel`, and `history.thread.list()` returns no cached messages for `limit: 0`.
+- 7b28479: Google Chat's `parseMessage()` now returns the same thread ID as `onDirectMessage`. Pub/Sub events and message history also use that ID when the adapter can identify the DM, so you can look up the conversation's state by thread ID.
+- ee7989b: Subscribe your GitHub webhook to **Issues** to receive newly opened issues as messages in the same thread as their comments. The opening message includes the original issue in `message.raw.issue`. Use the thread ID to fetch or react to the opening message.
+- 156b779: Keep a code block intact when it directly follows a table in `StreamingMarkdownRenderer.getCommittableText()`. Previously, the renderer missed the opening fence of the code block, so a table inside it got a second pair of fences and the block closed early.
+- b18d69d: Fix overlapping Web requests that sent both replies to the first request and left the second response empty. Web now uses `concurrent` when you configure `queue`, `debounce`, or `burst`. Other adapters keep their configured strategy.
+- 8ca220d: Message edit debug logs now omit sender names, account IDs, thread IDs, and message IDs. The message passed to `onMessageUpdated` still includes the author.
+- 76d2cc3: Apply the status and keep the existing task output when `plan.updateTask()` receives `{ status }` or `{ id, status }` without `output`. These updates used to leave the status unchanged and replace the output, which removed it from the Slack plan block.
+- daa1c85: Preserve the original send time and report the latest edit time on messages returned by `edit()`. Ignore empty AI SDK and AG-UI text deltas when separating streamed paragraphs. Stop automatic pagination after an adapter returns the same cursor it received.
+- ea38d0f: Retry failed adapters on the next webhook or `initialize()` call without restarting adapters that already initialized. You no longer need to call `shutdown()` or restart the process after a temporary adapter failure.
+- 705931c: Keep button callbacks valid for seven days after a card's scheduled post time. Skip storing callbacks when the adapter doesn't support scheduling.
+- 326e6a3: Ship the `chat-sdk` agent skill with `chat`, `@chat-adapter/shared`, and `@chat-adapter/tests` so pnpm can discover it in direct dependencies. The skill now includes guidance on building and testing platform adapters.
+- 2309f7f: Distinguish Slack-hosted files from remote files when downloading attachments, including after restoring a saved message. For messages queued before the update, the adapter uses the original Slack file metadata when available.
+- 35c1518: Preserve explicit `LinkButton` IDs in React cards. Slack date picker actions and parsed form fields now expose the selected date in `value`. The standalone Slack API client now reports the method and HTTP status in `SlackApiError` even when the error body isn't JSON.
+- 6c2cdf9: Fix skipped threads when paging through Slack channel history. `channel.threads()` now follows advancing cursors even when a page has no threads.
+  
+  Retrying a Slack reaction now succeeds if the bot already added it or has no matching reaction to remove.
+- cb22ddb: Keep overlapping Teams DM replies on their own streams and report `isDM` in `fetchThread()` without changing channel IDs. In a personal chat, `postEphemeral()` now returns `null` when `fallbackToDM` is `false`. When fallback is allowed, it sends to the requested user's DM instead of assuming the current chat belongs to that user. Chat binds button callbacks to the destination DM.
+- 91613fe: Skip the queue depth check on busy threads unless the queue or burst strategy uses `drop-newest`. The Redis state adapter now returns the depth from the push and trims the queue only when it exceeds the limit.
+- 44d1963: Abort `thread.signal` when the server aborts a Web message request. Pass the signal to your model to stop generation without interrupting other turns in the same conversation. Chat SDK no longer saves partial replies from aborted streams in the thread cache.
+- Updated dependencies [413d49f]
+- Updated dependencies [4b1d343]
+- Updated dependencies [782c66c]
+- Updated dependencies [bd5a036]
+- Updated dependencies [ee7989b]
+- Updated dependencies [fe22473]
+- Updated dependencies [e16ccfc]
+- Updated dependencies [8c1466e]
+- Updated dependencies [a095422]
+- Updated dependencies [8415b8c]
+- Updated dependencies [abffe0b]
+- Updated dependencies [9fe14f4]
+- Updated dependencies [87b7bd0]
+- Updated dependencies [c3d68d9]
+- Updated dependencies [1433a73]
+- Updated dependencies [c490961]
+- Updated dependencies [c1408fc]
+- Updated dependencies [f173779]
+- Updated dependencies [8ca220d]
+- Updated dependencies [3124d0c]
+  - @chat-adapter/catalog@4.50.0
+
 ## 4.49.0
 
 ### Minor Changes
