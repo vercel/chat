@@ -657,6 +657,8 @@ export interface Adapter<TThreadId = unknown, TRawMessage = unknown> {
    * `thread.post()` removes them from the stream before the adapter sees it.
    */
   readonly supportsReasoningChunks?: boolean;
+  /** Collect usage for this adapter and distinguish partial from final fallback writes. */
+  readonly supportsStreamMetadata?: boolean;
   /** Whether active turns should be published for cross-process cancellation. */
   readonly supportsTurnCancellation?: boolean;
   /** Bot username (can override global userName) */
@@ -726,6 +728,18 @@ export interface ReasoningChunk {
   type: "reasoning";
 }
 
+/** Usage for one streamed reply. Totals are omitted when a call doesn't report them. */
+export interface StreamMetadata {
+  /** Provider-reported cost in USD. */
+  cost?: number;
+  /** Elapsed time since Chat SDK started consuming the stream. */
+  durationMs?: number;
+  inputTokens?: number;
+  /** Distinct model IDs in order of use, separated by ` + `. */
+  model?: string;
+  outputTokens?: number;
+}
+
 /**
  * Options for streaming messages.
  * Platform-specific options are passed through to the adapter.
@@ -737,6 +751,8 @@ export interface StreamOptions {
   fallbackStreamingPlaceholderText?: string | null;
   /** Show native thumbs up/down feedback buttons on the streamed message. Adapters that support them per message (currently Teams) show them. With post+edit streaming, the buttons appear once the stream finishes. */
   feedbackButtons?: boolean;
+  /** Read after consuming the stream. Available to adapters with `supportsStreamMetadata`. */
+  getStreamMetadata?: () => StreamMetadata;
   /** Slack: The team/workspace ID */
   recipientTeamId?: string;
   /** Slack: The user ID to stream to (for AI assistant context) */
@@ -1931,7 +1947,8 @@ export type PostableMessage =
  * AG-UI protocol streams such as TanStack AI's `chat()`.
  * - `text-delta` (AI SDK) and `TEXT_MESSAGE_CONTENT` (AG-UI) events are extracted as text output.
  * - `finish-step` (AI SDK) and `TEXT_MESSAGE_END` (AG-UI) events trigger paragraph separators between steps.
- * - All other event types (tool calls, tool results, run lifecycle, reasoning, etc.) are silently skipped.
+ * - Adapters can opt into model and usage metadata from completion events.
+ * - Other events such as tool calls and tool results are skipped.
  */
 export type StreamEvent =
   | { textDelta: string; type: "text-delta" }
@@ -1952,6 +1969,8 @@ export interface PostableRaw {
   files?: FileUpload[];
   /** Raw text passed through as-is to the platform */
   raw: string;
+  /** @internal Marks a temporary placeholder during post-and-edit streaming. */
+  streamMetadata?: "pending";
 }
 
 export interface PostableMarkdown {
@@ -1965,6 +1984,8 @@ export interface PostableMarkdown {
   files?: FileUpload[];
   /** Markdown text, converted to platform format */
   markdown: string;
+  /** @internal A partial write or the final write of a post-and-edit stream. */
+  streamMetadata?: "pending" | { usage: StreamMetadata; unchanged?: boolean };
 }
 
 export interface PostableAst {

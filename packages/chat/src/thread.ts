@@ -4,7 +4,7 @@ import { type CallbackOptions, processCardCallbackUrls } from "./callback-url";
 import { cardToFallbackText } from "./cards";
 import { ChannelImpl, deriveChannelId } from "./channel";
 import { ChatBinding, type ChatSingleton } from "./chat-singleton";
-import { fromFullStream } from "./from-full-stream";
+import { fromFullStream, normalizeStream } from "./from-full-stream";
 import { hasNextPage } from "./history/pagination";
 import { type ChatElement, isJSX, toCardElement } from "./jsx-runtime";
 import type { Logger } from "./logger";
@@ -954,7 +954,10 @@ export class ThreadImpl<TState = Record<string, unknown>>
   ): Promise<SentMessage> {
     // Normalize: handles plain strings, AI SDK fullStream events, and StreamChunk objects
     const adapter = this.adapter;
-    const normalized = fromFullStream(rawStream);
+    const { stream: normalized, getStreamMetadata } = normalizeStream(
+      rawStream,
+      adapter.supportsStreamMetadata
+    );
     // Delivery can finish after a late stop. Only an interrupted source loses its reply.
     let sourceComplete = false;
     const textStream = takeUntilAborted(
@@ -977,6 +980,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
     const options: StreamOptions = {
       signal: this.signal,
       ...callerOptions,
+      ...(getStreamMetadata ? { getStreamMetadata } : {}),
       updateIntervalMs:
         callerOptions?.updateIntervalMs ??
         this._streamingUpdateIntervalMs ??
@@ -1150,10 +1154,18 @@ export class ThreadImpl<TState = Record<string, unknown>>
       options?.fallbackStreamingPlaceholderText === undefined
         ? "..."
         : options.fallbackStreamingPlaceholderText;
+    const pending = options?.getStreamMetadata
+      ? { streamMetadata: "pending" as const }
+      : {};
     let msg: { id: string; threadId: string; raw: unknown } | null =
       placeholderText === null
         ? null
-        : await this.adapter.postMessage(this.id, placeholderText);
+        : await this.adapter.postMessage(
+            this.id,
+            options?.getStreamMetadata
+              ? { raw: placeholderText, ...pending }
+              : placeholderText
+          );
     let threadIdForEdits = this.id;
     const renderer = new StreamingMarkdownRenderer();
     let lastEditContent = "";
@@ -1183,7 +1195,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
           await this.adapter.editMessage(
             threadIdForEdits,
             msg.id,
-            withAiGenerated({ markdown: content }, options)
+            withAiGenerated({ markdown: content, ...pending }, options)
           );
           lastEditContent = content;
         } catch (error) {
@@ -1209,7 +1221,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
           if (content.trim()) {
             msg = await this.adapter.postMessage(
               this.id,
-              withAiGenerated({ markdown: content }, options)
+              withAiGenerated({ markdown: content, ...pending }, options)
             );
             threadIdForEdits = msg.threadId || this.id;
             lastEditContent = content;
@@ -1233,41 +1245,41 @@ export class ThreadImpl<TState = Record<string, unknown>>
     const accumulated = renderer.getText();
     const finalContent = renderer.finish();
 
-    // Messages written while the stream was running carry no feedback buttons
-    const needsFeedbackButtonsEdit =
-      msg !== null && Boolean(options?.feedbackButtons);
+    // Intermediate writes carry neither feedback buttons nor final stream metadata.
+    const metadata = options?.signal?.aborted
+      ? undefined
+      : options?.getStreamMetadata?.();
+    const needsFinalEdit =
+      msg !== null && Boolean(options?.feedbackButtons || metadata);
+    const finalMessage = withMessageFlags(
+      {
+        markdown: accumulated.trim() ? accumulated : " ",
+        ...(metadata
+          ? {
+              streamMetadata: {
+                usage: metadata,
+                unchanged: msg !== null && finalContent === lastEditContent,
+              },
+            }
+          : pending),
+      },
+      options
+    );
 
     if (!msg) {
-      msg = await this.adapter.postMessage(
-        this.id,
-        withMessageFlags(
-          { markdown: accumulated.trim() ? accumulated : " " },
-          options
-        )
-      );
+      msg = await this.adapter.postMessage(this.id, finalMessage);
       threadIdForEdits = msg.threadId || this.id;
       lastEditContent = accumulated;
     }
 
     if (finalContent.trim() && finalContent !== lastEditContent) {
-      await this.adapter.editMessage(
-        threadIdForEdits,
-        msg.id,
-        withMessageFlags({ markdown: accumulated }, options)
-      );
-    } else if (finalContent.trim() && needsFeedbackButtonsEdit) {
+      await this.adapter.editMessage(threadIdForEdits, msg.id, finalMessage);
+    } else if (finalContent.trim() && needsFinalEdit) {
       // The full text is already delivered, so a failed flag-only edit must not fail the post
       try {
-        await this.adapter.editMessage(
-          threadIdForEdits,
-          msg.id,
-          withMessageFlags({ markdown: accumulated }, options)
-        );
+        await this.adapter.editMessage(threadIdForEdits, msg.id, finalMessage);
       } catch (error) {
-        this._logger?.warn(
-          "fallbackStream feedback buttons edit failed",
-          error
-        );
+        this._logger?.warn("fallbackStream final metadata edit failed", error);
       }
     }
 
