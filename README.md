@@ -50,6 +50,10 @@ bot.onSubscribedMessage(async (thread, message) => {
 
 [Add the Slack webhook route](https://chat-sdk.dev/docs/usage#webhook-routing) to receive mentions and thread replies.
 
+## AI frameworks
+
+To generate replies in a thread, connect your bot to [AI SDK](https://chat-sdk.dev/docs/ai/ai-sdk), [TanStack AI](https://chat-sdk.dev/docs/ai/tanstack-ai), [eve](https://chat-sdk.dev/docs/ai/eve), or [Mastra](https://chat-sdk.dev/docs/ai/mastra).
+
 ## Adapters
 
 Browse official, vendor-official, and community adapters on [chat-sdk.dev/adapters](https://chat-sdk.dev/adapters). Learn how to [build your own adapter](https://chat-sdk.dev/docs/contributing/building).

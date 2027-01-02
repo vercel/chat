@@ -1,5 +1,6 @@
 import DynamicLink from "fumadocs-core/dynamic-link";
 import { cacheLife } from "next/cache";
+import Link from "next/link";
 import type { CSSProperties } from "react";
 import { codeToTokens } from "shiki";
 import { Button } from "@/components/ui/button";
@@ -157,10 +158,11 @@ export const GetStartedSection = ({ data }: { data: Template[] }) => (
     </div>
     <div className="mt-10 grid gap-6 md:grid-cols-3">
       {data.map((item) => (
-        <a
+        <Link
           className="group flex flex-col overflow-hidden rounded-lg border bg-background p-4 transition-colors hover:bg-muted/40"
           href={item.link}
           key={item.title}
+          prefetch={item.link.startsWith("/")}
         >
           <h3 className="text-heading-16">{item.title}</h3>
           <p className="mt-1 line-clamp-2 text-balance text-muted-foreground text-sm">
@@ -174,7 +176,7 @@ export const GetStartedSection = ({ data }: { data: Template[] }) => (
           >
             <CodePreview code={item.code} />
           </div>
-        </a>
+        </Link>
       ))}
     </div>
   </section>

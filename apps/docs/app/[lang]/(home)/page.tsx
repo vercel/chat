@@ -95,7 +95,7 @@ const { text } = await generateText({
     title: "eve Integration Guide",
     description:
       "Send Chat SDK messages to an eve agent and stream its replies back to the thread.",
-    link: "https://vercel.com/docs/chat-sdk/eve",
+    link: "/docs/ai/eve",
     code: `const { bot, send } = chatSdkChannel({
   userName: "my-agent",
   adapters: { slack },
