@@ -848,7 +848,9 @@ export class ThreadImpl<TState = Record<string, unknown>>
       rawMessage.id,
       postable,
       rawMessage.threadId,
-      targetMessage
+      targetMessage,
+      undefined,
+      rawMessage.attachments
     );
 
     if (this._threadHistory) {
@@ -1022,7 +1024,10 @@ export class ThreadImpl<TState = Record<string, unknown>>
         sent = this.createSentMessage(
           raw.id,
           withMessageFlags({ markdown: accumulated }, options),
-          raw.threadId
+          raw.threadId,
+          undefined,
+          undefined,
+          raw.attachments
         );
       }
     }
@@ -1160,7 +1165,7 @@ export class ThreadImpl<TState = Record<string, unknown>>
     const pending = options?.getStreamMetadata
       ? { streamMetadata: "pending" as const }
       : {};
-    let msg: { id: string; threadId: string; raw: unknown } | null =
+    let msg: RawMessage<unknown> | null =
       placeholderText === null
         ? null
         : await this.adapter.postMessage(
@@ -1181,6 +1186,18 @@ export class ThreadImpl<TState = Record<string, unknown>>
       lastEditContent = placeholderText ?? "";
     }
 
+    const edit = async (
+      current: RawMessage<unknown>,
+      message: AdapterPostableMessage
+    ): Promise<void> => {
+      const edited = await this.adapter.editMessage(
+        threadIdForEdits,
+        current.id,
+        message
+      );
+      msg = { ...current, attachments: edited?.attachments };
+    };
+
     const scheduleNextEdit = (): void => {
       timerId = setTimeout(() => {
         pendingEdit = doEditAndReschedule();
@@ -1195,9 +1212,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
       const content = renderer.render();
       if (content.trim() && content !== lastEditContent) {
         try {
-          await this.adapter.editMessage(
-            threadIdForEdits,
-            msg.id,
+          await edit(
+            msg,
             withAiGenerated({ markdown: content, ...pending }, options)
           );
           lastEditContent = content;
@@ -1276,11 +1292,11 @@ export class ThreadImpl<TState = Record<string, unknown>>
     }
 
     if (finalContent.trim() && finalContent !== lastEditContent) {
-      await this.adapter.editMessage(threadIdForEdits, msg.id, finalMessage);
+      await edit(msg, finalMessage);
     } else if (finalContent.trim() && needsFinalEdit) {
       // The full text is already delivered, so a failed flag-only edit must not fail the post
       try {
-        await this.adapter.editMessage(threadIdForEdits, msg.id, finalMessage);
+        await edit(msg, finalMessage);
       } catch (error) {
         this._logger?.warn("fallbackStream final metadata edit failed", error);
       }
@@ -1289,7 +1305,10 @@ export class ThreadImpl<TState = Record<string, unknown>>
     return this.createSentMessage(
       msg.id,
       withMessageFlags({ markdown: accumulated }, options),
-      threadIdForEdits
+      threadIdForEdits,
+      undefined,
+      undefined,
+      msg.attachments
     );
   }
 

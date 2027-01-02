@@ -239,6 +239,31 @@ describe("ThreadImpl", () => {
       ).toEqual([["posted.pdf"], ["edited.pdf"], []]);
     });
 
+    it("should return stored files from streams and replies", async () => {
+      const stored = (name: string) => ({
+        id: "m",
+        raw: {},
+        threadId: thread.id,
+        attachments: [{ type: "file" as const, name }],
+      });
+      const stream = async function* () {
+        yield "text";
+      };
+      vi.mocked(mockAdapter.postMessage).mockResolvedValue(
+        stored("placeholder")
+      );
+      vi.mocked(mockAdapter.editMessage).mockResolvedValue(stored("edited"));
+      const fallback = await thread.post(stream());
+      mockAdapter.stream = vi.fn().mockResolvedValue(stored("streamed"));
+      const native = await thread.post(stream());
+      mockAdapter.reply = vi.fn().mockResolvedValue(stored("replied"));
+      const reply = await thread.reply("m", "text");
+
+      expect(
+        [fallback, native, reply].map(({ attachments }) => attachments[0]?.name)
+      ).toEqual(["edited", "streamed", "replied"]);
+    });
+
     it("should post a raw message", async () => {
       const result = await thread.post({ raw: "raw text" });
 
