@@ -110,6 +110,51 @@ const WEBHOOK_DEDUPE_TTL_MS = 8 * 60 * 60 * 1000;
 const INSTALLATION_KEY_PREFIX = "linear:installation";
 const INSTALLATION_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 
+// The issue and ID of the message an event becomes, if it can become one.
+// Parsing and pre-upgrade delivery claims must agree on both.
+function sessionMessageIds({
+  action,
+  agentSession,
+  agentActivity,
+  createdAt,
+}: AgentSessionEventWebhookPayload): { id?: string; issueId?: string } {
+  const issueId = agentSession.issueId ?? agentSession.issue?.id;
+  // Never substitute the receipt clock for a missing or invalid Linear event
+  // time. That could turn an old prompt into a new one after Stop.
+  const eventTime =
+    action === "prompted" && agentActivity
+      ? agentActivity.createdAt
+      : createdAt;
+  if (
+    !(issueId && eventTime && Number.isFinite(new Date(eventTime).getTime()))
+  ) {
+    return {};
+  }
+  if (action === "created") {
+    return {
+      issueId,
+      id: agentSession.comment?.id ?? `agent-session-${agentSession.id}`,
+    };
+  }
+  if (action === "prompted") {
+    return { issueId, id: agentActivity?.sourceCommentId ?? agentActivity?.id };
+  }
+  return { issueId };
+}
+
+// Without setMax a Stop is still routed and deduplicated as an ordinary prompt.
+function isCancellableStop(
+  payload: AgentSessionEventWebhookPayload,
+  chat: ChatInstance
+) {
+  return Boolean(
+    payload.action === "prompted" &&
+      payload.agentActivity?.signal === AgentActivitySignal.Stop &&
+      chat.abortScope &&
+      chat.getState().setMax
+  );
+}
+
 function isEntityNotFoundError(error: unknown): boolean {
   return (
     error instanceof InvalidInputLinearError &&
@@ -1243,26 +1288,15 @@ export class LinearAdapter
   protected parseMessageFromAgentSessionEvent(
     payload: AgentSessionEventWebhookPayload
   ): Message<LinearRawMessage> | null {
-    const issueId =
-      payload.agentSession.issueId ?? payload.agentSession.issue?.id;
-    // Never substitute the receipt clock for a missing or invalid Linear event
-    // time. That could turn an old prompt into a new one after Stop.
-    const eventTime =
-      payload.action === "prompted" && payload.agentActivity
-        ? payload.agentActivity.createdAt
-        : payload.createdAt;
-    if (
-      !(issueId && eventTime && Number.isFinite(new Date(eventTime).getTime()))
-    ) {
+    const { id, issueId } = sessionMessageIds(payload);
+    if (!issueId) {
       return null;
     }
 
-    //
-    // When user is posting a new message in an agent session thread
-    //
+    // When a user posts a new message in an agent session thread.
     if (payload.action === "prompted") {
       const { agentActivity } = payload;
-      if (!agentActivity) {
+      if (!(agentActivity && id)) {
         this.logger.warn("Missing agent activity for prompted action", {
           agentSessionId: payload.agentSession.id,
         });
@@ -1271,7 +1305,7 @@ export class LinearAdapter
 
       const content = agentActivity.content as { type: "prompt"; body: string };
       const commentData: LinearCommentData = {
-        id: agentActivity.sourceCommentId ?? agentActivity.id,
+        id,
         body: content.body,
         issueId,
         user: {
@@ -1303,17 +1337,11 @@ export class LinearAdapter
     //
     // When user is mentioning the bot in an issue, creating a new agent session and posting the first message
     //
-    if (payload.action === "created") {
+    if (payload.action === "created" && id) {
       const { agentSession } = payload;
-
-      const sessionComment = agentSession.comment ?? {
-        id: `agent-session-${agentSession.id}`,
-        body: payload.promptContext ?? "",
-      };
-
       const commentData: LinearCommentData = {
-        id: sessionComment.id,
-        body: sessionComment.body,
+        id,
+        body: agentSession.comment?.body ?? payload.promptContext ?? "",
         issueId,
         user: agentSession.creator
           ? {
@@ -1571,7 +1599,7 @@ export class LinearAdapter
     payload: AgentSessionEventWebhookPayload,
     options?: WebhookOptions
   ): Promise<void> {
-    await this.withWebhookInstallation(payload.organizationId, () => {
+    await this.withWebhookInstallation(payload.organizationId, async () => {
       if (this.mode !== "agent-sessions") {
         this.logger.warn(
           "Received AgentSessionEvent webhook but adapter is not in agent-sessions mode, ignoring"
@@ -1579,6 +1607,21 @@ export class LinearAdapter
         return;
       }
 
+      // Older workers claimed deliveries without an installation scope. Honor
+      // those claims until expiry, before scheduling any work. Events that the
+      // handler ignores don't need state. A Stop must record its cutoff even on
+      // a retry, so it checks the claim separately.
+      const chat = this.chat;
+      const key =
+        chat &&
+        options?.deduplicate !== false &&
+        this.getConcurrencyScope() &&
+        !isCancellableStop(payload, chat) &&
+        !this.sessionEventRejection(payload) &&
+        this.sessionMessageDedupeKey(payload);
+      if (key && (await chat.getState().get<boolean>(key))) {
+        return;
+      }
       this.handleAgentSessionEvent(payload, options);
     });
   }
@@ -1758,43 +1801,17 @@ export class LinearAdapter
       return;
     }
 
-    const { agentSession, agentActivity, organizationId } = payload;
-    if (
-      agentSession.appUserId !== this.botUserId ||
-      (payload.appUserId && payload.appUserId !== this.botUserId)
-    ) {
-      this.logger.warn("Ignoring agent session event from another bot", {
+    const { agentSession } = payload;
+    const rejection = this.sessionEventRejection(payload);
+    if (rejection) {
+      this.logger.warn(rejection, {
         agentSessionId: agentSession.id,
         appUserId: agentSession.appUserId,
       });
       return;
     }
-    const installation = this.requestContext.getStore()?.installation;
-    if (
-      !(organizationId && agentSession.id) ||
-      (installation && installation.organizationId !== organizationId) ||
-      (this.defaultOrganizationId &&
-        this.defaultOrganizationId !== organizationId) ||
-      (agentSession.organizationId &&
-        agentSession.organizationId !== organizationId) ||
-      (agentSession.issueId &&
-        agentSession.issue &&
-        agentSession.issueId !== agentSession.issue.id) ||
-      (agentActivity?.agentSessionId &&
-        agentActivity.agentSessionId !== agentSession.id)
-    ) {
-      this.logger.warn("Ignoring inconsistent Linear agent session event");
-      return;
-    }
 
-    // State adapters without setMax cannot tell a late stop from a newer prompt,
-    // so the stop stays an ordinary message there.
-    if (
-      payload.action === "prompted" &&
-      payload.agentActivity?.signal === AgentActivitySignal.Stop &&
-      this.chat.abortScope &&
-      this.chat.getState().setMax
-    ) {
+    if (isCancellableStop(payload, this.chat)) {
       this.handleAgentSessionStopped(payload, this.chat, options);
       return;
     }
@@ -1817,6 +1834,42 @@ export class LinearAdapter
       this.scheduleAcknowledgement(message, agentSession.createdAt, options);
     }
     this.chat.processMessage(this, message.threadId, message, options);
+  }
+
+  /** Why a session event must be ignored, if it must. Doesn't use shared state. */
+  private sessionEventRejection({
+    agentActivity,
+    agentSession,
+    appUserId,
+    organizationId,
+  }: AgentSessionEventWebhookPayload) {
+    if (
+      agentSession.appUserId !== this.botUserId ||
+      (appUserId && appUserId !== this.botUserId)
+    ) {
+      return "Ignoring agent session event from another bot";
+    }
+    const installation = this.requestContext.getStore()?.installation;
+    if (
+      !(organizationId && agentSession.id) ||
+      (installation && installation.organizationId !== organizationId) ||
+      (this.defaultOrganizationId &&
+        this.defaultOrganizationId !== organizationId) ||
+      (agentSession.organizationId &&
+        agentSession.organizationId !== organizationId) ||
+      (agentSession.issueId &&
+        agentSession.issue &&
+        agentSession.issueId !== agentSession.issue.id) ||
+      (agentActivity?.agentSessionId &&
+        agentActivity.agentSessionId !== agentSession.id)
+    ) {
+      return "Ignoring inconsistent Linear agent session event";
+    }
+  }
+
+  private sessionMessageDedupeKey(payload: AgentSessionEventWebhookPayload) {
+    const { id } = sessionMessageIds(payload);
+    return id ? `dedupe:${this.name}:${id}` : undefined;
   }
 
   private sessionStore(sessionId: string): SessionStore {
@@ -2022,9 +2075,10 @@ export class LinearAdapter
       ]);
       // Match Chat's scoped message claim, including legacy Stop-as-message
       // deliveries. An old worker may already have claimed the unscoped key.
-      const key = `dedupe:${this.name}:${agentActivity.sourceCommentId ?? agentActivity.id}`;
+      const key = this.sessionMessageDedupeKey(payload);
       const state = chat.getState();
       if (
+        !key ||
         (scope && (await state.get(key))) ||
         !(await state.setIfNotExists(
           scope

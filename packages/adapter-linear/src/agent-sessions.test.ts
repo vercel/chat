@@ -205,7 +205,10 @@ async function setup(
   async function send(
     payload: object = created,
     target = first,
-    waitUntil = true
+    {
+      deduplicate,
+      waitUntil = true,
+    }: { deduplicate?: boolean; waitUntil?: boolean } = {}
   ) {
     const body = JSON.stringify({ ...payload, webhookTimestamp: Date.now() });
     const request = new Request("https://example.com/webhook", {
@@ -218,6 +221,7 @@ async function setup(
       },
     });
     const result = await target.chat.webhooks.linear(request, {
+      deduplicate,
       propagateHandlerErrors: true,
       waitUntil: waitUntil
         ? (promise) => {
@@ -253,6 +257,177 @@ async function setup(
     lookup,
   };
 }
+
+const prompt = {
+  ...stop,
+  agentActivity: {
+    ...stop.agentActivity,
+    id: "prompt-1",
+    signal: undefined,
+    content: { type: "prompt", body: "Check the export" },
+  },
+};
+
+it.each([
+  ["agent-session-agent-session-1", created],
+  [
+    "mention-1",
+    {
+      ...created,
+      agentSession: {
+        ...created.agentSession,
+        comment: { id: "mention-1", body: "Check the export" },
+      },
+    },
+  ],
+  ["prompt-1", prompt],
+  [
+    "reply-1",
+    {
+      ...prompt,
+      agentActivity: { ...prompt.agentActivity, sourceCommentId: "reply-1" },
+    },
+  ],
+] as const)("honors the pre-upgrade message claim for %s until it expires", async (id, payload) => {
+  const { chat, second, state, send, drain, content } = await setup({
+    autoAcknowledge: true,
+  });
+  const seen: string[] = [];
+  if (id === "reply-1") {
+    await state.subscribe(THREAD);
+  }
+  for (const bot of [chat, second.chat]) {
+    bot.onNewMention((_, message) => {
+      seen.push(`mention:${message.id}`);
+    });
+    bot.onSubscribedMessage((_, message) => {
+      seen.push(`subscribed:${message.id}`);
+    });
+  }
+  const legacyKey = `dedupe:linear:${id}`;
+  await state.set(legacyKey, true);
+  expect(await send(payload, second)).toBe(200);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(seen).toEqual([]);
+  expect(content()).toEqual([]);
+  expect(await state.get(legacyKey)).toBe(true);
+
+  // Simulate expiry in the mock state. Only a new, scoped claim should exist now.
+  await state.delete(legacyKey);
+  await send(payload);
+  await send(payload, second);
+  await drain();
+  expect(seen).toEqual([
+    id === "reply-1" ? "subscribed:reply-1" : `mention:${id}`,
+  ]);
+  expect(content()).toEqual(payload.action === "created" ? [thought] : []);
+  expect(await state.get(legacyKey)).toBeNull();
+});
+
+it("records the Stop cutoff even when a pre-upgrade worker already confirmed it", async () => {
+  const { chat, linear, state, send, drain } = await setup();
+  const stopped = vi.fn();
+  chat.onAgentSessionStopped(stopped);
+  await state.set("dedupe:linear:stop-1", true);
+  expect(await send(stop)).toBe(200);
+  await drain();
+  expect(
+    await linear.withInstallation("org-123", () =>
+      linear.getSessionStopTime(THREAD)
+    )
+  ).toBe(START + 3000);
+  expect(stopped).not.toHaveBeenCalled();
+});
+
+it("bypasses a pre-upgrade claim when deduplication is disabled", async () => {
+  const { chat, state, send, drain } = await setup({
+    webhookVerifier: async () => true,
+  });
+  const seen: string[] = [];
+  chat.onNewMention((_, message) => {
+    seen.push(message.id);
+  });
+  await state.set("dedupe:linear:prompt-1", true);
+  await send(prompt);
+  expect(seen).toEqual([]);
+  await send(prompt, undefined, { deduplicate: false });
+  await drain();
+  expect(seen).toEqual(["prompt-1"]);
+});
+
+const otherBot = "Ignoring agent session event from another bot";
+const inconsistent = "Ignoring inconsistent Linear agent session event";
+const unusable = "Unable to build message for Linear agent session event";
+
+it.each([
+  ["another bot's webhook", otherBot, { ...created, appUserId: "other" }],
+  [
+    "another bot's session",
+    otherBot,
+    {
+      ...created,
+      agentSession: { ...created.agentSession, appUserId: "other" },
+    },
+  ],
+  [
+    "another organization",
+    inconsistent,
+    { ...created, organizationId: "org-2" },
+  ],
+  [
+    "a mismatched issue",
+    inconsistent,
+    { ...created, agentSession: { ...created.agentSession, issueId: "other" } },
+  ],
+  [
+    "a mismatched activity",
+    inconsistent,
+    {
+      ...prompt,
+      agentActivity: { ...prompt.agentActivity, agentSessionId: "other" },
+    },
+  ],
+  [
+    "a session without an issue",
+    unusable,
+    {
+      ...created,
+      agentSession: { ...created.agentSession, issueId: null, issue: null },
+    },
+  ],
+  ["an invalid event time", unusable, { ...created, createdAt: "invalid" }],
+])("ignores %s without needing state", async (_, warning, payload) => {
+  const { chat, state, logger, send, drain, content } = await setup({
+    auth: { accessToken: "test" },
+    autoAcknowledge: true,
+  });
+  const receive = vi.fn();
+  chat.onNewMention(receive);
+  vi.mocked(state.get).mockRejectedValue(new Error("State unavailable"));
+  expect(await send(payload)).toBe(200);
+  await drain();
+  expect(vi.mocked(logger.warn).mock.calls).toEqual([
+    [warning, expect.objectContaining({ agentSessionId: "agent-session-1" })],
+  ]);
+  expect(receive).not.toHaveBeenCalled();
+  expect(content()).toEqual([]);
+});
+
+it("lets Linear retry when the pre-upgrade claim lookup fails", async () => {
+  const { chat, state, send, drain, content } = await setup({
+    auth: { accessToken: "test" },
+    autoAcknowledge: true,
+  });
+  const receive = vi.fn();
+  chat.onNewMention(receive);
+  vi.mocked(state.get).mockRejectedValueOnce(new Error("State unavailable"));
+  expect(await send()).toBe(500);
+  expect(receive).not.toHaveBeenCalled();
+  expect(await send()).toBe(200);
+  await drain();
+  expect(receive).toHaveBeenCalledOnce();
+  expect(content()).toEqual([thought]);
+});
 
 it("keeps the original fallback deadline even if verification and a second worker's retry take time", async () => {
   const verify = gate();
@@ -454,10 +629,6 @@ it("ignores a foreign prompt even when its issue and session IDs match", async (
   chat.onNewMention((_, message) => {
     messages.push(message.id);
   });
-  const prompt = {
-    ...stop,
-    agentActivity: { ...stop.agentActivity, signal: undefined },
-  };
   await send({
     ...prompt,
     agentSession: { ...stop.agentSession, appUserId: "other" },
@@ -814,7 +985,9 @@ it.each([
   }
   const seen = vi.fn();
   chat.onNewMention(seen);
-  expect(await send(created, undefined, reason !== "no waitUntil")).toBe(200);
+  expect(
+    await send(created, undefined, { waitUntil: reason !== "no waitUntil" })
+  ).toBe(200);
   if (reason === "reinstalled") {
     await linear.setInstallation("org-123", {
       organizationId: "org-123",
@@ -824,7 +997,7 @@ it.each([
     });
   }
   if (reason === "no waitUntil") {
-    await send(created, undefined, false);
+    await send(created, undefined, { waitUntil: false });
     expect(tasks).toHaveLength(0);
     expect(logger.warn).toHaveBeenCalledOnce();
   }

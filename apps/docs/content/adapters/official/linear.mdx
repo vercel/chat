@@ -311,7 +311,9 @@ The timer runs independently of your handler. A successful activity, including m
 
 Automatic acknowledgment, `ask()`, `streamProgress()`, and `resumeSession()` need an initialized bot with a state adapter that implements `setMax`. Use [Redis](/adapters/official/redis), [ioredis](/adapters/official/ioredis), or [PostgreSQL](/adapters/official/postgres) across workers. [Memory](/adapters/official/memory) only coordinates work in one process. The adapter orders its own writes per installation and session. Calls through `linear.linearClient` don't participate in that ordering.
 
-Deploy the same adapter version to all workers. Agent-session locks, queues, and message deduplication now include the installation, so drain old workers before switching. Chat subscriptions and thread state still use the thread ID. If installations can share thread IDs, give them separate state namespaces. Keep pending requests keyed by installation and session.
+Drain old workers before deploying the new adapter version. Agent-session locks, queues, and message deduplication now include the installation. The adapter honors earlier deduplication records until they expire, so a retry won't run your handler again or trigger an automatic acknowledgment during that window.
+
+Chat subscriptions and thread state still use the thread ID. If installations can share thread IDs, give them separate state namespaces. Keep pending requests keyed by installation and session.
 
 ### Show progress and ask a question
 
