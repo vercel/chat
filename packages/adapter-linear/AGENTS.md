@@ -19,8 +19,8 @@ comment threads inside Linear. It covers:
   workspace, plus a personal-API-key fallback for single-tenant bots.
 - Reactions (Linear has its own emoji set + custom emoji per
   workspace).
-- Issue thread routing — top-level comments belong to an issue's
-  thread; threaded replies attach via `parentId`.
+- Issue thread routing: each top-level comment starts a thread, and
+  replies attach to it via `parentId`.
 
 ## Directory layout
 
@@ -37,6 +37,7 @@ packages/adapter-linear/
 │   ├── reactions.test.ts
 │   ├── markdown.ts          # LinearFormatConverter (mdast ↔ Linear MD)
 │   ├── markdown.test.ts
+│   ├── threads.ts           # Order an issue's comment threads by activity
 │   ├── utils.ts             # Comment rendering, GraphQL helpers, identifier parsing
 │   ├── utils.test.ts
 │   └── types.ts             # Linear webhook + GraphQL typings
@@ -83,17 +84,27 @@ Main exports from `src/index.ts`:
 
 ## Thread ID format
 
-Linear identifiers use the `team-key + counter` shape (`ENG-123`).
-The adapter encodes the workspace and identifier:
+The channel is an issue, and each root comment starts a thread:
 
 ```
-linear:{workspaceSlug}:{issueId}                     # issue-level thread
-linear:{workspaceSlug}:{issueId}:{parentCommentId}   # threaded reply
+linear:{issueId}                                   # issue channel
+linear:{issueId}:c:{commentId}                     # comment thread
+linear:{issueId}:s:{agentSessionId}                # agent session on an issue
+linear:{issueId}:c:{commentId}:s:{agentSessionId}  # agent session on a comment thread
 ```
 
-`encodeThreadId` / `decodeThreadId` are the canonical constructors
-(see `utils.ts`). Linear has no native DM concept, so `isDM` always
-returns `false`.
+`{commentId}` is the root comment's ID. Callers can pass an issue key such as
+`ENG-123` as `{issueId}`, but webhooks and the IDs returned for new and listed
+threads use the issue's UUID. Posting to `linear:{issueId}` starts a thread and
+returns its comment thread ID.
+
+`encodeThreadId` and `decodeThreadId` are `LinearAdapter` methods in
+`index.ts`. Linear has no DMs, so channel and thread info always have
+`isDM: false`.
+
+`listThreads` uses `threads.ts`, which reads an issue's comments and replies
+newest first and lists each root at its newest reply. One call usually reads
+at most 250 comments, so a page can be short or empty and still have a cursor.
 
 ## Webhook flow
 
@@ -222,8 +233,9 @@ handlers run at most once.
   use cursor pagination via `pageInfo.endCursor` — keep cursors
   out of public types.
 - **Issue identifiers vs IDs.** `ENG-123` is the human identifier
-  shown in URLs, but the GraphQL API expects the UUID. `utils.ts`
-  resolves identifiers to UUIDs via a single GraphQL query.
+  shown in URLs. Linear accepts it in place of the UUID when reading an
+  issue or creating a comment, but webhooks send the UUID. Compare or
+  store IDs by UUID.
 
 ## Testing approach
 

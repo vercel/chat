@@ -39,6 +39,8 @@ import type {
   FetchOptions,
   FetchResult,
   FormattedContent,
+  ListThreadsOptions,
+  ListThreadsResult,
   Logger,
   MessageSubject,
   RawMessage,
@@ -54,6 +56,7 @@ import { ConsoleLogger, Message, StreamingMarkdownRenderer } from "chat";
 import { fromLinearEmoji, hasKnownLinearName, toLinearEmoji } from "./emoji";
 import { findUploads, isLinearUpload, uploadFiles } from "./files";
 import { LinearFormatConverter } from "./markdown";
+import { listActiveRoots } from "./threads";
 import type {
   LinearActorData,
   LinearAdapterAutoConfig,
@@ -1140,6 +1143,17 @@ export class LinearAdapter
         email: fetchedUser.email,
         avatarUrl: fetchedUser.avatarUrl ?? undefined,
       };
+    } else if (comment.externalUserId) {
+      const externalUser = await comment.externalUser;
+      user = {
+        // Linear has no email for Slack bots, see `parseCommentWebhook`.
+        type: externalUser?.email ? "user" : "bot",
+        id: comment.externalUserId,
+        displayName: externalUser?.displayName ?? comment.externalUserId,
+        fullName: externalUser?.name ?? comment.externalUserId,
+        email: externalUser?.email ?? undefined,
+        avatarUrl: externalUser?.avatarUrl ?? undefined,
+      };
     } else {
       // If the comment has no userId, it was likely created by an app. Use the bot user as fallback.
       const botActor = await comment.botActor;
@@ -1562,6 +1576,8 @@ export class LinearAdapter
    * Threading logic:
    * - If the comment has a parentId, it's a reply -> thread under the parent (root comment)
    * - If no parentId, this is a root comment -> thread under this comment's own ID
+   *
+   * Comments from outside Linear need an author email, see `parseCommentWebhook`.
    */
   protected handleCommentCreated(
     payload: CommentWebhookPayload,
@@ -1572,8 +1588,8 @@ export class LinearAdapter
       return;
     }
 
-    if (!payload.data.user) {
-      this.logger.debug("Ignoring comment with no user", {
+    if (!(payload.data.user || payload.data.externalUser?.email)) {
+      this.logger.debug("Ignoring comment with no user or external email", {
         commentId: payload.data.id,
       });
       return;
@@ -1642,6 +1658,13 @@ export class LinearAdapter
     );
   }
 
+  /**
+   * Parse a comment webhook into a chat message.
+   *
+   * Linear sends both outside people and Slack bots as external users. Only the
+   * missing email tells a bot apart, and answering one could start a loop, so
+   * external users without an email are treated as having no author.
+   */
   private parseCommentWebhook(
     payload: CommentWebhookPayload
   ): Message<LinearRawMessage> | undefined {
@@ -1650,7 +1673,9 @@ export class LinearAdapter
       this.logger.debug("Ignoring non-issue comment", { commentId: data.id });
       return;
     }
-    const userId = data.user?.id ?? data.userId;
+    const author =
+      data.user ?? (data.externalUser?.email ? data.externalUser : undefined);
+    const userId = author?.id ?? data.userId;
     if (!userId || typeof data.body !== "string") {
       return;
     }
@@ -1670,9 +1695,9 @@ export class LinearAdapter
           id: userId,
           displayName: data.user?.url
             ? getUserNameFromProfileUrl(data.user.url)
-            : userId,
-          fullName: data.user?.name ?? userId,
-          email: data.user?.email,
+            : (author?.name ?? userId),
+          fullName: author?.name ?? userId,
+          email: author?.email,
           avatarUrl: data.user?.avatarUrl ?? undefined,
         },
       },
@@ -2034,15 +2059,19 @@ export class LinearAdapter
       );
     }
 
+    const issueId = comment.issueId ?? decoded.issueId;
     return {
       id: comment.id,
-      threadId,
+      // A top-level comment starts its own thread.
+      threadId: decoded.commentId
+        ? threadId
+        : this.encodeThreadId({ issueId, commentId: comment.id }),
       raw: {
         kind: "comment",
         comment: {
           id: comment.id,
           body: comment.body,
-          issueId: decoded.issueId,
+          issueId,
           parentId: decoded.commentId,
           user: {
             type: "bot",
@@ -2894,13 +2923,69 @@ export class LinearAdapter
     channelId: string,
     options?: FetchOptions
   ): Promise<FetchResult<LinearRawMessage>> {
-    const { issueId, commentId, agentSessionId } =
-      this.decodeThreadId(channelId);
-    if (commentId || agentSessionId) {
-      throw new ValidationError("linear", "Expected a Linear issue channel ID");
-    }
+    const issueId = this.issueIdFromChannelId(channelId);
     await this.ensureValidToken();
     return await this.fetchIssueComments(issueId, options);
+  }
+
+  /** Start a comment thread on an issue. */
+  async postChannelMessage(
+    channelId: string,
+    message: AdapterPostableMessage
+  ): Promise<RawMessage<LinearRawMessage>> {
+    this.issueIdFromChannelId(channelId);
+    return await this.postMessage(channelId, message);
+  }
+
+  /** List the comment threads on an issue, most recently active first. */
+  async listThreads(
+    channelId: string,
+    options?: ListThreadsOptions
+  ): Promise<ListThreadsResult<LinearRawMessage>> {
+    const channelIssueId = this.issueIdFromChannelId(channelId);
+    await this.ensureValidToken();
+    const client = this.getClient();
+    const { issueId, nextCursor, roots } = await listActiveRoots(
+      client,
+      channelIssueId,
+      options
+    );
+    if (roots.length === 0) {
+      return { threads: [], nextCursor };
+    }
+
+    const { nodes } = await client.comments({
+      filter: { id: { in: roots.map(({ id }) => id) } },
+      first: roots.length,
+    });
+    const messages = new Map(
+      await Promise.all(
+        nodes.map(
+          async (comment) =>
+            [
+              comment.id,
+              await this.parseMessageFromComment(comment, issueId),
+            ] as const
+        )
+      )
+    );
+    return {
+      threads: roots.flatMap(({ id, lastReplyAt }) => {
+        const rootMessage = messages.get(id);
+        return rootMessage
+          ? [{ id: rootMessage.threadId, lastReplyAt, rootMessage }]
+          : [];
+      }),
+      nextCursor,
+    };
+  }
+
+  private issueIdFromChannelId(channelId: string): string {
+    const { issueId } = this.decodeThreadId(channelId);
+    if (channelId !== `linear:${issueId}` || issueId.includes(":")) {
+      throw new ValidationError("linear", "Expected a Linear issue channel ID");
+    }
+    return issueId;
   }
 
   /** Linear uses the issue as the channel for all its comment threads. */

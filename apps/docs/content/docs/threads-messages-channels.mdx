@@ -346,7 +346,7 @@ const { messages } = await bot.history.channel.listMessages(channelId, {
 For a one-shot helper that lists threads and prefetches messages for each, see [`bot.history.channel.listThreadsWithMessages`](/docs/api/history#listthreadswithmessages) in the API reference.
 
 <Callout type="info">
-  `listThreads` requires adapter support (Slack, Discord, Teams, Google Chat, GitHub). On threadless platforms (WhatsApp, Telegram), `listThreads` throws and `channel.threads()` yields nothing. See the [adapter feature matrix](/docs/adapters) and the [History guide](/docs/history#channel-history) for platform details.
+  `listThreads` requires adapter support (such as Slack, Discord, Teams, Google Chat, GitHub, GitLab, and Linear). On threadless platforms (WhatsApp, Telegram), `listThreads` throws and `channel.threads()` yields nothing. See the [adapter feature matrix](/docs/adapters) and the [History guide](/docs/history#channel-history) for platform details.
 </Callout>
 
 ## Thread ID format

@@ -9,7 +9,7 @@
 
 Linear adapter for [Chat SDK](https://chat-sdk.dev). Respond to @mentions in issue comment threads and Linear app-actor agent sessions.
 
-The Linear adapter treats issue comments as messages and issues as threads.
+The Linear adapter treats issue comments as messages, comment threads as threads, and issues as channels.
 
 Documentation: [chat-sdk.dev/adapters/official/linear](https://chat-sdk.dev/adapters/official/linear) · Guides: [vercel.com/kb/chat-sdk](https://vercel.com/kb/chat-sdk)
 
@@ -280,12 +280,44 @@ Linear has four thread variants:
 
 | Type | Description | Thread ID format |
 |------|-------------|-----------------|
-| Issue-level | Top-level comments on an issue | `linear:{issueId}` |
+| Issue-level | The issue's channel. Posting here starts a comment thread | `linear:{issueId}` |
 | Comment thread | Replies nested under a specific comment | `linear:{issueId}:c:{commentId}` |
 | Agent session on issue | App-actor session attached to an issue | `linear:{issueId}:s:{agentSessionId}` |
 | Agent session on comment thread | App-actor session attached to a comment thread | `linear:{issueId}:c:{commentId}:s:{agentSessionId}` |
 
 A reply keeps its own `message.id` and shares the root comment's `message.threadId`.
+
+### Start and list comment threads
+
+Post to an issue's channel to start a comment thread. The issue can be a UUID or a key such as `ENG-123`. `sent.threadId` identifies the new thread, so you can subscribe to it or reply in it later:
+
+```typescript
+await bot.initialize();
+
+const channel = bot.channel("linear:ENG-123");
+const sent = await channel.post("Which environments need this fix?");
+await bot.thread(sent.threadId).subscribe();
+
+// Later, reply in the most recently active thread
+const { threads } = await bot.history.channel.listThreads(channel.id, {
+  limit: 1,
+});
+if (threads[0]) {
+  await bot.thread(threads[0].id).post("Any update on this?");
+}
+```
+
+Posting to `bot.thread(sent.threadId)` replies in that thread. To start another one, post to the channel again.
+
+In `comments` mode, replies to a subscribed thread reach `onSubscribedMessage`. Subscribe with `sent.threadId` or an ID from `listThreads()`. Both contain the issue's UUID, as webhook events do. A subscription to an ID built from the issue key doesn't match those events.
+
+Handlers also receive comments from people without a Linear account, such as replies in a synced Slack thread. To limit who your bot responds to, check `message.author.userId`. Comments whose outside author has no email are ignored, because Linear sends messages from Slack bots that way. If your bot is in both Slack and Linear, subscribe to a synced thread in only one of them, or both may answer the same message.
+
+`channel.threads()` and `bot.history.channel.listThreads()` list the most recently active threads first. A new reply counts as activity, but an edit doesn't. `lastReplyAt` is set when a thread has replies, and `replyCount` isn't provided.
+
+`listThreads()` returns up to 50 threads by default and 250 at most. A page can contain fewer threads than `limit`, or none at all, so keep passing `nextCursor` as `cursor` until it's `undefined`. `channel.threads()` does this for you. A thread that gets a reply while you're paging keeps its place until you start over.
+
+When you [scope AI tools](https://chat-sdk.dev/docs/ai/tools) to an issue, use the channel ID with the UUID, `linear:{issueUUID}`. Returned thread IDs contain the UUID, so a scope of `linear:ENG-123` rejects them.
 
 ## Streaming comments
 
@@ -424,9 +456,9 @@ For agent-session threads, `fetchMessages()` throws a `ValidationError` if the s
 | Fetch single message | Issue comments |
 | Fetch thread info | Yes |
 | Fetch channel messages | Yes (top-level issue comments) |
-| List threads | No |
+| List threads | Yes |
 | Fetch channel info | Yes |
-| Post channel message | No |
+| Post channel message | Yes |
 
 ## Limitations
 

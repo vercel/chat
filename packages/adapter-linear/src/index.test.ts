@@ -1545,6 +1545,89 @@ describe("comment lifecycle", () => {
     );
   });
 
+  it("handles comments from people outside Linear", async () => {
+    const { updated, deleted, send, created } = await setup();
+    const { user: _, userId: __, ...data } = commentUpdate.data;
+    const payload = {
+      ...commentUpdate,
+      data: {
+        ...data,
+        externalUserId: "external",
+        externalUser: {
+          id: "external",
+          name: "Sam Lee",
+          email: "sam@example.com",
+        },
+      },
+    };
+    const message = expect.objectContaining({
+      author: {
+        userId: "external",
+        userName: "Sam Lee",
+        fullName: "Sam Lee",
+        email: "sam@example.com",
+        isBot: false,
+        isMe: false,
+      },
+    });
+
+    await send({ ...payload, action: "create" });
+    expect(created).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      "linear:issue-123:c:root",
+      message,
+      expect.anything()
+    );
+    await send(payload);
+    expect(updated).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      message,
+      message
+    );
+    await send({ ...payload, action: "remove" });
+    expect(deleted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ previousMessage: message })
+    );
+  });
+
+  it("ignores Slack bots in synced threads", async () => {
+    const { updated, deleted, send, created } = await setup();
+    const { user: _, userId: __, ...data } = commentUpdate.data;
+    const payload = {
+      ...commentUpdate,
+      data: {
+        ...data,
+        externalUserId: "slack-bot",
+        externalUser: { id: "slack-bot", name: "Helper" },
+      },
+    };
+    for (const action of ["create", "update"]) {
+      expect(await send({ ...payload, action })).toEqual({
+        status: 200,
+        tasks: 0,
+      });
+    }
+    expect(created).not.toHaveBeenCalled();
+    expect(updated).not.toHaveBeenCalled();
+    await send({ ...payload, action: "remove" });
+    expect(deleted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        messageId: "reply",
+        previousMessage: undefined,
+      })
+    );
+  });
+
+  it("ignores a new comment without the author's details", async () => {
+    const { send, created } = await setup();
+    const { user: _, ...data } = commentUpdate.data;
+    expect(await send({ ...commentUpdate, action: "create", data })).toEqual({
+      status: 200,
+      tasks: 0,
+    });
+    expect(created).not.toHaveBeenCalled();
+  });
+
   it("keeps ordinary comment edits and deletes out of agent sessions", async () => {
     const { updated, deleted, send, created } = await setup("agent-sessions");
     expect(await send(commentUpdate)).toEqual({ status: 200, tasks: 0 });

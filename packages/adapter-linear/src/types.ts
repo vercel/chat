@@ -79,6 +79,10 @@ interface LinearAdapterBaseConfig {
    * Controls which inbound Linear webhook model should trigger message handling.
    * Defaults to "comments". Set "agent-sessions" for the recommended
    * Vercel Connect setup with Linear app-actor installations.
+   *
+   * In "comments" mode, handlers also receive comments from people without a
+   * Linear account, such as replies in a synced Slack thread. Those without an
+   * email are ignored, because Linear sends messages from Slack bots that way.
    */
   mode?: LinearAdapterMode;
   /**
