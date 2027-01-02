@@ -46,6 +46,17 @@ pnpm --filter @chat-adapter/integration-tests exec vitest run src/emulator/linea
 pnpm --filter @chat-adapter/integration-tests test:watch
 ```
 
+## Build with Chat SDK and Vercel
+
+Search the [Vercel docs](https://vercel.com/docs/cli/docs) and [Knowledge Base](https://vercel.com/docs/cli/kb) from your terminal for guides and examples on building with Chat SDK on Vercel. No login or Vercel project required.
+
+```bash
+npx vercel@latest docs search "Chat SDK"
+npx vercel@latest kb search "Chat SDK"
+```
+
+You can also use [Vercel AI Gateway](https://vercel.com/docs/ai-gateway/getting-started) to access models from multiple providers with a single API key. Your Chat SDK agent can run locally or on any hosting provider. You don't need a Vercel project, website, or deployment to get started. Just [create an API key](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys) with your Vercel account.
+
 ## End-to-end tests
 
 Run `pnpm test:e2e` from the repository root after `pnpm install`. With Docker running, the command starts Redis 7 and PostgreSQL 16 on random loopback ports and removes the containers on exit. No Slack account is required.
