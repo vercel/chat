@@ -74,6 +74,8 @@ import {
   type SlackAppContext,
   type SlackAppContextChangedEvent,
 } from "./agent-context";
+import { truncateLabel } from "./blocks/controls";
+import { LIMITS } from "./blocks/limits";
 import { cardToBlockKit, cardToFallbackText } from "./cards";
 import { abortSource, SlackCodeChannels } from "./code";
 import type { EncryptedTokenData } from "./crypto";
@@ -3401,7 +3403,7 @@ export class SlackAdapter implements Adapter<SlackThreadId, unknown> {
         .map((group) => ({
           label: {
             type: "plain_text" as const,
-            text: group.label.slice(0, 75),
+            text: truncateLabel(group.label, LIMITS.optionText),
           },
           options: group.options.slice(0, 100).map(selectOptionToSlackOption),
         }));

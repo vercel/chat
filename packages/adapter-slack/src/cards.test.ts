@@ -1,3 +1,4 @@
+import { ValidationError } from "@chat-adapter/shared";
 import {
   Actions,
   Button,
@@ -851,6 +852,39 @@ describe("cardToBlockKit Slack item count limits", () => {
 });
 
 describe("cardToBlockKit with select elements", () => {
+  it("keeps all 100 select options in order and rejects longer lists", () => {
+    const options = Array.from({ length: 100 }, (_, i) =>
+      SelectOption({ label: `Item ${i + 1}`, value: `v${i + 1}` })
+    );
+    const render = () => {
+      const select = Select({
+        id: "category",
+        label: "Category",
+        initialOption: "v100",
+        options,
+      });
+      return cardToBlockKit(Card({ children: [Actions([select])] }));
+    };
+
+    const expected = options.map(({ label, value }) => ({
+      text: { type: "plain_text", text: label },
+      value,
+    }));
+    expect(render()[0].elements).toMatchObject([
+      {
+        options: expected,
+        initial_option: expected[99],
+        show_search_input: true,
+      },
+    ]);
+
+    options.push(SelectOption({ label: "Item 101", value: "v101" }));
+    expect(render).toThrow(ValidationError);
+    expect(render).toThrow(
+      'Slack supports at most 100 options in select "category" (got 101)'
+    );
+  });
+
   it("converts actions with select element", () => {
     const card = Card({
       children: [

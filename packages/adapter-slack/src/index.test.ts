@@ -36,6 +36,8 @@ import {
   Field,
   Fields,
   Image,
+  Select,
+  SelectOption,
   stringifyMarkdown,
 } from "chat";
 import {
@@ -1083,14 +1085,20 @@ describe("handleWebhook - interactive payloads", () => {
     });
   });
 
-  it("handles block_suggestion with option_groups response", async () => {
+  it.each([
+    ["Recent", "Recent"],
+    [`${"a".repeat(71)}🇦🇺`, `${"a".repeat(71)}🇦🇺`],
+    [`${"a".repeat(73)}🇦🇺`, "a".repeat(73)],
+    [`${"a".repeat(74)}🚀`, "a".repeat(74)],
+    ["a".repeat(76), "a".repeat(75)],
+  ])("keeps whole characters in block_suggestion group label %#", async (label, expected) => {
     const state = createMockState();
     const chatInstance = createMockChatInstance({ state });
     (
       chatInstance.processOptionsLoad as ReturnType<typeof vi.fn>
     ).mockResolvedValue([
       {
-        label: "Recent",
+        label,
         options: [{ label: "Alice", value: "u1" }],
       },
       {
@@ -1119,7 +1127,7 @@ describe("handleWebhook - interactive payloads", () => {
     await expect(response.json()).resolves.toEqual({
       option_groups: [
         {
-          label: { type: "plain_text", text: "Recent" },
+          label: { type: "plain_text", text: expected },
           options: [
             { text: { type: "plain_text", text: "Alice" }, value: "u1" },
           ],
@@ -7486,6 +7494,35 @@ describe("card fallback text", () => {
 
 describe("postMessage", () => {
   const secret = "test-signing-secret";
+
+  it("rejects oversized card selects before posting the message", async () => {
+    const adapter = createSlackAdapter({
+      botToken: "xoxb-test",
+      signingSecret: secret,
+      logger: mockLogger,
+    });
+    const post = vi.fn().mockResolvedValue({ ts: "1.2" });
+    mockClientMethod(adapter, "chat.postMessage", post);
+    const send = (length: number) => {
+      const select = Select({
+        id: "category",
+        label: "Category",
+        initialOption: "v100",
+        options: Array.from({ length }, (_, i) =>
+          SelectOption({ label: `Item ${i + 1}`, value: `v${i + 1}` })
+        ),
+      });
+      return adapter.postMessage(
+        "slack:C123:",
+        Card({ children: [Actions([select])] })
+      );
+    };
+
+    await expect(send(101)).rejects.toThrow(ValidationError);
+    expect(post).not.toHaveBeenCalled();
+    await send(100);
+    expect(post).toHaveBeenCalledOnce();
+  });
 
   it("posts a text message to a thread", async () => {
     const adapter = createSlackAdapter({
