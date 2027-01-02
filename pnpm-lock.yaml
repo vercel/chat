@@ -172,6 +172,12 @@ importers:
         specifier: 4.6.5
         version: 4.6.5
     devDependencies:
+      '@emulators/ai':
+        specifier: 0.15.0
+        version: 0.15.0
+      '@emulators/core':
+        specifier: 0.15.0
+        version: 0.15.0
       '@types/node':
         specifier: 25.3.2
         version: 25.3.2
