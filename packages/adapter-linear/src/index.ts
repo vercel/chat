@@ -51,6 +51,7 @@ import type {
   WebhookOptions,
 } from "chat";
 import { ConsoleLogger, Message, StreamingMarkdownRenderer } from "chat";
+import { fromLinearEmoji, hasKnownLinearName, toLinearEmoji } from "./emoji";
 import { findUploads, isLinearUpload, uploadFiles } from "./files";
 import { LinearFormatConverter } from "./markdown";
 import type {
@@ -82,9 +83,10 @@ const COMMENT_SESSION_THREAD_PATTERN = /^([^:]+):c:([^:]+):s:([^:]+)$/;
 const COMMENT_THREAD_PATTERN = /^([^:]+):c:([^:]+)$/;
 const ISSUE_SESSION_THREAD_PATTERN = /^([^:]+):s:([^:]+)$/;
 const ISSUE_IDENTIFIER_PATTERN = /^[A-Z][A-Z0-9]*-\d+$/;
+const ALREADY_EXISTS_PATTERN = /already exists/i;
 const ENTITY_NOT_FOUND_PATTERN = /entity not found|could not find referenced/i;
 // Linear's last webhook retry arrives just over seven hours after the first attempt.
-const STOP_DEDUPE_TTL_MS = 8 * 60 * 60 * 1000;
+const WEBHOOK_DEDUPE_TTL_MS = 8 * 60 * 60 * 1000;
 const INSTALLATION_KEY_PREFIX = "linear:installation";
 const INSTALLATION_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 
@@ -1374,7 +1376,7 @@ export class LinearAdapter
     );
     webhookHandler.on(
       "Reaction",
-      async (payload) => await this.onReactionEvent(payload)
+      async (payload) => await this.onReactionEvent(payload, options)
     );
 
     return await webhookHandler(request);
@@ -1456,7 +1458,8 @@ export class LinearAdapter
         break;
       case "Reaction":
         await this.onReactionEvent(
-          payload as unknown as ReactionWebhookPayload
+          payload as unknown as ReactionWebhookPayload,
+          options
         );
         break;
       default:
@@ -1518,11 +1521,13 @@ export class LinearAdapter
   }
 
   protected async onReactionEvent(
-    payload: ReactionWebhookPayload
+    payload: ReactionWebhookPayload,
+    options?: WebhookOptions
   ): Promise<void> {
-    await this.withWebhookInstallation(payload.organizationId, () => {
-      this.handleReaction(payload);
-    });
+    await this.withWebhookInstallation(
+      payload.organizationId,
+      async () => await this.handleReaction(payload, options)
+    );
   }
 
   /**
@@ -1790,7 +1795,7 @@ export class LinearAdapter
         .setIfNotExists(
           `dedupe:${this.name}:${agentActivity.sourceCommentId ?? agentActivity.id}`,
           true,
-          STOP_DEDUPE_TTL_MS
+          WEBHOOK_DEDUPE_TTL_MS
         );
       if (!isFirst) {
         return;
@@ -1827,24 +1832,149 @@ export class LinearAdapter
   }
 
   /**
-   * Handle reaction events (logging only - reactions don't include issueId).
+   * Handle a reaction added to or removed from an issue comment.
+   *
+   * Lookup failures throw, so Linear retries the delivery.
    */
-  protected handleReaction(payload: ReactionWebhookPayload): void {
-    if (!this.chat) {
+  protected async handleReaction(
+    payload: ReactionWebhookPayload,
+    options?: WebhookOptions
+  ): Promise<void> {
+    const { chat } = this;
+    const { action, data } = payload;
+    const commentId = data.commentId;
+    const userId = data.userId ?? data.externalUserId;
+    if (
+      !(chat && commentId && userId) ||
+      (action !== "create" && action !== "remove")
+    ) {
+      this.logger.debug("Ignoring Linear reaction", {
+        action,
+        commentId,
+        reactionId: data.id,
+      });
+      return;
+    }
+    // Skip the lookups below for the bot's own reactions.
+    if (userId === this.botUserId) {
       return;
     }
 
-    const { data } = payload;
+    await this.ensureValidToken();
+    let comment: Comment;
+    try {
+      comment = await this.getClient().comment({ id: commentId });
+    } catch (error) {
+      if (!isEntityNotFoundError(error)) {
+        throw error;
+      }
+      this.logger.debug("Ignoring Linear reaction on a deleted comment", {
+        commentId,
+      });
+      return;
+    }
+    const { issueId } = comment;
+    if (!issueId) {
+      this.logger.debug("Ignoring Linear reaction on a non-issue comment", {
+        commentId,
+      });
+      return;
+    }
 
-    // Reactions on comments need a commentId to find the thread.
-    // Since reaction webhooks don't include issueId directly,
-    // we'd need an additional API call to look it up.
-    this.logger.debug("Received reaction webhook", {
-      reactionId: data.id,
-      emoji: data.emoji,
-      commentId: data.commentId,
-      action: payload.action,
+    const agentSessionId =
+      this.mode === "agent-sessions"
+        ? await this.findOwnSessionId(comment)
+        : undefined;
+    const message = await this.parseMessageFromComment(
+      comment,
+      issueId,
+      agentSessionId
+    ).catch((error) => {
+      this.logger.warn("Failed to read the comment a reaction targets", {
+        commentId,
+        error,
+      });
+      return undefined;
     });
+
+    let onClaimed: (() => void) | undefined;
+    const claimed = new Promise<void>((resolve) => {
+      onClaimed = resolve;
+    });
+    const name = data.user?.name ?? userId;
+    const task = chat.processReaction(
+      {
+        adapter: this,
+        added: action === "create",
+        emoji: fromLinearEmoji(data.emoji),
+        message,
+        messageId: comment.id,
+        raw: payload,
+        rawEmoji: data.emoji,
+        threadId: this.encodeThreadId(
+          agentSessionId
+            ? { issueId, agentSessionId }
+            : { issueId, commentId: comment.parentId ?? comment.id }
+        ),
+        user: {
+          userId,
+          userName: getUserNameFromProfileUrl(data.user?.url ?? "") || name,
+          fullName: name,
+          email: data.user?.email,
+          isBot: false,
+          isMe: false,
+        },
+      },
+      {
+        ...options,
+        claim: async () => {
+          const isFirst =
+            options?.deduplicate === false ||
+            (await chat
+              .getState()
+              .setIfNotExists(
+                `dedupe:${this.name}:reaction:${data.id}:${action}`,
+                true,
+                WEBHOOK_DEDUPE_TTL_MS
+              ));
+          onClaimed?.();
+          return isFirst;
+        },
+      }
+    );
+    // Failures before the claim reach Linear, so it retries the delivery.
+    await Promise.race([claimed, task]);
+    if (!options?.waitUntil) {
+      try {
+        await task;
+      } catch {
+        // Chat logs handler errors. Linear shouldn't retry them.
+      }
+    }
+  }
+
+  /** Find this app's agent session for a comment or the comment it replies to. */
+  private async findOwnSessionId(
+    comment: Comment
+  ): Promise<string | undefined> {
+    const client = this.getClient();
+    try {
+      const sessionId =
+        comment.agentSessionId ??
+        (comment.parentId
+          ? (await client.comment({ id: comment.parentId })).agentSessionId
+          : undefined);
+      const session = sessionId && (await client.agentSession(sessionId));
+      return session && session.appUserId === this.botUserId
+        ? session.id
+        : undefined;
+    } catch (error) {
+      // Another app's session may not be readable.
+      if (isEntityNotFoundError(error)) {
+        return;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -2117,10 +2247,7 @@ export class LinearAdapter
   }
 
   /**
-   * Add a reaction to a comment.
-   *
-   * Uses LinearClient.createReaction({ commentId, emoji }).
-   * Linear reactions use emoji strings (unicode).
+   * Add a reaction to a comment. Does nothing if the bot already added it.
    */
   async addReaction(
     threadId: string,
@@ -2128,12 +2255,25 @@ export class LinearAdapter
     emoji: EmojiValue | string
   ): Promise<void> {
     await this.ensureValidToken();
-    await this.validateComment(this.decodeThreadId(threadId), messageId);
-    const emojiStr = this.resolveEmoji(emoji);
-    await this.getClient().createReaction({
-      commentId: messageId,
-      emoji: emojiStr,
-    });
+    await this.validateReactionTarget(threadId, messageId);
+    try {
+      const { success } = await this.getClient().createReaction({
+        commentId: messageId,
+        emoji: this.resolveEmoji(emoji),
+      });
+      if (!success) {
+        throw new AdapterError("Failed to add Linear reaction", "linear");
+      }
+    } catch (error) {
+      if (
+        !(
+          error instanceof InvalidInputLinearError &&
+          ALREADY_EXISTS_PATTERN.test(error.message)
+        )
+      ) {
+        throw error;
+      }
+    }
   }
 
   private async validateComment(
@@ -2191,20 +2331,59 @@ export class LinearAdapter
   }
 
   /**
-   * Remove a reaction from a comment.
-   *
-   * Linear doesn't have a direct "remove reaction by emoji + user" API.
-   * Removing requires knowing the reaction ID, which would require fetching
-   * the comment's reactions first. This is a known limitation.
+   * Remove the bot's own reaction from a comment. Does nothing if it's absent.
    */
   async removeReaction(
-    _threadId: string,
-    _messageId: string,
-    _emoji: EmojiValue | string
+    threadId: string,
+    messageId: string,
+    emoji: EmojiValue | string
   ): Promise<void> {
-    this.logger.warn(
-      "removeReaction is not fully supported on Linear - reaction ID lookup would be required"
-    );
+    await this.ensureValidToken();
+    const comment = await this.validateReactionTarget(threadId, messageId);
+    const { botUserId } = this;
+    const own = comment.reactions.filter(({ userId }) => userId === botUserId);
+    const name = this.resolveEmoji(emoji);
+    const reaction = own.find((item) => item.emoji === name);
+    if (!reaction) {
+      if (own.length > 0 && !hasKnownLinearName(emoji)) {
+        throw new ValidationError(
+          "linear",
+          `Can't match ${name} to one of the bot's reactions. Use the name Linear stores, in colons, such as :tada:.`
+        );
+      }
+      return;
+    }
+    try {
+      const { success } = await this.getClient().deleteReaction(reaction.id);
+      if (!success) {
+        throw new AdapterError("Failed to remove Linear reaction", "linear");
+      }
+    } catch (error) {
+      // Another worker may have removed it first.
+      if (!isEntityNotFoundError(error)) {
+        throw error;
+      }
+    }
+  }
+
+  /** Check that a comment belongs to the thread, including its agent session. */
+  private async validateReactionTarget(
+    threadId: string,
+    messageId: string
+  ): Promise<Comment> {
+    const thread = this.decodeThreadId(threadId);
+    const comment = await this.validateComment(thread, messageId);
+    const { agentSessionId } = thread;
+    if (agentSessionId && comment.agentSessionId !== agentSessionId) {
+      const session = await this.getClient().agentSession(agentSessionId);
+      if (session.commentId !== (comment.parentId ?? comment.id)) {
+        throw new ValidationError(
+          "linear",
+          "Comment does not belong to this agent session"
+        );
+      }
+    }
+    return comment;
   }
 
   /**
@@ -2907,31 +3086,9 @@ export class LinearAdapter
     return this.formatConverter.fromAst(content);
   }
 
-  /**
-   * Resolve an emoji value to a unicode string.
-   * Linear uses standard unicode emoji for reactions.
-   */
+  /** Resolve an emoji value to the name Linear stores. */
   protected resolveEmoji(emoji: EmojiValue | string): string {
-    const emojiName = typeof emoji === "string" ? emoji : emoji.name;
-
-    const mapping: Record<string, string> = {
-      thumbs_up: "\u{1F44D}",
-      thumbs_down: "\u{1F44E}",
-      heart: "\u{2764}\u{FE0F}",
-      fire: "\u{1F525}",
-      rocket: "\u{1F680}",
-      eyes: "\u{1F440}",
-      check: "\u{2705}",
-      warning: "\u{26A0}\u{FE0F}",
-      sparkles: "\u{2728}",
-      wave: "\u{1F44B}",
-      raised_hands: "\u{1F64C}",
-      laugh: "\u{1F604}",
-      hooray: "\u{1F389}",
-      confused: "\u{1F615}",
-    };
-
-    return mapping[emojiName] || emojiName;
+    return toLinearEmoji(emoji);
   }
 
   async fetchSubject(raw: LinearRawMessage): Promise<MessageSubject | null> {

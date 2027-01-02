@@ -1,0 +1,36 @@
+{
+  "type": "Reaction",
+  "action": "create",
+  "organizationId": "org-1",
+  "webhookId": "webhook-1",
+  "createdAt": "2026-04-01T12:04:05.000Z",
+  "actor": {
+    "type": "user",
+    "id": "alice",
+    "name": "Alice Example",
+    "email": "alice@example.com",
+    "url": "https://linear.app/example/profiles/alice",
+    "avatarUrl": "https://example.com/alice.png"
+  },
+  "data": {
+    "id": "reaction-1",
+    "createdAt": "2026-04-01T12:04:05.000Z",
+    "updatedAt": "2026-04-01T12:04:05.000Z",
+    "emoji": "+1",
+    "commentId": "reply",
+    "comment": {
+      "id": "reply",
+      "body": "Text of reply",
+      "issueId": "issue-1",
+      "userId": "bob"
+    },
+    "userId": "alice",
+    "user": {
+      "id": "alice",
+      "name": "Alice Example",
+      "email": "alice@example.com",
+      "url": "https://linear.app/example/profiles/alice",
+      "avatarUrl": "https://example.com/alice.png"
+    }
+  }
+}

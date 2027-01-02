@@ -71,7 +71,7 @@ export const linear = {
     slashCommands: "no",
     mentions: "yes",
     addReactions: "yes",
-    removeReactions: { status: "partial" },
+    removeReactions: "yes",
     typingIndicator: { status: "partial", label: "Agent sessions" },
     messageUpdatedEvents: { status: "partial", label: "Issue comments" },
     messageDeletedEvents: { status: "partial", label: "Issue comments" },

@@ -485,6 +485,7 @@ export type {
   RawMessage,
   ReactionEvent,
   ReactionHandler,
+  ReactionOptions,
   ReasoningChunk,
   ScheduledMessage,
   SentMessage,

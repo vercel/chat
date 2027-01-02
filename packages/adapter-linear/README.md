@@ -270,7 +270,7 @@ With an API key, a static access token, or single-tenant client credentials, you
    - **Comments** (required for `mode: "comments"`)
    - **Agent session events** (required for `mode: "agent-sessions"`)
    - **Issues** (recommended)
-   - **Emoji reactions** (optional)
+   - **Emoji reactions** (required for `onReaction`)
 5. Under **Team selection**, choose **All public teams** or a specific team
 6. Click **Create webhook**
 
@@ -293,16 +293,44 @@ When you stream a comment, Chat SDK posts `"..."` and edits that comment as text
 
 ## Reactions
 
-| SDK emoji | Linear emoji |
-|-----------|-------------|
-| `thumbs_up` | thumbs_up |
-| `thumbs_down` | thumbs_down |
-| `heart` | heart |
-| `fire` | fire |
-| `rocket` | rocket |
-| `eyes` | eyes |
-| `sparkles` | sparkles |
-| `wave` | wave |
+`addReaction` and `removeReaction` work on issue comments, including nested replies and comments in agent session threads. `removeReaction` only removes the bot's own reaction, and it still works after your bot restarts. Adding a reaction that's already there, or removing one that isn't, succeeds without changing anything. See [Emoji names](#emoji-names) for one exception. Other failures throw.
+
+To receive reactions, enable **Emoji reactions** in your Linear webhook settings. `onReaction` fires when someone adds or removes a reaction on an issue comment. Check `event.added` to tell them apart:
+
+```typescript
+bot.onReaction(["thumbs_up"], async (event) => {
+  if (event.added) {
+    await event.thread.post(`Thanks, ${event.user.fullName}!`);
+  }
+});
+```
+
+The adapter looks up the comment for each event, so the connection needs read access. In `agent-sessions` mode, `event.thread` is the session thread if the comment belongs to your app's own session. Otherwise, it's the comment thread. The bot's own reactions don't trigger `onReaction`. With a personal API key, the bot is the key's owner, so your own reactions don't trigger it either.
+
+Reactions on issues, project updates, documents, and agent responses without a comment behind them aren't supported. `addReaction` and `removeReaction` reject with a `ValidationError` for these.
+
+### Emoji names
+
+Pass an SDK emoji name, a Unicode emoji, or a Linear name in colons, such as `:tada:`. Linear stores each reaction under a short name and ignores skin tones. `event.rawEmoji` holds that name:
+
+| SDK emoji | Unicode | Linear name |
+|-----------|---------|-------------|
+| `thumbs_up` | 👍 | `+1` |
+| `thumbs_down` | 👎 | `-1` |
+| `heart` | ❤️ | `heart` |
+| `party` | 🎉 | `tada` |
+| `laugh` | 😄 | `smile` |
+| `check` | ✅ | `white_check_mark` |
+| `eyes` | 👀 | `eyes` |
+| `rocket` | 🚀 | `rocket` |
+
+The two directions don't always match. For example, sending `laugh` adds 😄, but 😄 arrives as `smile` and 😂 arrives as `laugh`. To add exactly the emoji someone else used, wrap its Linear name in colons: `` `:${event.rawEmoji}:` ``.
+
+For custom emoji, use the exact name from your Linear workspace, in colons.
+
+Linear stores some names under another one. For example, `poop` becomes `hankey`. To remove a reaction, pass its stored name in colons or the SDK name you added it with.
+
+If `removeReaction` can't find a custom emoji or a name the SDK doesn't know, and the bot has other reactions on that comment, it throws a `ValidationError`. The reaction might still be there under another name.
 
 ## Environment variables
 
@@ -369,7 +397,7 @@ LINEAR_API_URL=...
 | Slash commands | No |
 | Mentions | Yes |
 | Add reactions | Yes |
-| Remove reactions | Partial |
+| Remove reactions | Yes |
 | Typing indicator | Agent sessions only |
 | DMs | No |
 | Ephemeral messages | No |
@@ -407,7 +435,7 @@ For agent-session threads, `fetchMessages()` throws a `ValidationError` if the s
 - **No DMs** — Linear doesn't have direct messages
 - **No modals** — Linear doesn't support interactive modals
 - **Action buttons** — Rendered as text; use link buttons for clickable actions
-- **Remove reaction** — Requires reaction ID lookup (not directly supported)
+- **Reactions on comments only**: Reactions on issues, project updates, and documents aren't supported
 
 ## Troubleshooting
 

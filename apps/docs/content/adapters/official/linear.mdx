@@ -254,7 +254,7 @@ Webhook management requires workspace admin access. If you don't see the API set
 1. Go to **Settings** then **API** and click **Create webhook**.
 2. Set the URL to `https://your-domain.com/api/webhooks/linear`.
 3. Copy the **Signing secret** to `LINEAR_WEBHOOK_SECRET`.
-4. Under **Data change events**, select **Comments** (required for `mode: "comments"`), **Agent session events** (required for `mode: "agent-sessions"`), **Issues**, and optionally **Emoji reactions**.
+4. Under **Data change events**, select **Comments** (required for `mode: "comments"`), **Agent session events** (required for `mode: "agent-sessions"`), **Issues**, and **Emoji reactions** if your bot handles reactions with `onReaction`.
 5. Choose a team selection and click **Create webhook**.
 
 ## Making the bot @-mentionable
@@ -342,7 +342,48 @@ For agent-session threads, `fetchMessages()` throws a `ValidationError` if the s
 
 ## Comment mutations
 
-Comment edits, deletions, and reactions retrieve the target comment before writing. The adapter throws a `ValidationError` if the comment doesn't exist, has no issue, belongs to another issue, or is outside the requested comment thread. The connection needs read access to verify ownership, in addition to the permissions required for the write.
+Comment edits, deletions, and reactions retrieve the target comment before writing. The adapter throws a `ValidationError` if the comment doesn't exist, has no issue, belongs to another issue, or is outside the requested comment thread. For reactions, it also throws if the comment is outside the requested agent session. The connection needs read access to verify ownership, in addition to the permissions required for the write.
+
+## Reactions
+
+`addReaction` and `removeReaction` work on issue comments, including nested replies and comments in agent session threads. `removeReaction` only removes the bot's own reaction, and it still works after your bot restarts. Adding a reaction that's already there, or removing one that isn't, succeeds without changing anything. See [Emoji names](#emoji-names) for one exception. Other failures throw.
+
+To receive reactions, enable **Emoji reactions** in your Linear webhook settings. `onReaction` fires when someone adds or removes a reaction on an issue comment. Check `event.added` to tell them apart:
+
+```typescript title="lib/bot.ts" lineNumbers
+bot.onReaction(["thumbs_up"], async (event) => {
+  if (event.added) {
+    await event.thread.post(`Thanks, ${event.user.fullName}!`);
+  }
+});
+```
+
+The adapter looks up the comment for each event, so the connection needs read access. In `agent-sessions` mode, `event.thread` is the session thread if the comment belongs to your app's own session. Otherwise, it's the comment thread. The bot's own reactions don't trigger `onReaction`. With a personal API key, the bot is the key's owner, so your own reactions don't trigger it either.
+
+Reactions on issues, project updates, documents, and agent responses without a comment behind them aren't supported. `addReaction` and `removeReaction` reject with a `ValidationError` for these.
+
+### Emoji names
+
+Pass an SDK emoji name, a Unicode emoji, or a Linear name in colons, such as `:tada:`. Linear stores each reaction under a short name and ignores skin tones. `event.rawEmoji` holds that name:
+
+| SDK emoji | Unicode | Linear name |
+|-----------|---------|-------------|
+| `thumbs_up` | 👍 | `+1` |
+| `thumbs_down` | 👎 | `-1` |
+| `heart` | ❤️ | `heart` |
+| `party` | 🎉 | `tada` |
+| `laugh` | 😄 | `smile` |
+| `check` | ✅ | `white_check_mark` |
+| `eyes` | 👀 | `eyes` |
+| `rocket` | 🚀 | `rocket` |
+
+The two directions don't always match. For example, sending `laugh` adds 😄, but 😄 arrives as `smile` and 😂 arrives as `laugh`. To add exactly the emoji someone else used, wrap its Linear name in colons: `` `:${event.rawEmoji}:` ``.
+
+For custom emoji, use the exact name from your Linear workspace, in colons.
+
+Linear stores some names under another one. For example, `poop` becomes `hankey`. To remove a reaction, pass its stored name in colons or the SDK name you added it with.
+
+If `removeReaction` can't find a custom emoji or a name the SDK doesn't know, and the bot has other reactions on that comment, it throws a `ValidationError`. The reaction might still be there under another name.
 
 ## Thread IDs
 
