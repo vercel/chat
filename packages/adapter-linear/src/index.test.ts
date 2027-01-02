@@ -1659,6 +1659,12 @@ describe("agent session stop", () => {
     await prompt(1);
     await send(target, sessionStop);
     await vi.advanceTimersByTimeAsync(500);
+    const adapter = a.getAdapter("linear");
+    expect(
+      await adapter.withInstallation("org-123", () =>
+        adapter.getSessionStopTime("linear:issue-123:s:agent-session-1")
+      )
+    ).toBe(Date.parse(sessionStop.agentActivity.createdAt));
     await prompt(4);
     await send(target, sessionStop);
     await vi.advanceTimersByTimeAsync(500);
@@ -1745,6 +1751,7 @@ describe("agent session stop", () => {
     await send(a, sessionStop);
     await Promise.all(tasks);
     expect(seen).toHaveBeenCalledOnce();
+    expect(seen.mock.calls[0][1].raw.agentActivitySignal).toBe("stop");
     expect(stopped).not.toHaveBeenCalled();
   });
 
@@ -4928,8 +4935,8 @@ describe("runtime operations", () => {
     expect(result.raw.kind).toBe("agent_session_comment");
   });
 
-  it("stream updates the session plan for plan updates and posts a final response", async () => {
-    const adapter = createWebhookAdapter();
+  it("a title alone never replaces the checklist or suppresses the final response", async () => {
+    const adapter = createWebhookAdapter(undefined, "agent-sessions");
     setDefaultOrganizationId(adapter, "org-123");
     const mockCreateAgentActivity = vi.fn().mockResolvedValue(
       createMockAgentActivityPayload("activity-final", {
@@ -4958,14 +4965,7 @@ describe("runtime operations", () => {
       textStream()
     );
 
-    expect(mockUpdateAgentSession).toHaveBeenCalledWith("session-789", {
-      plan: [
-        {
-          content: "Search docs",
-          status: "completed",
-        },
-      ],
-    });
+    expect(mockUpdateAgentSession).not.toHaveBeenCalled();
     expect(mockCreateAgentActivity).toHaveBeenCalledWith({
       agentSessionId: "session-789",
       content: {

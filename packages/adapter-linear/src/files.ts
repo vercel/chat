@@ -118,7 +118,8 @@ function toMarkdown(node: Content): string {
  */
 export async function uploadFiles(
   client: LinearClient,
-  files: FileUpload[]
+  files: FileUpload[],
+  checkStop?: () => Promise<void>
 ): Promise<string[]> {
   const markdown: string[] = [];
   for (const file of files) {
@@ -127,6 +128,7 @@ export async function uploadFiles(
     const mimeType =
       file.mimeType ?? inferMimeType(name) ?? "application/octet-stream";
     const data = await toBuffer(file.data, { platform: "linear" });
+    await checkStop?.();
     const { success, uploadFile } = await client.fileUpload(
       mimeType,
       name,
@@ -135,6 +137,7 @@ export async function uploadFiles(
     if (!(success && uploadFile)) {
       throw new AdapterError(`Linear did not accept "${name}"`, "linear");
     }
+    await checkStop?.();
     await putFile(uploadFile, data, mimeType, name);
     markdown.push(
       toMarkdown(
