@@ -4,8 +4,10 @@ import {
   AuthenticationError,
   decodeKey,
   decryptToken,
+  downloadAttachment,
   type EncryptedTokenData,
   encryptToken,
+  extractFiles,
   isEncryptedTokenData,
   ValidationError,
 } from "@chat-adapter/shared";
@@ -30,6 +32,7 @@ import {
 import type {
   Adapter,
   AdapterPostableMessage,
+  Attachment,
   ChannelInfo,
   ChatInstance,
   EmojiValue,
@@ -39,6 +42,7 @@ import type {
   Logger,
   MessageSubject,
   RawMessage,
+  Root,
   StreamChunk,
   StreamOptions,
   Thread,
@@ -47,6 +51,7 @@ import type {
   WebhookOptions,
 } from "chat";
 import { ConsoleLogger, Message, StreamingMarkdownRenderer } from "chat";
+import { findUploads, isLinearUpload, uploadFiles } from "./files";
 import { LinearFormatConverter } from "./markdown";
 import type {
   LinearActorData,
@@ -286,6 +291,8 @@ export class LinearAdapter
     new AsyncLocalStorage<LinearRequestContext>();
 
   protected defaultClient: LinearClient | null = null;
+  /** `Authorization` header for `defaultClient`, which doesn't expose its own. */
+  private defaultAuthorization: string | null = null;
   protected readonly oauthClientId: string | null = null;
   protected readonly oauthClientSecret: string | null = null;
   protected readonly clientCredentials: {
@@ -343,6 +350,7 @@ export class LinearAdapter
     }
 
     if ("apiKey" in config && config.apiKey) {
+      this.defaultAuthorization = config.apiKey;
       this.defaultClient = new LinearClient({
         apiKey: config.apiKey,
         ...(this.apiUrl ? { apiUrl: this.apiUrl } : {}),
@@ -358,6 +366,7 @@ export class LinearAdapter
         );
         return;
       }
+      this.defaultAuthorization = `Bearer ${config.accessToken}`;
       this.defaultClient = new LinearClient({
         accessToken: config.accessToken,
         ...(this.apiUrl ? { apiUrl: this.apiUrl } : {}),
@@ -390,6 +399,7 @@ export class LinearAdapter
 
     const apiKey = process.env.LINEAR_API_KEY;
     if (apiKey) {
+      this.defaultAuthorization = apiKey;
       this.defaultClient = new LinearClient({
         apiKey,
         ...(this.apiUrl ? { apiUrl: this.apiUrl } : {}),
@@ -399,6 +409,7 @@ export class LinearAdapter
 
     const accessToken = process.env.LINEAR_ACCESS_TOKEN;
     if (accessToken) {
+      this.defaultAuthorization = `Bearer ${accessToken}`;
       this.defaultClient = new LinearClient({
         accessToken,
         ...(this.apiUrl ? { apiUrl: this.apiUrl } : {}),
@@ -1064,6 +1075,7 @@ export class LinearAdapter
       "Failed to fetch Linear client credentials token"
     );
 
+    this.defaultAuthorization = `Bearer ${data.access_token}`;
     this.defaultClient = new LinearClient({
       accessToken: data.access_token,
       ...(this.apiUrl ? { apiUrl: this.apiUrl } : {}),
@@ -1851,7 +1863,12 @@ export class LinearAdapter
     await this.ensureValidToken();
     const client = this.getClient();
     const decoded = this.decodeThreadId(threadId);
-    const body = renderMessageToLinearMarkdown(message, this.formatConverter);
+    const body = [
+      renderMessageToLinearMarkdown(message, this.formatConverter),
+      ...(await uploadFiles(client, extractFiles(message))),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
 
     if (decoded.agentSessionId) {
       assertAgentSessionThread(decoded);
@@ -1911,6 +1928,10 @@ export class LinearAdapter
         },
         organizationId: this.organizationId,
       },
+      attachments: this.parseAttachments(
+        this.formatConverter.toAst(comment.body),
+        this.organizationId
+      ),
     };
   }
 
@@ -1927,16 +1948,22 @@ export class LinearAdapter
   ): Promise<RawMessage<LinearRawMessage>> {
     await this.ensureValidToken();
     const thread = this.decodeThreadId(threadId);
-    if (!thread.agentSessionId) {
-      await this.validateComment(thread, messageId);
-    }
-    return await this.updateComment(threadId, messageId, message);
+    const current = thread.agentSessionId
+      ? undefined
+      : await this.validateComment(thread, messageId);
+    return await this.updateComment(
+      threadId,
+      messageId,
+      message,
+      current?.body
+    );
   }
 
   private async updateComment(
     threadId: string,
     messageId: string,
-    message: AdapterPostableMessage
+    message: AdapterPostableMessage,
+    currentBody = ""
   ): Promise<RawMessage<LinearRawMessage>> {
     await this.ensureValidToken();
     const client = this.getClient();
@@ -1949,7 +1976,17 @@ export class LinearAdapter
       );
     }
 
-    const body = renderMessageToLinearMarkdown(message, this.formatConverter);
+    const text = renderMessageToLinearMarkdown(message, this.formatConverter);
+    const replacesFiles =
+      typeof message === "object" && "files" in message && message.files;
+    const body = [
+      text,
+      ...(replacesFiles
+        ? await uploadFiles(client, extractFiles(message))
+        : this.retainedUploads(text, currentBody)),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
 
     // Update the comment via Linear SDK
     const commentPayload = await client.updateComment(messageId, {
@@ -1989,7 +2026,74 @@ export class LinearAdapter
         },
         organizationId: this.organizationId,
       },
+      attachments: this.parseAttachments(
+        this.formatConverter.toAst(comment.body),
+        this.organizationId
+      ),
     };
+  }
+
+  /** Uploads to keep when `text` replaces `currentBody`: all of them, unless `text` has its own. */
+  private retainedUploads(text: string, currentBody: string): string[] {
+    const uploads = (body: string) =>
+      findUploads(this.formatConverter.toAst(body));
+    return uploads(text).length > 0
+      ? []
+      : uploads(currentBody).map(({ markdown }) => markdown);
+  }
+
+  private parseAttachments(ast: Root, organizationId: string): Attachment[] {
+    return findUploads(ast).map(({ attachment }) =>
+      this.rehydrateAttachment({
+        ...attachment,
+        fetchMetadata: { organizationId },
+      })
+    );
+  }
+
+  rehydrateAttachment(attachment: Attachment): Attachment {
+    const { fetchMetadata, url } = attachment;
+    const organizationId = fetchMetadata?.organizationId;
+    if (!(url && organizationId && isLinearUpload(url))) {
+      return attachment;
+    }
+    const restored: Attachment = {
+      ...attachment,
+      fetchData: async () => {
+        const authorization = await this.fileAuthorization(organizationId);
+        return await downloadAttachment(url, {
+          adapter: "linear",
+          headers: { authorization },
+          redirects: 0,
+          onResponse: ({ headers }) => {
+            // Linear knows the real type. A pasted image often has no extension.
+            const type = headers["content-type"]?.split(";")[0].trim();
+            if (type && type !== "application/octet-stream") {
+              restored.mimeType = type;
+            }
+          },
+        });
+      },
+    };
+    return restored;
+  }
+
+  /** Current credentials for an organization's files, which can outlive the webhook. */
+  private async fileAuthorization(organizationId: string): Promise<string> {
+    if (this.isMultiTenantMode() || this.isConnectMode()) {
+      return await this.withInstallation(organizationId, () => {
+        const token = this.requestContext.getStore()?.installation.accessToken;
+        return `Bearer ${token}`;
+      });
+    }
+    await this.ensureValidToken();
+    if (!this.defaultAuthorization) {
+      throw new AuthenticationError(
+        "linear",
+        "No Linear credentials available to download the file"
+      );
+    }
+    return this.defaultAuthorization;
   }
 
   /**
@@ -2791,7 +2895,7 @@ export class LinearAdapter
             ? new Date(raw.comment.updatedAt)
             : undefined,
       },
-      attachments: [],
+      attachments: this.parseAttachments(formatted, raw.organizationId),
       raw,
     });
   }

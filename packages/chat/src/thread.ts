@@ -680,7 +680,10 @@ export class ThreadImpl<TState = Record<string, unknown>>
     const result = this.createSentMessage(
       rawMessage.id,
       postable,
-      rawMessage.threadId
+      rawMessage.threadId,
+      undefined,
+      undefined,
+      rawMessage.attachments
     );
 
     // Cache sent message for adapters with persistent history
@@ -1393,7 +1396,8 @@ export class ThreadImpl<TState = Record<string, unknown>>
     postable: AdapterPostableMessage,
     threadIdOverride?: string,
     replyTo?: Message,
-    previousMetadata?: MessageMetadata
+    previousMetadata?: MessageMetadata,
+    stored?: Attachment[]
   ): SentMessage {
     const adapter = this.adapter;
     // Use the threadId returned by postMessage if available (may differ after thread creation)
@@ -1401,8 +1405,9 @@ export class ThreadImpl<TState = Record<string, unknown>>
     const self = this;
 
     // Extract text and AST from the PostableMessage
-    const { plainText, formatted, attachments } =
+    const { plainText, formatted, ...content } =
       extractMessageContent(postable);
+    const attachments = stored?.length ? stored : content.attachments;
 
     const sentMessage: SentMessage = {
       id: messageId,
@@ -1442,13 +1447,14 @@ export class ThreadImpl<TState = Record<string, unknown>>
           postable = card;
         }
         postable = await self.processCallbackUrls(postable);
-        await adapter.editMessage(threadId, messageId, postable);
+        const edited = await adapter.editMessage(threadId, messageId, postable);
         return self.createSentMessage(
           messageId,
           postable,
           threadId,
           replyTo,
-          sentMessage.metadata
+          sentMessage.metadata,
+          edited?.attachments
         );
       },
 
@@ -1507,13 +1513,14 @@ export class ThreadImpl<TState = Record<string, unknown>>
           postable = card;
         }
         postable = await self.processCallbackUrls(postable);
-        await adapter.editMessage(threadId, messageId, postable);
+        const edited = await adapter.editMessage(threadId, messageId, postable);
         return self.createSentMessage(
           messageId,
           postable,
           threadId,
           message.replyTo,
-          message.metadata
+          message.metadata,
+          edited?.attachments
         );
       },
 

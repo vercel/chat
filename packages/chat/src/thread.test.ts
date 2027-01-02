@@ -215,6 +215,30 @@ describe("ThreadImpl", () => {
       expect(result.id).toBe("msg-1");
     });
 
+    it("should return the files the adapter stored, from posts and edits", async () => {
+      const files = (name: string) => [
+        { type: "file" as const, name, fetchData: async () => Buffer.from("") },
+      ];
+      const stored = { id: "m", raw: {}, threadId: thread.id };
+      vi.mocked(mockAdapter.postMessage).mockResolvedValueOnce({
+        ...stored,
+        attachments: files("posted.pdf"),
+      });
+      vi.mocked(mockAdapter.editMessage)
+        .mockResolvedValueOnce({ ...stored, attachments: files("edited.pdf") })
+        .mockResolvedValueOnce(stored);
+
+      const sent = await thread.post("one");
+      const edited = await sent.edit("two");
+      const plain = await edited.edit("three");
+
+      expect(
+        [sent, edited, plain].map(({ attachments }) =>
+          attachments.map(({ name }) => name)
+        )
+      ).toEqual([["posted.pdf"], ["edited.pdf"], []]);
+    });
+
     it("should post a raw message", async () => {
       const result = await thread.post({ raw: "raw text" });
 
