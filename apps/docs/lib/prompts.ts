@@ -96,6 +96,54 @@ Use the Chat SDK Slack adapter to post one message to a configured channel. Skip
 
 Show me an offline preview with fictional feeds, including two copies of a launch story and an unrelated article. Test filtering, duplicate links, empty days, and failed posts without contacting Slack. Share the results and explain how to change the watchlist, configure Slack permissions, and enable the schedule.`,
   },
+  {
+    slug: "deployment-tracker",
+    title: "Track deployments",
+    description:
+      "Follow a Vercel build in Slack and open the preview when it's ready.",
+    lead: "Track each Vercel preview deployment in one Slack message that updates as the build progresses.",
+    body: `Build a Slack bot with Chat SDK that tracks preview deployments for one Vercel project. Post a message in #deployments when a build starts and update that message as the status changes.
+
+${setup} Use the existing project or start a TypeScript app with the Slack adapter and persistent storage. Make the project and channel configurable. Verify the signature on each Vercel webhook before processing it. Ignore production deployments and events from other projects.
+
+Show the project, branch, and status. When the deployment is ready, add an Open preview link. If the build fails or someone cancels it, show that outcome and link to the deployment details instead. Don't copy build logs into Slack.
+
+Store the Slack channel and message ID for each deployment ID. Keep separate builds of the same branch distinct. Handle duplicate and out-of-order events without posting twice or reverting a finished build to Building.
+
+Preview two builds of the same branch locally, one that succeeds and one that fails. Mock both services. Test duplicate events, a late build notification, and an invalid signature. Show me the results and how to configure Vercel webhooks and Slack permissions.`,
+  },
+  {
+    slug: "team-poll",
+    title: "Run a team poll",
+    description:
+      "Vote in Microsoft Teams and see live results on the same card.",
+    lead: "Ask a question in Microsoft Teams and let teammates vote, change their minds, and see live totals on one card.",
+    body: `Build a Microsoft Teams bot with Chat SDK that runs polls in a channel. I want to start a poll with a message like "@Poll When should we demo? | Tuesday | Thursday | Friday".
+
+${setup} Use the existing project or start a TypeScript app with the Teams adapter and persistent storage. Listen for mentions and split the question and choices at each vertical bar. Require a question and two to four distinct choices. If the format is wrong, reply with an example instead of opening a poll.
+
+Post a card with the question, a button for each choice, and a vote count next to each option. Store one vote per person per poll. When someone changes their vote, move it to the new choice and update the same card. Show totals without listing voters.
+
+Only the person who started the poll can select Close poll. Remove the buttons, keep the final counts visible, and show the winning choice, a tie, or No votes. Ignore late votes.
+
+Simulate the demo poll locally without contacting Teams. Test a changed vote, simultaneous votes, a tie, and an attempt by another person to close the poll. Show me the card before and after voting, the test results, and how to install the bot in my team.`,
+  },
+  {
+    slug: "voice-tasks",
+    title: "Turn voice notes into tasks",
+    description:
+      "Choose which tasks from a Telegram voice note to add to Todoist.",
+    lead: "Send a voice note to a Telegram bot, check the tasks it finds, and choose which ones to add to Todoist.",
+    body: `Build a personal Telegram bot with Chat SDK that turns my voice notes into Todoist tasks. Only process voice notes I send in a private chat. Check my configured Telegram user ID before downloading any audio.
+
+${setup} Use the existing project or start a TypeScript app with the Telegram adapter and persistent storage. Transcribe the audio with a speech-to-text provider I choose. Don't log the recording or transcript. Discard the audio after transcription.
+
+Draft one task per action I mention. Use short titles and include a due date only when I give one. Ask about ambiguous dates rather than guessing. If there's nothing to do, say so and stop.
+
+Show each draft with Add to Todoist and Skip buttons. Only accept my selections. Create a task in my Todoist inbox after I approve it, then replace the buttons with a link to the task. Store drafts and their approval status on the server. Pass only a short draft ID in each button and prevent repeated taps from creating duplicate tasks.
+
+Preview the conversation locally with a mock transcript: "Send the proposal on May 12, 2027, and book a room for the workshop." Add the first task and skip the second. Mock all external services. Test a repeated tap, a failed transcription, and a message from another account. Show me the results and how to connect Telegram, transcription, and Todoist.`,
+  },
 ] as const;
 
 export type Prompt = (typeof prompts)[number];
